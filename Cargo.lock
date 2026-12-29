@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "ouroblob-shelf"
+name = "ouroblob-volume"
 version = "0.0.1"

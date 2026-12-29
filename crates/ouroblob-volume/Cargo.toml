@@ -1,6 +1,6 @@
 [package]
-name = "ouroblob-shelf"
-description = "The shelf of ouroblob: a directory that holds volumes"
+name = "ouroblob-volume"
+description = "The volume file of ouroblob"
 readme = "README.md"
 publish = false
 version.workspace = true
