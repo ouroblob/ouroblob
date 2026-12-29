@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/ouroblob-volume"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+repository = "https://github.com/ouroblob/ouroblob"
+
+# Every dependency is declared here once, when a crate first uses it, and
+# members inherit it with `{ workspace = true }`.
+[workspace.dependencies]
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
