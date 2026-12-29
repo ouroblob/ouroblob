@@ -4,7 +4,7 @@
 
 <h2 align="center">ouroblob</h2>
 
-A distributed object store for objects of any size. Once it says your data is saved, it's on disk.
+A distributed object store for objects of any size.
 
 <p align="center">
   <a href="https://github.com/ouroblob/ouroblob/actions/workflows/ci.yml"><img src="https://github.com/ouroblob/ouroblob/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
