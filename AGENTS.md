@@ -18,6 +18,6 @@ All tasks run through [`just`](https://github.com/casey/just). `just check` is w
 
 ## Commits
 
-- Small commits, one logical change each, with a message that starts with the area (`volume: ...`, `docs: ...`).
+- Small commits, one logical change each, with a message that starts with the area (`engine: ...`, `docs: ...`).
 - Sign off every commit (`git commit -s`).
 - No `Co-Authored-By` trailers and no "generated with" lines.

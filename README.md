@@ -13,7 +13,7 @@ A distributed object store for files of any size. Once it says your data is save
 
 ### Status
 
-Just started: nothing is ready to use yet. The first release, 0.0.1, will be the storage engine for a single volume file. The distributed part comes later.
+Just started: nothing is ready to use yet. The first release, 0.0.1, will be the storage engine for one disk. The distributed part comes later.
 
 ### Contributing
 

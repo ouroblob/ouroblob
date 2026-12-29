@@ -1,6 +1,6 @@
 [package]
-name = "ouroblob-volume"
-description = "The volume file of ouroblob"
+name = "ouroblob-engine"
+description = "The storage engine of ouroblob: many volumes in one directory"
 readme = "README.md"
 publish = false
 version.workspace = true
