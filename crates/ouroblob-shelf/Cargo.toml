@@ -1,6 +1,6 @@
 [package]
-name = "ouroblob-engine"
-description = "The storage engine of ouroblob: many volumes in one directory"
+name = "ouroblob-shelf"
+description = "The shelf of ouroblob: a directory that holds volumes"
 readme = "README.md"
 publish = false
 version.workspace = true
