@@ -9,6 +9,8 @@ mod gateway;
 mod memory;
 mod object;
 mod options;
+#[allow(dead_code, reason = "what uses it is still to come")]
+mod s3_error;
 mod server;
 mod store;
 mod stream;
