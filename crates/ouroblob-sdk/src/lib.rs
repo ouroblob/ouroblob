@@ -2,6 +2,7 @@
 #![allow(dead_code, reason = "what uses it is still to come")]
 
 mod error;
+mod node_stream;
 mod nodes;
 mod object;
 mod options;

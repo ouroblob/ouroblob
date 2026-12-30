@@ -2340,7 +2340,11 @@ dependencies = [
 name = "ouroblob-sdk"
 version = "0.0.1"
 dependencies = [
+ "compio",
+ "compio-dst",
  "fastrand",
+ "futures-channel",
+ "futures-util",
  "grpc-compio",
  "ouroblob-catalog",
  "ouroblob-meta",
