@@ -163,16 +163,31 @@ impl Shelf {
     /// [`failing`](Load::failing) instead.
     pub async fn open(dir: impl AsRef<Path>, options: ShelfOptions) -> Result<Self, Error> {
         let path = dir.as_ref();
-        let missing = || Error::Missing { dir: path.into(), id: options.id };
         let dir = match Directory::open(path).await {
             Err(error) if error.is_not_found() => {
                 if !options.create {
-                    return Err(missing());
+                    return Err(Error::Missing { dir: path.into(), id: options.id });
                 }
-                create_directory(path).await?
+                match compio::fs::create_dir(path).await {
+                    Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                        return Err(Error::io(path)(error));
+                    }
+                    _ => Directory::open(path).await?,
+                }
             }
             dir => dir?,
         };
+        Self::open_in(dir, options).await
+    }
+
+    /// Like [`open`](Self::open), for a directory that is open. Nothing is written anywhere
+    /// else, also if another disk is at its path now.
+    ///
+    /// # Errors
+    ///
+    /// As for [`open`](Self::open).
+    pub async fn open_in(dir: Directory, options: ShelfOptions) -> Result<Self, Error> {
+        let missing = || Error::Missing { dir: dir.path().into(), id: options.id };
         // Before the lock, which would leave a file in a directory of others
         let exists = has_meta(&dir).await?;
         if !exists && !options.create {
@@ -219,15 +234,11 @@ impl Shelf {
     /// # Errors
     ///
     /// When `dir` has directories of others, or its shelf is damaged.
-    pub async fn find(dir: impl AsRef<Path>) -> Result<Option<ShelfInfo>, Error> {
-        let dir = match Directory::open(dir.as_ref()).await {
-            Err(error) if error.is_not_found() => return Ok(None),
-            dir => dir?,
-        };
-        if !has_meta(&dir).await? {
+    pub async fn find(dir: &Directory) -> Result<Option<ShelfInfo>, Error> {
+        if !has_meta(dir).await? {
             return Ok(None);
         }
-        let ShelfMeta { id, uuid, disk } = load_meta(&dir).await?;
+        let ShelfMeta { id, uuid, disk } = load_meta(dir).await?;
         Ok(Some(ShelfInfo { id, uuid, disk }))
     }
 
@@ -238,8 +249,8 @@ impl Shelf {
     /// # Errors
     ///
     /// When `dir` can't be read, or what it says is damaged.
-    pub async fn uuid_find(dir: impl AsRef<Path>) -> Result<Option<Uuid>, Error> {
-        own_uuid(&Directory::open(dir.as_ref()).await?).await
+    pub async fn uuid_find(dir: &Directory) -> Result<Option<Uuid>, Error> {
+        own_uuid(dir).await
     }
 
     /// Returns the UUID that `dir` has of its own, and gives it one if it has none.
@@ -250,20 +261,18 @@ impl Shelf {
     ///
     /// # Errors
     ///
-    /// When `dir` doesn't exist, or has directories of others. When another
-    /// process does the same just now.
-    pub async fn uuid_create(dir: impl AsRef<Path>) -> Result<Uuid, Error> {
-        let dir = Directory::open(dir.as_ref()).await?;
+    /// When `dir` has directories of others. When another process does the same just now.
+    pub async fn uuid_create(dir: &Directory) -> Result<Uuid, Error> {
         // Leaves nothing in a directory of others
-        has_meta(&dir).await?;
-        let uuid = match own_uuid(&dir).await? {
+        has_meta(dir).await?;
+        let uuid = match own_uuid(dir).await? {
             Some(uuid) => uuid,
             None => {
-                let _lock = Lock::take(&dir).await?;
+                let _lock = Lock::take(dir).await?;
                 // Another process may have been faster
-                match own_uuid(&dir).await? {
+                match own_uuid(dir).await? {
                     Some(uuid) => uuid,
-                    None => shelf_uuid::create(&dir).await?,
+                    None => shelf_uuid::create(dir).await?,
                 }
             }
         };
@@ -607,15 +616,6 @@ impl Reservation {
     pub async fn parity_writer(self) -> Result<ParityWriter, Error> {
         let file = NewFile::create(self.shelf.clone(), self.lock.clone()).await;
         ParityWriter::new(file.inspect_err(|error| self.shelf.note(error))?).await
-    }
-}
-
-/// Creates a directory, unless it exists, and opens it. The one above it must
-/// exist.
-async fn create_directory(path: &Path) -> Result<Directory, Error> {
-    match compio::fs::create_dir(path).await {
-        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(Error::io(path)(error)),
-        _ => Directory::open(path).await,
     }
 }
 

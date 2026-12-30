@@ -39,6 +39,7 @@ mod volume_writer;
 
 pub use chunk_pieces::ChunkPieces;
 pub use data_writer::DataWriter;
+pub use directory::Directory;
 pub use error::Error;
 #[cfg(not(compio_sim))]
 pub use file_system::FileSystem;

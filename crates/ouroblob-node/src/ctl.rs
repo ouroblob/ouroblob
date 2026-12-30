@@ -35,6 +35,7 @@ use ouroblob_meta::ShelfRecord;
 use ouroblob_meta::ShelfState;
 use ouroblob_meta::ShelfStats;
 use ouroblob_meta::ShelfStatus;
+use ouroblob_shelf::Directory;
 use ouroblob_shelf::Reservation;
 use ouroblob_shelf::Shelf;
 use ouroblob_types::Disk;
@@ -380,11 +381,14 @@ impl<M: Meta> Ctl<M> {
     /// Checks that the disk of a shelf is still at its directory. Any other error than
     /// those that say that it isn't means that nobody can tell just now.
     async fn check_disk(&self, dir: &Path, shelf: &Shelf) -> Result<(), Error> {
-        let uuid = match self.options.allow_unmounted {
-            true => Shelf::uuid_find(dir).await.map_err(Error::from),
-            false => self.look_at(dir).await.map(|found| Some(found.uuid)),
+        let look = async {
+            let opened = Directory::open(dir).await?;
+            match self.options.allow_unmounted {
+                true => Ok(Shelf::uuid_find(&opened).await?),
+                false => look_at(&opened).await.map(|found| Some(found.uuid)),
+            }
         };
-        match uuid {
+        match look.await {
             Ok(uuid) if uuid == Some(shelf.info().uuid) => Ok(()),
             Ok(_) | Err(Error::Shelf(ouroblob_shelf::Error::NoUuid { .. })) => {
                 Err(Error::OtherDisk { shelf: shelf.info().id, dir: dir.into() })
@@ -747,40 +751,24 @@ impl<M: Meta> Ctl<M> {
     }
 
     async fn open_directory(&self, dir: &Path) -> Result<Open, Error> {
-        let found = self.find(dir).await?;
-        self.open_found(dir, found).await
-    }
-
-    /// Finds out what is mounted at a directory, where something must be.
-    async fn look_at(&self, dir: &Path) -> Result<Found, Error> {
-        let found = probe(dir, None).await;
-        let mount_point = match &found {
-            Ok(found) => found.mount_point,
-            // A container may have a file system that has none
-            Err(ouroblob_shelf::Error::NoUuid { mount_point, .. }) => *mount_point,
-            Err(_) => return Ok(found?),
-        };
-        match mount_point {
-            Some(false) => Err(Error::NotMounted { dir: dir.into() }),
-            None => Err(Error::UnknownMount { dir: dir.into() }),
-            Some(true) => Ok(found?),
-        }
-    }
-
-    /// Finds what a shelf is on, and gives it a UUID of its own if the disk may be
-    /// shared.
-    async fn look_at_shared(&self, dir: &Path) -> Result<Found, Error> {
-        let uuid = Shelf::uuid_create(dir).await?;
-        Ok(probe(dir, Some(uuid)).await?)
+        // Once for all: if the disk is taken away, nothing may land on what is there then
+        let opened = Directory::open(dir).await?;
+        let found = self.find(dir, &opened).await?;
+        self.open_found(dir, opened, found).await
     }
 
     /// Finds the file system of a shelf, which no other shelf may be on.
-    async fn find(&self, dir: &Path) -> Result<Found, Error> {
+    async fn find(&self, dir: &Path, opened: &Directory) -> Result<Found, Error> {
         let not_open = || Error::NotOpen { dir: dir.into() };
-        let found = match self.options.allow_unmounted {
-            true => self.look_at_shared(dir).await,
-            false => self.look_at(dir).await,
+        let look = async {
+            if !self.options.allow_unmounted {
+                return look_at(opened).await;
+            }
+            // Others may share the disk, so it gets a UUID of its own
+            let uuid = Shelf::uuid_create(opened).await?;
+            Ok(probe(opened, Some(uuid)).await?)
         };
+        let found = look.await;
         // Without an await until it is noted, as others may look at the same time
         let mut slots = self.slots.borrow_mut();
         slots.get_mut(dir).ok_or_else(not_open)?.uuid = None;
@@ -794,7 +782,7 @@ impl<M: Meta> Ctl<M> {
 
     /// Registers, opens and claims a shelf. A crash at any point is fine: the
     /// next start goes on from there.
-    async fn open_found(&self, dir: &Path, found: Found) -> Result<Open, Error> {
+    async fn open_found(&self, dir: &Path, opened: Directory, found: Found) -> Result<Open, Error> {
         let uuid = found.uuid;
         let is_known = |record: &ShelfRecord| record.state != ShelfState::Registered;
         let record = match self.meta.shelf_find(uuid).await?.filter(is_known) {
@@ -802,7 +790,7 @@ impl<M: Meta> Ctl<M> {
             // What is remembered may be old, and another node have filled the disk since
             None => match self.meta.shelf_find_fresh(uuid).await? {
                 Some(record) => record,
-                None => self.register(dir, found).await?,
+                None => self.register(dir, &opened, found).await?,
             },
         };
         // Linux may say something else now
@@ -818,8 +806,8 @@ impl<M: Meta> Ctl<M> {
         self.take_id(dir, id)?;
         // Later its data must be there: an empty disk would hide that it's lost
         let new = record.state == ShelfState::Registered;
-        let opened = ouroblob_shelf::ShelfOptions { id, uuid, disk, create: new };
-        let shelf = Shelf::open(dir, opened).await?;
+        let options = ouroblob_shelf::ShelfOptions { id, uuid, disk, create: new };
+        let shelf = Shelf::open_in(opened, options).await?;
         let stats = self.stats(dir, &shelf).await?;
         if new {
             // Nobody writes before it is active, so these came with the disk
@@ -848,12 +836,12 @@ impl<M: Meta> Ctl<M> {
     }
 
     /// Registers the disk at `dir`, if it has no shelf yet and the config allows it.
-    async fn register(&self, dir: &Path, found: Found) -> Result<ShelfRecord, Error> {
+    async fn register(&self, dir: &Path, opened: &Directory, found: Found) -> Result<ShelfRecord, Error> {
         // First, as the disk gets an id for good
-        if let Some(shelf) = Shelf::find(dir).await? {
+        if let Some(shelf) = Shelf::find(opened).await? {
             return Err(Error::UnknownShelf { shelf: shelf.id, dir: dir.into() });
         }
-        let disk = disk_kind(dir).await?;
+        let disk = disk_kind(opened).await?;
         self.note_kind(dir, disk);
         if !self.meta.config_get(AUTO_REGISTER_SHELVES).await? {
             return Err(Error::NotRegistered { dir: dir.into(), uuid: found.uuid });
@@ -896,6 +884,22 @@ async fn clean_trash(shelf: &Shelf) {
         Ok(Ok(volumes)) => tracing::info!(shelf = %id, volumes, "emptied the trash"),
         Ok(Err(error)) => tracing::debug!(shelf = %id, %error, "can't empty the trash"),
         Err(_) => tracing::debug!(shelf = %id, "can't empty the trash: no answer"),
+    }
+}
+
+/// Finds out what is mounted at a directory, where something must be.
+async fn look_at(dir: &Directory) -> Result<Found, Error> {
+    let found = probe(dir, None).await;
+    let mount_point = match &found {
+        Ok(found) => found.mount_point,
+        // A container may have a file system that has none
+        Err(ouroblob_shelf::Error::NoUuid { mount_point, .. }) => *mount_point,
+        Err(_) => return Ok(found?),
+    };
+    match mount_point {
+        Some(false) => Err(Error::NotMounted { dir: dir.path().into() }),
+        None => Err(Error::UnknownMount { dir: dir.path().into() }),
+        Some(true) => Ok(found?),
     }
 }
 

@@ -9,6 +9,7 @@ use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
 use ouroblob_sdk::ClientOptions;
 use ouroblob_sdk::OxiaClient;
+use ouroblob_shelf::Directory;
 use ouroblob_shelf::FileSystem;
 use ouroblob_test_oxia::address;
 use tempfile::TempDir;
@@ -34,7 +35,7 @@ impl Cluster {
     /// containers.
     pub async fn start(count: usize) -> Option<Self> {
         let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temporary directory");
-        if let Err(error) = FileSystem::disk(dir.path()).await {
+        if let Err(error) = FileSystem::disk(&Directory::open(dir.path()).await.expect("opens it")).await {
             eprintln!("skipped: {error}");
             return None;
         }

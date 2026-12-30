@@ -61,10 +61,8 @@ async fn test_open_refuses_volumes_without_a_meta() {
 async fn test_a_shelf_is_found_without_opening_it() {
     let temp = temp_dir();
     let dir = temp.path().join("disk1");
-    let find = async || Shelf::find(&dir).await;
-    assert_eq!(find().await.expect("could be one"), None);
-    assert!(!dir.exists(), "it was created");
     fs::create_dir(&dir).expect("creates it");
+    let find = async || Shelf::find(&Directory::open(&dir).await.expect("opens it")).await;
     assert_eq!(find().await.expect("could be one"), None);
     assert_eq!(fs::read_dir(&dir).expect("lists it").count(), 0, "something was written");
     fs::create_dir(dir.join("photos")).expect("creates it");
@@ -302,6 +300,25 @@ async fn test_an_open_shelf_stays_in_its_directory_when_another_takes_its_path()
     assert!(matches!(error, Error::Locked { .. }), "{error}");
     drop((shelf, reader));
     Shelf::open(&old, OPTIONS).await.expect("is whole");
+}
+
+/// As when a disk is taken away right after somebody has looked which one it is.
+#[compio::test]
+async fn test_nothing_is_written_to_what_takes_the_path_of_an_open_directory() {
+    let temp = temp_dir();
+    let (dir, old) = (temp.path().join("disk"), temp.path().join("old"));
+    fs::create_dir(&dir).expect("creates it");
+    let opened = async || Directory::open(&dir).await.expect("opens it");
+    let (first, second) = (opened().await, opened().await);
+    fs::rename(&dir, &old).expect("moves it");
+    fs::create_dir(&dir).expect("creates it");
+
+    let uuid = Shelf::uuid_create(&first).await.expect("creates it");
+    let shelf = Shelf::open_in(second, ShelfOptions { uuid, ..OPTIONS }).await.expect("creates a shelf");
+    closed_volume(&shelf).await;
+    shelf.stats().await.expect("has some");
+    assert_eq!(fs::read_dir(&dir).expect("lists it").count(), 0, "something was written");
+    assert!(old.join(META).exists() && old.join("volumes/1.vol").exists());
 }
 
 #[compio::test]

@@ -5,6 +5,7 @@ use std::sync::MutexGuard;
 use std::sync::PoisonError;
 
 use compio::runtime::Runtime;
+use ouroblob_shelf::Directory;
 use ouroblob_shelf::FileSystem;
 use ouroblob_test_s3::ACCESS_KEY;
 use ouroblob_test_s3::SECRET_KEY;
@@ -31,7 +32,9 @@ impl Cluster {
         let turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temporary directory");
         let runtime = Runtime::new().expect("a runtime");
-        if let Err(error) = runtime.block_on(FileSystem::disk(dir.path())) {
+        if let Err(error) =
+            runtime.block_on(async { FileSystem::disk(&Directory::open(dir.path()).await?).await })
+        {
             // As in some containers
             eprintln!("skipped: {error}");
             return None;

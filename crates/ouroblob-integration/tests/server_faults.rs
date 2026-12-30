@@ -37,6 +37,7 @@ use ouroblob_proto::Offset;
 use ouroblob_proto::ReadRequest;
 use ouroblob_proto::WriteRequest;
 use ouroblob_proto::ouroblob_client::OuroblobClient;
+use ouroblob_shelf::Directory;
 use ouroblob_shelf::Shelf;
 use ouroblob_shelf::ShelfOptions;
 use ouroblob_shelf::VolumeInfo;
@@ -232,7 +233,10 @@ async fn test_a_disk_that_is_unplugged_is_used_again_when_it_is_back() {
 /// The volumes of a disk that no node uses.
 async fn volumes(disk: u32) -> Vec<VolumeInfo> {
     let dir = format!("/ouroblob/disk{disk}");
-    let found = Shelf::find(&dir).await.expect("reads it").expect("it is there");
+    let found = Shelf::find(&Directory::open(&dir).await.expect("opens it"))
+        .await
+        .expect("reads it")
+        .expect("it is there");
     let options = ShelfOptions { id: found.id, uuid: found.uuid, disk: found.disk, create: false };
     let shelf = Shelf::open(dir, options).await.expect("opens it");
     shelf.volume_list().await.expect("lists them")

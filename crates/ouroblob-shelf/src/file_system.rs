@@ -12,6 +12,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use compio::fs::File;
+use compio::fs::OpenOptions;
 use ouroblob_types::Disk;
 use ouroblob_types::Uuid;
 use rustix::fs::AtFlags;
@@ -20,6 +21,7 @@ use rustix::fs::StatxFlags;
 use rustix::io::Errno;
 use rustix::ioctl;
 
+use crate::directory::Directory;
 use crate::error::Error;
 use crate::space::Space;
 
@@ -59,13 +61,13 @@ pub struct FileSystem {
 }
 
 impl FileSystem {
-    /// Finds out about the file system of `dir`, which must exist.
+    /// Finds out about the file system of `dir`.
     ///
     /// # Errors
     ///
     /// When `dir` can't be read, or its file system has no UUID.
-    pub async fn of(dir: impl AsRef<Path>) -> Result<Self, Error> {
-        Self::read(dir.as_ref(), None).await
+    pub async fn of(dir: &Directory) -> Result<Self, Error> {
+        Self::read(dir, None).await
     }
 
     /// Like [`of`](Self::of), for a directory that has a UUID of its own, such as
@@ -75,19 +77,18 @@ impl FileSystem {
     /// # Errors
     ///
     /// When `dir` can't be read.
-    pub async fn with_uuid(dir: impl AsRef<Path>, uuid: Uuid) -> Result<Self, Error> {
-        Self::read(dir.as_ref(), Some(uuid)).await
+    pub async fn with_uuid(dir: &Directory, uuid: Uuid) -> Result<Self, Error> {
+        Self::read(dir, Some(uuid)).await
     }
 
-    /// Finds out whether `dir`, which must exist, is on an SSD or a hard disk.
+    /// Finds out whether `dir` is on an SSD or a hard disk.
     /// It's what Linux says, and virtual machines often call an SSD a hard disk.
     ///
     /// # Errors
     ///
     /// When `dir` can't be read, or its disk isn't known, as for a file system
     /// in memory or on the network.
-    pub async fn disk(dir: impl AsRef<Path>) -> Result<Disk, Error> {
-        let dir = dir.as_ref();
+    pub async fn disk(dir: &Directory) -> Result<Disk, Error> {
         let (file, number) = open(dir).await?;
         let mount = Mount::of(&file).await.unwrap_or_default();
         let kind = match find_device(Path::new(SYSFS), number, &mount.source).await {
@@ -97,7 +98,7 @@ impl FileSystem {
                 Err(io::Error::new(io::ErrorKind::NotFound, reason))
             }
         };
-        kind.map_err(|source| Error::UnknownDisk { dir: dir.into(), source })
+        kind.map_err(|source| Error::UnknownDisk { dir: dir.path().into(), source })
     }
 
     /// Returns the names of the directories in `dir` where something is mounted. This looks at
@@ -118,7 +119,7 @@ impl FileSystem {
         read.await.map_err(Error::io(dir))
     }
 
-    async fn read(dir: &Path, own: Option<Uuid>) -> Result<Self, Error> {
+    async fn read(dir: &Directory, own: Option<Uuid>) -> Result<Self, Error> {
         let (file, number) = open(dir).await?;
         let mount_point = is_mount_point(&file);
         let uuid = match own.map_or_else(|| uuid_from_kernel(&file), Ok) {
@@ -127,12 +128,12 @@ impl FileSystem {
             Err(source) => match uuid_from_udev(Path::new(UDEV), number).await {
                 Some(uuid) => uuid,
                 None if has_no_uuid(&source) => {
-                    return Err(Error::NoUuid { dir: dir.into(), mount_point, source });
+                    return Err(Error::NoUuid { dir: dir.path().into(), mount_point, source });
                 }
-                None => return Err(Error::io(dir)(source)),
+                None => return Err(Error::io(dir.path())(source)),
             },
         };
-        let capacity_bytes = Space::of(&file).map_err(Error::io(dir))?.total;
+        let capacity_bytes = Space::of(&file).map_err(Error::io(dir.path()))?.total;
 
         let mount = Mount::of(&file).await.unwrap_or_default();
         let (mut device, mut serial) = (String::new(), String::new());
@@ -144,10 +145,10 @@ impl FileSystem {
     }
 }
 
-/// Opens a directory. Returns the number of its device, too.
-async fn open(dir: &Path) -> Result<(File, u64), Error> {
-    let file = File::open(dir).await.map_err(Error::io(dir))?;
-    let number = file.metadata().await.map_err(Error::io(dir))?.dev();
+/// Opens a directory as a file. Returns the number of its device, too.
+async fn open(dir: &Directory) -> Result<(File, u64), Error> {
+    let file = dir.open_file(".", OpenOptions::new().read(true)).await?;
+    let number = file.metadata().await.map_err(Error::io(dir.path()))?.dev();
     Ok((file, number))
 }
 

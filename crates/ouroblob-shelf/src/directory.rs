@@ -22,9 +22,10 @@ use crate::error::Error;
 use crate::format::PAGE;
 
 /// An open directory. All in it is reached through it, and not by its path, where
-/// another one may be mounted later.
+/// another one may be mounted later. So what is found out about it stays true for what is
+/// written to it.
 #[derive(Debug)]
-pub(crate) struct Directory {
+pub struct Directory {
     /// Not a [`Dir`], which can't go to another thread.
     #[cfg(not(compio_sim))]
     fd: OwnedFd,
@@ -36,7 +37,12 @@ pub(crate) struct Directory {
 }
 
 impl Directory {
-    pub(crate) async fn open(path: impl Into<PathBuf>) -> Result<Self, Error> {
+    /// Opens the directory that is at `path` now.
+    ///
+    /// # Errors
+    ///
+    /// When there is none, or it can't be read.
+    pub async fn open(path: impl Into<PathBuf>) -> Result<Self, Error> {
         let path = path.into();
         Self::new(Dir::open(&path).await, path)
     }
@@ -95,8 +101,8 @@ impl Directory {
         count.await.map_err(Error::io(&self.path))
     }
 
-    /// Returns its path, for messages.
-    pub(crate) fn path(&self) -> &Path {
+    /// Returns the path that it was opened at, for messages. Something else may be there now.
+    pub fn path(&self) -> &Path {
         &self.path
     }
 

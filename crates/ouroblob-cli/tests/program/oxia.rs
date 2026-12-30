@@ -5,6 +5,7 @@ use std::path::Path;
 
 use ::oxia::OxiaClient;
 use ::oxia::OxiaError;
+use ouroblob_shelf::Directory;
 use ouroblob_shelf::FileSystem;
 use ouroblob_shelf::Shelf;
 use ouroblob_test_oxia::address;
@@ -49,7 +50,7 @@ fn opened(node: &Node, dir: &str) -> u64 {
 #[compio::test]
 async fn test_a_disk_keeps_its_id_and_is_free_after_a_clean_stop() {
     let temp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temporary directory");
-    if let Err(error) = FileSystem::disk(temp.path()).await {
+    if let Err(error) = FileSystem::disk(&Directory::open(temp.path()).await.expect("opens it")).await {
         // As in some containers
         return eprintln!("skipped: {error}");
     }
@@ -66,7 +67,10 @@ async fn test_a_disk_keeps_its_id_and_is_free_after_a_clean_stop() {
         assert_eq!(*last.get_or_insert(id), id);
         node.wait_for("the node runs");
 
-        let uuid = Shelf::uuid_find(temp.path().join("disk1")).await.expect("reads it").expect("has one");
+        let uuid = Shelf::uuid_find(&Directory::open(temp.path().join("disk1")).await.expect("opens it"))
+            .await
+            .expect("reads it")
+            .expect("has one");
         let (disk, shelf) = (format!("shelf:{uuid}"), format!("shelf:online:{id:020}"));
         let keys = [disk.as_str(), "node:online:00000000000000000001", shelf.as_str()];
         assert_eq!(present(&client, keys).await, [true, true, true]);

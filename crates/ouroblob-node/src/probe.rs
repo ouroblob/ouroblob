@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 #[cfg(not(compio_sim))]
 use futures_util::future::join_all;
+use ouroblob_shelf::Directory;
 use ouroblob_shelf::Error;
 use ouroblob_types::Disk;
 use ouroblob_types::Uuid;
@@ -54,7 +55,7 @@ pub(crate) async fn list(dir: &Path) -> Result<Vec<PathBuf>, Error> {
 /// Finds out about the file system of `dir`. If the directory has a UUID of its
 /// `own`, that one counts.
 #[cfg(not(compio_sim))]
-pub(crate) async fn probe(dir: &Path, own: Option<Uuid>) -> Result<Found, Error> {
+pub(crate) async fn probe(dir: &Directory, own: Option<Uuid>) -> Result<Found, Error> {
     let found = match own {
         Some(uuid) => ouroblob_shelf::FileSystem::with_uuid(dir, uuid).await?,
         None => ouroblob_shelf::FileSystem::of(dir).await?,
@@ -71,7 +72,7 @@ pub(crate) async fn probe(dir: &Path, own: Option<Uuid>) -> Result<Found, Error>
 
 /// Finds out whether `dir` is on an SSD or a hard disk.
 #[cfg(not(compio_sim))]
-pub(crate) async fn disk_kind(dir: &Path) -> Result<Disk, Error> {
+pub(crate) async fn disk_kind(dir: &Directory) -> Result<Disk, Error> {
     ouroblob_shelf::FileSystem::disk(dir).await
 }
 
@@ -82,9 +83,10 @@ pub(crate) async fn disk_kind(dir: &Path) -> Result<Disk, Error> {
 ///
 /// Without that file, there is no disk either.
 #[cfg(compio_sim)]
-pub(crate) async fn probe(dir: &Path, own: Option<Uuid>) -> Result<Found, Error> {
+pub(crate) async fn probe(dir: &Directory, own: Option<Uuid>) -> Result<Found, Error> {
+    let (opened, dir) = (dir, dir.path());
     compio::fs::metadata(dir).await.map_err(|source| Error::Io { path: dir.into(), source })?;
-    let told = match tell(dir).await {
+    let told = match tell(opened).await {
         Err(Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
             return Err(Error::NoUuid { dir: dir.into(), mount_point: Some(false), source });
         }
@@ -110,17 +112,17 @@ pub(crate) async fn probe(dir: &Path, own: Option<Uuid>) -> Result<Found, Error>
 }
 
 #[cfg(compio_sim)]
-pub(crate) async fn disk_kind(dir: &Path) -> Result<Disk, Error> {
+pub(crate) async fn disk_kind(dir: &Directory) -> Result<Disk, Error> {
     match tell(dir).await?.split_whitespace().nth(1) {
         None | Some("ssd") => Ok(Disk::Ssd),
         Some("hdd") => Ok(Disk::Hdd),
-        Some(kind) => Err(Error::UnknownDisk { dir: dir.into(), source: io::Error::other(kind) }),
+        Some(kind) => Err(Error::UnknownDisk { dir: dir.path().into(), source: io::Error::other(kind) }),
     }
 }
 
 #[cfg(compio_sim)]
-async fn tell(dir: &Path) -> Result<String, Error> {
-    let path = dir.with_extension("uuid");
+async fn tell(dir: &Directory) -> Result<String, Error> {
+    let path = dir.path().with_extension("uuid");
     let text = compio::fs::read(&path).await.map_err(|source| Error::Io { path, source })?;
     Ok(String::from_utf8_lossy(&text).into_owned())
 }

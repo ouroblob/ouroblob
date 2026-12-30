@@ -9,17 +9,22 @@ fn temp_dir() -> tempfile::TempDir {
     tempfile::tempdir().expect("a temporary directory")
 }
 
+async fn opened(dir: impl AsRef<Path>) -> Directory {
+    Directory::open(dir.as_ref()).await.expect("opens it")
+}
+
 /// The machine may have no disk with a UUID, as in some containers. Then there
 /// must be an error.
 #[compio::test]
 async fn test_a_directory_has_the_file_system_of_its_parent() {
     let here = env!("CARGO_MANIFEST_DIR");
-    match FileSystem::of(here).await {
+    match FileSystem::of(&opened(here).await).await {
         Ok(found) => {
             assert!(!found.uuid.is_nil());
             assert!(found.capacity_bytes > 0);
             assert!(!found.kind.is_empty(), "{found:?}");
-            let same = FileSystem::of(Path::new(here).join("src")).await.expect("the same one");
+            let same =
+                FileSystem::of(&opened(Path::new(here).join("src")).await).await.expect("the same one");
             assert_eq!(same, found);
         }
         Err(error) => assert!(matches!(error, Error::NoUuid { .. }), "{error}"),
@@ -28,7 +33,7 @@ async fn test_a_directory_has_the_file_system_of_its_parent() {
 
 #[compio::test]
 async fn test_the_kernel_and_udev_agree() {
-    let (file, number) = open(Path::new(env!("CARGO_MANIFEST_DIR"))).await.expect("opens it");
+    let (file, number) = open(&opened(env!("CARGO_MANIFEST_DIR")).await).await.expect("opens it");
     // Only where both ways work
     if let (Ok(kernel), Some(udev)) = (uuid_from_kernel(&file), uuid_from_udev(Path::new(UDEV), number).await)
     {
@@ -41,7 +46,7 @@ async fn test_a_file_system_without_a_uuid_is_an_error() {
     // The kernel may be too old to tell what is a mount point
     let known = is_mount_point(fs::File::open("/proc").expect("opens it")).is_some();
     for (dir, mounted) in [("/proc", true), ("/proc/self", false)] {
-        let error = FileSystem::of(dir).await.expect_err("it has none");
+        let error = FileSystem::of(&opened(dir).await).await.expect_err("it has none");
         let Error::NoUuid { mount_point, .. } = error else { panic!("{error}") };
         assert_eq!(mount_point, known.then_some(mounted), "{dir}");
     }
@@ -54,13 +59,6 @@ fn test_only_some_errors_mean_that_there_is_no_uuid() {
     {
         assert_eq!(has_no_uuid(&code.into()), none, "{code}");
     }
-}
-
-#[compio::test]
-async fn test_a_missing_directory_is_an_error() {
-    let temp = temp_dir();
-    let error = FileSystem::of(temp.path().join("missing")).await.expect_err("missing");
-    assert!(matches!(error, Error::Io { .. }), "{error}");
 }
 
 #[compio::test]
@@ -170,7 +168,7 @@ async fn test_a_partition_is_on_the_disk_that_it_is_a_part_of() {
 
 #[compio::test]
 async fn test_a_file_system_without_a_disk_is_an_error() {
-    let error = FileSystem::disk("/proc").await.expect_err("it has none");
+    let error = FileSystem::disk(&opened("/proc").await).await.expect_err("it has none");
     assert!(matches!(error, Error::UnknownDisk { .. }), "{error}");
     assert!(error.to_string().contains("\"proc\""), "{error}");
 }
