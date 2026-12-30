@@ -26,10 +26,10 @@ docker run -d --name oxia -p 6648:6648 oxia/oxia:0.18.0 oxia standalone
 cargo build --release -p ouroblob-cli
 ```
 
-Make a folder that stands for a disk, and the config of the node:
+Make a few folders that stand for disks, and the config of the node:
 
 ```sh
-mkdir -p ~/ouroblob/disk1
+mkdir -p ~/ouroblob/disk1 ~/ouroblob/disk2
 cat > node.toml <<EOF
 id = 1                   # no other node may have the same
 dir = "$HOME/ouroblob"   # has a folder for each disk
@@ -41,7 +41,7 @@ namespace = "default"    # the only one of a standalone Oxia
 EOF
 ```
 
-Only one folder works there, as a second one would be on the same file system. `/tmp` is often in memory, and then it doesn't work.
+You can add more folders later, also while the node runs. Each gets a UUID of its own in the file `shelf.uuid`, by which it is known, so don't copy one. `/tmp` is often in memory, and then it doesn't work.
 
 Then start the node, and stop it with Ctrl-C:
 
