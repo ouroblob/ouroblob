@@ -12,6 +12,7 @@ use crate::group::old_objects;
 use crate::group::rounds;
 use crate::scene::SECOND;
 use crate::scene::Scene;
+use crate::scene::long;
 use crate::scene::options;
 
 pub fn checking() -> CompactorOptions {
@@ -60,4 +61,72 @@ async fn test_a_bad_copy_is_replaced() {
     scene.check(3).await;
     let volumes = scene.nodes()[0].volumes().await.expect("it runs");
     assert!(volumes.iter().all(|left| left.key != volume.key), "the damaged volume is left");
+}
+
+/// The header of a chunk is damaged, and nobody knows it when another volume is lost.
+async fn damage_is_found_while_a_group_is_saved() {
+    let scene = old_objects(40).await;
+    let options =
+        CompactorOptions { look_again: 6 * 3600 * SECOND, repair_interval: 60 * SECOND, ..options() };
+    let (_, compactor) = scene.compactor(options, 0.0);
+    rounds(&compactor, 200).await;
+    let group = groups(&scene).await.remove(0);
+    let (lost, damaged) = (&group.data[0], &group.data[1]);
+    rot(&scene, damaged.shelf, damaged.volume, 4096 + 20).await;
+    scene.nodes().iter().find(|node| node.shelf_id() == lost.shelf).expect("there is one").lose();
+    rounds(&compactor, 1800).await;
+    assert!(!groups(&scene).await.contains(&group));
+    scene.check(3).await;
+}
+
+#[test]
+fn test_a_group_that_turns_out_to_be_damaged_is_saved_soon() {
+    long("damage_is_found", damage_is_found_while_a_group_is_saved);
+}
+
+/// The file system of a node was repaired, and volumes are gone.
+#[compio_sim::test]
+async fn test_copies_in_volumes_that_are_gone_are_made_again() {
+    let scene = Scene::new(5).await;
+    for index in 0..20 {
+        scene.put(&format!("{index}"), Duration::ZERO).await;
+    }
+    for node in scene.nodes() {
+        node.close().await;
+    }
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    rounds(&compactor, 60).await;
+    let node = scene.nodes()[0].running().expect("it runs");
+    for volume in scene.nodes()[0].volumes().await.expect("it runs") {
+        node.shelf.volume_delete(volume.key.volume).await.expect("the disk works");
+    }
+    rounds(&compactor, 200).await;
+    scene.check(3).await;
+}
+
+/// It still restores the others.
+#[compio_sim::test]
+async fn test_damage_in_a_volume_that_is_not_used_is_found() {
+    let scene = old_objects(60).await;
+    // Nothing is moved only because there is little
+    let (_, compactor) = scene.compactor(CompactorOptions { max_used: 0.0, ..checking() }, 0.0);
+    rounds(&compactor, 200).await;
+    let group = groups(&scene).await.into_iter().max_by_key(|group| group.data[3].length);
+    let group = group.expect("there is one");
+    let volume = group.data[1];
+    for index in 0..60 {
+        let name = format!("{index}");
+        let object = scene.client.object_get(&name).await.expect("it is there");
+        let chunks = scene.client.chunks(&name, &object).await.expect("they are there");
+        let mut offsets = chunks.iter().flat_map(|(_, chunk)| &chunk.offsets);
+        if offsets.any(|offset| (offset.shelf, offset.volume) == (volume.shelf, volume.volume)) {
+            scene.delete(&name).await;
+        }
+    }
+    rounds(&compactor, 100).await;
+    assert!(groups(&scene).await.contains(&group), "the others are used");
+    rot(&scene, volume.shelf, volume.volume, 4096 + 200).await;
+    rounds(&compactor, 900).await;
+    assert!(!groups(&scene).await.contains(&group), "nobody has noticed");
+    scene.check(3).await;
 }
