@@ -797,6 +797,22 @@ async fn test_a_disk_that_moves_is_used_there_while_its_last_place_hangs() {
 }
 
 #[compio_sim::test]
+async fn test_a_disk_that_fails_at_its_last_place_gets_no_volumes_at_the_new_one() {
+    let process = run(&MemoryStore::new(), &[1, 2]).await;
+    let probe = OpFilter::any().under("/ouroblob/disk1/probe");
+    simulated_disk().pause_at(1, Duration::from_secs(60), probe);
+    sleep(MEASURED).await;
+    unplug(1).await;
+    sleep(SOON).await;
+    plug_as(3, 1).await;
+    sleep(SOON * 2).await;
+    assert_eq!(ids(&process.ctl), [2, 1]);
+    // The measurement at the last place fails now, long before the next one
+    sleep(MEASURED).await;
+    assert_eq!(reserve(&process.ctl, &mut Vec::new(), 3), [2, 2, 2]);
+}
+
+#[compio_sim::test]
 async fn test_a_directory_that_is_gone_is_no_problem() {
     let store = MemoryStore::new();
     create_directory(1).await;
