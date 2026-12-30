@@ -143,7 +143,7 @@ sync = {{ .Values.node.sync }}
 {{- end }}
 
 {{/* On which machines the pods of a part run: where the values say, and otherwise on
-different ones, if there are enough. */}}
+different ones, in as many zones as there are, if there are enough. */}}
 {{- define "ouroblob.place" -}}
 {{- with (index .root.Values .part).nodeSelector }}
 nodeSelector: {{- toYaml . | nindent 2 }}
@@ -159,6 +159,12 @@ affinity:
           topologyKey: kubernetes.io/hostname
           labelSelector:
             matchLabels: {{- include "ouroblob.selector" . | nindent 14 }}
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector:
+      matchLabels: {{- include "ouroblob.selector" . | nindent 8 }}
 {{- end }}
 {{- end }}
 
