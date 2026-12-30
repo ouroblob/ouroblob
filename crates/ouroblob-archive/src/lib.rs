@@ -6,6 +6,7 @@ mod bucket;
 mod connection;
 mod error;
 mod list;
+mod upload;
 
 pub use bucket::Bucket;
 pub use bucket::BucketOptions;
@@ -13,3 +14,4 @@ pub use error::Error;
 pub use list::ListedObject;
 pub use list::ListedUpload;
 pub use list::ObjectList;
+pub use upload::Upload;
