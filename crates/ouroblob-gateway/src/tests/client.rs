@@ -12,7 +12,6 @@ use hyper::header::HeaderName;
 use hyper::header::HeaderValue;
 
 use crate::AccessKey;
-use crate::MemoryStore;
 use crate::Server;
 use crate::ServerOptions;
 use crate::Store;
@@ -21,6 +20,7 @@ use crate::clock::iso8601;
 use crate::encoding::Query;
 use crate::encoding::decode_path;
 use crate::encoding::encode_query;
+use crate::memory::MemoryStore;
 use crate::signature::ALGORITHM;
 use crate::signature::Signer;
 use crate::signature::hash_request;

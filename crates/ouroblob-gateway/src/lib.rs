@@ -18,6 +18,7 @@ mod error;
 mod gateway;
 mod late;
 mod list;
+#[cfg(test)]
 mod memory;
 mod object;
 mod object_get;
@@ -48,10 +49,6 @@ mod xml;
 mod xml_request;
 
 pub use error::Error;
-pub use memory::MemoryObjectReader;
-pub use memory::MemoryObjectWriter;
-pub use memory::MemoryPartWriter;
-pub use memory::MemoryStore;
 pub use object::Bucket;
 pub use object::Condition;
 pub use object::Object;

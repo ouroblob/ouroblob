@@ -27,9 +27,9 @@ use crate::UploadList;
 use crate::Writer;
 use crate::WriterOptions;
 
-/// A store in memory, for tests. Clones are the same store.
+/// Stands in for the nodes in the tests of this crate. Clones are the same store.
 #[derive(Clone, Debug, Default)]
-pub struct MemoryStore {
+pub(crate) struct MemoryStore {
     state: Arc<Mutex<State>>,
 }
 
@@ -62,7 +62,7 @@ struct MemoryUpload {
 
 impl MemoryStore {
     /// Makes an empty store.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
@@ -331,7 +331,7 @@ impl Store for MemoryStore {
 
 /// Writes an object of a [`MemoryStore`].
 #[derive(Debug)]
-pub struct MemoryObjectWriter {
+pub(crate) struct MemoryObjectWriter {
     store: MemoryStore,
     bucket: String,
     name: String,
@@ -357,7 +357,7 @@ impl Writer for MemoryObjectWriter {
 
 /// Writes a part of an upload of a [`MemoryStore`].
 #[derive(Debug)]
-pub struct MemoryPartWriter {
+pub(crate) struct MemoryPartWriter {
     store: MemoryStore,
     upload: Upload,
     number: u32,
@@ -388,7 +388,7 @@ impl Writer for MemoryPartWriter {
 
 /// Reads an object of a [`MemoryStore`].
 #[derive(Debug)]
-pub struct MemoryObjectReader {
+pub(crate) struct MemoryObjectReader {
     object: Object,
     data: std::vec::IntoIter<Bytes>,
     /// What to read of the pieces that are left, from the start of the first one.
