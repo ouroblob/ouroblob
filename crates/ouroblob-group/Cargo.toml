@@ -17,3 +17,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 fastrand.workspace = true
+
+[[bench]]
+name = "speed"
+harness = false
