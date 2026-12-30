@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -21,6 +22,9 @@ use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
+/// How long to wait for an answer that doesn't come.
+const TIME_LIMIT: Duration = Duration::from_secs(30);
+
 /// The cluster state of a process that reaches it over a network: every answer
 /// takes a few milliseconds.
 #[derive(Clone, Debug)]
@@ -28,13 +32,21 @@ pub struct RemoteMeta {
     meta: MemoryMeta,
     /// Whether some of the questions and the answers get lost.
     lossy: Rc<Cell<bool>>,
+    /// The shelves that can't be claimed.
+    unanswered: Rc<RefCell<Vec<ShelfId>>>,
 }
 
 impl RemoteMeta {
     /// While `lossy` is set, half of the calls fail: the question gets lost, or the
     /// answer, after the store has done its part.
     pub fn new(meta: MemoryMeta, lossy: Rc<Cell<bool>>) -> Self {
-        Self { meta, lossy }
+        Self { meta, lossy, unanswered: Rc::default() }
+    }
+
+    /// Answers no claims of these shelves from now on, but those of all others.
+    /// It is the same for all clones.
+    pub fn leave_unanswered(&self, shelves: &[ShelfId]) {
+        self.unanswered.replace(shelves.to_vec());
     }
 
     async fn ask<T>(&self, answer: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
@@ -66,6 +78,11 @@ impl Meta for RemoteMeta {
     }
 
     async fn claim_shelf(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error> {
+        let unanswered = self.unanswered.borrow().contains(&shelf);
+        if unanswered {
+            sleep(TIME_LIMIT).await;
+            return Err(Error::Unreachable("no answer".into()));
+        }
         self.ask(self.meta.claim_shelf(shelf, node)).await
     }
 

@@ -1,0 +1,45 @@
+//! A node that can't claim everything again.
+#![cfg(compio_sim)]
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use compio::time::sleep;
+use ouroblob_integration::RemoteMeta;
+use ouroblob_integration::node_options;
+use ouroblob_integration::plug;
+use ouroblob_meta::MemoryStore;
+use ouroblob_node::Ctl;
+use ouroblob_types::Disk;
+use ouroblob_types::NodeId;
+use ouroblob_types::ShelfId;
+
+const NODE: NodeId = NodeId::new(1);
+
+#[compio_sim::test]
+async fn test_a_claim_without_an_answer_holds_up_no_other() {
+    let store = MemoryStore::new();
+    let dirs = ["/disk1", "/disk2", "/disk3", "/disk4"];
+    for (dir, uuid) in dirs.iter().zip(1..) {
+        plug(dir, uuid).await.expect("the disk works");
+    }
+    let session = store.connect();
+    let meta = RemoteMeta::new(session.clone(), Rc::default());
+    let options = node_options(NODE.get(), &dirs.map(|dir| (dir, Disk::Ssd)));
+    let ctl = Ctl::start(meta.clone(), options).await.expect("starts");
+    let run = compio::runtime::spawn(async move { ctl.run().await });
+    let owners = || [1, 2, 3, 4].map(|shelf| store.shelf_owner(ShelfId::new(shelf)));
+
+    meta.leave_unanswered(&[1, 2, 3].map(ShelfId::new));
+    session.end_session();
+    sleep(Duration::from_secs(11)).await;
+    assert_eq!(owners(), [None, None, None, Some(NODE)]);
+    // The claims that wait for an answer give up after 30 seconds, all at once, and
+    // then the node goes on
+    sleep(Duration::from_secs(31)).await;
+    assert!(store.node_stats(NODE).is_some(), "the node was not reported");
+    meta.leave_unanswered(&[]);
+    sleep(Duration::from_secs(10)).await;
+    assert_eq!(owners(), [Some(NODE); 4]);
+    drop(run);
+}
