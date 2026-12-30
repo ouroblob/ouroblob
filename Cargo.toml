@@ -21,12 +21,14 @@ ouroblob-shelf = { path = "crates/ouroblob-shelf" }
 ouroblob-test-oxia = { path = "crates/ouroblob-test-oxia" }
 ouroblob-types = { path = "crates/ouroblob-types" }
 
+base64 = "0.22"
 bytes = "1"
 compio = { version = "0.19.2", default-features = false, features = ["runtime", "io-uring", "polling", "fs", "io"] }
 # Simulated builds (`--cfg compio_sim`) only: compio with the hooks that
 # compio-sim needs. It keeps the library name `compio`.
 compio-dst = { version = "=0.19.2-dst.5", default-features = false, features = ["runtime", "io-uring", "polling", "fs", "io"] }
 compio-sim = "0.4.12"
+crc-fast = { version = "1.10", default-features = false, features = ["std"] }
 crc32c = "0.6"
 cyper-core = "0.9"
 futures-channel = "0.3"
@@ -41,6 +43,7 @@ percent-encoding = "2"
 prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
 rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
 serde = { version = "1", features = ["derive"] }
+sha1 = "0.10"
 sha2 = "0.10"
 tempfile = "3"
 testcontainers = { version = "0.29.2", default-features = false, features = ["blocking"] }
