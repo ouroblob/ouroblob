@@ -16,7 +16,6 @@ mod late;
 mod list;
 #[cfg(test)]
 mod memory;
-mod object;
 mod object_get;
 mod object_headers;
 mod object_settings;
@@ -36,29 +35,29 @@ mod upload_sum;
 mod uploads;
 mod xml;
 
-pub use object::Bucket;
-pub use object::Condition;
-pub use object::Object;
-pub use object::ObjectEntry;
-pub use object::ObjectList;
-pub use object::ObjectPart;
-pub use object::Part;
-pub use object::PartId;
-pub use object::PartList;
-pub use object::Range;
-pub use object::Upload;
-pub use object::UploadEntry;
-pub use object::UploadList;
-pub use object::WriterOptions;
 pub use sdk_store::SdkObjectReader;
 pub use server::AccessKey;
 pub use server::Error;
 pub use server::Server;
 pub use server::ServerOptions;
+pub use store::Bucket;
+pub use store::Condition;
+pub use store::Object;
+pub use store::ObjectEntry;
+pub use store::ObjectList;
+pub use store::ObjectPart;
 pub use store::ObjectReader;
+pub use store::Part;
+pub use store::PartId;
+pub use store::PartList;
+pub use store::Range;
 pub use store::Store;
 pub use store::StoreError;
+pub use store::Upload;
+pub use store::UploadEntry;
+pub use store::UploadList;
 pub use store::Writer;
+pub use store::WriterOptions;
 
 #[cfg(test)]
 #[path = "tests/client.rs"]
