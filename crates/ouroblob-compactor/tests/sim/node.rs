@@ -149,8 +149,8 @@ impl Node {
     /// Changes the state of the shelf. The node finds out about it a while later, if it runs.
     pub async fn change_state(&self, to: ShelfState) {
         let uuid = Uuid::from_u128(self.id.get().into());
-        let from = self.state().await;
-        self.store.connect().shelf_set_state(uuid, from, to).await.expect("nobody else changes it");
+        // A compactor may change it at the same time
+        while self.store.connect().shelf_set_state(uuid, self.state().await, to).await.is_err() {}
         sleep(Duration::from_millis(below(5000))).await;
         self.is_closed.set(to != ShelfState::Active);
         self.report().await;

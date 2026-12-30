@@ -15,6 +15,7 @@ use ouroblob_compactor::CompactorOptions;
 use ouroblob_compactor::VolumeKey;
 use ouroblob_meta::GROUP_PARITY;
 use ouroblob_meta::MemoryStore;
+use ouroblob_meta::ShelfState;
 use ouroblob_meta::Meta;
 
 use crate::group::rounds;
@@ -163,6 +164,23 @@ async fn sickness(scene: &Scene) {
     }
 }
 
+/// Takes one node after the other out of service for a while. Nothing must need its shelf once
+/// the compactor says so.
+async fn service(scene: &Scene) {
+    loop {
+        sleep(SECOND * below(100) as u32).await;
+        let node = &scene.nodes()[below(scene.nodes().len() as u64) as usize];
+        node.change_state(ShelfState::Draining).await;
+        for _ in 0..below(150) {
+            sleep(5 * SECOND).await;
+            if node.state().await == ShelfState::Drained {
+                assert_eq!(scene.listed_on(node.shelf_id()).await, [], "node {}", node.id);
+            }
+        }
+        node.change_state(ShelfState::Active).await;
+    }
+}
+
 #[compio_sim::test]
 async fn test_nothing_is_lost_whatever_happens() {
     // Few enough that there can't always be groups
@@ -189,6 +207,10 @@ async fn test_nothing_is_lost_whatever_happens() {
         let scene = scene.clone();
         spawn(async move { sickness(&scene).await })
     };
+    let services = {
+        let scene = scene.clone();
+        spawn(async move { service(&scene).await })
+    };
     let changes = {
         let scene = scene.clone();
         spawn(async move {
@@ -201,7 +223,7 @@ async fn test_nothing_is_lost_whatever_happens() {
         })
     };
     join_all(names.iter().map(|name| scene.write(name, 15))).await;
-    drop((changes, sick));
+    drop((changes, sick, services));
     drop(readers);
     drop(node_trouble);
     drop(compactors);
@@ -209,6 +231,7 @@ async fn test_nothing_is_lost_whatever_happens() {
         node.sick.set(Sick::Nothing);
         node.kill();
         node.start().await;
+        node.change_state(ShelfState::Active).await;
     }
 
     scene.abort_uploads().await;
