@@ -489,3 +489,63 @@ async fn test_a_power_cut_after_writes_without_a_sync_gives_no_wrong_data() {
     }
     assert!(lost > 0 && behind > 0, "{lost} are lost, and {behind} are behind a hole");
 }
+
+#[compio_sim::test]
+async fn test_a_flush_holds_up_no_write() {
+    let disk = Disk::current();
+    let volume = create("/volume").await.expect("creates it");
+    let log = Log::default();
+    let syncs = OpFilter::any().under("/volume").kinds([DiskOp::DataSync]);
+    log.write(&volume, 100).await.expect("writes it");
+    disk.pause_at(1, Duration::from_secs(60), syncs.clone());
+    let before = disk.ops(&syncs);
+    let mut flush = Box::pin(volume.flush());
+    for size in [100, 5000, 70_000] {
+        let write = give_up_after(Duration::from_secs(1), async {
+            // Also starts the flush
+            assert!(give_up_after(Duration::from_millis(1), flush.as_mut()).await.is_none());
+            log.write(&volume, size).await.expect("writes it");
+        });
+        write.await.expect("doesn't wait");
+    }
+    flush.as_mut().await.expect("the disk works");
+    log.synced(1);
+    volume.flush().await.expect("the disk works");
+    log.synced(4);
+    assert_eq!(disk.ops(&syncs) - before, 2);
+    // Nothing was written since
+    volume.flush().await.expect("has nothing to do");
+    assert_eq!(disk.ops(&syncs) - before, 2);
+
+    drop(flush);
+    drop(volume);
+    disk.power_loss();
+    log.check(&open("/volume").await.expect("opens it"), true).await;
+}
+
+#[compio_sim::test]
+async fn test_when_a_flush_fails_all_is_over_at_once() {
+    let disk = Disk::current();
+    disk.set_faults(DiskFaults::new().slow(1.0, Duration::from_millis(5)));
+    let syncs = OpFilter::any().kinds([DiskOp::DataSync]);
+    for trial in 0..20 {
+        let path = format!("/{trial}");
+        let volume = create(&path).await.expect("creates it");
+        let log = Log::default();
+        log.write(&volume, 100).await.expect("writes it");
+        // Only one sync hears of it, and the next ones would succeed
+        disk.fail_at(1, EIO, syncs.clone());
+        let later = async |write: bool| {
+            compio::time::sleep(Duration::from_micros(below(500))).await;
+            if write { log.write_synced(&volume, 100).await } else { volume.sync().await }
+        };
+        let (flushed, written, synced) = future::join3(volume.flush(), later(true), later(false)).await;
+        assert!(matches!(flushed, Err(Error::Io { .. })), "{flushed:?}");
+        assert!(written.is_err() && synced.is_err(), "{written:?}, {synced:?}");
+        let error = log.write(&volume, 1).await.expect_err("it is over");
+        assert!(matches!(error, Error::NotWritable { .. }), "{error}");
+        let _ = volume.close().await.expect_err("it gets no end");
+        assert!(!inspect(&path).await.1);
+        disk.stop_failing();
+    }
+}
