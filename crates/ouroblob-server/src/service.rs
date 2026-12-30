@@ -68,14 +68,14 @@ impl Ouroblob for Service {
     type ReadStream = LocalBoxStream<'static, Result<ReadResponse, Status>>;
 
     async fn read(&self, request: Request<ReadRequest>) -> Result<Response<Self::ReadStream>, Status> {
-        let ReadRequest { offset, start, length } = request.into_inner();
+        let ReadRequest { offset, start, length, crc32c } = request.into_inner();
         let offset = offset.ok_or_else(|| Status::invalid_argument("the offset is missing"))?;
         let offset = Offset {
             shelf: ShelfId::new(offset.shelf),
             volume: VolumeId::new(offset.volume),
             position: offset.position,
         };
-        let data = self.slot.local().reader.read(offset, start, length).await?;
+        let data = self.slot.local().reader.read(offset, crc32c, start, length).await?;
         Ok(Response::new(stream::iter(pieces(data)).map(Ok).boxed_local()))
     }
 }

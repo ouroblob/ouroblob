@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::future::ready;
 use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
@@ -73,7 +74,7 @@ impl Acked {
     async fn check(&self, client: &Client) {
         let chunks = self.0.borrow().clone();
         for (offset, data) in chunks {
-            let read = read(client, offset).await;
+            let read = read(client, offset, &data).await;
             assert!(read.as_ref().is_ok_and(|read| *read == data), "{offset:?}: {read:?}");
         }
     }
@@ -84,8 +85,9 @@ fn chunk() -> WriteRequest {
     WriteRequest { crc32c: crc32c::crc32c(&data), data, owner: Bytes::from_static(b"owner") }
 }
 
-async fn read(client: &Client, offset: Offset) -> Result<Bytes, Status> {
-    let request = ReadRequest { offset: Some(offset), ..ReadRequest::default() };
+async fn read(client: &Client, offset: Offset, data: &[u8]) -> Result<Bytes, Status> {
+    let crc32c = crc32c::crc32c(data);
+    let request = ReadRequest { offset: Some(offset), crc32c, ..ReadRequest::default() };
     let pieces: Vec<_> = client.read(request).await?.into_inner().collect().await;
     let pieces: Result<Vec<_>, _> = pieces.into_iter().map(|piece| Ok::<_, Status>(piece?.data)).collect();
     Ok(pieces?.concat().into())
@@ -207,17 +209,17 @@ async fn test_a_disk_that_is_unplugged_is_used_again_when_it_is_back() {
     let replug = async {
         sleep(Duration::from_secs(1)).await;
         for _ in 0..2 {
-            let first = acked.0.borrow()[0].0;
+            let (first, data) = acked.0.borrow()[0].clone();
             let shelf = first.shelf;
             node.beside(async move { unplug(&disk(shelf), shelf.into()).await.expect("unplugs it") }).await;
             sleep(NOTICED).await;
-            let status = read(&client, first).await.expect_err("it is gone");
+            let status = read(&client, first, &data).await.expect_err("it is gone");
             assert_eq!(status.code(), Code::FailedPrecondition, "{status}");
             assert_ne!(acked.0.borrow().last().expect("some").0.shelf, shelf);
             let plug = async move { plug(&disk(shelf), shelf.into(), Ssd).await.expect("plugs it in") };
             node.beside(plug).await;
             sleep(NOTICED * 2).await;
-            read(&client, first).await.expect("it is back");
+            read(&client, first, &data).await.expect("it is back");
         }
         stopped.set(true);
     };
@@ -319,12 +321,13 @@ async fn write_while_old() {
     // Each chunk takes 2 seconds, and so one is always being written
     Disk::from_machine(node.machine()).set_faults(DiskFaults::new().slow(1.0, Duration::from_secs(1)));
     let start = Instant::now();
-    let chunks = stream::unfold((), move |()| async move {
+    let data = Bytes::from_static(b"a chunk");
+    let chunk = WriteRequest { crc32c: crc32c::crc32c(&data), data: data.clone(), owner: Bytes::new() };
+    let chunks = stream::repeat(chunk).then(async |chunk| {
         sleep(Duration::from_millis(1500)).await;
-        let data = Bytes::from(vec![below(256) as u8; 100]);
-        let chunk = WriteRequest { crc32c: crc32c::crc32c(&data), data, owner: Bytes::new() };
-        (start.elapsed() < MINUTE * 70).then_some((chunk, ()))
+        chunk
     });
+    let chunks = chunks.take_while(move |_| ready(start.elapsed() < MINUTE * 70));
     let acks = client.write(chunks).await.expect("starts it").into_inner();
     let offsets: Vec<_> =
         acks.map(|ack| ack.expect("nothing fails").offset.expect("has one")).collect().await;
@@ -335,6 +338,6 @@ async fn write_while_old() {
     // Around the time when it was closed, too
     let last = offsets.partition_point(|offset| offset.volume == 1);
     for offset in &offsets[last - 20..last + 20] {
-        read(&client, *offset).await.expect("the chunk is there");
+        read(&client, *offset, &data).await.expect("the chunk is there");
     }
 }

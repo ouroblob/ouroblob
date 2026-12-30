@@ -44,6 +44,8 @@ message ReadRequest {
   uint64 start = 2;
   // How many bytes, or 0 for all up to the end of the chunk.
   uint64 length = 3;
+  // The CRC32C of the whole chunk, whatever part is read.
+  fixed32 crc32c = 4;
 }
 
 message ReadResponse {

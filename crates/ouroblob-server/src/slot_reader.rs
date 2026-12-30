@@ -40,16 +40,24 @@ impl SlotReader {
     }
 
     /// Reads `length` bytes of a chunk from `start` on, or all up to its end if that is
-    /// 0.
-    pub(crate) async fn read(&self, offset: Offset, start: u64, length: u64) -> Result<Bytes, Status> {
+    /// 0. The chunk must have this CRC: after a disk was copied or put back, another one
+    /// can be there.
+    pub(crate) async fn read(
+        &self,
+        offset: Offset,
+        crc: u32,
+        start: u64,
+        length: u64,
+    ) -> Result<Bytes, Status> {
         let volume = self.volume(offset).await?;
         let outside = || Status::out_of_range("the range is not in the chunk");
         if length > 0 {
             let end = start.checked_add(length).ok_or_else(outside)?;
-            return volume.read_range(offset, start..end).await.map_err(|error| read_status(&error));
+            let read = volume.read_expected(offset, crc, Some(start..end)).await;
+            return read.map_err(|error| read_status(&error));
         }
         // Only the chunk itself says where it ends
-        let mut data = volume.read(offset).await.map_err(|error| read_status(&error))?;
+        let mut data = volume.read_expected(offset, crc, None).await.map_err(|error| read_status(&error))?;
         let start = usize::try_from(start).ok().filter(|start| *start <= data.len()).ok_or_else(outside)?;
         Ok(data.split_off(start))
     }
@@ -76,7 +84,9 @@ impl SlotReader {
 fn read_status(error: &Error) -> Status {
     let reason = error.to_string();
     match error {
-        Error::NoVolume { .. } | Error::NoChunk { .. } => Status::not_found(reason),
+        Error::NoVolume { .. } | Error::NoChunk { .. } | Error::OtherChunk { .. } => {
+            Status::not_found(reason)
+        }
         Error::Damaged { .. } | Error::Invalid { .. } => Status::data_loss(reason),
         // The offset is of this volume, so only the range can be wrong
         Error::InvalidArgument { .. } => Status::out_of_range(reason),

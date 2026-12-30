@@ -36,8 +36,8 @@ async fn write(
     }
 }
 
-async fn read(client: &OuroblobClient<Channel>, offset: Offset) -> Bytes {
-    let request = ReadRequest { offset: Some(offset), ..ReadRequest::default() };
+async fn read(client: &OuroblobClient<Channel>, offset: Offset, chunk: &WriteRequest) -> Bytes {
+    let request = ReadRequest { offset: Some(offset), crc32c: chunk.crc32c, ..ReadRequest::default() };
     let pieces = client.read(request).await.expect("the chunk is there").into_inner();
     let pieces = pieces.map(|piece| piece.expect("reads it").data);
     pieces.collect::<Vec<_>>().await.concat().into()
@@ -55,7 +55,7 @@ async fn test_chunks_of_any_size_are_read_as_they_were_written() {
     assert_eq!(offsets.len(), chunks.len());
     assert!(offsets.is_sorted_by_key(|offset| (offset.volume, offset.position)), "{offsets:?}");
     for (offset, chunk) in offsets.into_iter().zip(chunks) {
-        assert_eq!(read(&client, offset).await, chunk.data);
+        assert_eq!(read(&client, offset, &chunk).await, chunk.data);
     }
     node.stop().await;
 }
@@ -73,7 +73,7 @@ async fn test_a_wrong_chunk_ends_its_stream_only() {
         assert_eq!(ended.expect_err("one is wrong").code(), Code::InvalidArgument);
         // The acks of those before it come first
         assert_eq!(offsets.len(), 2);
-        assert_eq!(read(&client, offsets[1]).await, chunk(1, 10).data);
+        assert_eq!(read(&client, offsets[1], &chunk(1, 10)).await, chunk(1, 10).data);
         for (offsets, ended) in others {
             ended.expect("they are right");
             assert_eq!(offsets.len(), 5);
@@ -92,7 +92,7 @@ async fn test_a_full_volume_is_closed_and_the_next_one_goes_on() {
     assert_eq!(offsets.len(), 40);
     let volumes: BTreeSet<_> = offsets.iter().map(|offset| offset.volume).collect();
     assert_eq!(volumes.len(), 2);
-    assert_eq!(read(&client, offsets[39]).await, chunk.data);
+    assert_eq!(read(&client, offsets[39], &chunk).await, chunk.data);
 
     let shelf = node.ctl.shelves().remove(0);
     let _dir = node.stop().await;

@@ -40,7 +40,8 @@ impl Client {
 
     /// Checks that a chunk is there.
     pub async fn check(&self, offset: Offset) {
-        let request = ReadRequest { offset: Some(offset), ..ReadRequest::default() };
+        let crc32c = crc32c::crc32c(&DATA);
+        let request = ReadRequest { offset: Some(offset), crc32c, ..ReadRequest::default() };
         let mut pieces = self.0.read(request).await.expect("finds it").into_inner();
         assert_eq!(pieces.message().await.expect("reads it").expect("it isn't empty").data, DATA);
     }

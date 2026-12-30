@@ -126,7 +126,8 @@ async fn test_a_volume_with_chunks_is_written_listed_read_and_deleted() {
         assert_eq!(found.owner, format!("owner {seed}"));
         // Users find it, too
         let offset = ouroblob_proto::Offset { shelf: id.shelf, volume: id.volume, position };
-        let request = ReadRequest { offset: Some(offset), ..ReadRequest::default() };
+        let crc32c = crc32c::crc32c(&data(seed, lens[seed]));
+        let request = ReadRequest { offset: Some(offset), crc32c, ..ReadRequest::default() };
         let pieces = user.read(request).await.expect("is there").into_inner();
         let pieces: Vec<_> = pieces.map(|piece| piece.expect("reads it").data).collect().await;
         assert!(pieces.concat() == data(seed, lens[seed]));

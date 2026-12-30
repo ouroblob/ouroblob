@@ -74,7 +74,7 @@ async fn chunk_read<C: Catalog, K: Cluster>(
         });
         let mut missing = 0;
         for (node, offset) in copies {
-            let Err(status) = copy_read(&node.client, offset, &mut range, pieces).await else {
+            let Err(status) = copy_read(&node.client, offset, chunk.crc32c, &mut range, pieces).await else {
                 return Ok(());
             };
             match status.code() {

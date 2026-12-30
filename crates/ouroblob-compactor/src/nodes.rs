@@ -37,12 +37,13 @@ pub trait Nodes {
     /// When no node has the shelf, or its node fails. It may be done all the same.
     async fn volume_delete(&self, volume: VolumeKey) -> Result<(), Error>;
 
-    /// Reads a chunk, and checks it.
+    /// Reads a chunk whose data has this CRC32C, and checks it.
     ///
     /// # Errors
     ///
-    /// When no node has the shelf, its node fails, or the chunk is damaged.
-    async fn chunk_read(&self, offset: Offset) -> Result<Bytes, Error>;
+    /// When no node has the shelf, its node fails, or the chunk is damaged or is another
+    /// one.
+    async fn chunk_read(&self, offset: Offset, crc32c: u32) -> Result<Bytes, Error>;
 
     /// Writes a chunk to a node, and returns where it is. It is on disk then.
     ///

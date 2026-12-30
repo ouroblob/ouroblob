@@ -97,7 +97,8 @@ async fn client(address: String, len: usize) -> (f64, f64) {
     let endpoint = Endpoint::from_shared(address).expect("an address");
     let client = OuroblobClient::new(endpoint.connect().await.expect("connects"));
     let data = Bytes::from(vec![7; len]);
-    let chunk = WriteRequest { crc32c: crc32c::crc32c(&data), data, owner: Bytes::from_static(b"owner") };
+    let crc32c = crc32c::crc32c(&data);
+    let chunk = WriteRequest { crc32c, data, owner: Bytes::from_static(b"owner") };
     let start = Instant::now();
     let chunks = stream::repeat(chunk).take_while(move |_| {
         let goes_on = start.elapsed() < LASTS;
@@ -108,13 +109,13 @@ async fn client(address: String, len: usize) -> (f64, f64) {
     let writes = offsets.len() as f64 / start.elapsed().as_secs_f64();
 
     let start = Instant::now();
-    let reads = stream::iter(&offsets).take(20_000).map(|offset| read(&client, *offset)).buffered(8);
+    let reads = stream::iter(&offsets).take(20_000).map(|offset| read(&client, *offset, crc32c)).buffered(8);
     let count = reads.count().await;
     (writes, count as f64 / start.elapsed().as_secs_f64())
 }
 
-async fn read(client: &OuroblobClient<grpc_compio::client::Channel>, offset: Offset) {
-    let request = ReadRequest { offset: Some(offset), ..ReadRequest::default() };
+async fn read(client: &OuroblobClient<grpc_compio::client::Channel>, offset: Offset, crc32c: u32) {
+    let request = ReadRequest { offset: Some(offset), crc32c, ..ReadRequest::default() };
     let mut pieces = client.read(request).await.expect("finds it").into_inner();
     while pieces.message().await.expect("reads it").is_some() {}
 }

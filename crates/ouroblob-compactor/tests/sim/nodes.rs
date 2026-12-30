@@ -172,11 +172,11 @@ impl Nodes for RemoteNodes {
         self.call(delete).await
     }
 
-    async fn chunk_read(&self, offset: Offset) -> Result<Bytes, Error> {
+    async fn chunk_read(&self, offset: Offset, crc32c: u32) -> Result<Bytes, Error> {
         let read = async {
             let running = self.at(offset.shelf).running()?;
             let volume = running.shelf.volume_open(offset.volume).await.map_err(failed)?;
-            volume.read(offset).await.map_err(failed)
+            volume.read_expected(offset, crc32c, None).await.map_err(failed)
         };
         self.call(read).await
     }

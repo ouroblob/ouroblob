@@ -228,7 +228,7 @@ impl Client {
     async fn chunk_read(&self, owner: &ChunkOwner, chunk: &Chunk) -> Result<Bytes, String> {
         let mut errors = Vec::new();
         for offset in &chunk.offsets {
-            match self.nodes.chunk_read(*offset).await {
+            match self.nodes.chunk_read(*offset, chunk.crc32c).await {
                 Ok(data) => return Ok(data),
                 Err(error) => errors.push(error.to_string()),
             }

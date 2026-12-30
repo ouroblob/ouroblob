@@ -19,7 +19,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         let mut last = Error::NoCopy;
         for offset in &chunk.offsets {
             self.rate.take(chunk.length).await;
-            let read = self.nodes.chunk_read(*offset).await;
+            let read = self.nodes.chunk_read(*offset, chunk.crc32c).await;
             match read.and_then(|data| check_data(chunk, *offset, data)) {
                 Ok(data) => return Ok(data),
                 Err(error) => {

@@ -75,15 +75,15 @@ impl<K: Cluster> Nodes for GrpcNodes<K> {
         Ok(())
     }
 
-    async fn chunk_read(&self, offset: Offset) -> Result<Bytes, Error> {
+    async fn chunk_read(&self, offset: Offset, crc32c: u32) -> Result<Bytes, Error> {
         let client = self.clients.users_of(offset.into()).await?;
         let (shelf, volume) = (offset.shelf.get(), offset.volume.get());
         let offset = ouroblob_proto::Offset { shelf, volume, position: offset.position };
-        let request = ReadRequest { offset: Some(offset), ..ReadRequest::default() };
+        let request = ReadRequest { offset: Some(offset), crc32c, ..ReadRequest::default() };
         let mut pieces = in_time(client.read(request)).await?.into_inner();
         let mut data = BytesMut::new();
         while let Some(piece) = in_time(pieces.message()).await? {
-            if crc32c(&piece.data) != piece.crc32c {
+            if ouroblob_types::crc32c(&piece.data) != piece.crc32c {
                 return Err(Error::Node("it has sent something else than it has read".to_owned()));
             }
             data.extend_from_slice(&piece.data);

@@ -225,7 +225,9 @@ impl Scene {
                 let count = if self.is_grouped(chunk.offsets[0]).await { 1 } else { replicas };
                 assert_eq!(chunk.offsets.len(), count, "{owner}: {:?}", chunk.offsets);
                 for offset in &chunk.offsets {
-                    let read = ouroblob_compactor::Nodes::chunk_read(&self.client.nodes, *offset).await;
+                    let read =
+                        ouroblob_compactor::Nodes::chunk_read(&self.client.nodes, *offset, chunk.crc32c)
+                            .await;
                     assert_eq!(read.expect("the copy is there").len() as u64, chunk.length);
                 }
                 offsets.extend(chunk.offsets);

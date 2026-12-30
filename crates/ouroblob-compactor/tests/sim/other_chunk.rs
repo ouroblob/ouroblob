@@ -47,8 +47,9 @@ async fn check_new(scene: &Scene, name: &str, etag: &str, before: &[Offset]) -> 
     let mut new = offsets(scene, name).await;
     new.retain(|offset| !before.contains(offset));
     for offset in &new {
-        let data = scene.client.nodes.chunk_read(*offset).await.expect("the copy is there");
-        assert_eq!(format!("{:08x}", crc32c::crc32c(&data)), etag, "{name} at {offset}");
+        let crc = u32::from_str_radix(etag, 16).expect("it is a CRC");
+        let read = scene.client.nodes.chunk_read(*offset, crc).await;
+        read.unwrap_or_else(|error| panic!("{name} at {offset}: {error}"));
     }
     new.len()
 }

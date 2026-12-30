@@ -22,10 +22,10 @@ async fn write(volume: &Volume, data: &Bytes) -> Offset {
     written.expect("writes it")
 }
 
-fn request(offset: Offset, start: u64, length: u64) -> ReadRequest {
+fn request(offset: Offset, data: &[u8], start: u64, length: u64) -> ReadRequest {
     let (shelf, volume) = (offset.shelf.get(), offset.volume.get());
     let offset = ouroblob_proto::Offset { shelf, volume, position: offset.position };
-    ReadRequest { offset: Some(offset), start, length }
+    ReadRequest { offset: Some(offset), start, length, crc32c: crc32c::crc32c(data) }
 }
 
 /// Reads a chunk, and checks each piece. Returns them all.
@@ -55,13 +55,13 @@ async fn test_a_chunk_is_read_in_pieces() {
         (all - 1, 1, &[1]),
         (all, 0, &[]),
     ] {
-        let pieces = read(&client, request(offset, start, length)).await.expect("reads it");
+        let pieces = read(&client, request(offset, &data, start, length)).await.expect("reads it");
         assert_eq!(pieces.iter().map(Bytes::len).collect::<Vec<_>>(), sizes, "{length} from {start}");
         let start = start as usize;
         assert_eq!(pieces.concat(), data[start..start + sizes.iter().sum::<usize>()]);
     }
     let empty = write(&volume, &Bytes::new()).await;
-    assert_eq!(read(&client, request(empty, 0, 0)).await.expect("reads it").len(), 0);
+    assert_eq!(read(&client, request(empty, &[], 0, 0)).await.expect("reads it").len(), 0);
     volume.close().await.expect("closes it");
     node.stop().await;
 }
@@ -84,20 +84,20 @@ async fn test_why_a_read_can_fail() {
     let between = Offset { position: offset.position + 8, ..offset };
     let after = Offset { position: offset.position + (1 << 30), ..offset };
     for (request, code) in [
-        (request(other_shelf, 0, 0), Code::FailedPrecondition),
-        (request(other_volume, 0, 0), Code::NotFound),
-        (request(between, 0, 0), Code::NotFound),
-        (request(after, 0, 0), Code::NotFound),
-        (request(damaged, 0, 0), Code::DataLoss),
-        (request(offset, 101, 0), Code::OutOfRange),
-        (request(offset, 90, 11), Code::OutOfRange),
-        (request(offset, u64::MAX, 1), Code::OutOfRange),
+        (request(other_shelf, &data(100), 0, 0), Code::FailedPrecondition),
+        (request(other_volume, &data(100), 0, 0), Code::NotFound),
+        (request(between, &data(100), 0, 0), Code::NotFound),
+        (request(after, &data(100), 0, 0), Code::NotFound),
+        (request(damaged, &data(100), 0, 0), Code::DataLoss),
+        (request(offset, &data(100), 101, 0), Code::OutOfRange),
+        (request(offset, &data(100), 90, 11), Code::OutOfRange),
+        (request(offset, &data(100), u64::MAX, 1), Code::OutOfRange),
         (ReadRequest::default(), Code::InvalidArgument),
     ] {
         let status = read(&client, request).await.expect_err("it is wrong");
         assert_eq!(status.code(), code, "{request:?}: {status}");
     }
-    assert_eq!(read(&client, request(offset, 0, 0)).await.expect("reads it").concat(), data(100));
+    assert_eq!(read(&client, request(offset, &data(100), 0, 0)).await.expect("reads it").concat(), data(100));
     node.stop().await;
 }
 
@@ -112,7 +112,10 @@ async fn test_only_some_volumes_stay_open() {
         offsets.push(write(&volume, &data(100)).await);
     }
     for offset in offsets.iter().chain(&offsets) {
-        assert_eq!(read(&client, request(*offset, 0, 0)).await.expect("reads it").concat(), data(100));
+        assert_eq!(
+            read(&client, request(*offset, &data(100), 0, 0)).await.expect("reads it").concat(),
+            data(100)
+        );
     }
     let files = std::fs::read_dir("/proc/self/fd").expect("lists them");
     let paths = files.filter_map(|file| std::fs::read_link(file.ok()?.path()).ok());
