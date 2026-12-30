@@ -47,6 +47,9 @@ pub enum Error {
     /// The object was replaced or deleted while it was read, and its data is gone.
     #[error("the object is gone")]
     Gone,
+    /// Writing the object or the part took so long that its first data may be gone.
+    #[error("it took longer than 12 hours to write it")]
+    TooSlow,
     /// An earlier call has failed, or was dropped before it was done.
     #[error("an earlier call was not done")]
     Broken,

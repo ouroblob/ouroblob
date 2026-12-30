@@ -1,5 +1,8 @@
 use std::mem::replace;
 use std::rc::Rc;
+use std::time::Duration;
+use std::time::Instant;
+use std::time::SystemTime;
 
 use bytes::Bytes;
 use bytes::BytesMut;
@@ -20,6 +23,10 @@ use crate::nodes::Nodes;
 /// How many chunks may be on their way at once.
 const MAX_WRITING: usize = 8;
 
+/// How long it may take at most to write an object or a part. What is written and that
+/// nothing refers to is deleted later, so this must be shorter than the time until then.
+pub const MAX_WRITE_TIME: Duration = Duration::from_secs(12 * 60 * 60);
+
 /// Cuts data into chunks, and writes them. If it is dropped, no more is written.
 #[derive(Debug)]
 pub(crate) struct ChunkWriter<K> {
@@ -32,6 +39,8 @@ pub(crate) struct ChunkWriter<K> {
     written: Vec<Chunk>,
     /// Some data may be missing.
     is_broken: bool,
+    /// When it has begun. Both clocks count, as either may stand still or be set.
+    started: (Instant, SystemTime),
 }
 
 impl<K: Cluster + 'static> ChunkWriter<K> {
@@ -45,6 +54,7 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
             writing: FuturesOrdered::new(),
             written: Vec::new(),
             is_broken: false,
+            started: (Instant::now(), SystemTime::now()),
         }
     }
 
@@ -85,10 +95,18 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
             self.send(rest).await?;
         }
         while self.confirm().await? {}
+        self.check_age()?;
         Ok((self.size, self.written))
     }
 
+    fn check_age(&self) -> Result<(), Error> {
+        let (started, started_at) = self.started;
+        let age = started.elapsed().max(started_at.elapsed().unwrap_or_default());
+        if age < MAX_WRITE_TIME { Ok(()) } else { Err(Error::TooSlow) }
+    }
+
     async fn send(&mut self, data: Bytes) -> Result<(), Error> {
+        self.check_age()?;
         while self.writing.len() >= MAX_WRITING {
             self.confirm().await?;
         }

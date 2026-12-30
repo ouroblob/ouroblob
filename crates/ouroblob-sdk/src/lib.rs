@@ -21,6 +21,7 @@ mod picker;
 mod read_plan;
 mod uploads;
 
+pub use chunk_writer::MAX_WRITE_TIME;
 pub use client::Client;
 pub use error::Error;
 pub use object::Bucket;
