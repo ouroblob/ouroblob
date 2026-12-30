@@ -53,7 +53,7 @@ async fn test_a_wrong_body_leaves_nothing() {
     }
     let encrypted = [("x-amz-server-side-encryption", "aws:kms")];
     assert_eq!(client.send("PUT", "/bucket/a", &encrypted, "123").error(), (501, "NotImplemented"));
-    assert_eq!(client.send("PUT", "/bucket/a?tagging", &[], "123").error(), (501, "NotImplemented"));
+    assert_eq!(client.send("PUT", "/bucket/a?tagging", &[], "123").error(), (400, "MalformedXML"));
     assert_eq!(client.send("GET", "/bucket/a", &[], "").error(), (404, "NoSuchKey"));
     assert_eq!(client.send("PUT", "/other/a", &[], "").error(), (404, "NoSuchBucket"));
 }
@@ -98,7 +98,7 @@ async fn test_an_object_is_deleted() {
     let client = client().await;
     client.send("PUT", "/bucket/a", &[], "1");
     let delete = |uri, headers: &[(&str, &str)]| client.send("DELETE", uri, headers, "").status;
-    assert_eq!(delete("/bucket/a?tagging", &[]), 501);
+    assert_eq!(delete("/bucket/a?torrent", &[]), 501);
     assert_eq!(delete("/bucket/a?versionId=1", &[]), 404);
     assert_eq!(delete("/bucket/a", &[("if-match", "a")]), 412);
     assert_eq!(delete("/bucket/a", &[("x-amz-if-match-size", "1")]), 501);

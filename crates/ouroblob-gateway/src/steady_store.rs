@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::rc::Rc;
 
@@ -101,6 +102,16 @@ impl<S: Store> Store for SteadyStore<S> {
         self.background
             .finish(async move { store.object_delete(&bucket, &name, etag.as_deref()).await })
             .await
+    }
+
+    async fn object_tag(
+        &self,
+        bucket: &str,
+        name: &str,
+        tags: BTreeMap<String, String>,
+    ) -> Result<(), StoreError> {
+        let (store, bucket, name) = (self.store.clone(), bucket.to_owned(), name.to_owned());
+        self.background.finish(async move { store.object_tag(&bucket, &name, tags).await }).await
     }
 
     async fn upload_create(

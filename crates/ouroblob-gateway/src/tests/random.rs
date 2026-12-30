@@ -457,6 +457,7 @@ async fn test_no_text_stops_who_parses_it() {
             modified: UNIX_EPOCH + Duration::from_millis(random.number().min(253_402_300_799_999)),
             headers: Default::default(),
             metadata: Default::default(),
+            tags: Default::default(),
             parts: Vec::new(),
         };
         let _ = object_read::check_conditions(&headers, "", &object);

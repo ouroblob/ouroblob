@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::sync::PoisonError;
@@ -40,6 +41,9 @@ use crate::object_write;
 use crate::object_write::COPY_SOURCE;
 use crate::payload::Payload;
 use crate::payload::RequestBody;
+use crate::xml;
+use crate::xml::Tag;
+use crate::xml::Tagging;
 
 /// Where anyone can ask if the server runs. No bucket can have this name.
 const HEALTHY: &str = "/-/healthy";
@@ -248,6 +252,20 @@ impl<S: Store> Gateway<S> {
                 self.store.object_head(bucket, name).await?;
                 return put_access_control(&headers);
             }
+            if query.has("tagging") {
+                check_version(&query)?;
+                let (tags, status) = match *method {
+                    Method::PUT => {
+                        let Tagging { set } = xml::read(call.payload).await?;
+                        let tags = set.tags.into_iter().map(|Tag { key, value }| (key, value));
+                        (object_write::check_tags(tags)?, StatusCode::OK)
+                    }
+                    Method::DELETE => (BTreeMap::new(), StatusCode::NO_CONTENT),
+                    _ => return Err(not_allowed()),
+                };
+                self.store.object_tag(bucket, name, tags).await?;
+                return Ok(answer::empty(status));
+            }
             check_query(&query)?;
             match *method {
                 Method::PUT if headers.contains_key(COPY_SOURCE) => {
@@ -360,12 +378,11 @@ pub(crate) fn check_name(name: &str) -> Result<(), S3Error> {
 
 /// The start of headers that ask for something that isn't there. To store an object
 /// without a word would be wrong.
-const NOT_IMPLEMENTED: [(&str, &str); 7] = [
+const NOT_IMPLEMENTED: [(&str, &str); 6] = [
     ("x-amz-bucket-object-lock-enabled", "Object lock"),
     ("x-amz-object-lock-", "Object lock"),
     ("x-amz-server-side-encryption", "Encryption"),
     ("x-amz-copy-source-server-side-encryption", "Encryption"),
-    ("x-amz-tagging", "Tagging"),
     ("x-amz-website-redirect-location", "Redirecting"),
     ("x-amz-write-offset-bytes", "Appending"),
 ];
@@ -385,7 +402,7 @@ pub(crate) fn check_headers(headers: &HeaderMap) -> Result<(), S3Error> {
         if name == "x-amz-storage-class" && value != "STANDARD" {
             return Err(S3Error::new(Code::InvalidStorageClass, "The only storage class is STANDARD."));
         }
-        if value.eq_ignore_ascii_case("false") || name == "x-amz-tagging-directive" {
+        if value.eq_ignore_ascii_case("false") {
             continue;
         }
         if let Some((_, what)) = NOT_IMPLEMENTED.iter().find(|(start, _)| name.starts_with(start)) {
