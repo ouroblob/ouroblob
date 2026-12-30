@@ -19,6 +19,8 @@ pub(crate) struct Mended {
     at: Instant,
     /// The shelves that were lost then.
     lost: BTreeSet<ShelfId>,
+    /// Those of which all was saved that one more loss could have destroyed.
+    saved: BTreeSet<ShelfId>,
     is_done: bool,
 }
 
@@ -50,7 +52,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     async fn mend(&self) {
         loop {
             let lost = self.shelves.lost();
-            let result = self.mend_with(&lost).await;
+            let mut saved = self.mended.borrow().as_ref().map(|last| last.saved.clone()).unwrap_or_default();
+            let result = self.mend_with(&lost, &mut saved).await;
             if matches!(result, Ok(false)) {
                 continue;
             }
@@ -59,23 +62,34 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 tracing::warn!(%error, "can't look at all copies");
             }
             // From now on, so that there is time for other work, however long it took
-            self.mended.replace(Some(Mended { at: Instant::now(), lost, is_done: result.is_ok() }));
+            self.mended.replace(Some(Mended { at: Instant::now(), lost, saved, is_done: result.is_ok() }));
             return;
         }
     }
 
     /// Returns whether it got to the end before more shelves were lost.
-    async fn mend_with(&self, lost: &BTreeSet<ShelfId>) -> Result<bool, Error> {
+    async fn mend_with(
+        &self,
+        lost: &BTreeSet<ShelfId>,
+        saved: &mut BTreeSet<ShelfId>,
+    ) -> Result<bool, Error> {
         self.survey_take().await?;
-        let is_new = self.mended.borrow().as_ref().is_none_or(|last| !lost.is_subset(&last.lost));
-        // What the next loss could destroy goes first
-        if !lost.is_empty() && is_new {
-            let is_done = self.walk(Aim::LastCopies, lost).await? && self.groups_rescue(lost, true).await;
-            if !is_done {
+        // What the next loss could destroy goes first. Copies take far less time than to
+        // restore as much from a group, but what keeps them from it doesn't stop the groups
+        let mut urgent = Ok(true);
+        if !lost.is_subset(saved) {
+            urgent = self.walk(Aim::LastCopies, lost).await;
+            if matches!(urgent, Ok(false)) || !self.groups_rescue(lost, true).await {
                 return Ok(false);
             }
+            if urgent.is_ok() {
+                saved.clone_from(lost);
+            }
         }
-        // A copy takes far less time than to restore as much from a group
-        Ok(self.walk(Aim::All, lost).await? && self.groups_rescue(lost, false).await)
+        let walked = self.walk(Aim::All, lost).await;
+        if matches!(walked, Ok(false)) || !self.groups_rescue(lost, false).await {
+            return Ok(false);
+        }
+        urgent.and(walked)
     }
 }
