@@ -58,3 +58,7 @@ impl Zones {
             && zones.len() >= needed
     }
 }
+
+#[cfg(test)]
+#[path = "tests/zones.rs"]
+mod tests;
