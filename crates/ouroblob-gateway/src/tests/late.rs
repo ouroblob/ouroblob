@@ -1,6 +1,6 @@
 use std::future::poll_fn;
-use std::pin::pin;
 
+use futures_channel::oneshot;
 use hyper::body::Body as _;
 
 use super::*;
@@ -8,37 +8,42 @@ use crate::s3_error::Code;
 
 const SHORT: Duration = Duration::from_millis(20);
 
-/// Returns the body of an answer to work that takes a while.
-async fn body(takes: Duration, result: Result<String, S3Error>) -> Result<String, S3Error> {
-    let work = async move {
-        compio::time::sleep(takes).await;
-        result
-    };
-    let answer = answer_within(SHORT, Box::pin(work), "/bucket/a", "ID").await?;
-    let mut body = pin!(answer.into_body());
-    let mut text = Vec::new();
-    while let Some(frame) = poll_fn(|cx| body.as_mut().poll_frame(cx)).await {
-        text.extend_from_slice(&frame.expect("a piece").into_data().expect("data"));
+/// Returns the next piece of the body of an answer, or nothing at the end.
+async fn next(answer: &mut Answer) -> Option<String> {
+    let frame = poll_fn(|cx| Pin::new(answer.body_mut()).poll_frame(cx)).await?;
+    let data = frame.expect("a piece").into_data().expect("data");
+    Some(String::from_utf8(data.to_vec()).expect("text"))
+}
+
+/// Returns the end of the body when the work is done only after a space was sent.
+async fn end_of_slow(result: Result<String, S3Error>) -> String {
+    let (done, wait) = oneshot::channel();
+    let work = async { wait.await.expect("it is sent") };
+    let mut answer = answer_within(SHORT, Box::pin(work), "/bucket/a", "ID").await.expect("it has started");
+    assert_eq!(next(&mut answer).await.as_deref(), Some(DECLARATION));
+    assert_eq!(next(&mut answer).await.as_deref(), Some(" "));
+    done.send(result).expect("it waits for this");
+    let mut end = String::new();
+    while let Some(piece) = next(&mut answer).await {
+        end += &piece;
     }
-    Ok(String::from_utf8(text).expect("text"))
+    end
 }
 
 #[compio::test]
 async fn test_fast_work_is_answered_as_ever() {
     let document = format!("{DECLARATION}<a/>");
-    assert_eq!(body(Duration::ZERO, Ok(document.clone())).await, Ok(document));
-    let error = S3Error::not_implemented("It");
-    assert_eq!(body(Duration::ZERO, Err(error)).await, Err(S3Error::not_implemented("It")));
+    let made = document.clone();
+    let mut answer = answer(async { Ok(made) }, "/bucket/a", "ID").await.expect("it is made");
+    assert_eq!(next(&mut answer).await, Some(document));
+    let failed = super::answer(async { Err(S3Error::not_implemented("It")) }, "/bucket/a", "ID").await;
+    assert_eq!(failed.err(), Some(S3Error::not_implemented("It")));
 }
 
 #[compio::test]
 async fn test_slow_work_has_spaces_before_its_answer() {
-    let document = format!("{DECLARATION}<a/>");
-    let text = body(5 * SHORT, Ok(document)).await.expect("it has started");
-    let spaces =
-        text.strip_prefix(DECLARATION).and_then(|text| text.strip_suffix("<a/>")).expect("both ends");
-    assert!(!spaces.is_empty() && spaces.trim().is_empty(), "{text}");
-    let error = S3Error::new(Code::InternalError, "It failed.");
-    let text = body(5 * SHORT, Err(error)).await.expect("it has started");
-    assert!(text.contains(" <Error><Code>InternalError</Code>"), "{text}");
+    let end = end_of_slow(Ok(format!("{DECLARATION}<a/>"))).await;
+    assert_eq!(end.trim_start(), "<a/>");
+    let end = end_of_slow(Err(S3Error::new(Code::InternalError, "It failed."))).await;
+    assert!(end.trim_start().starts_with("<Error><Code>InternalError</Code>"), "{end}");
 }
