@@ -3,6 +3,7 @@
 
 use ouroblob_meta::Meta;
 use ouroblob_meta::Records;
+use ouroblob_meta::StoredRecord;
 use ouroblob_meta::read_record;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
@@ -15,6 +16,7 @@ use crate::GroupVolume;
 use crate::Groups;
 use crate::Read;
 use crate::RecordCatalog;
+use crate::WalkPage;
 use crate::record_catalog::PAGE;
 
 const GROUPS: &str = "group:";
@@ -121,6 +123,11 @@ impl<S: Meta + Records> Groups for RecordCatalog<S> {
                 _ => return Ok(groups),
             }
         }
+    }
+
+    async fn group_walk(&self, start: Option<&str>, limit: usize) -> Result<WalkPage<GroupRecord>, Error> {
+        let read = |stored: &StoredRecord| decode(&stored.key, &stored.value);
+        self.walk_page((GROUPS, GROUPS_END), start, limit, read).await
     }
 
     async fn group_delete(&self, group: Uuid) -> Result<(), Error> {

@@ -27,6 +27,7 @@ use crate::encoding::PartVersion;
 use crate::encoding::decode_part;
 use crate::encoding::encode_part;
 use crate::key;
+use crate::walk::Unread;
 use crate::walk::is_older;
 
 impl Part {
@@ -142,16 +143,18 @@ impl<S: Meta + Records> RecordCatalog<S> {
     pub(crate) async fn part_clean(&self, min_age: Duration) -> Result<usize, Error> {
         let is_old = |since_ms| is_older(since_ms, min_age);
         let mut pages = self.pages(key::PARTS);
-        let mut deleted = 0;
+        let (mut deleted, mut unread) = (0, Unread::default());
         // Parts of the same upload come one after the other
         let (mut last, mut object) = (None, None);
         while let Some(page) = pages.next().await? {
             for stored in &page {
-                let part = decode_part(&stored.key, &stored.value)?;
+                let Some(part) = unread.skip(decode_part(&stored.key, &stored.value))? else { continue };
                 let Some((upload, _)) = key::parse_part(&stored.key) else { continue };
                 if last != Some(upload) {
                     last = Some(upload);
-                    object = self.upload_over(&part.object, upload, is_old).await?;
+                    // If nobody can tell, it may go on
+                    let over = self.upload_over(&part.object, upload, is_old).await;
+                    object = unread.skip(over)?.flatten();
                 }
                 if let Some(object) = &object
                     && part.versions.iter().all(|version| is_old(version.record.created_ms))
@@ -161,7 +164,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 }
             }
         }
-        Ok(deleted)
+        unread.end(deleted)
     }
 
     /// Returns the part that an upload can be completed with, if it has this etag.

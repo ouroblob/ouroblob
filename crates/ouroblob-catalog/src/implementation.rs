@@ -48,6 +48,14 @@ impl<S: Meta + Records> Catalog for RecordCatalog<S> {
         self.bucket_list().await
     }
 
+    async fn bucket_walk(
+        &self,
+        start: Option<&str>,
+        limit: usize,
+    ) -> Result<WalkPage<(String, BucketRecord)>, Error> {
+        self.bucket_walk(start, limit).await
+    }
+
     async fn bucket_delete(&self, bucket: &str) -> Result<(), Error> {
         self.bucket_delete(bucket).await
     }
