@@ -117,7 +117,10 @@ impl Node {
             let start_ms = if volume.closed { 0 } else { START_MS };
             volumes.push(VolumeInfo {
                 key: VolumeKey { shelf: self.shelf_id(), volume: volume.id },
-                kind: VolumeKind::Data,
+                kind: match volume.kind {
+                    ouroblob_shelf::VolumeKind::Data => VolumeKind::Data,
+                    ouroblob_shelf::VolumeKind::Parity => VolumeKind::Parity,
+                },
                 length: volume.len,
                 closed_ms: (!volume.in_use).then_some(start_ms + volume.closed_ms),
             });

@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use bytes::Bytes;
 use futures_util::stream::LocalBoxStream;
 use ouroblob_types::NodeId;
@@ -8,11 +10,15 @@ use crate::Error;
 use crate::ListedChunk;
 use crate::VolumeInfo;
 use crate::VolumeKey;
+use crate::VolumeKind;
 
 /// What the nodes do for the compactor. No call takes forever, whatever happens to a
 /// node.
 #[allow(async_fn_in_trait, reason = "it is used on one thread, so its futures need no Send")]
 pub trait Nodes {
+    /// Writes a volume.
+    type Writer: VolumeWriter;
+
     /// Returns the volumes of a shelf.
     ///
     /// # Errors
@@ -44,6 +50,23 @@ pub trait Nodes {
     ///
     /// When the node fails. The chunk may be there all the same, and nobody knows it.
     async fn chunk_write(&self, node: NodeId, owner: Bytes, data: Bytes) -> Result<Offset, Error>;
+
+    /// Starts to write a whole volume of about that length to a node.
+    ///
+    /// # Errors
+    ///
+    /// When the node fails or has no room.
+    async fn volume_create(&self, node: NodeId, kind: VolumeKind, length: u64)
+    -> Result<Self::Writer, Error>;
+
+    /// Reads a range of the bytes of a volume that nobody writes to any more. Behind its
+    /// end there are zeros, so the result is as long as the range. Of a volume with parity,
+    /// these are the bytes that were written to it.
+    ///
+    /// # Errors
+    ///
+    /// When no node has the shelf, or its node fails.
+    async fn volume_read(&self, volume: VolumeKey, range: Range<u64>) -> Result<Bytes, Error>;
 }
 
 /// Writes a volume, which is there only once it is closed. If this is dropped before,

@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use bytes::Bytes;
 use bytes::BytesMut;
 use futures_util::StreamExt;
@@ -21,6 +23,7 @@ use crate::Nodes;
 use crate::VolumeInfo;
 use crate::VolumeKey;
 use crate::VolumeKind;
+use crate::grpc_writer::GrpcWriter;
 use crate::node_clients::NodeClients;
 use crate::node_clients::in_time;
 
@@ -43,6 +46,8 @@ impl<K: Cluster> GrpcNodes<K> {
 }
 
 impl<K: Cluster> Nodes for GrpcNodes<K> {
+    type Writer = GrpcWriter;
+
     async fn volume_list(&self, shelf: ShelfId) -> Result<Vec<VolumeInfo>, Error> {
         // Any volume of the shelf will do to find it
         let client = self.clients.replica_of(VolumeKey { shelf, volume: VolumeId::new(0) }).await?;
@@ -98,6 +103,28 @@ impl<K: Cluster> Nodes for GrpcNodes<K> {
             volume: VolumeId::new(offset.volume),
             position: offset.position,
         })
+    }
+
+    async fn volume_create(&self, node: NodeId, kind: VolumeKind, length: u64) -> Result<GrpcWriter, Error> {
+        GrpcWriter::start(self.clients.replica(node).await?, kind, length).await
+    }
+
+    async fn volume_read(&self, volume: VolumeKey, range: Range<u64>) -> Result<Bytes, Error> {
+        let (start, length) = (range.start, range.end.saturating_sub(range.start));
+        let request = replica::VolumeReadRequest { id: Some(volume_id(volume)), start, length };
+        let mut pieces =
+            in_time(self.clients.replica_of(volume).await?.volume_read(request)).await?.into_inner();
+        let mut data = BytesMut::new();
+        while let Some(piece) = in_time(pieces.message()).await? {
+            if crc32c::crc32c(&piece.data) != piece.crc32c {
+                return Err(Error::Node("it has sent something else than it has read".to_owned()));
+            }
+            data.extend_from_slice(&piece.data);
+        }
+        if data.len() as u64 != length {
+            return Err(Error::Node("it has sent less than it should".to_owned()));
+        }
+        Ok(data.freeze())
     }
 }
 
