@@ -20,6 +20,7 @@ With fewer than six nodes there are only copies.
 # max_used = 0.5          # volumes of which less is used are emptied
 # max_rate = 100          # how many MiB it reads from each node in a second, and writes to it
 # repair_rate = 400       # the same while it repairs what was lost
+# max_memory = 1024       # how many MiB of memory it takes for the data that it moves
 # repair_after = "1h"     # a disk must be away for so long before its data is restored
 # check_interval = "30d"  # how often it reads all old data to find what is damaged
 
@@ -37,6 +38,19 @@ It reaches the nodes at their `internal_listen`. Several can run, and one of the
 ## When the space comes back
 
 After about two days: data must be `min_age` old and unused for `delete_delay`, and a deleted volume stays in the folder `trash` of its disk for one more day.
+
+## How fast a lost disk is repaired
+
+All other nodes help at the same time, each with up to `repair_rate`. While something is repaired, all other work waits.
+
+All data goes through the machine of the compactor, so its network is the limit in most clusters. For each TB that the disk had, it receives and sends about
+
+- 1 TB if the data was there as copies,
+- 11 TB received and 6 TB sent if it was in groups, as these are written anew as a whole.
+
+A disk with 10 TB of copies is back after about 3 hours with a network of 10 Gbit/s, and with 10 TB in groups after about a day, or 11 hours with 25 Gbit/s. Run the compactor where the network is fastest.
+
+`max_memory` says how much is done at the same time: a quarter of it is for copies of up to 8 MiB, and each group takes up to 180 MiB of the rest. At least one of each is always there. With more than the default of 1 GiB, more groups are made at once.
 
 ## Rules
 
