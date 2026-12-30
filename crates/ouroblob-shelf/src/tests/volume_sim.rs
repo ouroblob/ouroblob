@@ -40,6 +40,14 @@ impl Log {
         Ok(())
     }
 
+    async fn write_synced(&self, volume: &Volume, size: usize) -> Result<(), Error> {
+        let data: Bytes = (0..size).map(|_| below(256) as u8).collect();
+        let written = volume.write_synced(Bytes::new(), data.clone(), crc32c::crc32c(&data));
+        let offset = written.await?;
+        self.chunks.borrow_mut().push(Written { offset, data, synced: true });
+        Ok(())
+    }
+
     async fn sync(&self, volume: &Volume) -> Result<(), Error> {
         let before = self.chunks.borrow().len();
         volume.sync().await?;
@@ -118,7 +126,9 @@ async fn work(path: &str, log: &Rc<Log>) -> Result<(), Error> {
             compio::runtime::spawn(async move {
                 for round in 0..3 {
                     log.write(&volume, size + round).await?;
-                    if round != 1 {
+                    if round == 1 {
+                        log.write_synced(&volume, 200).await?;
+                    } else {
                         log.sync(&volume).await?;
                     }
                 }
@@ -410,4 +420,23 @@ async fn test_no_more_is_read_than_needed() {
     volume.read_range(large, 5 * block + 1..5 * block + 2).await.expect("doesn't need them");
     let error = volume.read_range(large, 6 * block..6 * block + 1).await.expect_err("needs them");
     assert!(matches!(error, Error::Io { .. }), "{error}");
+}
+
+#[compio_sim::test]
+async fn test_chunks_that_must_be_synced_share_the_syncs() {
+    let disk = Disk::current();
+    let volume = create("/volume").await.expect("creates it");
+    let count = |kind| disk.ops(&OpFilter::any().under("/volume").kinds([kind]));
+    let (writes, syncs) = (count(DiskOp::Write), count(DiskOp::DataSync));
+    let log = Log::default();
+    let chunks = (0..100).map(|_| async {
+        // They come while others are written or synced
+        compio::time::sleep(Duration::from_micros(below(300))).await;
+        log.write_synced(&volume, 100).await.expect("writes it");
+    });
+    future::join_all(chunks).await;
+    let (writes, syncs) = (count(DiskOp::Write) - writes, count(DiskOp::DataSync) - syncs);
+    assert_eq!(writes, syncs);
+    assert!(syncs < 50, "{syncs} syncs");
+    log.check(&open("/volume").await.expect("opens it"), true).await;
 }
