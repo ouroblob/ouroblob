@@ -23,6 +23,11 @@ pub(crate) fn node_online(node: NodeId) -> String {
     format!("node:online:{}", digits(node.get()))
 }
 
+/// Holds how a node or shelf is doing, next to its claim.
+pub(crate) fn stats(claim: &str) -> String {
+    format!("{claim}:stats")
+}
+
 /// Writes an id with 20 digits, as many as the largest one has.
 pub(crate) fn digits(id: u64) -> String {
     format!("{id:020}")

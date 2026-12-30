@@ -7,11 +7,15 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 use prost::Message;
 
+use crate::DiskStats;
 use crate::Error;
 use crate::NewShelf;
 use crate::NodeRecord;
+use crate::NodeStats;
 use crate::ShelfRecord;
 use crate::ShelfState;
+use crate::ShelfStats;
+use crate::ShelfStatus;
 
 #[derive(Clone, PartialEq, Message)]
 struct ShelfSequence {
@@ -61,6 +65,38 @@ struct NodeOnline {
     started_ms: u64,
 }
 
+#[derive(Clone, PartialEq, Message)]
+struct NodeOnlineStats {
+    #[prost(message, optional, tag = "1")]
+    ssd: Option<Room>,
+    #[prost(message, optional, tag = "2")]
+    hdd: Option<Room>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct Room {
+    #[prost(uint32, tag = "1")]
+    shelves: u32,
+    #[prost(uint32, tag = "2")]
+    writable: u32,
+    #[prost(uint64, tag = "3")]
+    total_bytes: u64,
+    #[prost(uint64, tag = "4")]
+    free_bytes: u64,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct ShelfOnlineStats {
+    #[prost(enumeration = "StatusValue", tag = "1")]
+    status: i32,
+    #[prost(uint64, tag = "2")]
+    total_bytes: u64,
+    #[prost(uint64, tag = "3")]
+    free_bytes: u64,
+    #[prost(uint64, tag = "4")]
+    volumes: u64,
+}
+
 /// Declares the stored numbers of an enum. 0 means that it is not set.
 macro_rules! stored_enum {
     ($stored:ident for $public:ident, $what:literal, { $($name:ident = $number:literal),+ $(,)? }) => {
@@ -78,6 +114,7 @@ macro_rules! stored_enum {
                 }
             }
 
+            #[allow(dead_code, reason = "not every stored enum is read yet")]
             fn read(key: &str, number: i32) -> Result<$public, Error> {
                 match Self::try_from(number) {
                     $(Ok(Self::$name) => Ok($public::$name),)+
@@ -96,6 +133,7 @@ stored_enum!(StateValue for ShelfState, "shelf state", {
     Draining = 3,
     Removed = 4,
 });
+stored_enum!(StatusValue for ShelfStatus, "shelf status", { Online = 1, Full = 2, Failing = 3 });
 
 pub(crate) fn invalid(key: &str, reason: impl Into<String>) -> Error {
     Error::Invalid { key: key.to_owned(), reason: reason.into() }
@@ -175,6 +213,28 @@ pub(crate) fn encode_node(record: NodeRecord) -> Vec<u8> {
         zone: record.zone,
         version: record.version,
         started_ms: record.started_ms,
+    }
+    .encode_to_vec()
+}
+
+pub(crate) fn encode_node_stats(stats: NodeStats) -> Vec<u8> {
+    let room = |stats: DiskStats| {
+        Some(Room {
+            shelves: stats.shelves,
+            writable: stats.writable,
+            total_bytes: stats.total_bytes,
+            free_bytes: stats.free_bytes,
+        })
+    };
+    NodeOnlineStats { ssd: room(stats.ssd), hdd: room(stats.hdd) }.encode_to_vec()
+}
+
+pub(crate) fn encode_shelf_stats(stats: ShelfStats) -> Vec<u8> {
+    ShelfOnlineStats {
+        status: StatusValue::number(stats.status),
+        total_bytes: stats.total_bytes,
+        free_bytes: stats.free_bytes,
+        volumes: stats.volumes,
     }
     .encode_to_vec()
 }

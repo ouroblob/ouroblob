@@ -61,3 +61,49 @@ pub struct NodeRecord {
     /// When its process started, in milliseconds since 1970.
     pub started_ms: u64,
 }
+
+/// How much room a node has, by the kind of disk. Its shelves have the details.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NodeStats {
+    /// Of its shelves on solid state disks.
+    pub ssd: DiskStats,
+    /// Of its shelves on hard disks.
+    pub hdd: DiskStats,
+}
+
+/// How much room the shelves of a node on one kind of disk have.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DiskStats {
+    /// The number of shelves.
+    pub shelves: u32,
+    /// How many of them take new data. The space is only theirs.
+    pub writable: u32,
+    /// The size of their file systems.
+    pub total_bytes: u64,
+    /// What is still free in them.
+    pub free_bytes: u64,
+}
+
+/// How a shelf is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShelfStats {
+    /// Whether it can be used.
+    pub status: ShelfStatus,
+    /// The size of its file system.
+    pub total_bytes: u64,
+    /// What is still free in it.
+    pub free_bytes: u64,
+    /// The number of its volumes.
+    pub volumes: u64,
+}
+
+/// Whether a shelf can be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShelfStatus {
+    /// It can be read and written.
+    Online,
+    /// It has no space for new data.
+    Full,
+    /// Its disk has errors.
+    Failing,
+}
