@@ -2,12 +2,14 @@
 //! the enum values are stored, so they must never change.
 
 use ouroblob_types::Disk;
+use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 use prost::Message;
 
 use crate::Error;
 use crate::NewShelf;
+use crate::NodeRecord;
 use crate::ShelfRecord;
 use crate::ShelfState;
 
@@ -37,6 +39,26 @@ struct Shelf {
     device: String,
     #[prost(string, tag = "9")]
     serial: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct ShelfOnline {
+    #[prost(uint64, tag = "1")]
+    node: u64,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct NodeOnline {
+    #[prost(string, tag = "1")]
+    data_address: String,
+    #[prost(string, tag = "2")]
+    replica_address: String,
+    #[prost(string, tag = "3")]
+    zone: String,
+    #[prost(string, tag = "4")]
+    version: String,
+    #[prost(uint64, tag = "5")]
+    started_ms: u64,
 }
 
 /// Declares the stored numbers of an enum. 0 means that it is not set.
@@ -135,6 +157,26 @@ pub(crate) fn decode_shelf(key: &str, uuid: Uuid, value: &[u8]) -> Result<ShelfR
             serial: shelf.serial,
         },
     })
+}
+
+pub(crate) fn encode_shelf_online(node: NodeId) -> Vec<u8> {
+    ShelfOnline { node: node.get() }.encode_to_vec()
+}
+
+pub(crate) fn decode_shelf_online(key: &str, value: &[u8]) -> Result<NodeId, Error> {
+    let online: ShelfOnline = decode(key, value)?;
+    Ok(NodeId::new(id(key, "node id", online.node)?))
+}
+
+pub(crate) fn encode_node(record: NodeRecord) -> Vec<u8> {
+    NodeOnline {
+        data_address: record.data_address,
+        replica_address: record.replica_address,
+        zone: record.zone,
+        version: record.version,
+        started_ms: record.started_ms,
+    }
+    .encode_to_vec()
 }
 
 #[cfg(test)]

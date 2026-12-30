@@ -46,3 +46,18 @@ pub enum ShelfState {
     /// It is gone. Its id stays taken.
     Removed,
 }
+
+/// A live node.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodeRecord {
+    /// Where users reach it, such as `10.0.0.5:7000`. Empty without a service.
+    pub data_address: String,
+    /// Where other nodes reach it. Empty without a service.
+    pub replica_address: String,
+    /// The zone it is in.
+    pub zone: String,
+    /// The version it runs.
+    pub version: String,
+    /// When its process started, in milliseconds since 1970.
+    pub started_ms: u64,
+}

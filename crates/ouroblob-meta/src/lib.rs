@@ -2,8 +2,10 @@
 //! and which node has each of them now.
 
 mod clock;
+#[allow(dead_code, reason = "claiming needs it")]
 mod encoding;
 mod error;
+#[allow(dead_code, reason = "claiming needs it")]
 mod key;
 mod memory;
 mod meta;
@@ -20,5 +22,6 @@ pub use oxia::OxiaMeta;
 #[cfg(not(compio_sim))]
 pub use oxia::OxiaOptions;
 pub use record::NewShelf;
+pub use record::NodeRecord;
 pub use record::ShelfRecord;
 pub use record::ShelfState;
