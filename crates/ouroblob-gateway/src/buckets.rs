@@ -4,6 +4,9 @@ use hyper::header::HeaderValue;
 use hyper::header::LOCATION;
 
 use crate::Store;
+use crate::StoreError;
+use crate::Upload;
+use crate::UploadEntry;
 use crate::answer;
 use crate::answer::Answer;
 use crate::bucket_settings;
@@ -19,6 +22,9 @@ use crate::xml_request::CreateBucketConfiguration;
 
 /// Who owns everything, as there is nobody else.
 pub(crate) const OWNER: &str = "ouroblob";
+
+/// How many uploads are asked for at once.
+const UPLOADS_AT_ONCE: usize = 1000;
 
 /// Writes who owns something.
 pub(crate) fn owner(xml: &mut Xml) {
@@ -83,10 +89,36 @@ impl<S: Store> Gateway<S> {
             }
             Method::DELETE => {
                 unsupported::check_query(call.query)?;
-                self.store.bucket_delete(bucket).await?;
+                self.delete_bucket(bucket).await?;
                 Ok(answer::empty(StatusCode::NO_CONTENT))
             }
             _ => Err(method_not_allowed()),
+        }
+    }
+
+    /// Deletes a bucket without objects. As in S3, uploads that aren't complete go away with
+    /// it.
+    async fn delete_bucket(&self, bucket: &str) -> Result<(), StoreError> {
+        let deleted = self.store.bucket_delete(bucket).await;
+        if !matches!(deleted, Err(StoreError::BucketNotEmpty)) {
+            return deleted;
+        }
+        if !self.store.object_list(bucket, "", None, None, 1).await?.objects.is_empty() {
+            return deleted;
+        }
+        loop {
+            let list = self.store.upload_list(bucket, "", None, UPLOADS_AT_ONCE).await?;
+            for UploadEntry { name, id, .. } in list.uploads {
+                let upload = Upload { bucket: bucket.to_owned(), name, id };
+                match self.store.upload_abort(&upload).await {
+                    // Another one was faster
+                    Ok(()) | Err(StoreError::NoUpload) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            if !list.more {
+                return self.store.bucket_delete(bucket).await;
+            }
         }
     }
 

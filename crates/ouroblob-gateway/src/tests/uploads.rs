@@ -78,7 +78,6 @@ async fn test_wrong_parts() {
 #[compio::test]
 async fn test_an_upload_is_given_up() {
     let (client, upload) = client().await;
-    assert_eq!(client.send("DELETE", "/bucket", &[], "").error(), (409, "BucketNotEmpty"));
     assert_eq!(client.send("DELETE", &upload, &[], "").status, 204);
     assert_eq!(client.send("DELETE", &upload, &[], "").error(), (404, "NoSuchUpload"));
     let answer = client.send("PUT", &format!("{upload}&partNumber=1"), &[], "1");
