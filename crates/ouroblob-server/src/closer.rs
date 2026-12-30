@@ -37,6 +37,7 @@ async fn close(volume: Volume) {
     match volume.close().await {
         // Whoever wrote to it knows why
         Ok(()) | Err(Error::NotWritable { .. }) => {}
-        Err(error) => tracing::warn!(volume = %id, %error, "can't close the volume"),
+        // It stays without an end, so that others know that something may be missing
+        Err(error) => tracing::error!(volume = %id, %error, "the disk may have lost chunks of the volume"),
     }
 }
