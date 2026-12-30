@@ -202,6 +202,23 @@ async fn test_ranges() {
 }
 
 #[compio::test]
+async fn test_another_chunk_than_the_expected_one_is_not_read() {
+    let (_fixture, volume) = Fixture::new().await;
+    for size in [0, 100, 3 * BLOCK + 5] {
+        let data = data(size);
+        let offset = write(&volume, &data).await;
+        let (crc, end) = (crc32c::crc32c(&data), size as u64);
+        for range in [None, Some(0..end), Some(end..end), Some(end / 2..end)] {
+            let expected = &data[range.clone().map_or(0..size, |range| range.start as usize..size)];
+            let read = volume.read_expected(offset, crc, range.clone()).await;
+            assert_eq!(read.expect("it is this one"), expected);
+            let error = volume.read_expected(offset, crc ^ 1, range).await.expect_err("it is another one");
+            assert!(matches!(error, Error::OtherChunk { offset: at } if at == offset), "{error}");
+        }
+    }
+}
+
+#[compio::test]
 async fn test_a_range_ignores_damage_elsewhere() {
     let (fixture, volume) = Fixture::new().await;
     let data = data(3 * BLOCK);

@@ -142,7 +142,7 @@ impl Volume {
     /// - [`Error::Damaged`] when the chunk is not as it was written.
     /// - [`Error::Io`] when reading failed.
     pub async fn read(&self, offset: Offset) -> Result<Bytes, Error> {
-        self.reader.read(offset, None).await
+        self.reader.read(offset, None, None).await
     }
 
     /// Reads a range of the data of a chunk. It reads and checks no more than
@@ -154,7 +154,23 @@ impl Volume {
     /// Same as [`read`](Self::read), and [`Error::InvalidArgument`] when the
     /// range isn't in the data.
     pub async fn read_range(&self, offset: Offset, range: Range<u64>) -> Result<Bytes, Error> {
-        self.reader.read(offset, Some(range)).await
+        self.reader.read(offset, Some(range), None).await
+    }
+
+    /// Reads all data of a chunk or a range of it, like the two above, but only if all of
+    /// its data has this CRC32C. An offset can lead to the chunk of somebody else, whole
+    /// and good, if the disk is a copy, or was put back to an older state.
+    ///
+    /// # Errors
+    ///
+    /// Same as those, and [`Error::OtherChunk`] when it is another one.
+    pub async fn read_expected(
+        &self,
+        offset: Offset,
+        crc: u32,
+        range: Option<Range<u64>>,
+    ) -> Result<Bytes, Error> {
+        self.reader.read(offset, range, Some(crc)).await
     }
 
     /// Goes through all chunks in the order they were written, without their data.

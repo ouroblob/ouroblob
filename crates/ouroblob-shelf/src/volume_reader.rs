@@ -91,8 +91,14 @@ impl Reader {
         Ok((Self::new(file, path, shelf, uuid, id), len))
     }
 
-    /// Reads `range` of the data of a chunk, or all of it.
-    pub(crate) async fn read(&self, offset: Offset, range: Option<Range<u64>>) -> Result<Bytes, Error> {
+    /// Reads `range` of the data of a chunk, or all of it. The CRC of all is what is
+    /// `expected`, if that is given.
+    pub(crate) async fn read(
+        &self,
+        offset: Offset,
+        range: Option<Range<u64>>,
+        expected: Option<u32>,
+    ) -> Result<Bytes, Error> {
         if (offset.shelf, offset.volume) != (self.shelf, self.id) {
             return Err(Error::InvalidArgument { reason: "the offset is of another volume" });
         }
@@ -111,6 +117,9 @@ impl Reader {
 
         let (head, later) = self.read_ahead(offset, range.as_ref()).await?;
         let header = self.check_header(offset, &head.bytes)?;
+        if expected.is_some_and(|crc| crc != header.data_crc) {
+            return Err(Error::OtherChunk { offset });
+        }
         let len = header.data_len as usize;
         let whole = range.is_none();
         let range = range.unwrap_or(0..len);

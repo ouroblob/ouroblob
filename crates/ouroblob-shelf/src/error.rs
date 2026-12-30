@@ -100,6 +100,13 @@ pub enum Error {
         /// Where a chunk should start.
         offset: Offset,
     },
+    /// A good chunk starts at the offset, but it is not the one that was asked for. The
+    /// disk is a copy, or was put back to an older state.
+    #[error("the chunk at {offset} is another one")]
+    OtherChunk {
+        /// Where the chunk starts.
+        offset: Offset,
+    },
     /// The chunk is damaged, so it can't be read.
     #[error("the chunk at {offset} is damaged: {reason}")]
     Damaged {
