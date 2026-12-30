@@ -10,6 +10,7 @@ mod key;
 mod list;
 mod object;
 mod owner;
+mod part;
 mod record;
 mod record_catalog;
 mod upload;
