@@ -76,11 +76,17 @@ impl Directory {
         self.path.join(name)
     }
 
+    /// Returns a descriptor of it that may go to another thread.
+    #[cfg(not(compio_sim))]
+    pub(crate) fn descriptor(&self) -> io::Result<OwnedFd> {
+        self.fd.try_clone()
+    }
+
     /// Returns it for use on this thread.
     #[cfg(not(compio_sim))]
     #[allow(unsafe_code)]
     fn dir(&self) -> io::Result<Dir> {
-        let fd = self.fd.try_clone()?;
+        let fd = self.descriptor()?;
         // SAFETY: the descriptor is a new one, and nobody else owns it
         Ok(unsafe { Dir::from_raw_fd(fd.into_raw_fd()) })
     }
@@ -97,7 +103,7 @@ impl Directory {
             .await
             .map(|entries| entries.map(|entry| entry.file_name().to_string_lossy().into_owned()).collect());
         #[cfg(not(compio_sim))]
-        let names = match self.fd.try_clone() {
+        let names = match self.descriptor() {
             Ok(fd) => blocking::run(move || read_names(&fd)).await,
             Err(error) => Err(error),
         };

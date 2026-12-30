@@ -161,7 +161,7 @@ impl Shelf {
         if !exists && !options.create {
             return Err(missing());
         }
-        let lock = Lock::take(path).await?;
+        let lock = Lock::take(&dir).await?;
         let meta = if exists || has_meta(&dir).await? {
             read_meta(&dir, options).await?
         } else {

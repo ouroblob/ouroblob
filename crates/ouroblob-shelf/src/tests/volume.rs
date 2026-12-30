@@ -6,6 +6,7 @@ use crate::chunk::BLOCK;
 use crate::chunk::MAX_DATA;
 use crate::chunk::MAX_OWNER;
 use crate::chunk::chunk_size;
+use crate::directory::Directory;
 use crate::format::PAGE;
 use crate::format::seal;
 use crate::format::u16_at;
@@ -21,7 +22,8 @@ struct Fixture {
 }
 
 async fn lock(dir: &tempfile::TempDir) -> Arc<Lock> {
-    Arc::new(Lock::take(dir.path()).await.expect("locks it"))
+    let dir = Directory::open(dir.path()).await.expect("opens it");
+    Arc::new(Lock::take(&dir).await.expect("locks it"))
 }
 
 impl Fixture {

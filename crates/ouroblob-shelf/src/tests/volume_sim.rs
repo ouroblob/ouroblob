@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::path::Path;
 use std::time::Duration;
 
 use compio_sim::fs::CrashPoint;
@@ -89,11 +88,12 @@ impl Log {
 
 async fn create(path: &str) -> Result<Volume, Error> {
     let header = VolumeHeader { shelf: UUID, id: ID, created_ms: 1 };
-    let lock = Arc::new(Lock::take(Path::new("/")).await?);
+    let dir = Directory::open("/").await?;
+    let lock = Arc::new(Lock::take(&dir).await?);
     let mut options = compio::fs::OpenOptions::new();
     let file = options.read(true).write(true).create_new(true).open(path).await.map_err(Error::io(path))?;
     let volume = Volume::create(file, path.into(), SHELF, header, lock, Health::default()).await?;
-    Directory::open("/").await?.sync().await?;
+    dir.sync().await?;
     Ok(volume)
 }
 

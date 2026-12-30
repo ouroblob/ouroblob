@@ -1,10 +1,10 @@
 use std::io;
-use std::path::Path;
 #[cfg(compio_sim)]
 use std::sync::atomic::AtomicU64;
 #[cfg(compio_sim)]
 use std::sync::atomic::Ordering;
 
+use crate::directory::Directory;
 use crate::error::Error;
 use crate::space::Space;
 
@@ -29,23 +29,29 @@ pub(crate) struct Lock {
 
 impl Lock {
     #[cfg(not(compio_sim))]
-    pub(crate) async fn take(dir: &Path) -> Result<Self, Error> {
-        let dir = dir.to_path_buf();
+    pub(crate) async fn take(dir: &Directory) -> Result<Self, Error> {
+        use std::fs::TryLockError;
+
+        use rustix::fs::Mode;
+        use rustix::fs::OFlags;
+
+        let path = dir.path_of(LOCK);
+        let fd = dir.descriptor().map_err(Error::io(&path))?;
         // A disk that hangs must not hold up the thread
-        crate::blocking::run(move || {
-            let path = dir.join(LOCK);
-            let file = std::fs::File::create(&path).map_err(Error::io(&path))?;
-            match file.try_lock() {
-                Ok(()) => Ok(Self { file }),
-                Err(std::fs::TryLockError::WouldBlock) => Err(Error::Locked { dir }),
-                Err(std::fs::TryLockError::Error(error)) => Err(Error::io(&path)(error)),
-            }
+        let locked = crate::blocking::run(move || {
+            let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::CLOEXEC;
+            let file = rustix::fs::openat(fd, LOCK, flags, Mode::from_raw_mode(0o666));
+            let file = std::fs::File::from(file.map_err(|error| TryLockError::Error(error.into()))?);
+            file.try_lock().map(|()| Self { file })
+        });
+        locked.await.map_err(|error: TryLockError| match error {
+            TryLockError::WouldBlock => Error::Locked { dir: dir.path().into() },
+            TryLockError::Error(error) => Error::io(path)(error),
         })
-        .await
     }
 
     #[cfg(compio_sim)]
-    pub(crate) async fn take(_dir: &Path) -> Result<Self, Error> {
+    pub(crate) async fn take(_dir: &Directory) -> Result<Self, Error> {
         Ok(Self { free: AtomicU64::new(SIMULATED_BYTES) })
     }
 
