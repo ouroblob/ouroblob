@@ -20,6 +20,7 @@ use crate::Nodes;
 use crate::VolumeInfo;
 use crate::VolumeKey;
 use crate::VolumeKind;
+use crate::VolumeWriter;
 use crate::cluster_view::ClusterView;
 use crate::health::Health;
 use crate::health::Outcome;
@@ -137,7 +138,7 @@ impl<N: Nodes> Watched<N> {
 }
 
 impl<N: Nodes> Nodes for Watched<N> {
-    type Writer = N::Writer;
+    type Writer = WatchedWriter<N::Writer>;
 
     async fn volume_list(&self, shelf: ShelfId) -> Result<Vec<VolumeInfo>, Error> {
         self.call(self.owner(shelf), Purpose::Read, LONG, self.nodes.volume_list(shelf)).await
@@ -169,11 +170,57 @@ impl<N: Nodes> Nodes for Watched<N> {
         length: u64,
     ) -> Result<Self::Writer, Error> {
         let create = self.nodes.volume_create(node, kind, length);
-        self.call(Some(node), Purpose::Write, QUICK, create).await
+        let writer = self.call(Some(node), Purpose::Write, QUICK, create).await;
+        if writer.is_err() {
+            // All that was written for the group is lost
+            self.health.note(node, Purpose::Write, Outcome::Costly);
+        }
+        Ok(WatchedWriter { writer: writer?, node, health: self.health.clone() })
     }
 
     async fn volume_read(&self, volume: VolumeKey, range: Range<u64>) -> Result<Bytes, Error> {
         let read = self.nodes.volume_read(volume, range);
         self.call(self.owner(volume.shelf), Purpose::Read, QUICK, read).await
+    }
+}
+
+/// Writes a volume to a node, which is left alone for a while if that fails.
+#[derive(Debug)]
+pub(crate) struct WatchedWriter<W> {
+    writer: W,
+    node: NodeId,
+    health: Rc<Health>,
+}
+
+impl<W> WatchedWriter<W> {
+    fn note<T>(
+        health: &Health,
+        node: NodeId,
+        (result, outcome): (Result<T, Error>, Outcome),
+    ) -> Result<T, Error> {
+        // All that was written for the group is lost
+        let outcome = if outcome == Outcome::Failed { Outcome::Costly } else { outcome };
+        health.note(node, Purpose::Write, outcome);
+        result
+    }
+}
+
+impl<W: VolumeWriter> VolumeWriter for WatchedWriter<W> {
+    fn volume(&self) -> VolumeKey {
+        self.writer.volume()
+    }
+
+    async fn chunk_write(&mut self, owner: Bytes, data: Bytes) -> Result<Offset, Error> {
+        let written = in_time(LONG, self.writer.chunk_write(owner, data)).await;
+        Self::note(&self.health, self.node, written)
+    }
+
+    async fn bytes_write(&mut self, data: Bytes) -> Result<(), Error> {
+        let written = in_time(LONG, self.writer.bytes_write(data)).await;
+        Self::note(&self.health, self.node, written)
+    }
+
+    async fn close(self) -> Result<u64, Error> {
+        Self::note(&self.health, self.node, in_time(LONG, self.writer.close()).await)
     }
 }
