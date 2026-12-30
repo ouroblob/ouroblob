@@ -107,12 +107,13 @@ async fn test_a_shelf_is_full_until_stats_find_room() {
 async fn test_stats_leave_no_file_behind() {
     let disk = compio_sim::fs::Disk::current();
     let shelf = Shelf::open("/shelf", OPTIONS).await.expect("creates it");
-    let before = directory::list(Path::new("/shelf")).await.expect("lists it");
+    let names = async || shelf.0.dir.list().await.expect("lists it");
+    let before = names().await;
     for (n, kind) in [(1, DiskOp::Write), (1, DiskOp::Sync), (100, DiskOp::Sync)] {
         disk.fail_at(n, ENOSPC, OpFilter::any().kinds([kind]));
         shelf.stats().await.expect("the disk works");
         assert_eq!(shelf.load().full, n == 1);
-        assert_eq!(directory::list(Path::new("/shelf")).await.expect("lists it"), before);
+        assert_eq!(names().await, before);
     }
 }
 

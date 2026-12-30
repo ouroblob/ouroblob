@@ -13,7 +13,6 @@ use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
 
 use crate::clock::now_ms;
-use crate::directory;
 use crate::directory::Directory;
 use crate::error::Error;
 use crate::health::Health;
@@ -123,7 +122,7 @@ pub struct Shelf(Arc<Inner>);
 
 #[derive(Debug)]
 struct Inner {
-    dir: PathBuf,
+    dir: Directory,
     volumes: Directory,
     trash: Directory,
     info: ShelfInfo,
@@ -146,27 +145,34 @@ impl Shelf {
     /// When `dir` has other files or no shelf, is open in another process, or holds a
     /// shelf that is damaged or was created with other options.
     pub async fn open(dir: impl AsRef<Path>, options: ShelfOptions) -> Result<Self, Error> {
-        let dir = dir.as_ref();
-        // Before the lock, which would leave a file in a directory of others
-        let exists = find_meta(dir).await?;
-        if !exists {
-            if !options.create {
-                return Err(Error::Missing { dir: dir.into(), id: options.id });
+        let path = dir.as_ref();
+        let missing = || Error::Missing { dir: path.into(), id: options.id };
+        let dir = match Directory::open(path).await {
+            Err(error) if error.is_not_found() => {
+                if !options.create {
+                    return Err(missing());
+                }
+                create_directory(path).await?
             }
-            directory::create(dir).await.map_err(Error::io(dir))?;
+            dir => dir?,
+        };
+        // Before the lock, which would leave a file in a directory of others
+        let exists = has_meta(&dir).await?;
+        if !exists && !options.create {
+            return Err(missing());
         }
-        let lock = Lock::take(dir).await?;
-        let meta = if exists || find_meta(dir).await? {
-            read_meta(dir, options).await?
+        let lock = Lock::take(path).await?;
+        let meta = if exists || has_meta(&dir).await? {
+            read_meta(&dir, options).await?
         } else {
-            create_shelf(dir, options).await?
+            create_shelf(&dir, options).await?
         };
 
         // The numbers of deleted volumes must not come back: a stale place
         // would find other data. The highest is always there to be seen, as
         // its file is only removed once there is a higher one.
-        let trash = Directory::open(dir.join(TRASH)).await?;
-        let volumes = Directory::open(dir.join(VOLUMES)).await?;
+        let trash = dir.open_dir(TRASH).await?;
+        let volumes = dir.open_dir(VOLUMES).await?;
         let mut highest = 0;
         for sub in [&trash, &volumes] {
             for name in sub.list().await? {
@@ -187,7 +193,7 @@ impl Shelf {
 
         #[cfg_attr(compio_sim, allow(clippy::arc_with_non_send_sync, reason = "a simulation has one thread"))]
         let inner = Arc::new(Inner {
-            dir: dir.to_path_buf(),
+            dir,
             volumes,
             trash,
             info: ShelfInfo { id: meta.id, uuid: meta.uuid, disk: meta.disk },
@@ -206,11 +212,14 @@ impl Shelf {
     ///
     /// When `dir` has other files but no shelf, or its shelf is damaged.
     pub async fn find(dir: impl AsRef<Path>) -> Result<Option<ShelfInfo>, Error> {
-        let dir = dir.as_ref();
-        if !find_meta(dir).await? {
+        let dir = match Directory::open(dir.as_ref()).await {
+            Err(error) if error.is_not_found() => return Ok(None),
+            dir => dir?,
+        };
+        if !has_meta(&dir).await? {
             return Ok(None);
         }
-        let ShelfMeta { id, uuid, disk } = load_meta(dir).await?;
+        let ShelfMeta { id, uuid, disk } = load_meta(&dir).await?;
         Ok(Some(ShelfInfo { id, uuid, disk }))
     }
 
@@ -241,15 +250,14 @@ impl Shelf {
     /// Writes to the disk. The space and the names of the volumes come from
     /// memory, also when the disk hangs or is gone.
     async fn probe(&self) -> Result<(), Error> {
-        let path = self.0.dir.join(PROBE);
-        let errors: Vec<_> = directory::probe(&path).await.into_iter().filter_map(Result::err).collect();
+        let errors: Vec<_> = self.0.dir.probe(PROBE).await.into_iter().filter_map(Result::err).collect();
         if errors.is_empty() {
             self.0.health.clear_full();
         }
         errors.iter().for_each(|error| self.0.health.note(error));
         // If there is just no room, the disk works, and `full` tells the rest
         match errors.into_iter().find(|error| !is_no_room(error)) {
-            Some(error) => Err(Error::io(path)(error)),
+            Some(error) => Err(Error::io(self.0.dir.path_of(PROBE))(error)),
             None => Ok(()),
         }
     }
@@ -271,7 +279,7 @@ impl Shelf {
     }
 
     fn space(&self) -> Result<Space, Error> {
-        self.0.lock.space().map_err(Error::io(&self.0.dir))
+        self.0.lock.space().map_err(Error::io(self.0.dir.path()))
     }
 
     /// Promises to create a volume soon, on this thread or another one. It counts
@@ -372,7 +380,7 @@ impl Shelf {
         if id.get() >= self.0.first_new {
             match self.inspect(id).await {
                 Ok(VolumeInfo { closed: false, .. }) => {
-                    return Err(Error::NotClosed { dir: self.0.dir.clone(), id });
+                    return Err(Error::NotClosed { dir: self.0.dir.path().into(), id });
                 }
                 // It may be in the trash already
                 Ok(_) | Err(Error::NoVolume { .. }) => {}
@@ -380,13 +388,13 @@ impl Shelf {
             }
         }
         let (volumes, trash, name) = (&self.0.volumes, &self.0.trash, volume_name(id));
-        match volumes.move_file(&name, trash).await {
+        match volumes.rename(&name, trash, &name).await {
             // After a crash the file may have both names, and then the move does
             // nothing
             Ok(()) => volumes.remove_file(&name).await?,
             Err(error) if error.is_not_found() => {
                 if !trash.has(&name).await? {
-                    return Err(Error::NoVolume { dir: self.0.dir.clone(), id });
+                    return Err(Error::NoVolume { dir: self.0.dir.path().into(), id });
                 }
             }
             Err(error) => return Err(error),
@@ -407,7 +415,7 @@ impl Shelf {
         let (volumes, name) = (&self.0.volumes, volume_name(id));
         match volumes.open_file(&name, OpenOptions::new().read(true)).await {
             Ok(file) => Ok((file, volumes.path_of(&name))),
-            Err(error) if error.is_not_found() => Err(Error::NoVolume { dir: self.0.dir.clone(), id }),
+            Err(error) if error.is_not_found() => Err(Error::NoVolume { dir: self.0.dir.path().into(), id }),
             Err(error) => Err(error),
         }
     }
@@ -442,14 +450,19 @@ impl Reservation {
     }
 }
 
-/// Whether `dir` holds a shelf; if not, it must be fit for a new one: missing,
-/// empty, or with what a creation that didn't finish left.
-async fn find_meta(dir: &Path) -> Result<bool, Error> {
-    let names = match directory::list(dir).await {
-        Ok(names) => names,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(Error::io(dir)(error)),
-    };
+/// Creates a directory, unless it exists, and opens it. The one above it must
+/// exist.
+async fn create_directory(path: &Path) -> Result<Directory, Error> {
+    match compio::fs::create_dir(path).await {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(Error::io(path)(error)),
+        _ => Directory::open(path).await,
+    }
+}
+
+/// Whether `dir` holds a shelf; if not, it must be fit for a new one: empty, or
+/// with what a creation that didn't finish left.
+async fn has_meta(dir: &Directory) -> Result<bool, Error> {
+    let names = dir.list().await?;
     if names.iter().any(|name| name == META) {
         return Ok(true);
     }
@@ -457,55 +470,49 @@ async fn find_meta(dir: &Path) -> Result<bool, Error> {
         match name.as_str() {
             LOCK | PROBE | NEW_META | LOST_AND_FOUND => {}
             VOLUMES | TRASH => {
-                let sub = dir.join(&name);
-                if let Some(file) = directory::list(&sub).await.map_err(Error::io(&sub))?.first() {
-                    return Err(Error::NotAShelf { dir: dir.into(), found: format!("{name}/{file}") });
+                if let Some(file) = dir.open_dir(&name).await?.list().await?.first() {
+                    return Err(Error::NotAShelf { dir: dir.path().into(), found: format!("{name}/{file}") });
                 }
             }
-            _ => return Err(Error::NotAShelf { dir: dir.into(), found: name }),
+            _ => return Err(Error::NotAShelf { dir: dir.path().into(), found: name }),
         }
     }
     Ok(false)
 }
 
-async fn load_meta(dir: &Path) -> Result<ShelfMeta, Error> {
-    let path = dir.join(META);
-    let content = compio::fs::read(&path).await.map_err(Error::io(&path))?;
-    ShelfMeta::decode(&content).map_err(|reason| Error::Invalid { path, reason })
+async fn load_meta(dir: &Directory) -> Result<ShelfMeta, Error> {
+    let content = dir.read(META).await?;
+    ShelfMeta::decode(&content).map_err(|reason| Error::Invalid { path: dir.path_of(META), reason })
 }
 
 /// Reads what the shelf is, which must be what the options say.
-async fn read_meta(dir: &Path, options: ShelfOptions) -> Result<ShelfMeta, Error> {
+async fn read_meta(dir: &Directory, options: ShelfOptions) -> Result<ShelfMeta, Error> {
     let meta = load_meta(dir).await?;
     if (meta.id, meta.uuid, meta.disk) != (options.id, options.uuid, options.disk) {
         return Err(Error::Mismatch {
-            dir: dir.into(),
+            dir: dir.path().into(),
             expected: format!("{} ({}, {})", options.id, options.uuid, options.disk),
             found: format!("{} ({}, {})", meta.id, meta.uuid, meta.disk),
         });
     }
     // An earlier open may have died between the rename and its sync
-    directory::sync(dir).await.map_err(Error::io(dir))?;
+    dir.sync().await?;
     Ok(meta)
 }
 
 /// Creates the shelf. `shelf.meta` comes last, and whole: a directory that has
 /// it has everything else, and its own name is durable.
-async fn create_shelf(dir: &Path, options: ShelfOptions) -> Result<ShelfMeta, Error> {
-    // Not `dir.parent()`, which is wrong for a link and empty for `disk1`
-    let parent = dir.join("..");
-    directory::sync(&parent).await.map_err(Error::io(&parent))?;
+async fn create_shelf(dir: &Directory, options: ShelfOptions) -> Result<ShelfMeta, Error> {
+    dir.open_dir("..").await?.sync().await?;
     for sub in [VOLUMES, TRASH] {
-        let sub = dir.join(sub);
-        directory::create(&sub).await.map_err(Error::io(&sub))?;
+        dir.create_dir(sub).await?;
     }
     let meta = ShelfMeta { id: options.id, uuid: options.uuid, disk: options.disk };
-    let (new_path, path) = (dir.join(NEW_META), dir.join(META));
-    directory::remove_file(&new_path).await.map_err(Error::io(&new_path))?;
-    directory::create_file(&new_path, meta.encode()).await.map_err(Error::io(&new_path))?;
-    directory::sync(dir).await.map_err(Error::io(dir))?;
-    compio::fs::rename(&new_path, &path).await.map_err(Error::io(&path))?;
-    directory::sync(dir).await.map_err(Error::io(dir))?;
+    dir.remove_file(NEW_META).await?;
+    dir.create_file(NEW_META, meta.encode()).await?;
+    dir.sync().await?;
+    dir.rename(NEW_META, dir, META).await?;
+    dir.sync().await?;
     Ok(meta)
 }
 

@@ -10,7 +10,6 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::path::PathBuf;
 
-use compio::buf::BufResult;
 use compio::fs::Dir;
 use compio::fs::File;
 use compio::fs::OpenOptions;
@@ -38,11 +37,38 @@ pub(crate) struct Directory {
 impl Directory {
     pub(crate) async fn open(path: impl Into<PathBuf>) -> Result<Self, Error> {
         let path = path.into();
-        let dir = Dir::open(&path).await.map_err(Error::io(&path))?;
+        Self::new(Dir::open(&path).await, path)
+    }
+
+    fn new(opened: io::Result<Dir>, path: PathBuf) -> Result<Self, Error> {
+        let dir = opened.map_err(Error::io(&path))?;
         #[cfg(not(compio_sim))]
         return Ok(Self { fd: dir.as_fd().try_clone_to_owned().map_err(Error::io(&path))?, path });
         #[cfg(compio_sim)]
         Ok(Self { dir, path })
+    }
+
+    /// Opens a directory in it, or the one above it if the `name` is `..`.
+    pub(crate) async fn open_dir(&self, name: &str) -> Result<Self, Error> {
+        let path = self.path_of(name);
+        let opened = async { self.dir()?.open_dir(name).await };
+        Self::new(opened.await, path)
+    }
+
+    /// Creates a directory in it, unless it exists.
+    pub(crate) async fn create_dir(&self, name: &str) -> Result<(), Error> {
+        let created = async { self.dir()?.create_dir(name).await };
+        match created.await {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                Err(Error::io(self.path_of(name))(error))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Returns its path, for messages.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
     }
 
     /// Returns the path of what is called `name` in it, for messages.
@@ -67,7 +93,9 @@ impl Directory {
     /// The names in it.
     pub(crate) async fn list(&self) -> Result<Vec<String>, Error> {
         #[cfg(compio_sim)]
-        let names = list(&self.path).await;
+        let names = compio::fs::read_dir(&self.path)
+            .await
+            .map(|entries| entries.map(|entry| entry.file_name().to_string_lossy().into_owned()).collect());
         #[cfg(not(compio_sim))]
         let names = match self.fd.try_clone() {
             Ok(fd) => blocking::run(move || read_names(&fd)).await,
@@ -82,6 +110,23 @@ impl Directory {
         opened.await.map_err(Error::io(self.path_of(name)))
     }
 
+    /// Creates a file with `content`, which is durable when this returns, unlike
+    /// its name.
+    pub(crate) async fn create_file(&self, name: &str, content: Vec<u8>) -> Result<(), Error> {
+        let mut file = self.open_file(name, OpenOptions::new().write(true).create_new(true)).await?;
+        let written = async {
+            file.write_all_at(content, 0).await.0?;
+            file.sync_all().await
+        };
+        written.await.map_err(Error::io(self.path_of(name)))
+    }
+
+    /// Reads all of a file.
+    pub(crate) async fn read(&self, name: &str) -> Result<Vec<u8>, Error> {
+        let read = async { self.dir()?.read(name).await };
+        read.await.map_err(Error::io(self.path_of(name)))
+    }
+
     /// Gives a file a second name, which must be free.
     pub(crate) async fn hard_link(&self, name: &str, new: &str) -> Result<(), Error> {
         let linked = async {
@@ -91,10 +136,11 @@ impl Directory {
         linked.await.map_err(Error::io(self.path_of(new)))
     }
 
-    /// Moves a file to another directory, where it replaces one of the same name.
-    pub(crate) async fn move_file(&self, name: &str, to: &Self) -> Result<(), Error> {
-        let moved = async { self.dir()?.rename(name, &to.dir()?, name).await };
-        moved.await.map_err(Error::io(self.path_of(name)))
+    /// Moves a file to the name `new` in the directory `to`, where it replaces one
+    /// that is there.
+    pub(crate) async fn rename(&self, name: &str, to: &Self, new: &str) -> Result<(), Error> {
+        let renamed = async { self.dir()?.rename(name, &to.dir()?, new).await };
+        renamed.await.map_err(Error::io(self.path_of(name)))
     }
 
     /// Whether it has something called `name`.
@@ -109,13 +155,25 @@ impl Directory {
 
     /// Removes a file, unless it is gone already.
     pub(crate) async fn remove_file(&self, name: &str) -> Result<(), Error> {
-        let removed = async { self.dir()?.remove_file(name).await };
-        match removed.await {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                Err(Error::io(self.path_of(name))(error))
-            }
-            _ => Ok(()),
+        self.remove(name).await.map_err(Error::io(self.path_of(name)))
+    }
+
+    async fn remove(&self, name: &str) -> io::Result<()> {
+        match self.dir()?.remove_file(name).await {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
         }
+    }
+
+    /// Creates a small file, writes it to disk, and removes it again. Returns how the
+    /// first two went, and the last one.
+    ///
+    /// So the disk has to work, and there must be room for one more file. It doesn't
+    /// matter if others do the same at once, or if a crash left the file.
+    pub(crate) async fn probe(&self, name: &str) -> [io::Result<()>; 2] {
+        let written = async { write_probe(&self.dir()?, name).await };
+        // Also after an error: the next one must need a new file again
+        [written.await, self.remove(name).await]
     }
 
     /// Makes the names in it durable.
@@ -142,70 +200,10 @@ fn read_names(dir: &OwnedFd) -> io::Result<Vec<String>> {
     Ok(names)
 }
 
-/// The names of the entries of `dir`.
-///
-/// compio can only list a directory under compio-sim.
-pub(crate) async fn list(dir: &Path) -> io::Result<Vec<String>> {
-    #[cfg(compio_sim)]
-    let names = compio::fs::read_dir(dir).await?.map(|entry| entry.file_name()).collect::<Vec<_>>();
-    #[cfg(not(compio_sim))]
-    let names = {
-        let dir = dir.to_path_buf();
-        let read = move || {
-            let entries = std::fs::read_dir(dir)?;
-            entries.map(|entry| Ok(entry?.file_name())).collect::<io::Result<Vec<_>>>()
-        };
-        blocking::run(read).await?
-    };
-    Ok(names.into_iter().map(|name| name.to_string_lossy().into_owned()).collect())
-}
-
-/// Creates `dir` unless it exists. Its parent must exist.
-pub(crate) async fn create(dir: &Path) -> io::Result<()> {
-    match compio::fs::create_dir(dir).await {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        result => result,
-    }
-}
-
-/// Removes a file, unless it is gone already.
-pub(crate) async fn remove_file(path: &Path) -> io::Result<()> {
-    match compio::fs::remove_file(path).await {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        result => result,
-    }
-}
-
-/// Makes the names in `dir` durable.
-pub(crate) async fn sync(dir: &Path) -> io::Result<()> {
-    let file = File::open(dir).await?;
-    file.sync_all().await?;
-    file.close().await
-}
-
-/// Creates a file with `content`, which is durable when this returns, unlike
-/// its name.
-pub(crate) async fn create_file(path: &Path, content: Vec<u8>) -> io::Result<File> {
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path).await?;
-    let BufResult(result, _) = file.write_all_at(content, 0).await;
-    result?;
-    file.sync_all().await?;
-    Ok(file)
-}
-
-/// Creates a small file, writes it to disk, and removes it again. Returns how the
-/// first two went, and the last one.
-///
-/// So the disk has to work, and there must be room for one more file. It doesn't
-/// matter if others do the same at once, or if a crash left the file.
-pub(crate) async fn probe(path: &Path) -> [io::Result<()>; 2] {
-    let written = write_probe(path).await;
-    // Also after an error: the next one must need a new file again
-    [written, remove_file(path).await]
-}
-
-async fn write_probe(path: &Path) -> io::Result<()> {
-    let mut file = OpenOptions::new().write(true).create(true).truncate(true).open(path).await?;
+/// Creates a small file, and writes it to disk.
+async fn write_probe(dir: &Dir, name: &str) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    let mut file = dir.open_file_with(name, options.write(true).create(true).truncate(true)).await?;
     // Some file systems keep less than this next to the name of the file
     file.write_all_at(vec![0; PAGE], 0).await.0?;
     file.sync_all().await?;

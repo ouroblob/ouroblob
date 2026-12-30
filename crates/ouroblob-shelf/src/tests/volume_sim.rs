@@ -11,7 +11,7 @@ use compio_sim::rand::below;
 use futures_util::future;
 
 use super::*;
-use crate::directory;
+use crate::directory::Directory;
 use crate::format::PAGE;
 
 const SHELF: ShelfId = ShelfId::new(1);
@@ -93,7 +93,7 @@ async fn create(path: &str) -> Result<Volume, Error> {
     let mut options = compio::fs::OpenOptions::new();
     let file = options.read(true).write(true).create_new(true).open(path).await.map_err(Error::io(path))?;
     let volume = Volume::create(file, path.into(), SHELF, header, lock, Health::default()).await?;
-    directory::sync(Path::new("/")).await.map_err(Error::io("/"))?;
+    Directory::open("/").await?.sync().await?;
     Ok(volume)
 }
 
