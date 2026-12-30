@@ -41,8 +41,9 @@ async fn test_parts_become_an_object() {
     let parts = document(&[(2, &first_etag), (7, &last)]);
     let wrong_size = [("x-amz-mp-object-size", "3")];
     assert_eq!(client.send("POST", &upload, &wrong_size, &parts).error(), (400, "InvalidRequest"));
-    let headers = [("if-none-match", "*"), ("x-amz-checksum-crc32", "AAAA")];
-    let answer = client.send("POST", &upload, &headers, &parts);
+    let unknown = [("x-amz-checksum-crc32", "AAAA")];
+    assert_eq!(client.send("POST", &upload, &unknown, &parts).error(), (400, "InvalidRequest"));
+    let answer = client.send("POST", &upload, &[("if-none-match", "*")], &parts);
     assert_eq!((answer.status, answer.text("Key")), (200, Some("a")), "{}", answer.body);
     assert_eq!(answer.text("Location"), Some("http://localhost/bucket/a"));
     let object = client.send("GET", "/bucket/a", &[], "");

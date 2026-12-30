@@ -1,9 +1,11 @@
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use crate::checksum::Algorithm;
 use crate::payload::Payload;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
+use crate::sum::Sum;
 
 /// The longest document that a client can send: enough for all parts of an upload, each
 /// with a checksum.
@@ -46,6 +48,30 @@ pub(crate) struct CompletedPart {
     pub(crate) part_number: u32,
     #[serde(rename = "ETag")]
     pub(crate) etag: String,
+    #[serde(rename = "ChecksumCRC32")]
+    pub(crate) crc32: Option<String>,
+    #[serde(rename = "ChecksumCRC32C")]
+    pub(crate) crc32c: Option<String>,
+    #[serde(rename = "ChecksumCRC64NVME")]
+    pub(crate) crc64nvme: Option<String>,
+    #[serde(rename = "ChecksumSHA1")]
+    pub(crate) sha1: Option<String>,
+    #[serde(rename = "ChecksumSHA256")]
+    pub(crate) sha256: Option<String>,
+}
+
+impl CompletedPart {
+    /// Returns the checksums that the client says the part has.
+    pub(crate) fn sums(&self) -> impl Iterator<Item = Sum> {
+        let values = [
+            (Algorithm::Crc32, &self.crc32),
+            (Algorithm::Crc32c, &self.crc32c),
+            (Algorithm::Crc64Nvme, &self.crc64nvme),
+            (Algorithm::Sha1, &self.sha1),
+            (Algorithm::Sha256, &self.sha256),
+        ];
+        values.into_iter().filter_map(|(algorithm, value)| Some(Sum { algorithm, value: value.clone()? }))
+    }
 }
 
 /// Reads a document from the body of a request.

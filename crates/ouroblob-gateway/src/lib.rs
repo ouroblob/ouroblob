@@ -31,10 +31,10 @@ mod server;
 mod signature;
 mod store;
 mod stream;
-#[allow(dead_code, reason = "what uses it is still to come")]
 mod sum;
 mod unsupported;
 mod upload_lists;
+mod upload_sum;
 mod uploads;
 mod worker;
 mod xml;

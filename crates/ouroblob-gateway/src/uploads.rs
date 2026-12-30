@@ -24,6 +24,7 @@ use crate::objects::write_checksum;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
 use crate::unsupported;
+use crate::upload_sum;
 use crate::xml::Xml;
 use crate::xml_request;
 use crate::xml_request::CompleteMultipartUpload;
@@ -87,13 +88,14 @@ impl<S: Store> Gateway<S> {
 
     async fn complete_upload(&self, upload: &Upload, call: Call<'_>) -> Result<Answer, S3Error> {
         let condition = object_headers::write_condition(call.headers)?;
-        // The checksum would be that of the object, but those of the parts aren't stored
-        let CompleteMultipartUpload { parts } = xml_request::read(call.payload.without_checksum()).await?;
-        let trim = |CompletedPart { part_number, etag }| PartId {
-            number: part_number,
-            etag: etag.trim_matches('"').to_ascii_lowercase(),
+        // The checksum in the headers is that of the object
+        let CompleteMultipartUpload { parts: completed } =
+            xml_request::read(call.payload.without_checksum()).await?;
+        let trim = |part: &CompletedPart| PartId {
+            number: part.part_number,
+            etag: part.etag.trim_matches('"').to_ascii_lowercase(),
         };
-        let parts: Vec<_> = parts.into_iter().map(trim).collect();
+        let parts: Vec<_> = completed.iter().map(trim).collect();
         if parts.is_empty() {
             return Err(malformed("An object needs at least one part."));
         }
@@ -103,7 +105,13 @@ impl<S: Store> Gateway<S> {
                 "The parts must be in the order of their numbers.",
             ));
         }
-        let size = self.size_of_parts(upload, &parts).await?;
+        let found = self.find_parts(upload, &parts).await?;
+        completed
+            .iter()
+            .zip(&found)
+            .try_for_each(|(completed, part)| upload_sum::check_part(completed, part))?;
+        let sum = upload_sum::of_object(call.headers, &found)?;
+        let size: u64 = found.iter().map(|part| part.size).sum();
         if let Some(expected) = call.headers.get("x-amz-mp-object-size")
             && expected.as_bytes() != size.to_string().as_bytes()
         {
@@ -113,35 +121,43 @@ impl<S: Store> Gateway<S> {
             ));
         }
         let etag = etag_of_parts(&parts).ok_or(StoreError::NoPart)?;
-        let object = self.store.upload_complete(upload, &parts, etag, None, condition).await?;
+        let object = self
+            .store
+            .upload_complete(upload, &parts, etag, sum.as_ref().map(ToString::to_string), condition)
+            .await?;
         let host = call.headers.get(HOST).and_then(|host| host.to_str().ok()).unwrap_or_default();
         Ok(answer::xml(Xml::document("CompleteMultipartUploadResult", |xml| {
             xml.text("Location", format_args!("http://{host}{}", call.path));
             xml.text("Bucket", &upload.bucket);
             xml.text("Key", &upload.name);
             xml.text("ETag", format_args!("\"{}\"", object.etag));
+            if let Some(sum) = &sum {
+                sum.write_xml(xml);
+            }
         })))
     }
 
-    /// Checks that all parts are there and are large enough, and adds up their sizes.
-    async fn size_of_parts(&self, upload: &Upload, parts: &[PartId]) -> Result<u64, S3Error> {
-        let mut size = 0;
+    /// Returns the parts, which must all be there and be large enough.
+    async fn find_parts(&self, upload: &Upload, parts: &[PartId]) -> Result<Vec<Part>, S3Error> {
+        let mut found = Vec::new();
         let mut wanted = parts.iter().peekable();
         let mut after = 0;
         loop {
             let page = self.store.part_list(upload, after, PARTS_AT_ONCE).await?;
-            for Part { number, size: length, etag, .. } in &page.parts {
-                if wanted.next_if(|part| part.number == *number && part.etag == *etag).is_some() {
-                    size += length;
-                    if *length < MIN_PART && wanted.peek().is_some() {
-                        let message = format!("Part {number} has less than 5 MiB, and is not the last one.");
+            let last = page.parts.last().map(|part| part.number);
+            for part in page.parts {
+                if wanted.next_if(|id| id.number == part.number && id.etag == part.etag).is_some() {
+                    if part.size < MIN_PART && wanted.peek().is_some() {
+                        let message =
+                            format!("Part {} has less than 5 MiB, and is not the last one.", part.number);
                         return Err(S3Error::new(Code::EntityTooSmall, message));
                     }
+                    found.push(part);
                 }
             }
-            match page.parts.last() {
-                Some(last) if page.more => after = last.number,
-                _ if wanted.peek().is_none() => return Ok(size),
+            match last {
+                Some(last) if page.more => after = last,
+                _ if wanted.peek().is_none() => return Ok(found),
                 _ => return Err(StoreError::NoPart.into()),
             }
         }

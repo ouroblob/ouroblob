@@ -73,17 +73,27 @@ enum Hasher {
 }
 
 impl Checksum {
-    /// Returns the checksum that the client sends in a header or in a trailer, if it does.
-    pub(crate) fn find(headers: &HeaderMap) -> Result<Option<Self>, S3Error> {
+    /// Returns the checksum in the headers, if there is one.
+    pub(crate) fn in_headers(headers: &HeaderMap) -> Result<Option<Sum>, S3Error> {
         let mut found = Vec::new();
         for (name, value) in headers {
             if let Some(name) = name.as_str().strip_prefix(HEADER_PREFIX)
                 && !OTHER_HEADERS.contains(&name)
             {
                 let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
-                found.push(Self::new(Algorithm::parse(name)?, Some(value)));
+                found.push(Sum { algorithm: Algorithm::parse(name)?, value });
             }
         }
+        if found.len() > 1 {
+            return Err(only_one());
+        }
+        Ok(found.pop())
+    }
+
+    /// Returns the checksum that the client sends in a header or in a trailer, if it does.
+    pub(crate) fn find(headers: &HeaderMap) -> Result<Option<Self>, S3Error> {
+        let sums = Self::in_headers(headers)?.into_iter();
+        let mut found: Vec<_> = sums.map(|sum| Self::new(sum.algorithm, Some(sum.value))).collect();
         let trailers = headers.get_all("x-amz-trailer").iter().filter_map(|names| names.to_str().ok());
         for name in trailers.flat_map(|names| names.split(',')) {
             if let Some(name) = name.trim().to_ascii_lowercase().strip_prefix(HEADER_PREFIX) {
@@ -91,7 +101,7 @@ impl Checksum {
             }
         }
         if found.len() > 1 {
-            return Err(S3Error::new(Code::InvalidRequest, "Only one x-amz-checksum- header is allowed."));
+            return Err(only_one());
         }
         Ok(found.pop())
     }
@@ -140,6 +150,10 @@ impl Checksum {
         }
         Ok(sum)
     }
+}
+
+fn only_one() -> S3Error {
+    S3Error::new(Code::InvalidRequest, "Only one x-amz-checksum- header is allowed.")
 }
 
 #[cfg(test)]
