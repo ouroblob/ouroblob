@@ -60,7 +60,7 @@ pub trait Meta {
     /// # Errors
     ///
     /// When another process has claimed it, or the store fails.
-    async fn claim_shelf(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error>;
+    async fn shelf_claim(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error>;
 
     /// Says that this process is `node`. Doing it again changes nothing,
     /// unless the claim was lost.
@@ -76,7 +76,7 @@ pub trait Meta {
     /// # Errors
     ///
     /// When this process doesn't have the shelf (any more), or the store fails.
-    async fn report_shelf(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error>;
+    async fn shelf_report(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error>;
 
     /// Says how much room the node has that this process has claimed. It goes
     /// away with the claim.

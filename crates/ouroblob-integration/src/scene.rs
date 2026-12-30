@@ -109,7 +109,7 @@ impl Scene {
         self.end_session(node);
         let other = self.store.connect();
         self.store.set_away(false);
-        ouroblob_meta::Meta::claim_shelf(&other, disk.shelf(), OTHER).await.expect("is free");
+        ouroblob_meta::Meta::shelf_claim(&other, disk.shelf(), OTHER).await.expect("is free");
         self.store.set_away(self.away.get());
         disk.other.replace(Some(other));
         disk.taken.set(true);

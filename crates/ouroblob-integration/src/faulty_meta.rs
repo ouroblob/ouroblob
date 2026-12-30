@@ -111,16 +111,16 @@ impl Meta for FaultyMeta {
         self.run(self.meta.shelf_set_state(uuid, from, to)).await
     }
 
-    async fn claim_shelf(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error> {
-        self.run(self.meta.claim_shelf(shelf, node)).await
+    async fn shelf_claim(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error> {
+        self.run(self.meta.shelf_claim(shelf, node)).await
     }
 
     async fn claim_node(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error> {
         self.run(self.meta.claim_node(node, record)).await
     }
 
-    async fn report_shelf(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error> {
-        self.run(self.meta.report_shelf(shelf, stats)).await
+    async fn shelf_report(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error> {
+        self.run(self.meta.shelf_report(shelf, stats)).await
     }
 
     async fn report_node(&self, node: NodeId, stats: NodeStats) -> Result<(), Error> {

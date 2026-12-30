@@ -77,21 +77,21 @@ impl Meta for RemoteMeta {
         self.ask(self.meta.shelf_set_state(uuid, from, to)).await
     }
 
-    async fn claim_shelf(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error> {
+    async fn shelf_claim(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error> {
         let unanswered = self.unanswered.borrow().contains(&shelf);
         if unanswered {
             sleep(TIME_LIMIT).await;
             return Err(Error::Unreachable("no answer".into()));
         }
-        self.ask(self.meta.claim_shelf(shelf, node)).await
+        self.ask(self.meta.shelf_claim(shelf, node)).await
     }
 
     async fn claim_node(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error> {
         self.ask(self.meta.claim_node(node, record)).await
     }
 
-    async fn report_shelf(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error> {
-        self.ask(self.meta.report_shelf(shelf, stats)).await
+    async fn shelf_report(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error> {
+        self.ask(self.meta.shelf_report(shelf, stats)).await
     }
 
     async fn report_node(&self, node: NodeId, stats: NodeStats) -> Result<(), Error> {

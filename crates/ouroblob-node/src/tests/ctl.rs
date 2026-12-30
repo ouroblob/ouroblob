@@ -126,7 +126,7 @@ async fn test_new_disks_are_registered_opened_and_claimed() {
     for number in 1..=2 {
         let record = other.shelf_find(Uuid::from_u128(number)).await.expect("reads it").expect("is there");
         assert_eq!((record.state, record.shelf.zone.as_str()), (ShelfState::Active, "a"));
-        let result = other.claim_shelf(record.id, NodeId::new(2)).await;
+        let result = other.shelf_claim(record.id, NodeId::new(2)).await;
         let Err(ouroblob_meta::Error::ShelfClaimed { node, .. }) = result else { panic!("{result:?}") };
         assert_eq!(node, NODE);
     }
@@ -483,7 +483,7 @@ async fn test_a_shelf_that_another_node_has_taken_is_not_used_any_more() {
     let process = run(&store, &[1, 2]).await;
     process.meta.end_session();
     let other = NodeId::new(2);
-    store.connect().claim_shelf(ShelfId::new(1), other).await.expect("is free");
+    store.connect().shelf_claim(ShelfId::new(1), other).await.expect("is free");
     sleep(SOON).await;
     assert_eq!(ids(&process.ctl), [2]);
     let error = only_problem(&process.ctl).1;
@@ -1067,7 +1067,7 @@ async fn test_a_running_node_lets_go_of_a_shelf_that_was_removed() {
 async fn take(store: &MemoryStore, process: &Process) -> MemoryMeta {
     process.meta.end_session();
     let other = store.connect();
-    other.claim_shelf(ShelfId::new(1), NodeId::new(2)).await.expect("is free");
+    other.shelf_claim(ShelfId::new(1), NodeId::new(2)).await.expect("is free");
     sleep(SOON).await;
     assert_eq!(ids(&process.ctl), [2]);
     other

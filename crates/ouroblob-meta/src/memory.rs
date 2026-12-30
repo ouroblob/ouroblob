@@ -197,7 +197,7 @@ impl Meta for MemoryMeta {
         Ok(())
     }
 
-    async fn claim_shelf(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error> {
+    async fn shelf_claim(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error> {
         self.store.check()?;
         let key = key::shelf_online(shelf);
         match self.claim(key.clone(), encoding::encode_shelf_online(node)) {
@@ -215,7 +215,7 @@ impl Meta for MemoryMeta {
             .map_err(|_| Error::NodeClaimed { node })
     }
 
-    async fn report_shelf(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error> {
+    async fn shelf_report(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error> {
         self.store.check()?;
         self.report(key::shelf_online(shelf), encoding::encode_shelf_stats(stats))
     }

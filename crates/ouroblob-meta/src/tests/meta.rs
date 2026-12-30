@@ -196,11 +196,11 @@ pub(crate) async fn test_a_claimed_shelf_is_refused_to_others(cluster: &impl Clu
     let (owner, other) = (cluster.join().await, cluster.join().await);
     let (node, other_node) = (new_node(cluster), new_node(cluster));
     let shelf = owner.shelf_register(new_shelf(cluster)).await.expect("registers it").id;
-    assert_eq!(owner.claim_shelf(shelf, node).await.expect("claims it"), Claim::New);
-    assert_eq!(owner.claim_shelf(shelf, node).await.expect("has it already"), Claim::Kept);
-    assert_shelf_claimed(other.claim_shelf(shelf, other_node).await, node);
+    assert_eq!(owner.shelf_claim(shelf, node).await.expect("claims it"), Claim::New);
+    assert_eq!(owner.shelf_claim(shelf, node).await.expect("has it already"), Claim::Kept);
+    assert_shelf_claimed(other.shelf_claim(shelf, other_node).await, node);
     // The same id in another process is not the same node.
-    assert_shelf_claimed(other.claim_shelf(shelf, node).await, node);
+    assert_shelf_claimed(other.shelf_claim(shelf, node).await, node);
 }
 
 pub(crate) async fn test_a_claimed_node_is_refused_to_others(cluster: &impl Cluster) {
@@ -221,7 +221,7 @@ pub(crate) async fn test_one_of_two_that_race_for_a_claim_wins(cluster: &impl Cl
         let shelf = clients[0].shelf_register(new_shelf(cluster)).await.expect("registers it").id;
         let tasks = clients.clone().map(|meta| {
             compio::runtime::spawn(async move {
-                (meta.claim_node(node, record("1")).await, meta.claim_shelf(shelf, node).await)
+                (meta.claim_node(node, record("1")).await, meta.shelf_claim(shelf, node).await)
             })
         });
         let mut wins = (0, 0);
@@ -246,16 +246,16 @@ pub(crate) async fn test_claims_go_away_when_their_owner_gives_them_up(cluster: 
     let registered = owner.shelf_register(new_shelf(cluster)).await.expect("registers it");
     for _ in 0..2 {
         owner.claim_node(node, record("1")).await.expect("claims it");
-        owner.claim_shelf(registered.id, node).await.expect("claims it");
+        owner.shelf_claim(registered.id, node).await.expect("claims it");
     }
     owner.report_node(node, node_stats(1)).await.expect("has it");
-    owner.report_shelf(registered.id, shelf_stats(1)).await.expect("has it");
+    owner.shelf_report(registered.id, shelf_stats(1)).await.expect("has it");
     owner.close().await.expect("closes");
 
     assert_eq!(cluster.node(node).await, None);
     assert_eq!(cluster.stats(node, registered.id).await, (None, None));
     other.claim_node(node, record("3")).await.expect("the node is free");
-    other.claim_shelf(registered.id, other_node).await.expect("the shelf is free");
+    other.shelf_claim(registered.id, other_node).await.expect("the shelf is free");
     assert_eq!(cluster.shelf(registered.id).await, Some(registered));
 }
 
@@ -264,18 +264,18 @@ pub(crate) async fn test_closing_leaves_the_claims_of_others_alone(cluster: &imp
     let (node, other_node) = (new_node(cluster), new_node(cluster));
     let shelf = owner.shelf_register(new_shelf(cluster)).await.expect("registers it").id;
     owner.claim_node(node, record("1")).await.expect("claims it");
-    owner.claim_shelf(shelf, node).await.expect("claims it");
+    owner.shelf_claim(shelf, node).await.expect("claims it");
     owner.report_node(node, node_stats(1)).await.expect("has it");
-    owner.report_shelf(shelf, shelf_stats(1)).await.expect("has it");
+    owner.shelf_report(shelf, shelf_stats(1)).await.expect("has it");
     assert!(other.claim_node(node, record("2")).await.is_err());
-    assert_shelf_claimed(other.claim_shelf(shelf, other_node).await, node);
+    assert_shelf_claimed(other.shelf_claim(shelf, other_node).await, node);
     for _ in 0..2 {
         other.close().await.expect("closes, also when it has closed already");
     }
 
     assert_eq!(cluster.node(node).await, Some(record("1")));
     assert_eq!(cluster.stats(node, shelf).await, (Some(node_stats(1)), Some(shelf_stats(1))));
-    assert_eq!(owner.claim_shelf(shelf, node).await.expect("has it still"), Claim::Kept);
+    assert_eq!(owner.shelf_claim(shelf, node).await.expect("has it still"), Claim::Kept);
 }
 
 fn node_stats(shelves: u32) -> NodeStats {
@@ -294,17 +294,17 @@ pub(crate) async fn test_stats_are_reported_by_the_owner_only(cluster: &impl Clu
         assert!(matches!(result, Err(Error::NotClaimed { .. })), "{result:?}");
     };
     refused(owner.report_node(node, node_stats(1)).await);
-    refused(owner.report_shelf(shelf, shelf_stats(1)).await);
+    refused(owner.shelf_report(shelf, shelf_stats(1)).await);
     assert_eq!(cluster.stats(node, shelf).await, (None, None));
 
     owner.claim_node(node, record("1")).await.expect("claims it");
-    owner.claim_shelf(shelf, node).await.expect("claims it");
+    owner.shelf_claim(shelf, node).await.expect("claims it");
     for number in [1, 2] {
         owner.report_node(node, node_stats(number)).await.expect("has it");
-        owner.report_shelf(shelf, shelf_stats(number.into())).await.expect("has it");
+        owner.shelf_report(shelf, shelf_stats(number.into())).await.expect("has it");
     }
     refused(other.report_node(node, node_stats(3)).await);
-    refused(other.report_shelf(shelf, shelf_stats(3)).await);
+    refused(other.shelf_report(shelf, shelf_stats(3)).await);
     assert_eq!(cluster.stats(node, shelf).await, (Some(node_stats(2)), Some(shelf_stats(2))));
     assert_eq!(cluster.node(node).await, Some(record("1")), "stats leave the claim alone");
 }

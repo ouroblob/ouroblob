@@ -116,7 +116,7 @@ async fn test_a_process_whose_session_expired_must_claim_again() {
     let node = NodeId::new(cluster.unique());
     let shelf = ShelfId::new(cluster.unique());
     owner.claim_node(node, NodeRecord::default()).await.expect("claims it");
-    owner.claim_shelf(shelf, node).await.expect("claims it");
+    owner.shelf_claim(shelf, node).await.expect("claims it");
     outlive_short_sessions(&cluster, node).await;
 
     let result = owner.report_node(node, NodeStats::default()).await;
@@ -124,7 +124,7 @@ async fn test_a_process_whose_session_expired_must_claim_again() {
     assert_eq!(cluster.node(node).await, None);
     let claim = owner.claim_node(node, NodeRecord::default()).await.expect("claims it again");
     assert_eq!(claim, Claim::New);
-    assert_eq!(owner.claim_shelf(shelf, node).await.expect("claims it again"), Claim::New);
+    assert_eq!(owner.shelf_claim(shelf, node).await.expect("claims it again"), Claim::New);
     owner.report_node(node, NodeStats::default()).await.expect("has it again");
 }
 
@@ -172,11 +172,11 @@ async fn test_stats_have_the_session_of_their_claim() {
     for _ in 0..20 {
         let (node, shelf) = (NodeId::new(cluster.unique()), ShelfId::new(cluster.unique()));
         owner.claim_node(node, NodeRecord::default()).await.expect("claims it");
-        owner.claim_shelf(shelf, node).await.expect("claims it");
+        owner.shelf_claim(shelf, node).await.expect("claims it");
         owner.report_node(node, NodeStats::default()).await.expect("has it");
         let stats =
             ShelfStats { status: crate::ShelfStatus::Online, total_bytes: 2, free_bytes: 1, volumes: 0 };
-        owner.report_shelf(shelf, stats).await.expect("has it");
+        owner.shelf_report(shelf, stats).await.expect("has it");
         for claim in [key::node_online(node), key::shelf_online(shelf)] {
             let stats = cluster.stats_of(&claim).await.expect("on the shard of the claim");
             let claim = cluster.reader.get(&claim).await.expect("reads it").expect("is claimed");

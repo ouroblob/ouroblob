@@ -421,7 +421,7 @@ impl<M: Meta> Ctl<M> {
             open.reported = Some(open.stats);
             (open.shelf.info().id, open.stats)
         };
-        if let Err(error) = self.meta.report_shelf(shelf, stats).await {
+        if let Err(error) = self.meta.shelf_report(shelf, stats).await {
             tracing::debug!(%shelf, %error, "can't report the shelf");
             self.forget_report(dir);
         }
@@ -498,7 +498,7 @@ impl<M: Meta> Ctl<M> {
     /// Claims a shelf again, or lets go of it if another node has it.
     async fn claim_shelf_again(&self, dir: &Path) -> Result<(), ouroblob_meta::Error> {
         let Some(shelf) = self.shelf(dir).map(|shelf| shelf.info().id) else { return Ok(()) };
-        match self.meta.claim_shelf(shelf, self.options.id).await {
+        match self.meta.shelf_claim(shelf, self.options.id).await {
             Ok(Claim::New) => {
                 tracing::warn!(%shelf, "claimed the shelf again");
                 self.forget_report(dir);
@@ -671,7 +671,7 @@ impl<M: Meta> Ctl<M> {
             }
             self.meta.shelf_set_state(uuid, ShelfState::Registered, ShelfState::Active).await?;
         }
-        self.meta.claim_shelf(id, self.options.id).await?;
+        self.meta.shelf_claim(id, self.options.id).await?;
         Ok(Open { shelf, active: record.state != ShelfState::Draining, stats, reported: None })
     }
 

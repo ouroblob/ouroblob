@@ -284,7 +284,7 @@ impl Meta for OxiaMeta {
         }
     }
 
-    async fn claim_shelf(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error> {
+    async fn shelf_claim(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error> {
         let key = key::shelf_online(shelf);
         match self.claim(&key, encoding::encode_shelf_online(node)).await? {
             Ok(claim) => Ok(claim),
@@ -300,7 +300,7 @@ impl Meta for OxiaMeta {
         claim.map_err(|_| Error::NodeClaimed { node })
     }
 
-    async fn report_shelf(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error> {
+    async fn shelf_report(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error> {
         self.report(key::shelf_online(shelf), encoding::encode_shelf_stats(stats)).await
     }
 

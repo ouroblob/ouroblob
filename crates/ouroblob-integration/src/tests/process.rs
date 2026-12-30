@@ -21,7 +21,7 @@ async fn test_a_process_ends_at_an_operation_on_the_cluster_state() {
         meta.die_at(2, point);
         let process = async {
             for number in 1..=3 {
-                let _ = meta.claim_shelf(ShelfId::new(number), NODE).await;
+                let _ = meta.shelf_claim(ShelfId::new(number), NODE).await;
             }
         };
         assert_eq!(until_dead(process, || meta.is_dead()).await, None);
