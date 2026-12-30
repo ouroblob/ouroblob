@@ -1,0 +1,88 @@
+use std::path::PathBuf;
+use std::time::Duration;
+use std::time::Instant;
+
+use ouroblob_meta::Cluster as _;
+use ouroblob_meta::OxiaMeta;
+use ouroblob_meta::OxiaOptions;
+use ouroblob_sdk::ClientOptions;
+use ouroblob_sdk::OxiaClient;
+use ouroblob_shelf::FileSystem;
+use ouroblob_test_oxia::address;
+use tempfile::TempDir;
+
+use crate::process::Node;
+
+/// The only one of a standalone Oxia.
+const NAMESPACE: &str = "default";
+/// How long a node may take to say what room it has.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// Three nodes with a disk each. No other test has any in the same Oxia.
+pub struct Cluster {
+    pub nodes: Vec<Node>,
+    pub meta: OxiaMeta,
+    dir: TempDir,
+}
+
+impl Cluster {
+    /// Starts it, unless the file system can't stand for disks, as in some containers.
+    pub async fn start() -> Option<Self> {
+        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temporary directory");
+        if let Err(error) = FileSystem::disk(dir.path()).await {
+            eprintln!("skipped: {error}");
+            return None;
+        }
+        let options = OxiaOptions {
+            address: address().to_owned(),
+            namespace: NAMESPACE.to_owned(),
+            session_timeout: Duration::from_secs(10),
+        };
+        let meta = OxiaMeta::connect(options).await.expect("connects");
+        let mut cluster = Self { nodes: Vec::new(), meta, dir };
+        for id in 1..=3 {
+            std::fs::create_dir_all(cluster.node_dir(id).join("disk1")).expect("creates it");
+            cluster.nodes.push(cluster.start_node(id));
+        }
+        cluster.until_writable(3).await;
+        Some(cluster)
+    }
+
+    fn node_dir(&self, id: usize) -> PathBuf {
+        self.dir.path().join(format!("node{id}"))
+    }
+
+    /// Starts a node, for the first time or again.
+    pub fn start_node(&self, id: usize) -> Node {
+        let dir = self.node_dir(id);
+        Node::start(&format!(
+            "id = {id}\ndir = {dir:?}\nallow_unmounted = true\n\
+             [oxia]\naddress = \"{}\"\nnamespace = \"{NAMESPACE}\"\n\
+             [server]\nlisten = \"127.0.0.{id}:7000\"\nslots = 2\n",
+            address()
+        ))
+    }
+
+    /// Waits until exactly so many nodes take data.
+    pub async fn until_writable(&self, count: usize) {
+        let end = Instant::now() + PATIENCE;
+        loop {
+            let nodes = self.meta.node_list().await.expect("Oxia works");
+            let writable = nodes
+                .iter()
+                .filter(|node| node.stats.is_some_and(|stats| stats.ssd.writable + stats.hdd.writable > 0));
+            if writable.count() == count {
+                return;
+            }
+            assert!(Instant::now() < end, "{nodes:?}");
+            compio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Connects a client, which only knows where Oxia is.
+    pub async fn client(&self) -> OxiaClient {
+        let (address, namespace) = (address().to_owned(), NAMESPACE.to_owned());
+        let options = ClientOptions { address, namespace, zone: String::new() };
+        OxiaClient::connect(options).await.expect("connects")
+    }
+}
