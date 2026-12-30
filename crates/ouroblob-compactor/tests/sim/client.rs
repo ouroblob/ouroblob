@@ -99,8 +99,19 @@ impl Client {
     /// Writes an object, and returns its etag. After an error of the store it may be
     /// there or not.
     pub async fn object_put(&self, name: &str, slow: Duration) -> Result<String, NotWritten> {
+        self.object_put_after(name, slow, async {}).await
+    }
+
+    /// Like [`Self::object_put`], but does something else before the catalog knows.
+    pub async fn object_put_after(
+        &self,
+        name: &str,
+        slow: Duration,
+        first: impl Future<Output = ()>,
+    ) -> Result<String, NotWritten> {
         let owner = ChunkOwner::object(BUCKET, name).expect("the name is fine");
         let (chunks, data) = self.chunks_write(&owner, slow).await?;
+        first.await;
         let etag = etag(&data);
         let object =
             NewObject { size: data.len() as u64, etag: etag.clone(), chunks, ..NewObject::default() };

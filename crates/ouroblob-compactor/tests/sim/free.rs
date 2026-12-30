@@ -80,14 +80,39 @@ async fn test_nothing_is_freed_while_the_catalog_fails() {
     let catalog = MemoryCatalog::new(store.clone());
     let compactor =
         Compactor::new(catalog, scene.store.connect(), nodes, options()).expect("the times are right");
-    for _ in 0..30 {
+    let volumes = volumes(&scene).await.len() as u64;
+    for round in 0..30 {
         sleep(5 * SECOND).await;
         let numbers = compactor.round().await.expect("the nodes are found");
         assert_eq!((numbers.volumes_freed, numbers.bytes_moved), (0, 0), "{numbers}");
+        // An error says nothing about what is used, so it looks again and again
+        if round > 12 {
+            assert_eq!(numbers.volumes_read, volumes, "{numbers}");
+        }
     }
     store.set_away(false);
     compactor.round().await.expect("works");
     scene.check(3).await;
+}
+
+#[compio_sim::test]
+async fn test_the_data_of_the_slowest_writer_stays() {
+    let scene = Scene::new(4).await;
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    let etag = scene.client.object_put_after("slow", Duration::ZERO, async {
+        for node in scene.nodes() {
+            node.close().await;
+        }
+        // Longer than unused data stays
+        for _ in 0..29 {
+            compactor.round().await.expect("works");
+            sleep(SECOND).await;
+        }
+    });
+    let etag = etag.await.expect("works");
+    let object = scene.client.object_get("slow").await.expect("it is there");
+    let chunks = scene.client.chunks("slow", &object).await.expect("it is there");
+    scene.client.chunks_check(&chunks, &etag).await.expect("its data is there");
 }
 
 /// Kills and starts nodes, one at a time.
