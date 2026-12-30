@@ -1,0 +1,9 @@
+apiVersion: v2
+name: ouroblob
+description: A distributed object store for objects of any size.
+type: application
+version: 0.0.1
+appVersion: 0.0.1
+# Pods have their number as a label since then
+kubeVersion: ">=1.28.0-0"
+home: https://github.com/ouroblob/ouroblob

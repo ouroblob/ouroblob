@@ -1,0 +1,61 @@
+{{- if not .Values.oxia.address }}
+{{- $part := dict "root" . "part" "oxia" }}
+{{- $name := include "ouroblob.name" $part }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "ouroblob.labels" $part | nindent 4 }}
+spec:
+  selector: {{- include "ouroblob.selector" $part | nindent 4 }}
+  ports:
+    - {name: oxia, port: 6648, targetPort: oxia}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels: {{- include "ouroblob.labels" $part | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  selector:
+    matchLabels: {{- include "ouroblob.selector" $part | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "ouroblob.selector" $part | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {{- include "ouroblob.podSecurity" . | nindent 8 }}
+      containers:
+        - name: oxia
+          image: {{ .Values.oxia.image }}
+          command: [oxia, standalone, --data-dir=/data/db, --wal-dir=/data/wal]
+          ports:
+            - {name: oxia, containerPort: 6648}
+            - {name: metrics, containerPort: 8080}
+          startupProbe:
+            grpc: {port: 6648}
+            periodSeconds: 2
+            failureThreshold: 150
+          readinessProbe:
+            grpc: {port: 6648}
+          livenessProbe:
+            grpc: {port: 6648}
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources: {{- toYaml .Values.oxia.resources | nindent 12 }}
+          securityContext: {{- include "ouroblob.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.oxia.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests: {storage: {{ .Values.oxia.size }}}
+{{- end }}

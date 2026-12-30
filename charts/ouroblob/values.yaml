@@ -1,0 +1,21 @@
+# The state of the cluster.
+oxia:
+  # Where an Oxia runs, such as `oxia:6648`, and the namespace to use in it. Without an
+  # address, the chart runs a small one of its own. That is only to try it out: the
+  # data is lost if its volume is, and the disks of the nodes are of no use then.
+  address: ""
+  namespace: ouroblob
+
+  # The rest is for the one of the chart.
+  image: oxia/oxia:0.18.0
+  # Empty for the default class of the cluster.
+  storageClass: ""
+  size: 8Gi
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+
+# For the containers of all pods. This one is that of the container runtime, which
+# often forbids io_uring: the program works without it, but slower. With
+# `{type: Unconfined}` it can use it, if the cluster lets pods have that.
+seccompProfile:
+  type: RuntimeDefault

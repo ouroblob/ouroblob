@@ -33,5 +33,15 @@ sim-test seeds="32" *args:
 image tag="ouroblob:dev" *args:
     docker build --tag {{tag}} {{args}} .
 
+# Check the Helm chart, if Helm is there.
+chart:
+    #!/bin/sh
+    set -eu
+    if ! command -v helm > /dev/null; then echo "skipped: no helm"; exit; fi
+    for values in "" oxia.address=oxia:6648; do
+        helm lint --strict --quiet charts/ouroblob --set "$values"
+        helm template ouroblob charts/ouroblob --set "$values" > /dev/null
+    done
+
 # Everything a change must pass before it lands. CI tries more seeds.
-check seeds="8": fmt-check lint test doc (sim-test seeds)
+check seeds="8": fmt-check lint chart test doc (sim-test seeds)
