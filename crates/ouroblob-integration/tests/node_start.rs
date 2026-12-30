@@ -21,6 +21,7 @@ use ouroblob_integration::until_dead;
 use ouroblob_meta::MemoryStore;
 use ouroblob_meta::Meta;
 use ouroblob_meta::ShelfState;
+use ouroblob_meta::ShelfStatus;
 use ouroblob_node::Ctl;
 use ouroblob_node::Error;
 use ouroblob_node::NodeOptions;
@@ -33,8 +34,9 @@ use ouroblob_types::Uuid;
 
 /// The disk that has data comes between two new ones.
 const DISKS: [(&str, u128); 3] = [("/new1", 11), ("/known", 7), ("/new2", 12)];
-/// Enough for a node to try a shelf again, which it does every 10 seconds.
-const SOON: Duration = Duration::from_secs(20);
+/// Enough for a node to try a shelf again and to report it: both happen every 10
+/// seconds.
+const SOON: Duration = Duration::from_secs(25);
 const EIO: i32 = 5;
 
 fn options() -> NodeOptions {
@@ -119,6 +121,16 @@ impl Cluster {
         }
     }
 
+    /// Checks that a node has told the cluster that all is well.
+    fn check_reports(&self) {
+        for shelf in self.ids.values() {
+            let stats = self.store.shelf_stats(*shelf).expect("the shelf is reported");
+            assert_eq!(stats.status, ShelfStatus::Online);
+        }
+        let stats = self.store.node_stats(NodeId::new(1)).expect("the node is reported").ssd;
+        assert_eq!((stats.shelves, stats.writable), (3, 3));
+    }
+
     /// Checks that the next process can go on and write, and that its data is
     /// still there after a power cut.
     async fn check_next_starts(&mut self) {
@@ -161,6 +173,7 @@ async fn check_a_failure_in_the_start(fail: impl Fn(&FaultyMeta)) {
     run(&ctl, SOON).await;
     cluster.write_to_all(&ctl).await;
     cluster.check(&ctl).await;
+    cluster.check_reports();
     drop(ctl);
     meta.end_session();
     power_loss();
