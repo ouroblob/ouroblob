@@ -20,6 +20,7 @@ use compio_sim::machine;
 use compio_sim::net;
 use compio_sim::net::Group;
 use compio_sim::rand::below;
+use compio_sim::runner::Config;
 use futures_util::future::join;
 use futures_util::future::join_all;
 use futures_util::stream;
@@ -263,4 +264,77 @@ async fn test_a_clean_stop_finishes_what_was_received() {
     assert_eq!(store.node(NodeId::new(1)), None);
     node.cut_power();
     acked.check(&node.client().await).await;
+}
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// Runs a test that takes some hours, unlike others.
+fn run_for_hours<W: Future<Output = ()>>(name: &str, test: impl Fn() -> W + Sync) {
+    let limit = |builder: &mut compio_sim::Builder| {
+        builder.time_limit(MINUTE * 300);
+    };
+    Config::from_env().configure(limit).run(name, test);
+}
+
+/// The volumes that a running node has.
+async fn volumes_now(node: &ServerProcess) -> Vec<VolumeInfo> {
+    let shelf = node.ctl().expect("it serves").shelves().remove(0);
+    node.beside(async move { shelf.volume_list().await.expect("lists them") }).await
+}
+
+#[test]
+fn test_a_volume_with_chunks_is_closed_after_an_hour_even_if_nobody_writes() {
+    run_for_hours("test_a_volume_with_chunks_is_closed_after_an_hour_even_if_nobody_writes", closed_when_old);
+}
+
+async fn closed_when_old() {
+    let node = ServerProcess::spawn(MemoryStore::new(), 1);
+    let client = node.client().await;
+    let acked = Acked::default();
+    acked.write(&client, 3).await.expect("nothing fails");
+    sleep(MINUTE * 59).await;
+    assert!(matches!(volumes_now(&node).await[..], [VolumeInfo { closed: false, .. }]));
+    sleep(MINUTE * 3).await;
+    assert!(matches!(volumes_now(&node).await[..], [VolumeInfo { closed: true, .. }]));
+
+    // The next one gets no chunk, and so it isn't closed
+    let wrong = WriteRequest { crc32c: 1, ..chunk() };
+    let mut acks = client.write(stream::iter([wrong])).await.expect("starts it").into_inner();
+    assert_eq!(acks.message().await.expect_err("it is wrong").code(), Code::InvalidArgument);
+    sleep(MINUTE * 180).await;
+    let volumes = volumes_now(&node).await;
+    assert_eq!(volumes.iter().map(|volume| volume.closed).collect::<Vec<_>>(), [true, false]);
+    acked.write(&client, 3).await.expect("nothing fails");
+    acked.check(&client).await;
+}
+
+#[test]
+fn test_closing_an_old_volume_disturbs_no_write() {
+    run_for_hours("test_closing_an_old_volume_disturbs_no_write", write_while_old);
+}
+
+async fn write_while_old() {
+    let node = ServerProcess::spawn(MemoryStore::new(), 1);
+    let client = node.client().await;
+    // Each chunk takes 2 seconds, and so one is always being written
+    Disk::from_machine(node.machine()).set_faults(DiskFaults::new().slow(1.0, Duration::from_secs(1)));
+    let start = Instant::now();
+    let chunks = stream::unfold((), move |()| async move {
+        sleep(Duration::from_millis(1500)).await;
+        let data = Bytes::from(vec![below(256) as u8; 100]);
+        let chunk = WriteRequest { crc32c: crc32c::crc32c(&data), data, owner: Bytes::new() };
+        (start.elapsed() < MINUTE * 70).then_some((chunk, ()))
+    });
+    let acks = client.write(chunks).await.expect("starts it").into_inner();
+    let offsets: Vec<_> =
+        acks.map(|ack| ack.expect("nothing fails").offset.expect("has one")).collect().await;
+    let volumes: Vec<_> = offsets.chunk_by(|a, b| a.volume == b.volume).map(|part| part[0].volume).collect();
+    assert_eq!(volumes, [1, 2]);
+    let closed: Vec<_> = volumes_now(&node).await.iter().map(|volume| volume.closed).collect();
+    assert_eq!(closed, [true, false]);
+    // Around the time when it was closed, too
+    let last = offsets.partition_point(|offset| offset.volume == 1);
+    for offset in &offsets[last - 20..last + 20] {
+        read(&client, *offset).await.expect("the chunk is there");
+    }
 }
