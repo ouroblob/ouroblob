@@ -165,13 +165,12 @@ impl Directory {
     /// Returns when a file was last written to or moved, or nothing if it is gone.
     pub(crate) async fn changed(&self, name: &str) -> Result<Option<SystemTime>, Error> {
         #[cfg(not(compio_sim))]
-        let changed = match self.descriptor() {
-            Ok(fd) => {
-                let name = name.to_owned();
-                blocking::run(move || read_changed(&fd, &name)).await
-            }
-            Err(error) => Err(error),
-        };
+        let changed = async {
+            let mut options = OpenOptions::new();
+            let file = self.dir()?.open_file_with(name, options.read(true)).await?;
+            changed(&file)
+        }
+        .await;
         // A simulated disk doesn't know when it was moved
         #[cfg(compio_sim)]
         let changed = async { self.dir()?.metadata(name).await?.modified() }.await;
@@ -232,10 +231,11 @@ impl Directory {
     }
 }
 
-/// Returns when a file was last written to or moved, which compio can't tell.
+/// Returns when an open file was last written to or moved, which compio can't tell. Its
+/// inode is in memory, so this doesn't wait for the disk.
 #[cfg(not(compio_sim))]
-fn read_changed(dir: &OwnedFd, name: &str) -> io::Result<SystemTime> {
-    let stat = rustix::fs::statat(dir, name, rustix::fs::AtFlags::empty())?;
+fn changed(file: &File) -> io::Result<SystemTime> {
+    let stat = rustix::fs::fstat(file)?;
     let seconds = u64::try_from(stat.st_ctime).unwrap_or_default();
     Ok(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
 }
