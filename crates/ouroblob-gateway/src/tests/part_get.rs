@@ -51,3 +51,23 @@ async fn test_a_part_that_is_not_there() {
     let unwanted = client.send("GET", "/bucket/a?partNumber=2", &[("if-match", "b")], "");
     assert_eq!(unwanted.error(), (412, "PreconditionFailed"));
 }
+
+#[compio::test]
+async fn test_the_parts_are_listed_in_pages() {
+    let client = client().await;
+    let list = |limit, marker| {
+        let wanted = ("x-amz-object-attributes", "ObjectParts");
+        let headers = [wanted, ("x-amz-max-parts", limit), ("x-amz-part-number-marker", marker)];
+        client.send("GET", "/bucket/a?attributes", &headers, "")
+    };
+    let first = list("1", "0");
+    assert_eq!((first.text("PartsCount"), first.text("IsTruncated")), (Some("2"), Some("true")));
+    assert_eq!((first.text("PartNumber"), first.text("Size")), (Some("2"), Some("5242880")));
+    assert_eq!(first.text("NextPartNumberMarker"), Some("2"));
+    let second = list("1", "2");
+    assert_eq!((second.text("PartNumber"), second.text("IsTruncated")), (Some("5"), Some("false")));
+    assert_eq!(second.text("ChecksumCRC32"), Some("APwzsQ=="));
+    assert_eq!(list("x", "0").error(), (400, "InvalidArgument"));
+    client.send("PUT", "/bucket/a", &[], "at once");
+    assert_eq!(list("1", "0").text("ObjectParts"), None);
+}
