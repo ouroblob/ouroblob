@@ -1,9 +1,17 @@
 //! What must not wait until a long round is done.
 
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+use std::time::Instant;
+
+use compio::runtime::spawn;
 use compio::time::sleep;
 use ouroblob_compactor::CompactorOptions;
 
 use crate::group::old_objects;
+use crate::nodes::Hook;
+use crate::nodes::RemoteNodes;
 use crate::scene::SECOND;
 use crate::scene::long;
 use crate::scene::options;
@@ -32,4 +40,48 @@ async fn old_copies_are_freed_while_groups_are_made() {
 #[test]
 fn test_old_copies_are_freed_while_groups_are_made() {
     long("old_copies_are_freed_while_groups_are_made", old_copies_are_freed_while_groups_are_made);
+}
+
+/// Three nodes are lost one after the other, and each copy is needed.
+async fn copies_are_repaired_while_groups_are_made() {
+    let scene = old_objects(150).await;
+    sleep(6000 * SECOND).await;
+    for index in 0..60 {
+        scene.put(&format!("new{index}"), Duration::ZERO).await;
+    }
+    let is_begun = Rc::new(Cell::new(false));
+    let after = {
+        let is_begun = is_begun.clone();
+        Hook::new(move |call, _| {
+            is_begun.set(is_begun.get() || call == "parity_close");
+            Duration::ZERO
+        })
+    };
+    let nodes = RemoteNodes { after, ..scene.client.nodes.clone() };
+    let (_, compactor) = scene.compactor_with(slow(), nodes);
+    let losses = {
+        let scene = scene.clone();
+        spawn(async move {
+            while !is_begun.get() {
+                sleep(SECOND).await;
+            }
+            for node in &scene.nodes()[..3] {
+                sleep(300 * SECOND).await;
+                node.kill();
+                node.end_session();
+            }
+        })
+    };
+    let start = Instant::now();
+    let numbers = compactor.round().await.expect("works");
+    assert!(start.elapsed() > 1000 * SECOND && numbers.copies_made > 0, "{numbers}");
+    drop(losses);
+    for index in 0..60 {
+        scene.read_once(&format!("new{index}"), Duration::ZERO).await;
+    }
+}
+
+#[test]
+fn test_copies_are_repaired_while_groups_are_made() {
+    long("copies_are_repaired_while_groups_are_made", copies_are_repaired_while_groups_are_made);
 }
