@@ -4,23 +4,19 @@ use std::process::ChildStdin;
 use std::process::Command;
 use std::process::Stdio;
 
-use compio::runtime::Runtime;
-use ouroblob_gateway::AccessKey;
-use ouroblob_gateway::MemoryStore;
-use ouroblob_gateway::Server;
-use ouroblob_gateway::ServerOptions;
-
 const IMAGE: &str = "amazon/aws-cli:2.44.10";
-const ACCESS_KEY: &str = "key";
-const SECRET_KEY: &str = "secret/key+1";
+/// The key that the server must accept.
+pub const ACCESS_KEY: &str = "key";
+/// The secret that belongs to [`ACCESS_KEY`].
+pub const SECRET_KEY: &str = "secret/key+1";
 
 /// What the scripts need that the image doesn't have.
 const PRELUDE: &str = r#"same() { [ "$(sha256sum < $1)" = "$(sha256sum < $2)" ]; }"#;
 
-/// A gateway with a store in memory, and a container with the AWS command line.
+/// A container with the AWS command line, which knows nothing of the server but its address
+/// and the keys.
 pub struct Aws {
-    _runtime: Runtime,
-    server: Server,
+    endpoint: String,
     name: String,
     container: Child,
     /// The container ends with it, and so with this process, however that ends.
@@ -28,15 +24,13 @@ pub struct Aws {
 }
 
 impl Aws {
-    pub fn start() -> Self {
-        let runtime = Runtime::new().expect("a runtime");
-        let store = MemoryStore::new();
-        let key = AccessKey { access_key: ACCESS_KEY.into(), secret_key: SECRET_KEY.into() };
-        let mut options = ServerOptions::new(([127, 0, 0, 1], 0).into(), vec![key]);
-        options.threads = 2.try_into().ok();
-        let server =
-            runtime.block_on(Server::start(options, async move || Ok(store.clone()))).expect("starts");
-        let name = format!("ouroblob-test-aws-{}-{}", std::process::id(), server.address().port());
+    /// Starts it, for a server at an address such as `127.0.0.1:9000`.
+    ///
+    /// # Panics
+    ///
+    /// When the container can't be started, such as on a machine without Docker.
+    pub fn start(address: &str) -> Self {
+        let name = format!("ouroblob-test-s3-{}", address.replace([':', '.'], "-"));
         // `cat` tells that it runs, and then waits for the end of its input
         let mut container = Command::new("docker")
             .args(["run", "--rm", "--interactive", "--network", "host", "--name", &name])
@@ -48,11 +42,14 @@ impl Aws {
         let mut output = container.stdout.take().expect("it is piped");
         output.read_exact(&mut [0]).expect("Docker can start a container");
         let input = container.stdin.take().expect("it is piped");
-        Self { _runtime: runtime, server, name, container, _input: input }
+        Self { endpoint: format!("http://{address}"), name, container, _input: input }
     }
 
-    /// Runs a script in the container, and returns what it writes. If a command fails,
-    /// this panics.
+    /// Runs a script in the container, and returns what it writes.
+    ///
+    /// # Panics
+    ///
+    /// When a command fails.
     pub fn run(&self, script: &str) -> String {
         let (is_success, output, error) = self.try_run(script);
         assert!(is_success, "{script}\n{output}{error}");
@@ -60,6 +57,10 @@ impl Aws {
     }
 
     /// Runs a script that fails, and returns the error.
+    ///
+    /// # Panics
+    ///
+    /// When all of it works.
     pub fn run_wrong(&self, script: &str) -> String {
         let (is_success, output, error) = self.try_run(script);
         assert!(!is_success, "it should fail: {script}\n{output}{error}");
@@ -73,7 +74,7 @@ impl Aws {
             .args(["--env", "AWS_EC2_METADATA_DISABLED=true"])
             .args(["--env", &format!("AWS_ACCESS_KEY_ID={ACCESS_KEY}")])
             .args(["--env", &format!("AWS_SECRET_ACCESS_KEY={SECRET_KEY}")])
-            .args(["--env", &format!("AWS_ENDPOINT_URL=http://{}", self.server.address())])
+            .args(["--env", &format!("AWS_ENDPOINT_URL={}", self.endpoint)])
             .args([&self.name, "sh", "-euc", &format!("{PRELUDE}\n{script}")])
             .output()
             .expect("can run `docker`");

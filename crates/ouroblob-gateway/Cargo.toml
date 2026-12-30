@@ -36,3 +36,4 @@ uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 compio = { workspace = true, features = ["macros"] }
+ouroblob-test-s3.workspace = true

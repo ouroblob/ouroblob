@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ouroblob-catalog", "crates/ouroblob-cli", "crates/ouroblob-compactor", "crates/ouroblob-gateway", "crates/ouroblob-group", "crates/ouroblob-integration", "crates/ouroblob-meta", "crates/ouroblob-node", "crates/ouroblob-proto", "crates/ouroblob-sdk", "crates/ouroblob-server", "crates/ouroblob-shelf", "crates/ouroblob-test-oxia", "crates/ouroblob-types"]
+members = ["crates/ouroblob-catalog", "crates/ouroblob-cli", "crates/ouroblob-compactor", "crates/ouroblob-gateway", "crates/ouroblob-group", "crates/ouroblob-integration", "crates/ouroblob-meta", "crates/ouroblob-node", "crates/ouroblob-proto", "crates/ouroblob-sdk", "crates/ouroblob-server", "crates/ouroblob-shelf", "crates/ouroblob-test-oxia", "crates/ouroblob-test-s3", "crates/ouroblob-types"]
 
 [workspace.package]
 version = "0.0.1"
@@ -22,6 +22,7 @@ ouroblob-sdk = { path = "crates/ouroblob-sdk" }
 ouroblob-server = { path = "crates/ouroblob-server" }
 ouroblob-shelf = { path = "crates/ouroblob-shelf" }
 ouroblob-test-oxia = { path = "crates/ouroblob-test-oxia" }
+ouroblob-test-s3 = { path = "crates/ouroblob-test-s3" }
 ouroblob-types = { path = "crates/ouroblob-types" }
 
 base64 = "0.22"

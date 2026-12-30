@@ -2312,6 +2312,7 @@ dependencies = [
  "httpdate",
  "hyper",
  "md-5",
+ "ouroblob-test-s3",
  "percent-encoding",
  "quick-xml",
  "rustix",
@@ -2466,6 +2467,10 @@ dependencies = [
  "testcontainers",
  "uuid",
 ]
+
+[[package]]
+name = "ouroblob-test-s3"
+version = "0.0.1"
 
 [[package]]
 name = "ouroblob-types"
