@@ -18,6 +18,7 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::Stopwatch;
 use ouroblob_types::Uuid;
 
+use crate::CLUSTER_FORMAT;
 use crate::Claim;
 use crate::Cluster;
 use crate::ConfigKey;
@@ -37,6 +38,7 @@ use crate::StoredRecord;
 use crate::clock::now_ms;
 use crate::config;
 use crate::encoding;
+use crate::format::FORMAT;
 use crate::key;
 use crate::meta_cache::MetaCache;
 use crate::meta_cache::Outcome;
@@ -116,7 +118,8 @@ impl OxiaMeta {
     ///
     /// # Errors
     ///
-    /// When Oxia can't be reached or doesn't have the namespace.
+    /// When Oxia can't be reached or doesn't have the namespace, or the cluster needs a newer
+    /// version.
     pub async fn connect_with(options: OxiaOptions, cache: MetaCache) -> Result<Self, Error> {
         reach(&options.address).await?;
         let identity = Uuid::new_v4().to_string();
@@ -134,6 +137,13 @@ impl OxiaMeta {
                 Ok(_) | Err(OxiaError::UnexpectedVersionId) => {}
                 Err(error) => return Err(store(error)),
             }
+        }
+        let format = match client.get(CLUSTER_FORMAT.key()).await {
+            Ok(record) => CLUSTER_FORMAT.decode(Some(value(&record)))?,
+            Err(error) => return Err(store(error)),
+        };
+        if format > FORMAT {
+            return Err(Error::TooOld { found: format, known: FORMAT });
         }
         let listener = spawn(listen(client.clone(), cache.clone()));
         Ok(Self {

@@ -54,6 +54,16 @@ pub enum Error {
         /// What is wrong with it.
         reason: String,
     },
+    /// The cluster was upgraded, and this version of the program is too old for it.
+    #[error(
+        "the cluster needs a newer version of ouroblob: it has format {found}, and this one knows only {known}"
+    )]
+    TooOld {
+        /// The format of the cluster.
+        found: u32,
+        /// The highest one that this version knows.
+        known: u32,
+    },
     /// The store of the cluster state can't be reached, or doesn't answer. It may
     /// work later.
     #[error("the meta store can't be reached: {0}")]
