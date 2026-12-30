@@ -24,6 +24,7 @@ There the volumes are folders of one disk, which `allowUnmounted` lets the nodes
 | `image.repository` | Where the image is |
 | `node.disks`, `node.diskSize`, `node.storageClass` | The volumes of each node, each a disk with a file system of its own |
 | `node.sync` | Whether [each write is on disk](../disks/SKILL.md#how-safe-a-write-is) before it is confirmed |
+| `cluster.secret` or `cluster.existingSecret` | What the parts of the cluster know each other by. Random if left out |
 | `oxia.address`, `oxia.namespace` | An Oxia of yours. The chart starts a small one otherwise, only to try it out |
 
 All of them are in [values.yaml](../../charts/ouroblob/values.yaml). The chart runs three nodes, two gateways and a [compactor](../compactor/SKILL.md).
@@ -46,5 +47,6 @@ Each pod shows [metrics](../metrics/SKILL.md) at port 7002, and is ready once it
 
 ## Rules
 
-- **Port 7001:** who reaches it can delete data. The chart has a `NetworkPolicy` that lets only the pods of the release in, but not every network of Kubernetes enforces those: check that yours does.
+- **The secret of the cluster:** who knows it can delete data. The chart makes one, and keeps it on an upgrade. [How to change it](../disks/SKILL.md#the-secret-of-the-cluster): give both as `cluster.secret` and `cluster.oldSecret`. Tools that render the chart without asking the cluster, such as Argo CD, would make a new one each time: set `cluster.existingSecret` there.
+- **Port 7001:** a `NetworkPolicy` lets only the pods of the release in, but not every network of Kubernetes enforces those.
 - **Uninstalling** keeps the volumes of the nodes and of Oxia. They only work together: delete all of them or none.

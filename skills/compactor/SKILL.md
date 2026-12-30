@@ -27,6 +27,9 @@ With fewer than six nodes there are only copies.
 [oxia]
 address = "oxia:6648"
 namespace = "default"
+
+[cluster]
+secret = "${CLUSTER_SECRET}"   # the one that the nodes have
 ```
 
 ```sh
