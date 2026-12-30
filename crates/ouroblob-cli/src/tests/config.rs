@@ -119,3 +119,12 @@ fn test_a_missing_file_is_an_error() {
     let error = Config::read(Path::new("/missing/node.toml")).expect_err("it is missing").to_string();
     assert!(error.contains("/missing/node.toml"), "{error}");
 }
+
+#[test]
+fn test_variables_of_the_environment() {
+    // Cargo sets it for each test
+    let config = read(&format!("{SMALLEST}zone = \"${{CARGO_PKG_NAME}}\"")).expect("reads it");
+    assert_eq!(config.node().zone, "ouroblob-cli");
+    let error = read(&format!("{SMALLEST}zone = \"${{MISSING_ZONE}}\"")).expect_err("it is missing");
+    assert!(error.contains("`${MISSING_ZONE}` must name a variable"), "{error}");
+}

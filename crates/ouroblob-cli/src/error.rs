@@ -15,6 +15,9 @@ pub(crate) enum Error {
     /// The config file has something else in it than it should.
     #[error("wrong config in {}: {source}", path.display())]
     Config { path: PathBuf, source: toml::de::Error },
+    /// The config file names a variable that the environment doesn't have.
+    #[error("wrong config in {}: `${{{name}}}` must name a variable of the environment", path.display())]
+    Variable { path: PathBuf, name: String },
     /// `RUST_LOG` makes no sense.
     #[error("wrong RUST_LOG: {0}")]
     LogFilter(#[source] ParseError),

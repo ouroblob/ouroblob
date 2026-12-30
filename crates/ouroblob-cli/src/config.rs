@@ -1,3 +1,4 @@
+use std::env;
 use std::fs;
 use std::net::Ipv6Addr;
 use std::num::NonZeroU16;
@@ -13,8 +14,9 @@ use serde::Deserializer;
 use serde::de::Error as _;
 
 use crate::error::Error;
+use crate::variables;
 
-/// The config file of a node.
+/// The config file of a node. `${NAME}` in it is a variable of the environment.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
@@ -68,6 +70,8 @@ impl Config {
     pub(crate) fn read(path: &Path) -> Result<Self, Error> {
         let text = fs::read_to_string(path)
             .map_err(|source| Error::ReadConfig { path: path.to_path_buf(), source })?;
+        let text = variables::fill(&text, |name| env::var(name).ok())
+            .map_err(|name| Error::Variable { path: path.to_path_buf(), name })?;
         toml::from_str(&text).map_err(|source| Error::Config { path: path.to_path_buf(), source })
     }
 
