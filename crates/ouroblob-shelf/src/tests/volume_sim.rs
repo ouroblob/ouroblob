@@ -440,3 +440,52 @@ async fn test_chunks_that_must_be_synced_share_the_syncs() {
     assert!(syncs < 50, "{syncs} syncs");
     log.check(&open("/volume").await.expect("opens it"), true).await;
 }
+
+/// The CRC of the data tells whether a chunk is there. What a power cut leaves can be cut
+/// off, have holes, or pages that are half written.
+#[compio_sim::test]
+async fn test_a_power_cut_after_writes_without_a_sync_gives_no_wrong_data() {
+    let disk = Disk::current();
+    let (mut lost, mut behind) = (0, 0);
+    for trial in 0..20 {
+        let path = format!("/{trial}");
+        let volume = create(&path).await.expect("creates it");
+        let log = Log::default();
+        for _ in 0..below(20) {
+            let size = [10, 5000, 70_000][below(3) as usize] + below(100) as usize;
+            log.write(&volume, size).await.expect("nothing fails");
+        }
+        disk.power_loss();
+        drop(volume);
+
+        let volume = open(&path).await.expect("its header was synced");
+        log.check(&volume, false).await;
+        let (mut found, mut damaged) = (Vec::new(), Vec::new());
+        let mut chunks = volume.chunks_with_data().await;
+        while let Some(chunk) = chunks.next().await {
+            match chunk {
+                Ok(chunk) => found.push(chunk.offset),
+                Err(Error::Damaged { offset, .. }) => damaged.push(offset),
+                Err(error) => panic!("{error}"),
+            }
+        }
+        let written = log.chunks.borrow().clone();
+        for Written { offset, data, .. } in &written {
+            match volume.read_expected(*offset, crc32c::crc32c(data), None).await {
+                Ok(read) => {
+                    assert_eq!(read, data);
+                    // Only its owner may be damaged
+                    assert!(found.contains(offset) || damaged.contains(offset), "{offset} isn't found");
+                    behind += u32::from(damaged.iter().any(|damaged| damaged < offset));
+                }
+                Err(Error::NoChunk { .. } | Error::Damaged { .. }) => {
+                    lost += 1;
+                    let is_told = damaged.iter().any(|damaged| damaged <= offset);
+                    assert!(is_told || found.iter().all(|found| found < offset), "nothing tells of {offset}");
+                }
+                Err(error) => panic!("{error}"),
+            }
+        }
+    }
+    assert!(lost > 0 && behind > 0, "{lost} are lost, and {behind} are behind a hole");
+}
