@@ -1,0 +1,31 @@
+[package]
+name = "ouroblob-archive"
+description = "Keeps old volumes of ouroblob in a bucket of an S3 server"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes.workspace = true
+fastrand.workspace = true
+futures-channel.workspace = true
+futures-rustls.workspace = true
+futures-util = { workspace = true, features = ["io", "std"] }
+hyper = { workspace = true, features = ["client"] }
+ouroblob-signature.workspace = true
+quick-xml.workspace = true
+serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(not(compio_sim))'.dependencies]
+compio = { workspace = true, features = ["io-compat", "net", "time"] }
+
+[target.'cfg(compio_sim)'.dependencies]
+compio-dst = { workspace = true, features = ["io-compat", "net", "time"] }
