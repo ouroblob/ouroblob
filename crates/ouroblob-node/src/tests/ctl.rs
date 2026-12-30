@@ -552,6 +552,10 @@ async fn test_a_disk_that_hangs_gets_no_volumes_until_it_answers() {
     assert_reported(&store, 1, ShelfStatus::Failing, 1 << 40);
     let mut reserved = Vec::new();
     assert_eq!(reserve(&process.ctl, &mut reserved, 3), [2, 2, 2]);
+    // Its claim is new, but it still hangs
+    process.meta.end_session();
+    sleep(SOON * 2).await;
+    assert_reported(&store, 1, ShelfStatus::Failing, 1 << 40);
     sleep(Duration::from_secs(100)).await;
     assert_reported(&store, 1, ShelfStatus::Online, 1 << 40);
     assert_eq!(reserve(&process.ctl, &mut reserved, 1), [1]);
