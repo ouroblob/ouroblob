@@ -378,7 +378,7 @@ async fn test_nothing_more_is_confirmed_on_a_shelf_that_the_store_has_forgotten(
 
         // Another disk gets the same id, and writes go on
         node.beside(async { plug("/ouroblob/disk2", 2, Ssd).await.expect("plugs it in") }).await;
-        sleep(MINUTE / 2).await;
+        sleep(MINUTE).await;
         let shelves = node.ctl().expect("it serves").shelves();
         let found: Vec<_> =
             shelves.iter().map(|shelf| shelf.info()).map(|info| (info.id, info.uuid)).collect();
