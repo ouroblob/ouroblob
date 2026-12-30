@@ -22,6 +22,11 @@ pub(crate) const MAX_OWNER: usize = 4096;
 /// The most that comes before the data: the header and the CRCs.
 pub(crate) const MAX_HEAD: usize = HEADER + MAX_DATA / BLOCK * CRC;
 
+/// The polynomial of CRC32C, with the lowest power in the highest bit.
+const POLYNOMIAL: u32 = 0x82f6_3b78;
+/// What the CRC of something is multiplied with when a full block comes after it.
+const AFTER_BLOCK: u32 = after_block();
+
 const MAGIC: &[u8; 4] = b"CHNK";
 const FIRST_OF_BATCH: u16 = 1;
 
@@ -108,9 +113,46 @@ pub(crate) fn check_blocks(data: &[u8], crcs: &[u8]) -> Result<u32, &'static str
         if crcs.get(index * CRC..(index + 1) * CRC) != Some(&crc.to_le_bytes()) {
             return Err("the data has a wrong CRC");
         }
-        all = crc32c::crc32c_combine(all, crc, block.len());
+        all = append_crc(all, crc, block.len());
     }
     Ok(all)
+}
+
+/// Returns the CRC of some data and the block after it, from those of both. Unlike
+/// `crc32c_combine`, it takes less time than reading a full block.
+pub(crate) fn append_crc(all: u32, block_crc: u32, block_len: usize) -> u32 {
+    match block_len {
+        BLOCK => multiply(all, AFTER_BLOCK) ^ block_crc,
+        // The same whatever comes after, so also if there is nothing before
+        _ if all == 0 => block_crc,
+        _ => crc32c::crc32c_combine(all, block_crc, block_len),
+    }
+}
+
+/// Multiplies two polynomials over the bits 0 and 1, modulo that of CRC32C.
+const fn multiply(a: u32, mut b: u32) -> u32 {
+    let mut product = 0;
+    let mut bit = 1 << 31;
+    while bit != 0 {
+        if a & bit != 0 {
+            product ^= b;
+        }
+        b = if b & 1 == 0 { b >> 1 } else { b >> 1 ^ POLYNOMIAL };
+        bit >>= 1;
+    }
+    product
+}
+
+/// Returns x to the power of the bits of a block.
+const fn after_block() -> u32 {
+    // x, which is squared until the power is right
+    let mut power = 1 << 30;
+    let mut bits = 1;
+    while bits < BLOCK * 8 {
+        power = multiply(power, power);
+        bits *= 2;
+    }
+    power
 }
 
 #[cfg(test)]

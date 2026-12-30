@@ -8,6 +8,7 @@ use crate::chunk::ChunkHeader;
 use crate::chunk::HEADER;
 use crate::chunk::MAX_DATA;
 use crate::chunk::MAX_OWNER;
+use crate::chunk::append_crc;
 use crate::chunk::chunk_size;
 use crate::error::Error;
 
@@ -34,7 +35,7 @@ impl NewChunk {
         let data_crc = data
             .chunks(BLOCK)
             .zip(&block_crcs)
-            .fold(0, |all, (block, crc)| crc32c::crc32c_combine(all, *crc, block.len()));
+            .fold(0, |all, (block, crc)| append_crc(all, *crc, block.len()));
         if data_crc != crc {
             return Err(Error::InvalidArgument { reason: "the data doesn't match its CRC" });
         }
