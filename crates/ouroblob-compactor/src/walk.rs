@@ -22,6 +22,7 @@ use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Error as MetaError;
 use ouroblob_meta::Meta;
+use ouroblob_meta::ShelfState;
 use ouroblob_meta::now_ms;
 use ouroblob_types::ShelfId;
 
@@ -31,6 +32,8 @@ use crate::Nodes;
 use crate::VolumeKey;
 use crate::free::PAUSE_EVERY;
 use crate::survey::Known;
+use crate::view::Leaving;
+use crate::view::Presence;
 
 /// How many records are listed at once.
 const PAGE: usize = 1000;
@@ -57,7 +60,7 @@ struct Walk<'a> {
     aim: Aim,
     /// The shelves that were lost when it began.
     lost: &'a BTreeSet<ShelfId>,
-    listed: &'a ListedVolumes,
+    listed: &'a Listed,
     /// Whether all records could be read so far.
     is_complete: &'a Cell<bool>,
     /// How many chunks have too few copies, as there are no nodes for more.
@@ -93,13 +96,22 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         }
 
         let damaged = if aim == Aim::LastCopies { Vec::new() } else { self.known.damaged() };
-        let listed = ListedVolumes(RefCell::new(damaged.into_iter().map(|volume| (volume, false)).collect()));
+        let listed = Listed::default();
+        listed.volumes.borrow_mut().extend(damaged.into_iter().map(|volume| (volume, false)));
+        // The shelves that no new record can list any more
+        if aim == Aim::All {
+            for (shelf, leaving) in &self.view().leaving {
+                if !leaving.is_drained && self.is_settled(*shelf, leaving).await {
+                    listed.shelves.borrow_mut().insert(*shelf, false);
+                }
+            }
+        }
         let (is_complete, short) = (Cell::new(true), Cell::new(0));
 
         // Notes the chunks of all parts. A list of uploads leaves out those that somebody has
         // begun to complete, and may go on with
         let mut last = None;
-        while !listed.0.borrow().is_empty() {
+        while !listed.is_empty() {
             self.pause().await;
             let page = match self.again.call(async || self.catalog.part_chunks(last, PAGE).await).await {
                 Ok(page) => page,
@@ -217,7 +229,23 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         // Notes what was found out about damaged volumes. A record that can't be read may list
         // anything
         if aim != Aim::LastCopies && is_complete.get() {
-            for (volume, is_listed) in listed.0.into_inner() {
+            for (shelf, is_listed) in listed.shelves.into_inner() {
+                let is_grouped = self.survey.borrow().grouped.keys().any(|volume| volume.shelf == shelf);
+                let Some(leaving) = self.view().leaving.get(&shelf).copied() else { continue };
+                // Its node may have written to it in the meantime
+                if is_listed || is_grouped || !self.is_settled(shelf, &leaving).await {
+                    continue;
+                }
+                let (from, to) = (ShelfState::Draining, ShelfState::Drained);
+                match self.cluster.shelf_set_state(leaving.uuid, from, to).await {
+                    Ok(()) => tracing::info!(%shelf, "nothing needs the shelf any more, so its disk can go"),
+                    Err(error) => {
+                        self.note_problem();
+                        tracing::warn!(%shelf, %error, "can't tell that nothing needs the shelf any more");
+                    }
+                }
+            }
+            for (volume, is_listed) in listed.volumes.into_inner() {
                 let since = match self.known.get(volume) {
                     Some(Known::Damaged { unlisted_since: Some(since), .. }) => since,
                     _ => Instant::now(),
@@ -231,6 +259,25 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             self.listed.set(Some(Instant::now()));
         }
         Ok(true)
+    }
+
+    /// Whether whatever was written to a shelf that should become empty is so old that no new
+    /// record can list it, and nothing more will be written to it.
+    async fn is_settled(&self, shelf: ShelfId, leaving: &Leaving) -> bool {
+        let most = self.options.max_write_time;
+        // Its node may not know yet
+        if leaving.since.elapsed() < self.options.settle_time {
+            return false;
+        }
+        if self.shelves.presence(shelf) != Presence::Here {
+            return self.shelves.is_away_for(shelf, most);
+        }
+        let Ok(volumes) = self.nodes.volume_list(shelf).await else { return false };
+        volumes.iter().all(|volume| match volume.closed_ms {
+            Some(closed_ms) => self.is_old(closed_ms),
+            // Nobody can read it
+            None => volume.is_abandoned && leaving.since.elapsed() >= most,
+        })
     }
 
     /// Notes that a record can't be read. The others are still looked at.
@@ -312,24 +359,31 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     }
 }
 
-/// Finds out which of some volumes no record of the catalog lists.
+/// Finds out which of some volumes and shelves no record of the catalog lists.
 ///
 /// They must have been old enough before it begins that no new record can list them. A
 /// chunk that a record lists goes to no other record, so each record must be seen once.
 #[derive(Debug, Default)]
-struct ListedVolumes(RefCell<BTreeMap<VolumeKey, bool>>);
+struct Listed {
+    volumes: RefCell<BTreeMap<VolumeKey, bool>>,
+    shelves: RefCell<BTreeMap<ShelfId, bool>>,
+}
 
-impl ListedVolumes {
+impl Listed {
+    /// Whether there is nothing to find out.
+    fn is_empty(&self) -> bool {
+        self.volumes.borrow().is_empty() && self.shelves.borrow().is_empty()
+    }
+
     /// Notes the chunks of a record.
     fn note(&self, chunks: &[Chunk]) {
-        let mut volumes = self.0.borrow_mut();
-        if volumes.is_empty() {
+        if self.is_empty() {
             return;
         }
+        let (mut volumes, mut shelves) = (self.volumes.borrow_mut(), self.shelves.borrow_mut());
         for offset in chunks.iter().flat_map(|chunk| &chunk.offsets) {
-            if let Some(is_listed) = volumes.get_mut(&VolumeKey::from(*offset)) {
-                *is_listed = true;
-            }
+            volumes.entry(VolumeKey::from(*offset)).and_modify(|is_listed| *is_listed = true);
+            shelves.entry(offset.shelf).and_modify(|is_listed| *is_listed = true);
         }
     }
 }
