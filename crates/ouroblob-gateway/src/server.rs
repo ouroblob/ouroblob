@@ -17,10 +17,8 @@ use std::thread;
 use std::time::Duration;
 
 use compio::io::compat::AsyncStream;
-use compio::net::TcpListener;
 use compio::net::TcpSocket;
 use compio::net::TcpStream;
-use compio::runtime::JoinHandle;
 use compio::runtime::Runtime;
 use cyper_core::CompioTimer;
 use futures_channel::oneshot;
@@ -45,7 +43,6 @@ use crate::StoreError;
 use crate::gateway::Gateway;
 use crate::gateway::Settings;
 use crate::steady_store::Background;
-use crate::steady_store::Running;
 use crate::steady_store::SteadyStore;
 
 /// How the server runs.
@@ -186,12 +183,14 @@ impl Server {
     }
 }
 
+/// Opens the store, listens, and serves connections until the server stops, and those that
+/// are left a bit longer.
 fn run_thread<S: Store>(
     address: SocketAddr,
     open: &impl AsyncFn() -> Result<S, StoreError>,
     settings: Arc<Settings>,
     connections: Connections,
-    stop: Stop,
+    mut stop: Stop,
     ready: oneshot::Sender<Result<SocketAddr, Error>>,
 ) {
     let runtime = match Runtime::new() {
@@ -201,20 +200,80 @@ fn run_thread<S: Store>(
     runtime.block_on(async {
         let start = async {
             let store = open().await?;
-            let failed = |source| Error::Listen { address, source };
-            let listener = listen(address).await.map_err(failed)?;
-            let address = listener.local_addr().map_err(failed)?;
+            let listen = async {
+                let socket =
+                    if address.is_ipv4() { TcpSocket::new_v4().await? } else { TcpSocket::new_v6().await? };
+                socket.set_reuseaddr(true)?;
+                // The other threads listen there too
+                socket.set_reuseport(true)?;
+                socket.bind(address).await?;
+                let listener = socket.listen(BACKLOG).await?;
+                let address = listener.local_addr()?;
+                Ok((listener, address))
+            };
+            let (listener, address) = listen.await.map_err(|source| Error::Listen { address, source })?;
             Ok((listener, address, store))
         };
-        match start.await {
-            Ok((listener, address, store)) => {
-                if ready.send(Ok(address)).is_ok() {
-                    let (background, running) = Background::new();
-                    let gateway = Gateway::new(SteadyStore::new(store, background), settings);
-                    run(listener, gateway, connections, stop, running).await;
-                }
+        let (listener, address, store) = match start.await {
+            Ok(started) => started,
+            Err(error) => return drop(ready.send(Err(error))),
+        };
+        if ready.send(Ok(address)).is_err() {
+            return;
+        }
+        let (background, mut running) = Background::new();
+        let gateway = Rc::new(Gateway::new(SteadyStore::new(store, background), settings));
+        let mut tasks = FuturesUnordered::new();
+        let log_panic = |ended: Result<(), _>| {
+            if ended.is_err() {
+                tracing::error!("a panic ended a connection");
             }
-            Err(error) => drop(ready.send(Err(error))),
+        };
+
+        // Accept connections
+        loop {
+            let accepted = async {
+                // Meanwhile it takes the results of those that end
+                let watch = async {
+                    while let Some(ended) = tasks.next().await {
+                        log_panic(ended);
+                    }
+                    pending::<Infallible>().await
+                };
+                match select(pin!(listener.accept()), pin!(watch)).await {
+                    Either::Left((accepted, _)) => accepted,
+                    Either::Right((never, _)) => match never {},
+                }
+            };
+            let stream = match select(&mut stop, pin!(accepted)).await {
+                Either::Left(_) => break,
+                Either::Right((Ok((stream, _)), _)) => stream,
+                Either::Right((Err(error), _)) => {
+                    tracing::warn!(%error, "can't accept a connection");
+                    compio::time::sleep(ACCEPT_AGAIN).await;
+                    continue;
+                }
+            };
+            match connections.add() {
+                Some(connection) => {
+                    let served = serve(stream, gateway.clone(), stop.clone()).map(|()| drop(connection));
+                    tasks.push(compio::runtime::spawn(served));
+                }
+                None => tracing::warn!("too many connections: one is closed"),
+            }
+        }
+
+        // Closing it isn't enough: the kernel keeps it for a moment, for the last accept
+        if let Err(error) = shutdown(&listener, Shutdown::Both) {
+            tracing::warn!(%error, "can't stop to listen");
+        }
+        while let Some(ended) = tasks.next().await {
+            log_panic(ended);
+        }
+        // No request can start another change now
+        drop(gateway);
+        if compio::time::timeout(GRACE_OF_CHANGES, running.next()).await.is_err() {
+            tracing::warn!("a change didn't end in time, and is cut off");
         }
     });
 }
@@ -261,77 +320,6 @@ struct Connection(Arc<AtomicUsize>);
 impl Drop for Connection {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-/// Listens at an address where other threads of the process may listen too.
-pub(crate) async fn listen(address: SocketAddr) -> io::Result<TcpListener> {
-    let socket = if address.is_ipv4() { TcpSocket::new_v4().await? } else { TcpSocket::new_v6().await? };
-    socket.set_reuseaddr(true)?;
-    socket.set_reuseport(true)?;
-    socket.bind(address).await?;
-    socket.listen(BACKLOG).await
-}
-
-/// Serves connections until the server stops, and those that are left a bit longer.
-pub(crate) async fn run<S: Store>(
-    listener: TcpListener,
-    gateway: Gateway<S>,
-    connections: Connections,
-    mut stop: Stop,
-    mut running: Running,
-) {
-    let gateway = Rc::new(gateway);
-    let mut tasks = FuturesUnordered::new();
-    loop {
-        let accepted = async {
-            match select(pin!(listener.accept()), pin!(watch(&mut tasks))).await {
-                Either::Left((accepted, _)) => accepted,
-                Either::Right((never, _)) => match never {},
-            }
-        };
-        let stream = match select(&mut stop, pin!(accepted)).await {
-            Either::Left(_) => break,
-            Either::Right((Ok((stream, _)), _)) => stream,
-            Either::Right((Err(error), _)) => {
-                tracing::warn!(%error, "can't accept a connection");
-                compio::time::sleep(ACCEPT_AGAIN).await;
-                continue;
-            }
-        };
-        match connections.add() {
-            Some(connection) => {
-                let served = serve(stream, gateway.clone(), stop.clone()).map(|()| drop(connection));
-                tasks.push(compio::runtime::spawn(served));
-            }
-            None => tracing::warn!("too many connections: one is closed"),
-        }
-    }
-    // Closing it isn't enough: the kernel keeps it for a moment, for the last accept
-    if let Err(error) = shutdown(&listener, Shutdown::Both) {
-        tracing::warn!(%error, "can't stop to listen");
-    }
-    while let Some(ended) = tasks.next().await {
-        log_panic(&ended);
-    }
-    // No request can start another change now
-    drop(gateway);
-    if compio::time::timeout(GRACE_OF_CHANGES, running.next()).await.is_err() {
-        tracing::warn!("a change didn't end in time, and is cut off");
-    }
-}
-
-/// Takes the results of the tasks that end, and goes on forever.
-async fn watch(tasks: &mut FuturesUnordered<JoinHandle<()>>) -> Infallible {
-    while let Some(ended) = tasks.next().await {
-        log_panic(&ended);
-    }
-    pending().await
-}
-
-fn log_panic<E>(ended: &Result<(), E>) {
-    if ended.is_err() {
-        tracing::error!("a panic ended a connection");
     }
 }
 
