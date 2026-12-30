@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::pin::pin;
 use std::time::Duration;
 use std::time::Instant;
@@ -19,6 +20,7 @@ use crate::CompactorOptions;
 use crate::Error;
 use crate::Nodes;
 use crate::Numbers;
+use crate::VolumeKey;
 use crate::cluster_view::ClusterView;
 use crate::known::KnownVolumes;
 use crate::presence::Shelves;
@@ -41,6 +43,8 @@ pub struct Compactor<C, M, N> {
     pub(crate) options: CompactorOptions,
     pub(crate) rate: Rate,
     pub(crate) known: KnownVolumes,
+    /// The damaged and lost volumes whose used chunks were moved, and when.
+    pub(crate) saved: RefCell<HashMap<VolumeKey, Instant>>,
     pub(crate) shelves: Shelves,
     /// When the copies of all chunks were last looked at, and which shelves were gone.
     pub(crate) walked: RefCell<Option<(Instant, BTreeSet<ShelfId>)>>,
@@ -48,7 +52,7 @@ pub struct Compactor<C, M, N> {
     numbers: Cell<Numbers>,
 }
 
-impl<C: Catalog + Groups, M: Cluster, N: Nodes> Compactor<C, M, N> {
+impl<C, M, N> Compactor<C, M, N> {
     /// Makes one that has done nothing yet.
     ///
     /// # Errors
@@ -67,12 +71,15 @@ impl<C: Catalog + Groups, M: Cluster, N: Nodes> Compactor<C, M, N> {
             options,
             rate,
             known: KnownVolumes::default(),
+            saved: RefCell::default(),
             shelves: Shelves::new(options.repair_after),
             walked: RefCell::default(),
             numbers: Cell::default(),
         })
     }
+}
 
+impl<C: Catalog + Groups, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
     /// Goes through everything once, and returns what it has done.
     ///
     /// # Errors

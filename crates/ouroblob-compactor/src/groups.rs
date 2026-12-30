@@ -1,0 +1,163 @@
+//! How groups are looked after: those that are not used any more are deleted, and those
+//! that have lost a volume, or are hardly used, are written anew.
+
+use std::collections::VecDeque;
+use std::time::Instant;
+
+use ouroblob_catalog::Catalog;
+use ouroblob_catalog::GroupRecord;
+use ouroblob_catalog::GroupVolume;
+use ouroblob_catalog::Groups;
+use ouroblob_meta::Cluster;
+
+use crate::Compactor;
+use crate::Error;
+use crate::Nodes;
+use crate::VolumeInfo;
+use crate::VolumeKey;
+use crate::group_source::Source;
+use crate::known::Known;
+use crate::presence::Presence;
+use crate::survey::Survey;
+
+/// How a volume of a group is.
+#[derive(Clone, Copy, Debug)]
+enum State {
+    Here(VolumeInfo),
+    /// Nobody can tell now.
+    Away,
+    Lost,
+}
+
+impl<C: Catalog + Groups, M: Cluster, N: Nodes> Compactor<C, M, N> {
+    /// Deletes the groups that nothing uses, and returns the volumes of which the used
+    /// chunks should go into new groups: first those of groups with the fewest volumes left.
+    pub(crate) async fn groups_look(&self, survey: &Survey) -> VecDeque<Source> {
+        let mut damaged = Vec::new();
+        let mut sources = VecDeque::new();
+        for group in &survey.groups {
+            let states: Vec<_> = group.volumes().map(|volume| self.volume_state(survey, volume)).collect();
+            let lost = states.iter().filter(|state| matches!(state, State::Lost)).count();
+            if self.group_is_over(group, &states).await {
+                if let Err(error) = self.group_free(group, &states).await {
+                    self.note_problem();
+                    tracing::warn!(group = %group.id, %error, "can't delete a group");
+                }
+            } else if lost > 0 {
+                damaged.push((lost, self.group_sources(group, &states, true)));
+            } else {
+                sources.extend(self.group_sources(group, &states, false));
+            }
+        }
+        damaged.sort_by_key(|(lost, _)| std::cmp::Reverse(*lost));
+        damaged.into_iter().flat_map(|(_, sources)| sources).chain(sources).collect()
+    }
+
+    fn volume_state(&self, survey: &Survey, volume: &GroupVolume) -> State {
+        let key = key(volume);
+        match (self.shelves.presence(volume.shelf), survey.volumes.get(&volume.shelf)) {
+            (Presence::Lost, _) => State::Lost,
+            (Presence::Here, Some(volumes)) => {
+                volumes.get(&key).map_or(State::Lost, |info| State::Here(*info))
+            }
+            _ => State::Away,
+        }
+    }
+
+    /// Finds out whether nothing in an old group was used for a while.
+    async fn group_is_over(&self, group: &GroupRecord, states: &[State]) -> bool {
+        // Nobody knows where the chunks of a young one will be used
+        if !self.is_old(group.created_ms) {
+            return false;
+        }
+        let mut waiting = Vec::new();
+        for (volume, state) in group.data.iter().zip(states) {
+            match (self.known.get(key(volume)), state) {
+                (_, State::Away) => return false,
+                (Some(Known::Damaged { is_unused: true, .. }), _) => {}
+                // Only a look at the whole catalog can tell
+                (Some(Known::Damaged { .. }), State::Lost) => waiting.push(None),
+                (_, State::Lost) => {
+                    self.known.set(key(volume), Known::damaged());
+                    waiting.push(None);
+                }
+                (Some(Known::Unused { since }), State::Here(info))
+                    if since.elapsed() >= self.options.delete_delay =>
+                {
+                    waiting.push(Some(info));
+                }
+                (Some(Known::Unused { .. }), State::Here(_)) => waiting.push(None),
+                (_, State::Here(info)) => {
+                    self.volume_is_over(info).await;
+                    waiting.push(None);
+                }
+            }
+        }
+        // All are looked at for the second time only once that can be the last one
+        for volume in waiting {
+            let Some(volume) = volume else { return false };
+            if !self.volume_is_over(volume).await {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Deletes a group with its volumes. If it stops early, the next time goes on.
+    async fn group_free(&self, group: &GroupRecord, states: &[State]) -> Result<(), Error> {
+        for state in states {
+            match state {
+                State::Here(volume) => self.volume_delete(volume).await?,
+                // It may still come back
+                State::Away => return Ok(()),
+                // If it comes back after all, it is in no group, and goes away like others
+                State::Lost => {}
+            }
+        }
+        // Last, as nobody would know what belongs together
+        self.catalog.group_delete(group.id).await?;
+        self.count(|numbers| numbers.groups_freed += 1);
+        tracing::debug!(group = %group.id, "deleted a group");
+        Ok(())
+    }
+
+    /// Returns the volumes that have something to save, if there is a reason to.
+    fn group_sources(&self, group: &GroupRecord, states: &[State], is_urgent: bool) -> Vec<Source> {
+        let mut sources = Vec::new();
+        for (number, (volume, state)) in group.data.iter().zip(states).enumerate() {
+            let key = key(volume);
+            let is_lost = matches!(state, State::Lost);
+            let bytes = match self.known.get(key) {
+                Some(Known::Used { usage, .. }) if !is_lost => usage.bytes,
+                Some(Known::Unused { .. }) if !is_lost => continue,
+                Some(Known::Damaged { is_unused: true, .. }) => continue,
+                // It was done a while ago, or it is too young to look at
+                _ => volume.length,
+            };
+            if !matches!(state, State::Away) && !self.is_saved(key) {
+                let lost_from = is_lost.then(|| (group.clone(), number));
+                sources.push(Source { volume: key, bytes, is_urgent, lost_from });
+            }
+        }
+        let used: u64 = sources.iter().map(|source| source.bytes).sum();
+        let all: u64 = group.data.iter().map(|volume| volume.length).sum();
+        let is_little = (used as f64) < self.options.max_used * all as f64;
+        if is_urgent || is_little { sources } else { Vec::new() }
+    }
+
+    /// Whether all that is used in a volume that can't be read as a whole was moved a while
+    /// ago. Nothing else would tell that.
+    pub(crate) fn is_saved(&self, volume: VolumeKey) -> bool {
+        self.saved.borrow().get(&volume).is_some_and(|at| at.elapsed() < self.options.look_again)
+    }
+
+    pub(crate) fn note_saved(&self, volume: VolumeKey) {
+        let mut saved = self.saved.borrow_mut();
+        saved.retain(|_, at| at.elapsed() < self.options.look_again);
+        saved.insert(volume, Instant::now());
+    }
+}
+
+fn key(volume: &GroupVolume) -> VolumeKey {
+    VolumeKey { shelf: volume.shelf, volume: volume.volume }
+}
