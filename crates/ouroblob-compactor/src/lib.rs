@@ -38,6 +38,7 @@ mod trouble;
 mod volume;
 mod volume_chunks;
 mod walk;
+mod watched;
 
 pub use compactor::Compactor;
 pub use error::Error;

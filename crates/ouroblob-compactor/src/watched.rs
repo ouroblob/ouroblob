@@ -1,0 +1,179 @@
+//! Calls to nodes that don't take long, and are remembered if they fail.
+
+use std::cell::RefCell;
+use std::ops::Range;
+use std::rc::Rc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use compio::time::timeout;
+use futures_util::StreamExt;
+use futures_util::stream;
+use futures_util::stream::LocalBoxStream;
+use ouroblob_types::NodeId;
+use ouroblob_types::Offset;
+use ouroblob_types::ShelfId;
+
+use crate::Error;
+use crate::ListedChunk;
+use crate::Nodes;
+use crate::VolumeInfo;
+use crate::VolumeKey;
+use crate::VolumeKind;
+use crate::cluster_view::ClusterView;
+use crate::health::Health;
+use crate::health::Outcome;
+use crate::health::Purpose;
+
+/// How long a call may take that needs little of the disk.
+const QUICK: Duration = Duration::from_secs(10);
+/// How long it may take to read or write a chunk, or to find the next one of a volume.
+const CHUNK: Duration = Duration::from_secs(30);
+/// How long the list of a shelf may take, or to put a whole volume on disk. A node gives up
+/// on a volume after as long.
+const LONG: Duration = Duration::from_secs(55);
+
+/// The nodes, of which those are left alone for a while that fail.
+#[derive(Debug)]
+pub(crate) struct Watched<N> {
+    nodes: Rc<N>,
+    health: Rc<Health>,
+    view: Rc<RefCell<Rc<ClusterView>>>,
+    /// Whether to ask also those that have failed a moment ago.
+    is_patient: bool,
+}
+
+impl<N> Clone for Watched<N> {
+    fn clone(&self) -> Self {
+        let (nodes, health, view) = (self.nodes.clone(), self.health.clone(), self.view.clone());
+        Self { nodes, health, view, is_patient: self.is_patient }
+    }
+}
+
+impl<N> Watched<N> {
+    /// Finds the node of a shelf in `view`.
+    pub(crate) fn new(nodes: N, view: Rc<RefCell<Rc<ClusterView>>>) -> Self {
+        Self { nodes: Rc::new(nodes), health: Rc::default(), view, is_patient: false }
+    }
+
+    /// Asks also nodes that have failed a moment ago, for what nobody else can tell.
+    pub(crate) fn patient(&self) -> Self {
+        Self { is_patient: true, ..self.clone() }
+    }
+
+    /// Whether a node can be expected to do that.
+    pub(crate) fn is_good(&self, node: NodeId, purpose: Purpose) -> bool {
+        self.health.is_good(node, purpose)
+    }
+
+    /// Whether the node of a shelf, if there is one, can be expected to read from it.
+    pub(crate) fn can_read(&self, shelf: ShelfId) -> bool {
+        self.owner(shelf).is_none_or(|node| self.is_good(node, Purpose::Read))
+    }
+
+    fn owner(&self, shelf: ShelfId) -> Option<NodeId> {
+        self.view.borrow().shelves.get(&shelf).copied()
+    }
+
+    async fn call<T>(
+        &self,
+        node: Option<NodeId>,
+        purpose: Purpose,
+        limit: Duration,
+        call: impl Future<Output = Result<T, Error>>,
+    ) -> Result<T, Error> {
+        if let Some(node) = node
+            && !self.is_patient
+            && !self.is_good(node, purpose)
+        {
+            return Err(Error::Node(format!("node {node} has failed a moment ago")));
+        }
+        let (result, outcome) = in_time(limit, call).await;
+        if let Some(node) = node {
+            self.health.note(node, purpose, outcome);
+        }
+        result
+    }
+}
+
+/// Waits for a call, but not forever, and tells what it says about the node.
+async fn in_time<T>(
+    limit: Duration,
+    call: impl Future<Output = Result<T, Error>>,
+) -> (Result<T, Error>, Outcome) {
+    match timeout(limit, call).await {
+        Ok(result) => {
+            let outcome = match &result {
+                Err(Error::Node(_)) => Outcome::Failed,
+                // It was not even asked
+                Err(Error::Away(_) | Error::Cluster(_)) => Outcome::Unknown,
+                // It has answered, also if that was no good news
+                _ => Outcome::Works,
+            };
+            (result, outcome)
+        }
+        Err(_) => (Err(Error::Node("no answer".to_owned())), Outcome::Costly),
+    }
+}
+
+type Chunks<'a> = LocalBoxStream<'a, Result<ListedChunk, Error>>;
+
+impl<N: Nodes> Watched<N> {
+    /// Returns the next chunk of a volume and the rest, or nothing after the last one or an
+    /// error of the node.
+    async fn next_chunk<'a>(
+        &self,
+        volume: VolumeKey,
+        chunks: Option<Chunks<'a>>,
+    ) -> Option<(Result<ListedChunk, Error>, Option<Chunks<'a>>)> {
+        let mut chunks = chunks?;
+        let next = async { chunks.next().await.transpose() };
+        match self.call(self.owner(volume.shelf), Purpose::Read, CHUNK, next).await {
+            Ok(chunk) => Some((Ok(chunk?), Some(chunks))),
+            Err(error @ Error::Node(_)) => Some((Err(error), None)),
+            Err(error) => Some((Err(error), Some(chunks))),
+        }
+    }
+}
+
+impl<N: Nodes> Nodes for Watched<N> {
+    type Writer = N::Writer;
+
+    async fn volume_list(&self, shelf: ShelfId) -> Result<Vec<VolumeInfo>, Error> {
+        self.call(self.owner(shelf), Purpose::Read, LONG, self.nodes.volume_list(shelf)).await
+    }
+
+    fn chunk_list(&self, volume: VolumeKey) -> Chunks<'_> {
+        let chunks = Some(self.nodes.chunk_list(volume));
+        stream::unfold(chunks, move |chunks| self.next_chunk(volume, chunks)).boxed_local()
+    }
+
+    async fn volume_delete(&self, volume: VolumeKey) -> Result<(), Error> {
+        let delete = self.nodes.volume_delete(volume);
+        self.call(self.owner(volume.shelf), Purpose::Write, QUICK, delete).await
+    }
+
+    async fn chunk_read(&self, offset: Offset, crc32c: u32) -> Result<Bytes, Error> {
+        let read = self.nodes.chunk_read(offset, crc32c);
+        self.call(self.owner(offset.shelf), Purpose::Read, CHUNK, read).await
+    }
+
+    async fn chunk_write(&self, node: NodeId, owner: Bytes, data: Bytes) -> Result<Offset, Error> {
+        self.call(Some(node), Purpose::Write, CHUNK, self.nodes.chunk_write(node, owner, data)).await
+    }
+
+    async fn volume_create(
+        &self,
+        node: NodeId,
+        kind: VolumeKind,
+        length: u64,
+    ) -> Result<Self::Writer, Error> {
+        let create = self.nodes.volume_create(node, kind, length);
+        self.call(Some(node), Purpose::Write, QUICK, create).await
+    }
+
+    async fn volume_read(&self, volume: VolumeKey, range: Range<u64>) -> Result<Bytes, Error> {
+        let read = self.nodes.volume_read(volume, range);
+        self.call(self.owner(volume.shelf), Purpose::Read, QUICK, read).await
+    }
+}

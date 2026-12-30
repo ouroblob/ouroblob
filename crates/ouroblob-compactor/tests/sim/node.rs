@@ -128,6 +128,12 @@ impl Node {
         session.shelf_release(self.shelf_id()).await.expect("the store works");
     }
 
+    /// Ends the process for good.
+    pub fn lose(&self) {
+        self.kill();
+        self.end_session();
+    }
+
     /// Lets the store forget the process.
     pub fn end_session(&self) {
         if let Some(session) = self.session.take() {
@@ -192,7 +198,7 @@ pub fn failed(error: ouroblob_shelf::Error) -> Error {
 pub fn damaged(volume: VolumeKey) -> impl Fn(ouroblob_shelf::Error) -> Error {
     use ouroblob_shelf::Error::*;
     move |error| match error {
-        Damaged { .. } | Invalid { .. } | NoVolume { .. } | NoChunk { .. } => {
+        Damaged { .. } | Invalid { .. } | NoVolume { .. } | NoChunk { .. } | OtherChunk { .. } => {
             Error::Damaged { volume, reason: error.to_string() }
         }
         error => failed(error),

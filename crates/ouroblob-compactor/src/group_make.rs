@@ -32,6 +32,7 @@ use crate::group_source::Taken;
 use crate::group_writer::GroupWriter;
 use crate::known::Known;
 use crate::placement::node_pick;
+use crate::watched::Watched;
 
 /// How long a node gets no volumes of groups after it has damaged one.
 const DISTRUST: Duration = Duration::from_secs(24 * 60 * 60);
@@ -87,7 +88,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         &self,
         scheme: Scheme,
         sources: &VecDeque<Source>,
-    ) -> Option<GroupWriter<'_, N>> {
+    ) -> Option<GroupWriter<'_, Watched<N>>> {
         let bytes: u64 = sources.iter().map(|source| source.bytes).sum();
         let most = self.options.group_volume;
         // Smaller volumes rather than empty ones
@@ -114,7 +115,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Returns whether all that they have was moved.
     pub(crate) async fn group_make(
         &self,
-        writer: GroupWriter<'_, N>,
+        writer: GroupWriter<'_, Watched<N>>,
         sources: &mut VecDeque<Source>,
     ) -> Result<bool, Error> {
         let result = self.group_write(writer, sources).await;
@@ -129,7 +130,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
 
     async fn group_write(
         &self,
-        mut writer: GroupWriter<'_, N>,
+        mut writer: GroupWriter<'_, Watched<N>>,
         sources: &mut VecDeque<Source>,
     ) -> Result<bool, Error> {
         let started = Stopwatch::start();
@@ -184,7 +185,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         &self,
         source: &Source,
         taken: &Taken,
-        writer: &mut GroupWriter<'_, N>,
+        writer: &mut GroupWriter<'_, Watched<N>>,
         moved: &mut Vec<Moved>,
     ) -> Result<Option<Moves>, Error> {
         let mut moves = Moves::default();

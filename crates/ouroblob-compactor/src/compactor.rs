@@ -29,6 +29,7 @@ use crate::presence::Shelves;
 use crate::rate::Rate;
 use crate::survey::Survey;
 use crate::trouble::Troubles;
+use crate::watched::Watched;
 
 /// How often to look whether this process is still the compactor.
 const CLAIM_EVERY: Duration = Duration::from_secs(5);
@@ -43,7 +44,7 @@ const CLAIM_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Compactor<C, M, N> {
     pub(crate) catalog: C,
     pub(crate) cluster: M,
-    pub(crate) nodes: N,
+    pub(crate) nodes: Watched<N>,
     pub(crate) options: CompactorOptions,
     pub(crate) rate: Rate,
     pub(crate) known: KnownVolumes,
@@ -55,7 +56,7 @@ pub struct Compactor<C, M, N> {
     /// The nodes that have damaged a new volume of a group, and when.
     pub(crate) distrusted: RefCell<HashMap<NodeId, Instant>>,
     /// The nodes and shelves as they were a moment ago.
-    pub(crate) view: RefCell<Rc<ClusterView>>,
+    pub(crate) view: Rc<RefCell<Rc<ClusterView>>>,
     pub(crate) shelves: Shelves,
     pub(crate) survey: RefCell<Survey>,
     /// When it was last looked for what can't wait.
@@ -81,10 +82,11 @@ impl<C, M, N> Compactor<C, M, N> {
             return Err(Error::TooYoung { least });
         }
         let rate = Rate::new(options.max_rate);
+        let view = Rc::<RefCell<Rc<ClusterView>>>::default();
         Ok(Self {
             catalog,
             cluster,
-            nodes,
+            nodes: Watched::new(nodes, view.clone()),
             options,
             rate,
             known: KnownVolumes::default(),
@@ -92,7 +94,7 @@ impl<C, M, N> Compactor<C, M, N> {
             troubles: Troubles::default(),
             group_failed: Cell::default(),
             distrusted: RefCell::default(),
-            view: RefCell::default(),
+            view,
             survey: RefCell::default(),
             paused: Cell::default(),
             shelves: Shelves::new(options.repair_after),
