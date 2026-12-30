@@ -209,15 +209,15 @@ impl Meta for MemoryMeta {
         }
     }
 
+    async fn shelf_report(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error> {
+        self.store.check()?;
+        self.report(key::shelf_online(shelf), encoding::encode_shelf_stats(stats))
+    }
+
     async fn node_claim(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error> {
         self.store.check()?;
         self.claim(key::node_online(node), encoding::encode_node(record))
             .map_err(|_| Error::NodeClaimed { node })
-    }
-
-    async fn shelf_report(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error> {
-        self.store.check()?;
-        self.report(key::shelf_online(shelf), encoding::encode_shelf_stats(stats))
     }
 
     async fn node_report(&self, node: NodeId, stats: NodeStats) -> Result<(), Error> {

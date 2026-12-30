@@ -340,13 +340,13 @@ impl Meta for OxiaMeta {
         }
     }
 
+    async fn shelf_report(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error> {
+        self.report(key::shelf_online(shelf), encoding::encode_shelf_stats(stats)).await
+    }
+
     async fn node_claim(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error> {
         let claim = self.claim(&key::node_online(node), encoding::encode_node(record)).await?;
         claim.map_err(|_| Error::NodeClaimed { node })
-    }
-
-    async fn shelf_report(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error> {
-        self.report(key::shelf_online(shelf), encoding::encode_shelf_stats(stats)).await
     }
 
     async fn node_report(&self, node: NodeId, stats: NodeStats) -> Result<(), Error> {
