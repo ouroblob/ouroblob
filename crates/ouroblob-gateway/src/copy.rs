@@ -13,6 +13,7 @@ use crate::address::Address;
 use crate::answer::Answer;
 use crate::checksum::Algorithm;
 use crate::checksum::Checksum;
+use crate::checksum::Sum;
 use crate::conditions;
 use crate::conditions::Verdict;
 use crate::encoding::decode_path;
@@ -26,7 +27,6 @@ use crate::object_headers;
 use crate::objects::MAX_PUT;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
-use crate::sum::Sum;
 use crate::unsupported;
 use crate::xml::Xml;
 

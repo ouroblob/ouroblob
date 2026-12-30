@@ -14,13 +14,13 @@ use crate::StoreError;
 use crate::answer;
 use crate::answer::Answer;
 use crate::body::Body;
+use crate::checksum::Sum;
 use crate::conditions;
 use crate::conditions::Verdict;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
 use crate::object_headers;
 use crate::s3_error::S3Error;
-use crate::sum::Sum;
 use crate::unsupported;
 
 impl<S: Store> Gateway<S> {

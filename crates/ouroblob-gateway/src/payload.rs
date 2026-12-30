@@ -7,12 +7,12 @@ use md5::Md5;
 use sha2::Sha256;
 
 use crate::checksum::Checksum;
+use crate::checksum::Sum;
 use crate::chunks::Chunks;
 use crate::content::Content;
 use crate::request_body::RequestBody;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
-use crate::sum::Sum;
 
 /// The body of a request. It is decoded and checked while it is read.
 #[derive(Debug)]

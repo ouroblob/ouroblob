@@ -38,7 +38,6 @@ mod steady_store;
 mod steady_writer;
 mod store;
 mod stream;
-mod sum;
 mod unsupported;
 mod upload_lists;
 mod upload_sum;

@@ -5,13 +5,13 @@ use crate::answer;
 use crate::answer::Answer;
 use crate::buckets::OWNER;
 use crate::buckets::owner;
+use crate::checksum::Sum;
 use crate::encoding::Query;
 use crate::encoding::iso8601;
 use crate::gateway::Gateway;
 use crate::list::ListOptions;
 use crate::list::parse_limit;
 use crate::s3_error::S3Error;
-use crate::sum::Sum;
 use crate::xml::Xml;
 
 impl<S: Store> Gateway<S> {

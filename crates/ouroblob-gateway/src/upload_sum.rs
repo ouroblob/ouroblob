@@ -4,9 +4,9 @@ use crate::Part;
 use crate::StoreError;
 use crate::checksum::Algorithm;
 use crate::checksum::Checksum;
+use crate::checksum::Sum;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
-use crate::sum::Sum;
 use crate::xml::CompletedPart;
 
 /// Checks that a part has the checksums that the client says.

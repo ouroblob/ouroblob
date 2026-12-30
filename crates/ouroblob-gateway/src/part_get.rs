@@ -11,6 +11,7 @@ use crate::Store;
 use crate::StoreError;
 use crate::answer::Answer;
 use crate::body::Body;
+use crate::checksum::Sum;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
 use crate::object_get::describe;
@@ -18,7 +19,6 @@ use crate::object_get::range_header;
 use crate::object_get::wants_checksum;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
-use crate::sum::Sum;
 
 impl<S: Store> Gateway<S> {
     /// Answers with a part of an object, as it was uploaded, or for HEAD only with what is
