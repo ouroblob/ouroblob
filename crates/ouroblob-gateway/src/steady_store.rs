@@ -1,4 +1,9 @@
+use std::convert::Infallible;
 use std::rc::Rc;
+
+use bytes::Bytes;
+use futures_channel::mpsc;
+use futures_channel::oneshot;
 
 use crate::Bucket;
 use crate::Condition;
@@ -12,9 +17,8 @@ use crate::Store;
 use crate::StoreError;
 use crate::Upload;
 use crate::UploadList;
+use crate::Writer;
 use crate::WriterOptions;
-use crate::background::Background;
-use crate::steady_writer::SteadyWriter;
 
 /// A store that is never left halfway through a change. A client can go away at any
 /// moment, and its request is dropped then, but a change has several steps.
@@ -144,6 +148,66 @@ impl<S: Store> Store for SteadyStore<S> {
 
     async fn part_list(&self, upload: &Upload, after: u32, limit: usize) -> Result<PartList, StoreError> {
         self.store.part_list(upload, after, limit).await
+    }
+}
+
+/// Writes data that nobody needs if the client goes away, until it is closed.
+#[derive(Debug)]
+pub(crate) struct SteadyWriter<W> {
+    writer: W,
+    background: Background,
+}
+
+impl<W> SteadyWriter<W> {
+    pub(crate) fn new(writer: W, background: Background) -> Self {
+        Self { writer, background }
+    }
+}
+
+impl<W: Writer> Writer for SteadyWriter<W> {
+    type Written = W::Written;
+
+    async fn write(&mut self, data: Bytes) -> Result<(), StoreError> {
+        self.writer.write(data).await
+    }
+
+    async fn close(self, etag: String, checksum: Option<String>) -> Result<W::Written, StoreError> {
+        let Self { writer, background } = self;
+        background.finish(writer.close(etag, checksum)).await
+    }
+}
+
+/// Runs work that goes on when nobody waits for it any more, as when the client is gone.
+#[derive(Clone, Debug)]
+pub(crate) struct Background {
+    /// It sends nothing, but tells when it is gone.
+    _running: mpsc::UnboundedSender<Infallible>,
+}
+
+/// Ends once there is no [`Background`] any more, and all of its work is done.
+pub(crate) type Running = mpsc::UnboundedReceiver<Infallible>;
+
+impl Background {
+    pub(crate) fn new() -> (Self, Running) {
+        let (_running, ended) = mpsc::unbounded();
+        (Self { _running }, ended)
+    }
+
+    /// Does the work to its end, also if this is dropped before.
+    pub(crate) async fn finish<T: 'static>(
+        &self,
+        work: impl Future<Output = Result<T, StoreError>> + 'static,
+    ) -> Result<T, StoreError> {
+        let (sender, receiver) = oneshot::channel();
+        let running = self.clone();
+        let task = async move {
+            if let Err(Err(error)) = sender.send(work.await) {
+                tracing::debug!(%error, "something failed after its client had gone");
+            }
+            drop(running);
+        };
+        compio::runtime::spawn(task).detach();
+        receiver.await.unwrap_or_else(|_| Err(StoreError::Other("a panic ended it".into())))
     }
 }
 

@@ -2,7 +2,6 @@
 mod address;
 mod answer;
 mod auth;
-mod background;
 mod body;
 mod bucket_settings;
 mod buckets;
@@ -30,7 +29,6 @@ mod sdk_object;
 mod sdk_store;
 mod server;
 mod steady_store;
-mod steady_writer;
 mod store;
 mod unsupported;
 mod upload_lists;

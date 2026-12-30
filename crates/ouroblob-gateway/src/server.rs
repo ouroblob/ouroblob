@@ -42,10 +42,10 @@ use rustix::net::shutdown;
 
 use crate::Store;
 use crate::StoreError;
-use crate::background::Background;
-use crate::background::Running;
 use crate::gateway::Gateway;
 use crate::gateway::Settings;
+use crate::steady_store::Background;
+use crate::steady_store::Running;
 use crate::steady_store::SteadyStore;
 
 /// How the server runs.
