@@ -1,15 +1,22 @@
+//! How a volume is restored from the others of its group, wherever they are read from.
+
 use std::ops::Range;
 use std::time::Duration;
 
 use bytes::Bytes;
+use bytes::BytesMut;
 use compio::time::timeout;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
+use grpc_compio::Status;
+use grpc_compio::client::Channel;
+use ouroblob_proto::replica::VolumeId;
+use ouroblob_proto::replica::VolumeReadRequest;
+use ouroblob_proto::replica::replica_client::ReplicaClient;
 
-use crate::error::Error;
+use crate::Error;
 use crate::parity::Restorer;
 use crate::parity::Scheme;
-use crate::volume_source::VolumeSource;
 
 /// How long to wait for the next piece before one more volume is read, too.
 const PATIENCE: Duration = Duration::from_millis(500);
@@ -68,6 +75,60 @@ pub async fn restore<S: VolumeSource>(
     let (volumes, pieces): (Vec<_>, Vec<_>) = pieces.into_iter().unzip();
     let pieces: Vec<&[u8]> = pieces.iter().map(|piece| &piece[..]).collect();
     Restorer::new(scheme, lost, &volumes)?.restore(&pieces, len)
+}
+
+/// Reads the volumes of a group.
+#[allow(async_fn_in_trait, reason = "it is used on one thread, so its futures need no Send")]
+pub trait VolumeSource {
+    /// Why a volume can't be read.
+    type Error: std::error::Error;
+
+    /// Reads a range of a volume, which has its number in the [`Scheme`](crate::Scheme).
+    /// Behind the end of the volume there are zeros, so the result is always as long as
+    /// the range.
+    ///
+    /// One that takes too long only costs time as long as there are others. It is dropped
+    /// when they were enough.
+    async fn read(&self, volume: usize, range: Range<u64>) -> Result<Bytes, Self::Error>;
+}
+
+/// Reads the volumes of a group from the nodes that have them.
+#[derive(Debug)]
+pub struct ReplicaVolumes(Vec<Option<(ReplicaClient<Channel>, VolumeId)>>);
+
+impl ReplicaVolumes {
+    /// Takes the place of each volume of the group, in the order of their numbers: the
+    /// node, and the volume there. There is none if nobody has the volume now.
+    pub fn new(places: Vec<Option<(ReplicaClient<Channel>, VolumeId)>>) -> Self {
+        Self(places)
+    }
+}
+
+impl VolumeSource for ReplicaVolumes {
+    type Error = Status;
+
+    async fn read(&self, volume: usize, range: Range<u64>) -> Result<Bytes, Status> {
+        let place = self.0.get(volume).and_then(Option::as_ref);
+        let (client, id) = place.ok_or_else(|| Status::not_found("nobody has it"))?;
+        let length = range.end.saturating_sub(range.start);
+        let request = VolumeReadRequest { id: Some(*id), start: range.start, length };
+        let mut pieces = client.volume_read(request).await?.into_inner();
+        // A small range comes in one piece, which needs no copy
+        let mut all = Bytes::new();
+        let mut buf = BytesMut::new();
+        while let Some(piece) = pieces.message().await? {
+            if crc32c::crc32c(&piece.data) != piece.crc32c {
+                return Err(Status::data_loss("a piece doesn't match its CRC"));
+            }
+            if all.is_empty() && buf.is_empty() {
+                all = piece.data;
+                continue;
+            }
+            buf.extend_from_slice(&std::mem::take(&mut all));
+            buf.extend_from_slice(&piece.data);
+        }
+        Ok(if buf.is_empty() { all } else { buf.freeze() })
+    }
 }
 
 #[cfg(all(test, not(compio_sim)))]

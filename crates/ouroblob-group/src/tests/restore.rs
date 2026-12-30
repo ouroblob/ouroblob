@@ -4,7 +4,7 @@ use std::io;
 use std::time::Instant;
 
 use super::*;
-use crate::parity::Encoder;
+use crate::Encoder;
 
 /// What a volume does when it is read.
 #[derive(Clone, Copy, PartialEq)]

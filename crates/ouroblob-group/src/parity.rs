@@ -74,6 +74,8 @@ impl Scheme {
 /// The polynomial without x^8.
 const POLYNOMIAL: u8 = 0x1D;
 
+/// Multiplies in the field GF(2^8) with the polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11D).
+/// Adding is XOR.
 pub(crate) fn multiply(mut a: u8, mut b: u8) -> u8 {
     let mut product = 0;
     while b != 0 {
