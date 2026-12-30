@@ -7,10 +7,10 @@ use hyper::Method;
 use hyper::header::AUTHORIZATION;
 
 use crate::AccessKey;
-use crate::clock::parse_basic;
 use crate::content::ChunkSigner;
 use crate::content::Content;
 use crate::encoding::Query;
+use crate::encoding::parse_basic;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
 use crate::signature::ALGORITHM;

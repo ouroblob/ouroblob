@@ -10,7 +10,7 @@ use crate::UploadEntry;
 use crate::answer;
 use crate::answer::Answer;
 use crate::bucket_settings;
-use crate::clock::iso8601;
+use crate::encoding::iso8601;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
 use crate::gateway::method_not_allowed;

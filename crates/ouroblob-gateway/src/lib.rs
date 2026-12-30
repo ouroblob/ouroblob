@@ -8,7 +8,6 @@ mod bucket_settings;
 mod buckets;
 mod checksum;
 mod chunks;
-mod clock;
 mod conditions;
 mod content;
 mod copy;
