@@ -97,8 +97,8 @@ async fn chunk_read<C: Catalog, K: Cluster>(
             match now.and_then(|chunks| chunks.into_iter().nth(index)) {
                 Some(now) if now != chunk => chunk = now,
                 None if is_gone => return Err(Error::Gone),
-                // Others can look somewhere else
-                _ if round == 0 || is_gone => {
+                // Each time, as others of the group may be back
+                _ => {
                     if let Some(data) = chunk_restore(catalog, nodes, &chunk).await {
                         // It is fine if nobody wants it any more
                         _ = pieces.unbounded_send(Ok(data.slice(range.start as usize..range.end as usize)));
@@ -109,7 +109,6 @@ async fn chunk_read<C: Catalog, K: Cluster>(
                         break;
                     }
                 }
-                _ => {}
             }
         }
     }

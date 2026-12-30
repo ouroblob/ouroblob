@@ -56,12 +56,14 @@ async fn copy_restore<K: Cluster>(
             places[without] = None;
         }
         let volumes = ReplicaVolumes::new(places);
-        let bytes = restore(&volumes, scheme, number, range.clone()).await.ok()?;
+        // Too few may be left without this one, but not without another one that is away
+        let Ok(bytes) = restore(&volumes, scheme, number, range.clone()).await else { continue };
         // If its CRCs are wrong, one of the volumes is damaged, and nobody knows which
-        if let Ok(restored) = ouroblob_shelf::Chunk::parse(offset, &bytes.into()) {
+        if let Ok(restored) = ouroblob_shelf::Chunk::parse(offset, &bytes.into())
             // It may be another one, if a disk was put back to an older state
-            let is_it = restored.len == chunk.length && restored.crc == chunk.crc32c;
-            return restored.data.filter(|_| is_it);
+            && (restored.len, restored.crc) == (chunk.length, chunk.crc32c)
+        {
+            return restored.data;
         }
     }
     None
