@@ -19,7 +19,6 @@ use crate::conditions::Verdict;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
 use crate::object_headers;
-use crate::s3_error::Code;
 use crate::s3_error::S3Error;
 use crate::sum::Sum;
 use crate::unsupported;
@@ -34,8 +33,11 @@ impl<S: Store> Gateway<S> {
         call: &Call<'_>,
     ) -> Result<Answer, S3Error> {
         unsupported::check_version(call.query)?;
+        if let Some(number) = call.query.get("partNumber") {
+            return self.get_part(bucket, name, number, call).await;
+        }
         let head = async || self.store.object_head(bucket, name).await;
-        let mut range = wanted_range(call)?;
+        let mut range = range_header(call.headers);
         if range.is_some()
             && call.headers.contains_key("if-range")
             && !conditions::allows_range(call.headers, &head().await?)
@@ -59,7 +61,7 @@ impl<S: Store> Gateway<S> {
 }
 
 /// Makes the answer without its body, and returns how long that is, if there is one.
-fn describe(
+pub(crate) fn describe(
     object: &Object,
     range: Option<Range>,
     call: &Call<'_>,
@@ -76,8 +78,7 @@ fn describe(
     let mut answer = answer::empty(StatusCode::OK);
     object_headers::write(object, call.query, answer.headers_mut())?;
     let mut size = object.size;
-    let is_empty_part = size == 0 && call.query.has("partNumber");
-    if let Some(range) = range.filter(|_| !is_empty_part) {
+    if let Some(range) = range {
         let range = range.resolve(object.size).ok_or(StoreError::OutsideRange)?;
         size = range.end - range.start;
         let text = format!("bytes {}-{}/{}", range.start, range.end - 1, object.size);
@@ -86,8 +87,7 @@ fn describe(
         *answer.status_mut() = StatusCode::PARTIAL_CONTENT;
     }
     // With a part of the data, a client would take it for the checksum of that part
-    let wants_checksum = call.headers.get("x-amz-checksum-mode").is_some_and(|mode| mode == "ENABLED");
-    if wants_checksum
+    if wants_checksum(call)
         && size == object.size
         && let Some(sum) = object.checksum.as_deref().and_then(Sum::parse)
     {
@@ -97,20 +97,12 @@ fn describe(
     Ok((answer, Some(size)))
 }
 
-/// Returns the range that a request asks for, or nothing for the whole object.
-fn wanted_range(call: &Call<'_>) -> Result<Option<Range>, S3Error> {
-    let range = range_header(call.headers);
-    match call.query.get("partNumber") {
-        None => Ok(range),
-        // How the object was uploaded isn't known any more: it is one part
-        Some("1") if range.is_none() => Ok(Some(Range::From(0))),
-        Some("1") => Err(S3Error::new(Code::InvalidRequest, "A range of a part can't be read.")),
-        Some(_) => Err(S3Error::new(Code::InvalidPartNumber, "The object has no such part.")),
-    }
+pub(crate) fn wants_checksum(call: &Call<'_>) -> bool {
+    call.headers.get("x-amz-checksum-mode").is_some_and(|mode| mode == "ENABLED")
 }
 
 /// Reads the range header. As in HTTP, one that can't be read counts for nothing.
-fn range_header(headers: &HeaderMap) -> Option<Range> {
+pub(crate) fn range_header(headers: &HeaderMap) -> Option<Range> {
     let range = headers.get(RANGE)?.to_str().ok()?.strip_prefix("bytes=")?;
     parse_range(range)
 }

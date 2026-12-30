@@ -24,6 +24,7 @@ mod object_headers;
 mod object_settings;
 mod objects;
 mod options;
+mod part_get;
 mod payload;
 mod request_body;
 mod s3_error;
