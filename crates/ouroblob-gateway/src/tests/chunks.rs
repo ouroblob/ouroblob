@@ -67,6 +67,9 @@ fn test_signed_trailers() {
     decode(&mut chunks, &signed_body(signatures, trailers), 999).expect("it is right");
     assert!(chunks.is_complete());
     assert_eq!(chunks.trailer("x-amz-checksum-crc32c"), Some("sOO8/Q=="));
+    // Some clients send it like this
+    let more_ends = signed_body(signatures, &trailers.replacen("\r", "\n\r", 1));
+    decode(&mut Chunks::new(signer(seed), true), &more_ends, 999).expect("it is right too");
     let changed = signed_body(signatures, &trailers.replace("sOO8", "sOO9"));
     let result = decode(&mut Chunks::new(signer(seed), true), &changed, 999);
     assert_eq!(result, Err(Code::SignatureDoesNotMatch));

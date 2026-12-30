@@ -1,4 +1,3 @@
-use bytes::Buf;
 use bytes::Bytes;
 use sha2::Digest;
 use sha2::Sha256;
@@ -88,6 +87,9 @@ impl Chunks {
                 self.state = if length == left { State::DataEnd } else { State::Data(left - length) };
                 return Ok(Some(data));
             }
+            if self.state == State::End && !self.input.is_empty() {
+                return Err(malformed());
+            }
             let Some(line) = self.next_line()? else { return Ok(None) };
             self.state = match self.state {
                 State::Start => self.start_chunk(&line)?,
@@ -107,21 +109,24 @@ impl Chunks {
 
     /// Returns the next line without its end, or nothing if that is still to come.
     fn next_line(&mut self) -> Result<Option<String>, S3Error> {
-        let end = self.input.iter().position(|byte| *byte == b'\n');
-        let length = end.unwrap_or(self.input.len());
+        while let Some(feed) = self.input.iter().position(|byte| *byte == b'\n') {
+            self.extend_line(feed + 1)?;
+            if self.line.ends_with(b"\r\n") {
+                let line = String::from_utf8(std::mem::take(&mut self.line)).map_err(|_| malformed())?;
+                // Some clients end a trailer with one more line feed
+                return Ok(Some(line.trim_end_matches(['\r', '\n']).to_owned()));
+            }
+        }
+        self.extend_line(self.input.len())?;
+        Ok(None)
+    }
+
+    fn extend_line(&mut self, length: usize) -> Result<(), S3Error> {
         if self.line.len() + length > MAX_LINE {
             return Err(malformed());
         }
-        self.line.extend_from_slice(&self.input[..length]);
-        self.input.advance(length + usize::from(end.is_some()));
-        if end.is_none() {
-            return Ok(None);
-        }
-        let mut line = String::from_utf8(std::mem::take(&mut self.line)).map_err(|_| malformed())?;
-        if line.ends_with('\r') {
-            line.pop();
-        }
-        Ok(Some(line))
+        self.line.extend_from_slice(&self.input.split_to(length));
+        Ok(())
     }
 
     fn start_chunk(&mut self, line: &str) -> Result<State, S3Error> {
