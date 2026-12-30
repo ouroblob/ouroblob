@@ -37,12 +37,6 @@ struct Losses {
     abandoned: BTreeSet<VolumeKey>,
 }
 
-impl Losses {
-    fn are_in(&self, others: &Self) -> bool {
-        self.shelves.is_subset(&others.shelves) && self.abandoned.is_subset(&others.abandoned)
-    }
-}
-
 /// When everything was looked at the last time.
 #[derive(Debug)]
 pub(crate) struct Mended {
@@ -65,74 +59,70 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             self.note_problem();
             tracing::warn!(%error, "can't find out what a shelf has that is back");
         }
-        if self.is_mend_due() {
-            // On the heap, as it would be a part of all other work
-            Box::pin(self.mend()).await;
-        }
-    }
 
-    fn is_mend_due(&self) -> bool {
-        let mended = self.mended.borrow();
-        mended.as_ref().is_none_or(|last| {
+        // Whether to look at all groups and all copies: after a while, and at once if more is lost
+        let is_due = self.mended.borrow().as_ref().is_none_or(|last| {
             let wait = if last.is_done { self.options.repair_interval } else { self.options.interval };
             last.at.elapsed() >= wait
                 || self.are_more_lost(&last.losses.shelves)
                 || !self.survey.borrow().abandoned.is_subset(&last.losses.abandoned)
-        })
+        });
+        if !is_due {
+            return;
+        }
+        let mend = async {
+            // Starts again when more shelves get lost, as other data may be in danger then
+            loop {
+                self.has_young.set(false);
+                let surveyed = self.survey_take().await;
+                let abandoned = self.survey.borrow().abandoned.clone();
+                let losses = Losses { shelves: self.shelves.lost(), abandoned };
+                let lost = &losses.shelves;
+                let mut saved =
+                    self.mended.borrow().as_ref().map(|last| last.saved.clone()).unwrap_or_default();
+
+                // What the next loss could destroy goes first. Copies take far less time than to
+                // restore as much from a group, but what keeps them from it doesn't stop the
+                // groups
+                let is_surveyed = surveyed.is_ok();
+                let mut result = surveyed;
+                let is_saved = lost.is_subset(&saved.shelves) && losses.abandoned.is_subset(&saved.abandoned);
+                if is_surveyed && !is_saved {
+                    let walked = self.walk(Aim::LastCopies, lost).await;
+                    if matches!(walked, Ok(false)) || !self.groups_rescue(lost, true).await {
+                        continue;
+                    }
+                    if walked.is_ok() {
+                        saved.clone_from(&losses);
+                    }
+                    result = walked.map(|_| ());
+                }
+                // Then all others
+                if is_surveyed {
+                    let walked = self.walk(Aim::All, lost).await;
+                    if matches!(walked, Ok(false)) || !self.groups_rescue(lost, false).await {
+                        continue;
+                    }
+                    result = result.and(walked.map(|_| ()));
+                }
+
+                if let Err(error) = &result {
+                    self.note_problem();
+                    tracing::warn!(%error, "can't look at all copies");
+                }
+                // From now on, so that there is time for other work, however long it took
+                let is_done = result.is_ok() && !self.has_young.get();
+                self.mended.replace(Some(Mended { at: Instant::now(), losses, saved, is_done }));
+                return;
+            }
+        };
+        // On the heap, as it would be a part of all other work
+        Box::pin(mend).await;
     }
 
     /// Whether shelves were lost since these were.
     pub(crate) fn are_more_lost(&self, lost: &BTreeSet<ShelfId>) -> bool {
         !self.shelves.lost().is_subset(lost)
-    }
-
-    /// Looks at all groups and all copies, and repairs them. Starts again when more shelves
-    /// get lost, as other data may be in danger then.
-    async fn mend(&self) {
-        loop {
-            self.has_young.set(false);
-            let mut saved = self.mended.borrow().as_ref().map(|last| last.saved.clone()).unwrap_or_default();
-            let surveyed = self.survey_take().await;
-            let abandoned = self.survey.borrow().abandoned.clone();
-            let losses = Losses { shelves: self.shelves.lost(), abandoned };
-            let result = match surveyed {
-                Ok(()) => self.mend_with(&losses, &mut saved).await,
-                Err(error) => Err(error),
-            };
-            if matches!(result, Ok(false)) {
-                continue;
-            }
-            if let Err(error) = &result {
-                self.note_problem();
-                tracing::warn!(%error, "can't look at all copies");
-            }
-            // From now on, so that there is time for other work, however long it took
-            let is_done = result.is_ok() && !self.has_young.get();
-            self.mended.replace(Some(Mended { at: Instant::now(), losses, saved, is_done }));
-            return;
-        }
-    }
-
-    /// Returns whether it got to the end before more shelves were lost.
-    async fn mend_with(&self, losses: &Losses, saved: &mut Losses) -> Result<bool, Error> {
-        let lost = &losses.shelves;
-        // What the next loss could destroy goes first. Copies take far less time than to
-        // restore as much from a group, but what keeps them from it doesn't stop the groups
-        let mut urgent = Ok(true);
-        if !losses.are_in(saved) {
-            urgent = self.walk(Aim::LastCopies, lost).await;
-            if matches!(urgent, Ok(false)) || !self.groups_rescue(lost, true).await {
-                return Ok(false);
-            }
-            if urgent.is_ok() {
-                saved.clone_from(losses);
-            }
-        }
-        let walked = self.walk(Aim::All, lost).await;
-        if matches!(walked, Ok(false)) || !self.groups_rescue(lost, false).await {
-            return Ok(false);
-        }
-        urgent.and(walked)
     }
 }
 
