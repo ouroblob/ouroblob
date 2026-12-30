@@ -44,3 +44,7 @@ pub use record::PartRef;
 pub use record::Upload;
 pub use record::UploadRecord;
 pub use record_catalog::RecordCatalog;
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/random.rs"]
+mod random;

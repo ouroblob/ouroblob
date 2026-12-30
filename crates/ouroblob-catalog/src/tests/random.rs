@@ -1,0 +1,116 @@
+//! Records in the store that hold anything, and all that reads them.
+
+use std::time::Duration;
+
+use ouroblob_meta::MemoryStore;
+use ouroblob_meta::Records;
+use ouroblob_meta::StoredRecord;
+use ouroblob_test_random::Random;
+use ouroblob_test_random::run;
+use ouroblob_types::Offset;
+use ouroblob_types::ShelfId;
+use ouroblob_types::Uuid;
+use ouroblob_types::VolumeId;
+
+use crate::*;
+
+/// What reading all records may allocate, which is much more than they have.
+const MOST_BYTES: usize = 4 << 20;
+const BUCKET: &str = "bucket";
+const WORDS: [&str; 6] = [":", "/", ".", ".\u{1}", ".\u{2}", "00001"];
+
+/// Calls everything that reads records. Whatever they hold, it only has to come back.
+async fn read_all(catalog: &MemoryCatalog, bucket: Uuid, upload: Uuid, offset: Offset) {
+    for read in [Read::Fresh, Read::Cached] {
+        let _ = catalog.bucket_get(BUCKET, read).await;
+        let _ = catalog.group_find(offset.shelf, offset.volume, read).await;
+        let part = PartRef { number: 1, size: 5, etag: "part".into(), checksum: None };
+        let _ = catalog.part_get(upload, &part, read).await;
+        for name in ["a.b/c", "parts"] {
+            let _ = catalog.object_get(BUCKET, name, read).await;
+        }
+    }
+    let _ = catalog.bucket_list().await;
+    for delimiter in ["", "/"] {
+        let _ = catalog.object_list(BUCKET, "", delimiter, "", 10).await;
+    }
+    let _ = catalog.upload_get(BUCKET, "going", upload).await;
+    let _ = catalog.upload_list(BUCKET, "", Some(("a", Some(upload))), 10).await;
+    let _ = catalog.upload_parts(BUCKET, "going", upload, &[(1, "part".into())]).await;
+    let _ = catalog.part_list(BUCKET, "going", upload, 0, 10).await;
+    let _ = catalog.object_walk(bucket, None, 10).await;
+    let _ = catalog.upload_walk(bucket, None, 10).await;
+    let _ = catalog.part_walk(upload, None, 10).await;
+    let _ = catalog.part_chunks(None, 10).await;
+    let _ = catalog.group_list().await;
+    let owners = [ChunkOwner::object(bucket, "a.b/c"), ChunkOwner::part(upload, 1)];
+    for owner in owners.into_iter().map(|owner| owner.expect("it is allowed")) {
+        let _ = catalog.chunk_find(&owner, offset).await;
+    }
+}
+
+#[compio::test]
+async fn test_no_record_stops_who_reads_it() {
+    let store = MemoryStore::new().connect();
+    let catalog = MemoryCatalog::new(store.clone());
+    let bucket = catalog.bucket_create(BUCKET).await.expect("creates it").id;
+    let offset = Offset { shelf: ShelfId::new(1), volume: VolumeId::new(2), position: 4096 };
+    let chunks = vec![Chunk { length: 5, crc32c: 6, offsets: vec![offset; 3] }];
+    let headers = Headers::from([("content-type".to_owned(), "text/plain".to_owned())]);
+    let object = NewObject {
+        size: 5,
+        etag: "etag".into(),
+        checksum: Some("CRC32:NhCmhg==".into()),
+        headers: headers.clone(),
+        metadata: headers.clone(),
+        chunks: chunks.clone(),
+        owner: None,
+    };
+    catalog.object_commit(BUCKET, "a.b/c", object, Condition::None).await.expect("writes it");
+    let mut last = Uuid::nil();
+    for name in ["parts", "going"] {
+        let new = NewUpload { headers: headers.clone(), metadata: headers.clone() };
+        last = catalog.upload_create(BUCKET, name, new).await.expect("starts it");
+        let part = NewPart { size: 5, etag: "part".into(), checksum: None, chunks: chunks.clone() };
+        catalog.part_commit(BUCKET, name, last, 1, part).await.expect("writes it");
+        if name == "parts" {
+            let parts = [(1, "part".to_owned())];
+            let complete = catalog
+                .upload_complete(BUCKET, name, last, &parts, "all".into(), None, Condition::None)
+                .await;
+            complete.expect("completes it");
+        }
+    }
+    let volume = GroupVolume { shelf: ShelfId::new(1), volume: VolumeId::new(2), length: 9000 };
+    let group = GroupRecord {
+        id: Uuid::from_u128(7),
+        created_ms: 6,
+        data: vec![volume],
+        parity: vec![GroupVolume { shelf: ShelfId::new(2), ..volume }],
+    };
+    catalog.group_create(&group).await.expect("creates it");
+    let records = store.record_scan("", "\u{10ffff}", usize::MAX).await.expect("lists them");
+
+    run(MOST_BYTES, async |random: &mut Random| {
+        let StoredRecord { key, value, .. } = &records[random.below(records.len())];
+        let (mut new_key, mut new_value) = (key.clone(), value.to_vec());
+        if random.once_in(4) {
+            new_key = random.damage_text(key, &WORDS);
+        }
+        random.damage(&mut new_value);
+        if let Ok(owner) = new_key.parse::<ChunkOwner>() {
+            assert_eq!(owner.as_str(), new_key);
+        }
+        let expected = store.record_get(&new_key).await.expect("reads it").map(|found| found.version);
+        let put = store.record_put(&new_key, new_value, expected).await.expect("writes it");
+        read_all(&catalog, bucket, last, offset).await;
+        let _ = catalog.object_drop_empty(BUCKET, "parts", Duration::from_secs(1)).await;
+        store.record_delete(&new_key, put.expect("it is as expected")).await.expect("deletes it");
+        for StoredRecord { key, value, .. } in &records {
+            if store.record_get(key).await.expect("reads it").is_none() {
+                store.record_put(key, value.to_vec(), None).await.expect("writes it");
+            }
+        }
+    })
+    .await;
+}
