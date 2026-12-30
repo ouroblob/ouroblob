@@ -9,11 +9,9 @@ mod encoding;
 mod gateway;
 #[cfg(test)]
 mod memory;
-mod object_get;
 mod object_headers;
-mod object_settings;
+mod object_read;
 mod objects;
-mod part_get;
 mod payload;
 mod sdk_object;
 mod sdk_store;

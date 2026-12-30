@@ -1,0 +1,301 @@
+use hyper::HeaderMap;
+use hyper::Method;
+use hyper::StatusCode;
+use hyper::header::CONTENT_LENGTH;
+use hyper::header::CONTENT_RANGE;
+use hyper::header::HeaderValue;
+use hyper::header::LAST_MODIFIED;
+use hyper::header::RANGE;
+
+use crate::Object;
+use crate::ObjectPart;
+use crate::ObjectReader;
+use crate::Range;
+use crate::Store;
+use crate::StoreError;
+use crate::answer;
+use crate::answer::Answer;
+use crate::answer::Body;
+use crate::answer::Code;
+use crate::answer::S3Error;
+use crate::buckets::access_control;
+use crate::checksum::Sum;
+use crate::conditions;
+use crate::conditions::Verdict;
+use crate::encoding::Query;
+use crate::gateway;
+use crate::gateway::Call;
+use crate::gateway::Gateway;
+use crate::object_headers;
+use crate::xml::Xml;
+
+impl<S: Store> Gateway<S> {
+    /// Answers with an object or a range of it, or for HEAD only with what is known
+    /// about it.
+    pub(crate) async fn get_object(
+        &self,
+        bucket: &str,
+        name: &str,
+        call: &Call<'_>,
+    ) -> Result<Answer, S3Error> {
+        gateway::check_version(call.query)?;
+        if let Some(number) = call.query.get("partNumber") {
+            return self.get_part(bucket, name, number, call).await;
+        }
+        let head = async || self.store.object_head(bucket, name).await;
+        let mut range = range_header(call.headers);
+        if range.is_some()
+            && call.headers.contains_key("if-range")
+            && !conditions::allows_range(call.headers, &head().await?)
+        {
+            range = None;
+        }
+        if call.method == Method::HEAD {
+            return Ok(describe(&head().await?, range, call)?.0);
+        }
+        let reader = match self.store.object_reader(bucket, name, range).await {
+            // The conditions come first, and then this is the error
+            Err(StoreError::OutsideRange) => return Ok(describe(&head().await?, range, call)?.0),
+            reader => reader?,
+        };
+        let (mut answer, size) = describe(reader.object(), range, call)?;
+        if let Some(size) = size {
+            *answer.body_mut() = Body::from_reader(reader, size);
+        }
+        Ok(answer)
+    }
+}
+
+/// Makes the answer without its body, and returns how long that is, if there is one.
+pub(crate) fn describe(
+    object: &Object,
+    range: Option<Range>,
+    call: &Call<'_>,
+) -> Result<(Answer, Option<u64>), S3Error> {
+    match conditions::check(call.headers, "", object) {
+        Verdict::Failed => return Err(StoreError::ConditionFailed.into()),
+        Verdict::NotModified => {
+            let mut answer = answer::empty(StatusCode::NOT_MODIFIED);
+            object_headers::write_version(object, answer.headers_mut());
+            return Ok((answer, None));
+        }
+        Verdict::Read => {}
+    }
+    let mut answer = answer::empty(StatusCode::OK);
+    object_headers::write(object, call.query, answer.headers_mut())?;
+    let mut size = object.size;
+    if let Some(range) = range {
+        let range = range.resolve(object.size).ok_or(StoreError::OutsideRange)?;
+        size = range.end - range.start;
+        let text = format!("bytes {}-{}/{}", range.start, range.end - 1, object.size);
+        let text = HeaderValue::try_from(text).expect("it has only plain characters");
+        answer.headers_mut().insert(CONTENT_RANGE, text);
+        *answer.status_mut() = StatusCode::PARTIAL_CONTENT;
+    }
+    // With a part of the data, a client would take it for the checksum of that part
+    if wants_checksum(call)
+        && size == object.size
+        && let Some(sum) = object.checksum.as_deref().and_then(Sum::parse)
+    {
+        sum.write(answer.headers_mut());
+    }
+    answer.headers_mut().insert(CONTENT_LENGTH, size.into());
+    Ok((answer, Some(size)))
+}
+
+pub(crate) fn wants_checksum(call: &Call<'_>) -> bool {
+    call.headers.get("x-amz-checksum-mode").is_some_and(|mode| mode == "ENABLED")
+}
+
+/// Reads the range header. As in HTTP, one that can't be read counts for nothing.
+pub(crate) fn range_header(headers: &HeaderMap) -> Option<Range> {
+    let range = headers.get(RANGE)?.to_str().ok()?.strip_prefix("bytes=")?;
+    parse_range(range)
+}
+
+/// Reads a range such as `0-9`, `10-` or `-10`.
+pub(crate) fn parse_range(range: &str) -> Option<Range> {
+    let number = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit()).then(|| text.parse().ok())?;
+    match range.trim().split_once('-')? {
+        ("", length) => Some(Range::Last(number(length)?)),
+        (first, "") => Some(Range::From(number(first)?)),
+        (first, last) => {
+            let (first, last) = (number(first)?, number(last)?);
+            (first <= last).then_some(Range::Between(first, last))
+        }
+    }
+}
+
+impl<S: Store> Gateway<S> {
+    /// Answers with a part of an object, as it was uploaded, or for HEAD only with what is
+    /// known about it.
+    pub(crate) async fn get_part(
+        &self,
+        bucket: &str,
+        name: &str,
+        number: &str,
+        call: &Call<'_>,
+    ) -> Result<Answer, S3Error> {
+        if range_header(call.headers).is_some() {
+            return Err(S3Error::new(Code::InvalidRequest, "A range of a part can't be read."));
+        }
+        loop {
+            let object = self.store.object_head(bucket, name).await?;
+            let found = number.parse().ok().and_then(|number| find_part(&object, number));
+            let no_part = || S3Error::new(Code::InvalidPartNumber, "The object has no such part.");
+            let (bytes, part) = found.ok_or_else(no_part)?;
+            // One without bytes has no range
+            let range = (!bytes.is_empty()).then(|| Range::Between(bytes.start, bytes.end - 1));
+            let (mut answer, size) = describe(&object, range, call)?;
+            if size.is_none() {
+                return Ok(answer);
+            }
+            let length = bytes.end - bytes.start;
+            answer.headers_mut().insert(CONTENT_LENGTH, length.into());
+            if let Some(part) = part {
+                write_part(&object, part, call, answer.headers_mut());
+            }
+            if call.method == Method::HEAD || range.is_none() {
+                return Ok(answer);
+            }
+            match self.store.object_reader(bucket, name, range).await {
+                Ok(reader) if *reader.object() == object => {
+                    *answer.body_mut() = Body::from_reader(reader, length);
+                    return Ok(answer);
+                }
+                // It was replaced meanwhile
+                Ok(_) | Err(StoreError::OutsideRange) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+
+/// Finds the bytes of a part, and what is known about it. An object that was written at
+/// once is its only part.
+fn find_part(object: &Object, number: u32) -> Option<(std::ops::Range<u64>, Option<&ObjectPart>)> {
+    if object.parts.is_empty() {
+        return (number == 1).then_some((0..object.size, None));
+    }
+    let mut start = 0;
+    for part in &object.parts {
+        if part.number == number {
+            return Some((start..start + part.size, Some(part)));
+        }
+        start += part.size;
+    }
+    None
+}
+
+/// Tells how many parts there are, and the checksum of this one.
+fn write_part(object: &Object, part: &ObjectPart, call: &Call<'_>, headers: &mut HeaderMap) {
+    headers.insert("x-amz-mp-parts-count", object.parts.len().into());
+    let sum = |checksum: &Option<String>| checksum.as_deref().and_then(Sum::parse);
+    if wants_checksum(call)
+        && let (Some(whole), Some(sum)) = (sum(&object.checksum), sum(&part.checksum))
+    {
+        sum.write(headers);
+        // The type is always that of the object
+        headers.insert("x-amz-checksum-type", HeaderValue::from_static(whole.kind()));
+    }
+}
+
+/// The query parameters that ask for something of an object, but not for its data.
+const SETTINGS: [&str; 8] =
+    ["acl", "attributes", "legal-hold", "restore", "retention", "select", "tagging", "torrent"];
+
+/// The most parts of an object in one answer.
+const MAX_PARTS: u32 = 1000;
+
+/// Returns the setting that a request is about, if it is about one.
+pub(crate) fn find_object_setting(query: &Query) -> Option<&'static str> {
+    SETTINGS.into_iter().find(|setting| query.has(setting))
+}
+
+impl<S: Store> Gateway<S> {
+    /// Says what is known about an object, or what S3 says of one that has no such setting.
+    pub(crate) async fn get_object_setting(
+        &self,
+        bucket: &str,
+        name: &str,
+        setting: &str,
+        call: &Call<'_>,
+    ) -> Result<Answer, S3Error> {
+        gateway::check_version(call.query)?;
+        let object = self.store.object_head(bucket, name).await?;
+        match setting {
+            "acl" => Ok(answer::xml(access_control())),
+            "tagging" => Ok(answer::xml(Xml::document("Tagging", |xml| xml.element("TagSet", |_| {})))),
+            "attributes" => {
+                let wanted = call.headers.get_all("x-amz-object-attributes").iter();
+                let wanted = wanted.filter_map(|names| names.to_str().ok()).collect::<Vec<_>>().join(",");
+                let is_wanted = |name| wanted.split(',').any(|found| found.trim() == name);
+                let page = part_page(call.headers)?;
+                let mut answer = answer::xml(Xml::document("GetObjectAttributesResponse", |xml| {
+                    if is_wanted("ETag") {
+                        xml.text("ETag", &object.etag);
+                    }
+                    if is_wanted("Checksum")
+                        && let Some(sum) = object.checksum.as_deref().and_then(Sum::parse)
+                    {
+                        xml.element("Checksum", |xml| sum.write_xml(xml));
+                    }
+                    if is_wanted("ObjectParts") && !object.parts.is_empty() {
+                        write_parts(&object, page, xml);
+                    }
+                    if is_wanted("StorageClass") {
+                        xml.text("StorageClass", "STANDARD");
+                    }
+                    if is_wanted("ObjectSize") {
+                        xml.text("ObjectSize", object.size);
+                    }
+                }));
+                answer.headers_mut().insert(LAST_MODIFIED, object_headers::http_date(object.modified));
+                Ok(answer)
+            }
+            "legal-hold" | "retention" => {
+                Err(S3Error::new(Code::InvalidRequest, "The bucket has no object lock configuration."))
+            }
+            _ => Err(S3Error::not_implemented(&format!("The query parameter {setting}"))),
+        }
+    }
+}
+
+/// Reads after which part a page of them starts, and how many parts it has at most.
+fn part_page(headers: &HeaderMap) -> Result<(u32, usize), S3Error> {
+    let number = |name: &str, default: u32| {
+        let Some(number) = headers.get(name) else { return Ok(default) };
+        let wrong = || S3Error::invalid_argument(format!("{name} must be a number, and not negative."));
+        number.to_str().ok().and_then(|number| number.parse().ok()).ok_or_else(wrong)
+    };
+    let limit = number("x-amz-max-parts", MAX_PARTS)?.min(MAX_PARTS);
+    Ok((number("x-amz-part-number-marker", 0)?, limit as usize))
+}
+
+/// Writes a page of the parts that an object was made of.
+fn write_parts(object: &Object, (after, limit): (u32, usize), xml: &mut Xml) {
+    let mut left = object.parts.iter().filter(|part| part.number > after).peekable();
+    let page: Vec<_> = left.by_ref().take(limit).collect();
+    xml.element("ObjectParts", |xml| {
+        xml.text("PartsCount", object.parts.len());
+        xml.text("PartNumberMarker", after);
+        xml.text("MaxParts", limit);
+        xml.text("IsTruncated", left.peek().is_some());
+        if let Some(last) = page.last() {
+            xml.text("NextPartNumberMarker", last.number);
+        }
+        for part in &page {
+            xml.element("Part", |xml| {
+                xml.text("PartNumber", part.number);
+                xml.text("Size", part.size);
+                if let Some(sum) = part.checksum.as_deref().and_then(Sum::parse) {
+                    sum.write_value(xml);
+                }
+            });
+        }
+    });
+}
+
+#[cfg(test)]
+#[path = "tests/object_read.rs"]
+mod tests;

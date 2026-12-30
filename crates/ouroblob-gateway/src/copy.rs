@@ -25,8 +25,8 @@ use crate::gateway;
 use crate::gateway::Address;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
-use crate::object_get::parse_range;
 use crate::object_headers;
+use crate::object_read::parse_range;
 use crate::objects::MAX_PUT;
 use crate::xml::Xml;
 

@@ -17,7 +17,7 @@ use crate::gateway::Call;
 use crate::gateway::Gateway;
 use crate::gateway::method_not_allowed;
 use crate::object_headers;
-use crate::object_settings;
+use crate::object_read;
 use crate::payload::Digests;
 use crate::payload::Payload;
 
@@ -40,7 +40,7 @@ impl<S: Store> Gateway<S> {
             return self.create_upload(bucket, name, &call).await;
         }
         if *call.method == Method::GET
-            && let Some(setting) = object_settings::find(call.query)
+            && let Some(setting) = object_read::find_object_setting(call.query)
         {
             return self.get_object_setting(bucket, name, setting, &call).await;
         }
