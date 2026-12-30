@@ -11,6 +11,7 @@ mod grpc_nodes;
 mod nodes;
 mod repair;
 mod restore;
+mod spread;
 mod survey;
 mod view;
 mod walk;

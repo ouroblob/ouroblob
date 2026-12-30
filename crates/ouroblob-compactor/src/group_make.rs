@@ -103,6 +103,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             sources.push_back(Source { volume: volume.key, bytes, largest, restored: None });
         }
 
+        let must_outlive = self.can_outlive_zone(scheme);
         // Several at the same time, each from sources of its own
         let full = self.options.group_volume * scheme.data() as u64;
         let (left, taken) = (RefCell::new(sources), RefCell::default());
@@ -126,7 +127,13 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 let mut attempt = 1;
                 let result = loop {
                     let limit = self.options.group_volume;
-                    let Some(writer) = self.group_begin(scheme, limit) else { return Ok(()) };
+                    let Some(writer) = self.group_begin(scheme, limit, must_outlive) else {
+                        if must_outlive && self.group_begin(scheme, limit, false).is_some() {
+                            self.note_problem();
+                            tracing::warn!("a zone is away or has no room, so new groups wait for it");
+                        }
+                        return Ok(());
+                    };
                     match self.group_make(writer, &mut sources, &taken).await {
                         Err(error) if attempt < ATTEMPTS && error.is_of_node() => attempt += 1,
                         result => break result,
@@ -141,16 +148,22 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     }
 
     /// Finds another node for each volume of a new group, which get about so many bytes, if
-    /// there are enough with room. One whose disk has damaged a new volume isn't used for a
-    /// while.
-    pub(crate) fn group_begin(&self, scheme: Scheme, limit: u64) -> Option<GroupWriter<'_, N>> {
+    /// there are enough with room, and if no zone gets more of them than can be lost, or that
+    /// doesn't matter. One whose disk has damaged a new volume isn't used for a while.
+    pub(crate) fn group_begin(
+        &self,
+        scheme: Scheme,
+        limit: u64,
+        must_outlive: bool,
+    ) -> Option<GroupWriter<'_, N>> {
         let mut distrusted = self.distrusted.borrow_mut();
         distrusted.retain(|_, at| at.elapsed() < DISTRUST);
         // A node that others can't reach takes no whole volumes
         let is_fit =
             |node: &&Node| !node.record.replica_address.is_empty() && !distrusted.contains_key(&node.id);
         let nodes: Vec<_> = self.good_nodes().iter().filter(is_fit).cloned().collect();
-        let mut places = Others::default();
+        let most = must_outlive.then_some(scheme.volumes() - scheme.data() - 1);
+        let mut places = Others { most, ..Others::default() };
         while places.nodes.len() < scheme.volumes() {
             places.add(&nodes, node_pick(&nodes, &places, limit, &self.nodes.rates)?);
         }
