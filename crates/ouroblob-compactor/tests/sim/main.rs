@@ -23,3 +23,4 @@ mod repair;
 mod scatter;
 mod scene;
 mod walk;
+mod zones;
