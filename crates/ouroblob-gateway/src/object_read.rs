@@ -13,7 +13,6 @@ use hyper::header::LAST_MODIFIED;
 use hyper::header::RANGE;
 
 use crate::Object;
-use crate::ObjectPart;
 use crate::ObjectReader;
 use crate::Range;
 use crate::Store;
@@ -181,9 +180,20 @@ impl<S: Store> Gateway<S> {
         }
         loop {
             let object = self.store.object_head(bucket, name).await?;
-            let found = number.parse().ok().and_then(|number| find_part(&object, number));
+
+            // Where it is. An object that was written at once is its only part
+            let whole = object.parts.is_empty().then_some((1, 0..object.size, None));
+            let mut end = 0;
+            let mut parts = whole.into_iter().chain(object.parts.iter().map(|part| {
+                let start = end;
+                end += part.size;
+                (part.number, start..end, Some(part))
+            }));
+            let number = number.parse::<u32>().ok();
             let no_part = || S3Error::new(Code::InvalidPartNumber, "The object has no such part.");
-            let (bytes, part) = found.ok_or_else(no_part)?;
+            let (_, bytes, part) = parts.find(|(found, ..)| Some(*found) == number).ok_or_else(no_part)?;
+            drop(parts);
+
             // One without bytes has no range
             let range = (!bytes.is_empty()).then(|| Range::Between(bytes.start, bytes.end - 1));
             let (mut answer, size) = describe(&object, range, call)?;
@@ -191,9 +201,18 @@ impl<S: Store> Gateway<S> {
                 return Ok(answer);
             }
             let length = bytes.end - bytes.start;
-            answer.headers_mut().insert(CONTENT_LENGTH, length.into());
+            let headers = answer.headers_mut();
+            headers.insert(CONTENT_LENGTH, length.into());
             if let Some(part) = part {
-                write_part(&object, part, call, answer.headers_mut());
+                headers.insert("x-amz-mp-parts-count", object.parts.len().into());
+                let sum = |checksum: &Option<String>| checksum.as_deref().and_then(Sum::parse);
+                if wants_checksum(call)
+                    && let (Some(whole), Some(sum)) = (sum(&object.checksum), sum(&part.checksum))
+                {
+                    sum.write(headers);
+                    // The type is always that of the object
+                    headers.insert("x-amz-checksum-type", HeaderValue::from_static(whole.kind()));
+                }
             }
             if call.method == Method::HEAD || range.is_none() {
                 return Ok(answer);
@@ -208,35 +227,6 @@ impl<S: Store> Gateway<S> {
                 Err(error) => return Err(error.into()),
             }
         }
-    }
-}
-
-/// Finds the bytes of a part, and what is known about it. An object that was written at
-/// once is its only part.
-fn find_part(object: &Object, number: u32) -> Option<(std::ops::Range<u64>, Option<&ObjectPart>)> {
-    if object.parts.is_empty() {
-        return (number == 1).then_some((0..object.size, None));
-    }
-    let mut start = 0;
-    for part in &object.parts {
-        if part.number == number {
-            return Some((start..start + part.size, Some(part)));
-        }
-        start += part.size;
-    }
-    None
-}
-
-/// Tells how many parts there are, and the checksum of this one.
-fn write_part(object: &Object, part: &ObjectPart, call: &Call<'_>, headers: &mut HeaderMap) {
-    headers.insert("x-amz-mp-parts-count", object.parts.len().into());
-    let sum = |checksum: &Option<String>| checksum.as_deref().and_then(Sum::parse);
-    if wants_checksum(call)
-        && let (Some(whole), Some(sum)) = (sum(&object.checksum), sum(&part.checksum))
-    {
-        sum.write(headers);
-        // The type is always that of the object
-        headers.insert("x-amz-checksum-type", HeaderValue::from_static(whole.kind()));
     }
 }
 
