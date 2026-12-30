@@ -97,7 +97,8 @@ port=$(free_port)
 "start_$store"
 wait_for curl --fail --silent "http://127.0.0.1:$port/-/healthy"
 sed "s/PORT/$port/" s3tests.conf > "$work/s3tests.conf"
-docker build --quiet --tag ouroblob-s3-tests . > /dev/null
+image=ouroblob-s3-tests:$(sha256sum Dockerfile | cut -c 1-12)
+docker image inspect "$image" > /dev/null 2>&1 || docker build --quiet --tag "$image" . > /dev/null
 
 # IAM, STS, SNS and the like have files of their own, which aren't wanted
 run() {
@@ -105,7 +106,7 @@ run() {
     docker run --rm --name "$tests" --network host \
         --volume "$PWD:/ouroblob:ro" --volume "$work/s3tests.conf:/s3tests.conf:ro" \
         --env S3TEST_CONF=/s3tests.conf --env PYTHONPATH=/ouroblob \
-        --env PYTHONDONTWRITEBYTECODE=1 ouroblob-s3-tests \
+        --env PYTHONDONTWRITEBYTECODE=1 "$image" \
         pytest -p expected -p no:cacheprovider --timeout 120 --quiet --tb short \
         --disable-warnings s3tests/functional/test_s3.py s3tests/functional/test_headers.py "$@" &
     wait $!
