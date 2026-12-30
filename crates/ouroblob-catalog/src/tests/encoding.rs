@@ -202,7 +202,7 @@ async fn test_nobody_believes_that_a_chunk_is_unused_if_its_owner_is_newer() {
     let offset = chunks()[0].offsets[0];
     assert_eq!(catalog.chunk_find(&owner, offset).await.expect("reads it"), None);
     // It says in a new way where its data is
-    add(&catalog, owner.as_str(), b"\xa0\x06\x02").await;
+    add(&catalog, owner.as_str(), b"\xa0\x06\x03").await;
     let error = catalog.chunk_find(&owner, offset).await.expect_err("nobody can tell");
-    assert!(error.to_string().contains("it has format 2"), "{error}");
+    assert!(error.to_string().contains("it has format 3"), "{error}");
 }

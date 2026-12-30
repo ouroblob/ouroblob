@@ -421,7 +421,8 @@ impl Meta for MemoryMeta {
 
     async fn compactor_claim(&self) -> Result<Claim, Error> {
         self.check()?;
-        self.claim(key::COMPACTOR.to_owned(), Vec::new()).map_err(|_| Error::CompactorClaimed)
+        self.claim(key::COMPACTOR.to_owned(), encoding::encode_compactor())
+            .map_err(|_| Error::CompactorClaimed)
     }
 
     async fn compactor_report(&self, stats: CompactorStats) -> Result<(), Error> {

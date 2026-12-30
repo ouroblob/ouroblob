@@ -20,6 +20,7 @@ use crate::ShelfState;
 use crate::ShelfStats;
 use crate::ShelfStatus;
 use crate::StoredRecord;
+use crate::format::FORMAT;
 use crate::format::keep_unknown;
 use crate::format::read_record;
 use crate::key;
@@ -70,6 +71,16 @@ struct NodeOnline {
     version: String,
     #[prost(uint64, tag = "5")]
     started_ms: u64,
+    /// Missing in 0.1.0, which knows only the first one.
+    #[prost(uint32, optional, tag = "6")]
+    format: Option<u32>,
+}
+
+/// 0.1.0 writes nothing.
+#[derive(Clone, PartialEq, Message)]
+struct CompactorOnline {
+    #[prost(uint32, tag = "1")]
+    format: u32,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -235,8 +246,19 @@ pub(crate) fn encode_node(record: NodeRecord) -> Vec<u8> {
         zone: record.zone,
         version: record.version,
         started_ms: record.started_ms,
+        format: Some(record.format),
     }
     .encode_to_vec()
+}
+
+pub(crate) fn encode_compactor() -> Vec<u8> {
+    CompactorOnline { format: FORMAT }.encode_to_vec()
+}
+
+/// Reads the highest format that the compactor knows.
+#[cfg(any(test, not(compio_sim)))]
+pub(crate) fn decode_compactor(key: &str, value: &[u8]) -> Result<u32, Error> {
+    Ok(read_record::<CompactorOnline>(key, value)?.format.max(1))
 }
 
 pub(crate) fn encode_node_stats(stats: NodeStats) -> Vec<u8> {
@@ -339,6 +361,7 @@ pub(crate) mod read {
             zone: node.zone,
             version: node.version,
             started_ms: node.started_ms,
+            format: node.format.unwrap_or(1),
         })
     }
 
