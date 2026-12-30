@@ -8,6 +8,7 @@ mod empty;
 mod error;
 mod fetch;
 mod free;
+mod group_source;
 mod grpc_nodes;
 mod grpc_writer;
 mod known;

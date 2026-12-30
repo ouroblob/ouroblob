@@ -44,7 +44,7 @@ pub(crate) fn used_chunks<'a, C: Catalog, N: Nodes>(
     looked_up.buffered(LOOKUPS).filter_map(async |found| found.transpose())
 }
 
-async fn look_up<C: Catalog>(
+pub(crate) async fn look_up<C: Catalog>(
     catalog: &C,
     volume: VolumeKey,
     listed: ListedChunk,
