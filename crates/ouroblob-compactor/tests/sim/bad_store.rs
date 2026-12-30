@@ -8,6 +8,7 @@ use compio::runtime::spawn;
 use compio::time::sleep;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::ChunkOwner;
+use ouroblob_catalog::GroupRecord;
 use ouroblob_catalog::Read;
 use ouroblob_compactor::CompactorOptions;
 use ouroblob_meta::Records;
@@ -71,11 +72,14 @@ async fn fails_at_times() {
         sleep(5 * SECOND).await;
     }
     drop(trouble);
-    let mut volumes = groups(&scene).await.into_iter().flat_map(|group| {
-        let volumes: Vec<_> = group.volumes().copied().collect();
-        volumes
-    });
-    assert!(volumes.all(|volume| volume.shelf != lost.shelf_id()), "damaged groups are left");
+    // The groups that have lost a volume may still be there, until they are old, but nothing
+    // is in them
+    let mut damaged = groups(&scene).await;
+    damaged.retain(|group| group.volumes().any(|volume| volume.shelf == lost.shelf_id()));
+    for offset in scene.check(3).await {
+        let number = |group: &GroupRecord| group.number_of(offset.shelf, offset.volume);
+        assert!(damaged.iter().all(|group| number(group).is_none()), "{offset} was not saved");
+    }
 }
 
 #[test]
