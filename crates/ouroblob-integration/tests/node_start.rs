@@ -1,9 +1,11 @@
-//! Nodes that start on simulated disks, and end at any step of it. The next start
-//! must be able to use every shelf, with the same ids and the same data.
+//! Nodes that start on simulated disks, and end at any step of it, or go on after
+//! an operation has failed. The next start, or the next minute, must make every
+//! shelf usable, with the same ids and the same data.
 #![cfg(compio_sim)]
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use bytes::Bytes;
 use compio_sim::fs::CrashPoint;
@@ -20,6 +22,7 @@ use ouroblob_meta::MemoryStore;
 use ouroblob_meta::Meta;
 use ouroblob_meta::ShelfState;
 use ouroblob_node::Ctl;
+use ouroblob_node::Error;
 use ouroblob_node::NodeOptions;
 use ouroblob_shelf::Shelf;
 use ouroblob_types::Disk::Ssd;
@@ -30,6 +33,7 @@ use ouroblob_types::Uuid;
 
 /// The disk that has data comes between two new ones.
 const DISKS: [(&str, u128); 3] = [("/new1", 11), ("/known", 7), ("/new2", 12)];
+const MINUTE: Duration = Duration::from_secs(60);
 
 fn options() -> NodeOptions {
     node_options(1, &DISKS.map(|(dir, _)| (dir, Ssd)))
@@ -69,6 +73,12 @@ impl Cluster {
         let written = volume.write(Bytes::new(), data.clone(), crc32c::crc32c(&data)).await;
         self.chunks.push((written.expect("writes it"), data));
         volume.close().await.expect("closes it");
+    }
+
+    async fn write_to_all(&mut self, ctl: &Ctl<FaultyMeta>) {
+        for shelf in ctl.shelves() {
+            self.write(&shelf).await;
+        }
     }
 
     /// Looks up the disks. Once the store has given one an id, it is told to all.
@@ -115,9 +125,7 @@ impl Cluster {
             let meta = self.connect();
             let ctl = Ctl::start(meta.clone(), options()).await.expect("starts");
             if !power_cut {
-                for shelf in ctl.shelves() {
-                    self.write(&shelf).await;
-                }
+                self.write_to_all(&ctl).await;
             }
             self.check(&ctl).await;
             drop(ctl);
@@ -125,6 +133,36 @@ impl Cluster {
             power_loss();
         }
     }
+}
+
+/// Lets a node do its work for that time.
+async fn run(ctl: &Ctl<FaultyMeta>, time: Duration) {
+    let stopped = compio::time::timeout(time, ctl.run()).await;
+    assert!(stopped.is_err(), "it stopped: {stopped:?}");
+}
+
+/// Starts a node of which one operation fails, and lets it go on.
+async fn check_a_failure_in_the_start(fail: impl Fn(&FaultyMeta)) {
+    let mut cluster = Cluster::new().await;
+    let meta = cluster.connect();
+    fail(&meta);
+    let ctl = match Ctl::start(meta.clone(), options()).await {
+        Ok(ctl) => ctl,
+        // Only the claim of the node and the settings are needed for all shelves
+        Err(Error::Meta(_)) if meta.ops() <= 2 => {
+            Ctl::start(meta.clone(), options()).await.expect("fails only once")
+        }
+        Err(error) => panic!("one shelf stopped the others: {error}"),
+    };
+    assert!(!meta.is_armed(), "nothing failed");
+    assert!(ctl.shelves().len() >= 2, "it stopped the others: {:?}", ctl.problems());
+    run(&ctl, MINUTE).await;
+    cluster.write_to_all(&ctl).await;
+    cluster.check(&ctl).await;
+    drop(ctl);
+    meta.end_session();
+    power_loss();
+    cluster.check_next_starts().await;
 }
 
 /// Every operation, before and after it.
@@ -179,5 +217,14 @@ async fn test_the_power_is_cut_at_any_operation_on_the_disks() {
         disk.restart();
         meta.end_session();
         cluster.check_next_starts().await;
+    }
+}
+
+#[compio_sim::test]
+async fn test_any_operation_on_the_cluster_state_fails() {
+    let meta = Cluster::new().await.connect();
+    Ctl::start(meta.clone(), options()).await.expect("starts");
+    for (n, point) in steps(meta.ops()) {
+        check_a_failure_in_the_start(|meta| meta.fail_at(n, point)).await;
     }
 }
