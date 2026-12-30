@@ -5,6 +5,7 @@ use std::rc::Rc;
 use bytes::Bytes;
 use futures_channel::mpsc;
 use futures_channel::oneshot;
+use ouroblob_sdk::BucketChange;
 
 use crate::Bucket;
 use crate::Condition;
@@ -56,6 +57,11 @@ impl<S: Store> Store for SteadyStore<S> {
     async fn bucket_delete(&self, bucket: &str) -> Result<(), StoreError> {
         let (store, bucket) = (self.store.clone(), bucket.to_owned());
         self.background.finish(async move { store.bucket_delete(&bucket).await }).await
+    }
+
+    async fn bucket_configure(&self, bucket: &str, change: BucketChange) -> Result<(), StoreError> {
+        let (store, bucket) = (self.store.clone(), bucket.to_owned());
+        self.background.finish(async move { store.bucket_configure(&bucket, change).await }).await
     }
 
     async fn object_writer(

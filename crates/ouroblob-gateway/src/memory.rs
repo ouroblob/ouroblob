@@ -7,6 +7,7 @@ use std::sync::PoisonError;
 use std::time::SystemTime;
 
 use bytes::Bytes;
+use ouroblob_sdk::BucketChange;
 
 use crate::Bucket;
 use crate::Condition;
@@ -43,7 +44,7 @@ struct State {
 
 #[derive(Debug)]
 struct MemoryBucket {
-    created: SystemTime,
+    bucket: Bucket,
     objects: BTreeMap<String, MemoryObject>,
     /// By the name of the object and the id.
     uploads: BTreeMap<(String, String), MemoryUpload>,
@@ -137,21 +138,19 @@ impl Store for MemoryStore {
         if state.buckets.contains_key(bucket) {
             return Err(StoreError::BucketExists);
         }
-        let empty =
-            MemoryBucket { created: SystemTime::now(), objects: BTreeMap::new(), uploads: BTreeMap::new() };
-        state.buckets.insert(bucket.to_owned(), empty);
+        let name = bucket.to_owned();
+        let new = Bucket { name: name.clone(), created: SystemTime::now(), cors: Vec::new() };
+        let empty = MemoryBucket { bucket: new, objects: BTreeMap::new(), uploads: BTreeMap::new() };
+        state.buckets.insert(name, empty);
         Ok(())
     }
 
     async fn bucket_get(&self, bucket: &str) -> Result<Bucket, StoreError> {
-        let created = self.lock().bucket(bucket)?.created;
-        Ok(Bucket { name: bucket.to_owned(), created })
+        Ok(self.lock().bucket(bucket)?.bucket.clone())
     }
 
     async fn bucket_list(&self) -> Result<Vec<Bucket>, StoreError> {
-        let state = self.lock();
-        let buckets = state.buckets.iter();
-        Ok(buckets.map(|(name, bucket)| Bucket { name: name.clone(), created: bucket.created }).collect())
+        Ok(self.lock().buckets.values().map(|found| found.bucket.clone()).collect())
     }
 
     async fn bucket_delete(&self, bucket: &str) -> Result<(), StoreError> {
@@ -161,6 +160,15 @@ impl Store for MemoryStore {
             return Err(StoreError::BucketNotEmpty);
         }
         state.buckets.remove(bucket);
+        Ok(())
+    }
+
+    async fn bucket_configure(&self, bucket: &str, change: BucketChange) -> Result<(), StoreError> {
+        let mut state = self.lock();
+        let bucket = &mut state.bucket(bucket)?.bucket;
+        match change {
+            BucketChange::Cors(rules) => bucket.cors = rules,
+        }
         Ok(())
     }
 
