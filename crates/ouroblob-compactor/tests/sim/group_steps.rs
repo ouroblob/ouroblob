@@ -1,0 +1,163 @@
+//! A new group protects its data at every moment, whatever happens between two steps.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use compio::time::sleep;
+use compio_sim::rand::below;
+use ouroblob_catalog::GroupRecord;
+use ouroblob_compactor::CompactorOptions;
+use ouroblob_compactor::VolumeKey;
+use ouroblob_compactor::VolumeKind;
+use ouroblob_meta::WriteFault;
+use ouroblob_types::ShelfId;
+
+use crate::group::groups;
+use crate::group::old_objects;
+use crate::group::rounds;
+use crate::nodes::Hook;
+use crate::nodes::RemoteNodes;
+use crate::scene::SECOND;
+use crate::scene::Scene;
+use crate::scene::options;
+
+fn keys(group: &GroupRecord) -> impl Iterator<Item = VolumeKey> {
+    group.volumes().map(|volume| VolumeKey { shelf: volume.shelf, volume: volume.volume })
+}
+
+/// Whether a node has the volume, and runs.
+async fn is_there(scene: &Scene, key: VolumeKey) -> bool {
+    let node = scene.nodes().iter().find(|node| node.shelf_id() == key.shelf).expect("there is one");
+    node.volumes().await.is_ok_and(|volumes| volumes.iter().any(|volume| volume.key == key))
+}
+
+/// The number of volumes with parity that belong to no group.
+async fn lonely_parity(scene: &Scene) -> usize {
+    let grouped: Vec<_> = groups(scene).await.iter().flat_map(keys).collect();
+    let mut lonely = 0;
+    for node in scene.nodes() {
+        let volumes = node.volumes().await.expect("it runs");
+        let parity = volumes.iter().filter(|volume| volume.kind == VolumeKind::Parity);
+        lonely += parity.filter(|volume| !grouped.contains(&volume.key)).count();
+    }
+    lonely
+}
+
+/// Nodes that do something else when the last volume of a group is closed. It gets the
+/// shelf of a volume with data of that group.
+fn nodes(scene: &Scene, then: impl Fn(ShelfId) -> Duration + 'static) -> RemoteNodes {
+    let (closed, data) = (Cell::new(0), Cell::new(ShelfId::new(0)));
+    let after = Hook::new(move |call, shelf| {
+        match call {
+            "data_close" => data.set(shelf),
+            "parity_close" => closed.set(closed.get() + 1),
+            _ => {}
+        }
+        if call == "parity_close" && closed.get() == 2 { then(data.get()) } else { Duration::ZERO }
+    });
+    RemoteNodes { after, ..scene.client.nodes.clone() }
+}
+
+#[compio_sim::test]
+async fn test_a_volume_stays_as_long_as_its_group_is_used() {
+    let scene = old_objects(60).await;
+    // No group is written anew
+    let (_, compactor) = scene.compactor(CompactorOptions { max_used: 0.0, ..options() }, 0.0);
+    rounds(&compactor, 150).await;
+    let made = groups(&scene).await;
+    assert!(!made.is_empty());
+    for index in 1..60 {
+        scene.delete(&format!("{index}")).await;
+    }
+    scene.delete("upload").await;
+    rounds(&compactor, 200).await;
+    let left = groups(&scene).await;
+    for key in left.iter().flat_map(keys) {
+        assert!(is_there(&scene, key).await, "{key} is gone, but its group isn't");
+    }
+    let offsets = scene.check(3).await;
+    for index in 0..8 {
+        scene.nodes()[index].kill();
+        scene.read_once("0", Duration::ZERO).await;
+        scene.nodes()[index].start().await;
+    }
+    assert!(left.len() < made.len() || made.len() == 1, "{} of {} are left", left.len(), made.len());
+    assert!(!offsets.is_empty());
+}
+
+#[compio_sim::test]
+async fn test_a_group_that_lost_a_volume_before_it_was_known_is_none() {
+    let scene = old_objects(40).await;
+    let killed = Rc::new(Cell::new(false));
+    let (hooked, noted) = (scene.clone(), killed.clone());
+    let nodes = nodes(&scene, move |shelf| {
+        hooked.nodes().iter().find(|node| node.shelf_id() == shelf).expect("there is one").kill();
+        noted.set(true);
+        Duration::ZERO
+    });
+    let (_, compactor) = scene.compactor_with(options(), nodes);
+    while !killed.get() {
+        compactor.round().await.expect("works");
+        sleep(5 * SECOND).await;
+    }
+    for group in groups(&scene).await {
+        for key in keys(&group) {
+            assert!(is_there(&scene, key).await, "{key} was lost before the group was known");
+        }
+    }
+}
+
+#[compio_sim::test]
+async fn test_no_chunk_is_in_a_group_that_is_not_known() {
+    // First those that say what the group is, and then those that change the chunks
+    for writes in [below(7) as usize, 7 + below(8) as usize] {
+        let scene = old_objects(40).await;
+        let armed = Rc::new(Cell::new(false));
+        let (store, noted) = (scene.store.clone(), armed.clone());
+        let nodes = nodes(&scene, move |_| {
+            store.fail_write(writes, WriteFault::Away);
+            noted.set(true);
+            Duration::ZERO
+        });
+        let (_, compactor) = scene.compactor_with(options(), nodes);
+        while !armed.get() {
+            compactor.round().await.expect("works");
+            sleep(5 * SECOND).await;
+        }
+        assert!(!scene.store.clear_fault(), "there were fewer than {writes} writes");
+        scene.store.set_away(false);
+        // Each chunk still has all its copies, or a group that is found
+        scene.check(3).await;
+        for group in groups(&scene).await {
+            for key in keys(&group) {
+                assert!(is_there(&scene, key).await);
+            }
+        }
+        let (_, next) = scene.compactor(options(), 0.0);
+        rounds(&next, 250).await;
+        scene.check(3).await;
+        assert_eq!(lonely_parity(&scene).await, 0);
+    }
+}
+
+#[compio_sim::test]
+async fn test_a_compactor_that_was_paused_makes_no_group() {
+    let scene = old_objects(40).await;
+    let paused = Rc::new(Cell::new(false));
+    let noted = paused.clone();
+    let nodes = nodes(&scene, move |_| {
+        noted.set(true);
+        31 * SECOND
+    });
+    let (_, compactor) = scene.compactor_with(options(), nodes);
+    while !paused.get() {
+        compactor.round().await.expect("works");
+        assert_eq!(groups(&scene).await, []);
+        sleep(5 * SECOND).await;
+    }
+    scene.check(3).await;
+    rounds(&compactor, 250).await;
+    assert!(!groups(&scene).await.is_empty(), "the next one is");
+    assert_eq!(lonely_parity(&scene).await, 0);
+}

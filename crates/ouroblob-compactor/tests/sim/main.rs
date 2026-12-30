@@ -5,6 +5,7 @@
 mod client;
 mod free;
 mod group;
+mod group_steps;
 mod node;
 mod nodes;
 mod repair;
