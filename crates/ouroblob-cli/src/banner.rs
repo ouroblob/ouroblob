@@ -2,7 +2,6 @@ use std::env;
 use std::io;
 use std::io::IsTerminal;
 use std::io::Write;
-use std::iter;
 
 use ouroblob_meta::OxiaOptions;
 use ouroblob_node::NodeOptions;
@@ -25,7 +24,7 @@ pub(crate) fn show(oxia: &OxiaOptions, node: &NodeOptions) {
 /// Puts the facts to the right of the logo, in the middle.
 fn banner(oxia: &OxiaOptions, node: &NodeOptions, color: bool) -> String {
     let logo = LOGO.lines().collect::<Vec<_>>();
-    let facts = facts(oxia, node, logo.len());
+    let facts = facts(oxia, node);
     let above = (logo.len() - facts.len()) / 2;
     let (start, end) = if color { (BLUE, RESET) } else { ("", "") };
     let mut banner = String::new();
@@ -37,23 +36,13 @@ fn banner(oxia: &OxiaOptions, node: &NodeOptions, color: bool) -> String {
     banner
 }
 
-/// The names and values of what there is to tell, in at most `lines` lines.
-fn facts(oxia: &OxiaOptions, node: &NodeOptions, lines: usize) -> Vec<(&'static str, String)> {
+/// The names and values of what there is to tell.
+fn facts(oxia: &OxiaOptions, node: &NodeOptions) -> Vec<(&'static str, String)> {
     let mut facts = vec![("Node", node.id.to_string())];
     if !node.zone.is_empty() {
         facts.push(("Zone", node.zone.clone()));
     }
     facts.push(("Oxia", format!("{}, namespace {}", oxia.address, oxia.namespace)));
-
-    // One more line is for the version
-    let room = lines - facts.len() - 1;
-    let mut shelves = node.shelves.iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>();
-    if shelves.len() > room {
-        let more = shelves.split_off(room - 1).len();
-        shelves.push(format!("and {more} more"));
-    }
-    let names = ["Shelves"].into_iter().chain(iter::repeat(""));
-    facts.extend(names.zip(shelves));
     facts.push(("Version", env!("CARGO_PKG_VERSION").to_owned()));
     facts
 }
