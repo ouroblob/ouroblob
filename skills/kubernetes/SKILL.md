@@ -28,6 +28,10 @@ Helm takes the latest release, or the one that `--version` names.
 
 All of them are in [values.yaml](../../charts/ouroblob/values.yaml). The chart runs three nodes, two gateways and a [compactor](../compactor/SKILL.md).
 
+## Watch it
+
+Each pod shows [metrics](../metrics/SKILL.md) at port 7002, and is ready once it can do its work. With the Prometheus operator, `--set metrics.serviceMonitor.enabled=true` lets Prometheus find them. Add the labels that yours looks for in `metrics.serviceMonitor.labels`.
+
 ## An image of your own
 
 To try a change, build the image, and install the chart of the repository with it:
