@@ -13,6 +13,7 @@ use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
 
 use crate::Error;
+use crate::chunk_restore::chunk_restore;
 use crate::copy_reader::copy_read;
 use crate::health::Health;
 use crate::nodes::Nodes;
@@ -53,7 +54,8 @@ impl ChunkReader {
 }
 
 /// Tries one copy after the other, each from where the one before has stopped. If none
-/// is left, it looks where the copies are now, and tries again.
+/// is left, it looks where the copies are now, restores the chunk if it is in a group, and
+/// tries again.
 async fn chunk_read<C: Catalog, K: Cluster>(
     catalog: &C,
     nodes: &Nodes<K>,
@@ -89,8 +91,18 @@ async fn chunk_read<C: Catalog, K: Cluster>(
             match now.and_then(|chunks| chunks.into_iter().nth(index)) {
                 Some(now) if now != chunk => chunk = now,
                 None if is_gone => return Err(Error::Gone),
-                // Waiting doesn't bring it back
-                Some(_) if is_gone => break,
+                // Others can look somewhere else
+                _ if round == 0 || is_gone => {
+                    if let Some(data) = chunk_restore(catalog, nodes, &chunk).await {
+                        // It is fine if nobody wants it any more
+                        _ = pieces.unbounded_send(Ok(data.slice(range.start as usize..range.end as usize)));
+                        return Ok(());
+                    }
+                    if is_gone {
+                        // Waiting doesn't bring it back
+                        break;
+                    }
+                }
                 _ => {}
             }
         }

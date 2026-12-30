@@ -15,6 +15,7 @@ use ouroblob_meta::Node;
 use ouroblob_proto::MAX_FRAME;
 use ouroblob_proto::MAX_MESSAGE;
 use ouroblob_proto::ouroblob_client::OuroblobClient;
+use ouroblob_proto::replica::replica_client::ReplicaClient;
 use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
@@ -36,6 +37,8 @@ pub(crate) struct Nodes<K> {
     list: RefCell<Vec<Node>>,
     listed: Cell<Option<Instant>>,
     connections: RefCell<HashMap<String, OuroblobClient<Channel>>>,
+    /// Those that are only used to restore chunks.
+    replicas: RefCell<HashMap<String, ReplicaClient<Channel>>>,
     failures: Failures,
     rng: RefCell<fastrand::Rng>,
 }
@@ -57,6 +60,7 @@ impl<K: Cluster> Nodes<K> {
             list: RefCell::default(),
             listed: Cell::default(),
             connections: RefCell::default(),
+            replicas: RefCell::default(),
             failures: Failures::default(),
             rng: RefCell::new(fastrand::Rng::with_seed(seed)),
         }
@@ -85,6 +89,8 @@ impl<K: Cluster> Nodes<K> {
     fn set_list(&self, list: Vec<Node>) {
         let is_known = |address: &str| list.iter().any(|node| node.record.data_address == address);
         self.connections.borrow_mut().retain(|address, _| is_known(address));
+        let is_known = |address: &str| list.iter().any(|node| node.record.replica_address == address);
+        self.replicas.borrow_mut().retain(|address, _| is_known(address));
         self.list.replace(list);
         self.listed.set(Some(Instant::now()));
     }
@@ -130,6 +136,21 @@ impl<K: Cluster> Nodes<K> {
         }
     }
 
+    /// Returns a client of what the node that has the shelf now does for others.
+    pub(crate) async fn replica_of(&self, shelf: ShelfId) -> Option<ReplicaClient<Channel>> {
+        let owner = self.cluster.shelf_owner(shelf).await.ok()??;
+        let address = {
+            let list = self.list.borrow();
+            list.iter().find(|node| node.id == owner)?.record.replica_address.clone()
+        };
+        let mut replicas = self.replicas.borrow_mut();
+        if !replicas.contains_key(&address) {
+            let client = ReplicaClient::new(channel(&address)?).max_decoding_message_size(MAX_MESSAGE);
+            replicas.insert(address.clone(), client);
+        }
+        replicas.get(&address).cloned()
+    }
+
     async fn find(&self, shelf: ShelfId) -> Result<Option<NodeClient>, Error> {
         let Some(owner) = self.cluster.shelf_owner(shelf).await? else { return Ok(None) };
         let node = self.list.borrow().iter().find(|node| node.id == owner).cloned();
@@ -165,9 +186,11 @@ impl<K: Cluster> Nodes<K> {
 
 /// Makes a client that connects when it is used first.
 fn connect(address: &str) -> Option<OuroblobClient<Channel>> {
+    Some(OuroblobClient::new(channel(address)?).max_decoding_message_size(MAX_MESSAGE))
+}
+
+fn channel(address: &str) -> Option<Channel> {
     let endpoint = Endpoint::from_shared(format!("http://{address}")).ok()?;
     // Nodes are reached directly, whatever the environment says
-    let channel =
-        endpoint.connect_timeout(CONNECT_TIMEOUT).max_frame_size(MAX_FRAME).proxy(None).connect_lazy();
-    Some(OuroblobClient::new(channel).max_decoding_message_size(MAX_MESSAGE))
+    Some(endpoint.connect_timeout(CONNECT_TIMEOUT).max_frame_size(MAX_FRAME).proxy(None).connect_lazy())
 }

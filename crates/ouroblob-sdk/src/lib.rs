@@ -1,6 +1,7 @@
 //! Stores objects in ouroblob, and reads them.
 
 mod chunk_reader;
+mod chunk_restore;
 mod chunk_source;
 mod chunk_writer;
 mod client;

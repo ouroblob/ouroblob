@@ -18,8 +18,10 @@ futures-channel.workspace = true
 futures-util.workspace = true
 grpc-compio.workspace = true
 ouroblob-catalog.workspace = true
+ouroblob-group.workspace = true
 ouroblob-meta.workspace = true
 ouroblob-proto.workspace = true
+ouroblob-shelf.workspace = true
 ouroblob-types.workspace = true
 thiserror.workspace = true
 
