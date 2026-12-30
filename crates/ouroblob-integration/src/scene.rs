@@ -44,10 +44,10 @@ impl Scene {
     pub async fn start() -> (Rc<Self>, NodeProcess) {
         let scene = Rc::new(Self {
             disks: [
-                SceneDisk::new("/disk1", Disk::Ssd, 1),
-                SceneDisk::new("/disk2", Disk::Ssd, 2),
-                SceneDisk::new("/disk3", Disk::Hdd, 3),
-                SceneDisk::new("/disk4", Disk::Hdd, 4),
+                SceneDisk::new("/ouroblob/disk1", Disk::Ssd, 1),
+                SceneDisk::new("/ouroblob/disk2", Disk::Ssd, 2),
+                SceneDisk::new("/ouroblob/disk3", Disk::Hdd, 3),
+                SceneDisk::new("/ouroblob/disk4", Disk::Hdd, 4),
             ],
             synced: Synced::default(),
             store: MemoryStore::new(),

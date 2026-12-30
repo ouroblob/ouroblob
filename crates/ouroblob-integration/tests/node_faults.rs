@@ -209,9 +209,9 @@ async fn test_a_node_gets_over_everything_that_happens_to_it() {
 async fn test_everything_is_reported_again_after_an_answer_got_lost() {
     let store = MemoryStore::new();
     let (session, lossy) = (store.connect(), Rc::new(Cell::new(false)));
-    plug("/disk1", 1, ouroblob_types::Disk::Ssd).await.expect("the disk works");
+    plug("/ouroblob/disk1", 1, ouroblob_types::Disk::Ssd).await.expect("the disk works");
     let meta = RemoteMeta::new(session.clone(), lossy.clone());
-    let options = node_options(1, &["/disk1"]);
+    let options = node_options(1, &["/ouroblob/disk1"]);
     let ctl = Ctl::start(meta, options).await.expect("starts");
     let run = compio::runtime::spawn(async move { ctl.run().await });
     for _ in 0..10 {

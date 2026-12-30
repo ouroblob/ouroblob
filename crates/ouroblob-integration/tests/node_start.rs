@@ -35,7 +35,7 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
 /// The disk that has data comes between two new ones.
-const DISKS: [(&str, u128); 3] = [("/disk1", 11), ("/disk2", 7), ("/disk3", 12)];
+const DISKS: [(&str, u128); 3] = [("/ouroblob/disk1", 11), ("/ouroblob/disk2", 7), ("/ouroblob/disk3", 12)];
 /// Enough for a node to try a shelf again and to report it: both happen every 10
 /// seconds.
 const SOON: Duration = Duration::from_secs(25);
@@ -205,11 +205,11 @@ fn steps(ops: u64) -> impl Iterator<Item = (u64, CrashPoint)> {
 #[compio_sim::test]
 async fn test_a_disk_is_known_after_a_power_cut() {
     let store = MemoryStore::new();
-    plug("/disk1", 7, Ssd).await.expect("the disk works");
+    plug("/ouroblob/disk1", 7, Ssd).await.expect("the disk works");
     for _ in 0..2 {
         power_loss();
         let meta = store.connect();
-        let ctl = Ctl::start(meta.clone(), node_options(1, &["/disk1"])).await.expect("starts");
+        let ctl = Ctl::start(meta.clone(), node_options(1, &["/ouroblob/disk1"])).await.expect("starts");
         assert_eq!(ctl.shelves().iter().map(|shelf| shelf.info().id.get()).collect::<Vec<_>>(), [1]);
         meta.end_session();
     }

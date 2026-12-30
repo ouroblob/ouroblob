@@ -25,7 +25,7 @@ const EIO: i32 = 5;
 /// A disk of the node of a [`Scene`](crate::Scene), and what has happened to it.
 #[derive(Debug)]
 pub struct SceneDisk {
-    /// Its directory, such as `/disk1`.
+    /// Its directory, such as `/ouroblob/disk1`.
     pub dir: &'static str,
     /// Its kind.
     pub kind: Disk,
@@ -75,12 +75,17 @@ impl SceneDisk {
         }
     }
 
-    /// Unplugs it, or plugs it in.
+    /// Unplugs it, or plugs it in. Does nothing while faults are still to come, since
+    /// they would hit this.
     ///
     /// # Panics
     ///
     /// When the simulated disk fails.
     pub async fn set_missing(&self, missing: bool) {
+        self.is_quiet();
+        if !self.armed.borrow().is_empty() {
+            return;
+        }
         let plugged = async || plug(self.dir, self.number.into(), self.kind).await;
         let done = if missing { unplug(self.dir).await } else { plugged().await };
         done.expect("the disk works");
