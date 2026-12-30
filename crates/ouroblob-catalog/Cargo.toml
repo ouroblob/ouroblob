@@ -14,4 +14,5 @@ workspace = true
 [dependencies]
 ouroblob-meta.workspace = true
 ouroblob-types.workspace = true
+prost.workspace = true
 thiserror.workspace = true

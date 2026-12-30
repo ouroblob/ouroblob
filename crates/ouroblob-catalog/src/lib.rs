@@ -3,6 +3,7 @@
 #![allow(dead_code, reason = "the catalog isn't complete yet")]
 
 mod catalog;
+mod encoding;
 mod error;
 mod key;
 mod owner;
