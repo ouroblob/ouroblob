@@ -43,3 +43,7 @@ fn free_mib(node: &Node) -> u64 {
             .sum()
     })
 }
+
+#[cfg(test)]
+#[path = "tests/picker.rs"]
+mod tests;
