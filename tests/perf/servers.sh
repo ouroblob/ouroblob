@@ -52,6 +52,7 @@ build_server() {
     case $1 in
         cluster) cargo build --release --package ouroblob-cli ;;
         memory) cargo build --release --package ouroblob-gateway --example memory ;;
+        rustfs) docker pull --quiet "$RUSTFS" > /dev/null ;;
         *) echo "there is no such target: $1" >&2 && return 2 ;;
     esac
 }
@@ -116,4 +117,20 @@ start_memory() {
     "$root/target/release/examples/memory" "${PERF_ENDPOINT#*://}" "$PERF_ACCESS_KEY:$PERF_SECRET_KEY" \
         > "$work/data/memory.log" 2>&1 &
     wait_until grep -q : "$work/data/memory.log"
+}
+
+RUSTFS=rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
+
+# Another S3 server on this machine, with four disks, of which it can lose two
+start_rustfs() {
+    local listen=127.0.0.1:$(free_port)
+    use_local_server "$listen"
+    export RUSTFS_ACCESS_KEY=$PERF_ACCESS_KEY RUSTFS_SECRET_KEY=$PERF_SECRET_KEY
+    mkdir "$work"/data/disk{1..4}
+    docker run --detach --rm --name "ouroblob-perf-server-$$" --network host --user "$(id -u):$(id -g)" \
+        --volume "$work/data:/data" --env RUSTFS_ACCESS_KEY --env RUSTFS_SECRET_KEY \
+        --env RUSTFS_ADDRESS="$listen" --env RUSTFS_VOLUMES='/data/disk{1...4}' \
+        --env RUSTFS_CONSOLE_ENABLE=false --env RUSTFS_STORAGE_CLASS_STANDARD=EC:2 \
+        --env RUSTFS_UNSAFE_BYPASS_DISK_CHECK=true --env RUSTFS_OBS_LOG_DIRECTORY= "$RUSTFS" > /dev/null
+    wait_until curl --silent --fail "$PERF_ENDPOINT/health/ready"
 }
