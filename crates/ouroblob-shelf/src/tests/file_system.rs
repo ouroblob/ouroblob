@@ -134,6 +134,36 @@ fn test_a_device_is_found_by_its_number_first() {
     assert_eq!(device_name(temp.path(), number, "/dev/sdb1").as_deref(), Some("sda1"));
 }
 
+#[compio::test]
+async fn test_a_file_system_without_a_disk_is_an_error() {
+    let error = FileSystem::disk("/proc").await.expect_err("it has none");
+    assert!(matches!(error, Error::UnknownDisk { .. }), "{error}");
+    assert!(error.to_string().contains("\"proc\""), "{error}");
+}
+
+#[test]
+fn test_the_kind_of_a_disk_is_what_linux_says() {
+    let temp = temp_dir();
+    let part = temp.path().join("sda1");
+    fs::create_dir_all(&part).expect("creates it");
+    fs::create_dir(temp.path().join("queue")).expect("creates it");
+    fs::write(part.join("partition"), "1\n").expect("writes it");
+    let error = disk_kind(&part).expect_err("it says nothing");
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert!(error.to_string().contains("queue/rotational"), "{error}");
+
+    let say = |text: &str| fs::write(temp.path().join("queue/rotational"), text).expect("writes it");
+    say("0\n");
+    assert_eq!(disk_kind(&part).expect("it says it"), Disk::Ssd);
+    assert_eq!(disk_kind(temp.path()).expect("it says it"), Disk::Ssd);
+    say("1\n");
+    assert_eq!(disk_kind(&part).expect("it says it"), Disk::Hdd);
+    assert_eq!(disk_kind(temp.path()).expect("it says it"), Disk::Hdd);
+    say("");
+    let error = disk_kind(&part).expect_err("it says nothing");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+}
+
 #[test]
 fn test_the_serial_number_is_that_of_the_disk() {
     let temp = temp_dir();
