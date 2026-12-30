@@ -8,10 +8,15 @@ use compio::runtime::spawn;
 use compio::time::sleep;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::ChunkOwner;
+use ouroblob_catalog::Condition;
 use ouroblob_catalog::GroupRecord;
+use ouroblob_catalog::NewPart;
+use ouroblob_catalog::NewUpload;
 use ouroblob_catalog::Read;
 use ouroblob_compactor::CompactorOptions;
 use ouroblob_meta::Records;
+use ouroblob_meta::WriteFault;
+use ouroblob_types::Uuid;
 
 use crate::client::BUCKET;
 use crate::group::groups;
@@ -86,4 +91,44 @@ async fn fails_at_times() {
 #[test]
 fn test_a_store_that_fails_at_times_does_not_stop_repair() {
     long("fails_at_times", fails_at_times);
+}
+
+/// Each costs only itself, wherever it is.
+#[compio_sim::test]
+async fn test_a_bucket_a_group_and_an_upload_that_can_not_be_read_stop_nothing_else() {
+    let scene = Scene::new(5).await;
+    for index in 0..10 {
+        scene.put(&format!("{index}"), Duration::ZERO).await;
+    }
+    let store = scene.store.connect();
+    let catalog = &scene.client.catalog;
+    // It comes first. An upload is just being completed, and its object can't be read
+    let bucket = catalog.bucket_create("album").await.expect("works").id;
+    let upload = catalog.upload_create("album", "a", NewUpload::default()).await.expect("works");
+    let owner = ChunkOwner::part(upload, 1).expect("the number is fine");
+    let (chunks, _) = scene.client.chunks_write(&owner, Duration::ZERO).await.expect("works");
+    let part = NewPart { etag: "part".to_owned(), chunks, ..NewPart::default() };
+    catalog.part_commit("album", "a", upload, 1, part).await.expect("works");
+    // After the part and the upload are marked
+    scene.store.fail_write(2, WriteFault::Away);
+    let parts = [(1, "part".to_owned())];
+    let made = catalog.upload_complete("album", "a", upload, &parts, "all".to_owned(), None, Condition::None);
+    assert!(made.await.is_err());
+    scene.store.set_away(false);
+    let object = ChunkOwner::object(bucket, "a").expect("a good name").to_string();
+    let group = format!("group:{}", Uuid::from_u128(1));
+    for key in [object, "bucket:all".to_owned(), group] {
+        store.record_put(&key, vec![255; 9], None).await.expect("works").expect("is new");
+    }
+
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    compactor.round().await.expect("works");
+    let lost = &scene.nodes()[0];
+    lost.lose();
+    let numbers = rounds(&compactor, 60).await;
+    assert!(numbers.iter().all(|numbers| numbers.problems > 0), "nobody is told: {numbers:?}");
+    let offsets = scene.check(3).await;
+    assert!(offsets.iter().all(|offset| offset.shelf != lost.shelf_id()), "{offsets:?}");
+    // Also what the upload has
+    assert_eq!(scene.listed_on(lost.shelf_id()).await, []);
 }
