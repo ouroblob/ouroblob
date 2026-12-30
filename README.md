@@ -2,23 +2,65 @@
   <img src="assets/logo.svg" width="160" alt="ouroblob logo">
 </p>
 
-<h2 align="center">ouroblob</h2>
+<h1 align="center">ouroblob</h1>
 
-A distributed object store for objects of any size.
+<p align="center">A distributed object store for objects of any size.</p>
 
 <p align="center">
   <a href="https://github.com/ouroblob/ouroblob/actions/workflows/ci.yml"><img src="https://github.com/ouroblob/ouroblob/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/ouroblob/ouroblob/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-white.svg" alt="License"></a>
 </p>
 
-### Status
+The name joins *ouroboros*, the snake that eats its own tail and an old symbol of infinity, with *blob*.
 
-Just started: nothing is ready to use yet. The first release, 0.0.1, will store data on a single disk. The distributed part comes later.
+## Status
 
-### Contributing
+Early development. The first version, 0.0.1, runs the part of a node that takes care of its disks: it finds and registers them, watches their space and health, and keeps its state in [Oxia](https://github.com/oxia-db/oxia). It can't store objects yet: there is no S3 or other interface.
 
-The development rules are in [AGENTS.md](AGENTS.md). `just check` runs everything a change must pass.
+## Try it
 
-### License
+You need [Rust](https://rustup.rs), and Docker for Oxia:
+
+```sh
+docker run -d --name oxia -p 6648:6648 oxia/oxia:0.18.0 oxia standalone
+cargo build --release -p ouroblob-cli
+mkdir -p /tmp/ouroblob/disk1
+```
+
+Write this to `node.toml`:
+
+```toml
+id = 1                   # no other node may have the same
+dir = "/tmp/ouroblob"    # each folder in it is a disk
+allow_unmounted = true   # only to try it: without this, a disk must be mounted there
+
+[oxia]
+address = "localhost:6648"
+namespace = "default"    # the only one of a standalone Oxia
+```
+
+Then start the node, and stop it with Ctrl-C:
+
+```sh
+target/release/ouroblob node node.toml
+```
+
+## Run it on real disks
+
+Linux only. Mount each disk, with ext4 or XFS, in a folder of its own, such as `/ouroblob/disk1` and `/ouroblob/disk2`. Set `dir = "/ouroblob"`, and leave out `allow_unmounted`. The node finds the disks by itself, also those that are mounted later. A disk may move to another folder, or to another node: it is known by the UUID of its file system.
+
+In a container, pass the folder with `-v /ouroblob:/ouroblob:rslave`, so that the node sees disks that are mounted later.
+
+## Contributing
+
+You need [Rust](https://rustup.rs), [`just`](https://github.com/casey/just), and Docker for the tests with Oxia. Before you send a change, run:
+
+```sh
+just check
+```
+
+The development rules are in [AGENTS.md](AGENTS.md).
+
+## License
 
 [Apache License 2.0](LICENSE)
