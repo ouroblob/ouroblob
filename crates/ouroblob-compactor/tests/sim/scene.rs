@@ -1,0 +1,199 @@
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::pin::pin;
+use std::rc::Rc;
+use std::time::Duration;
+
+use compio::runtime::JoinHandle;
+use compio::runtime::spawn;
+use compio::time::sleep;
+use compio_sim::rand::below;
+use compio_sim::rand::chance;
+use futures_util::future::select;
+use ouroblob_catalog::Catalog;
+use ouroblob_catalog::MemoryCatalog;
+use ouroblob_compactor::Compactor;
+use ouroblob_compactor::CompactorOptions;
+use ouroblob_meta::MemoryMeta;
+use ouroblob_meta::MemoryStore;
+use ouroblob_types::Offset;
+
+use crate::client::BUCKET;
+use crate::client::Client;
+use crate::node::Node;
+use crate::nodes::RemoteNodes;
+
+pub const SECOND: Duration = Duration::from_secs(1);
+
+/// Some nodes, a store, and the objects that must be there.
+#[derive(Debug)]
+pub struct Scene {
+    pub store: MemoryStore,
+    pub client: Client,
+    /// The etags of the objects, or nothing for one that is deleted or that nobody
+    /// knows about, and a number that changes with each write.
+    expected: RefCell<BTreeMap<String, (u64, Option<String>)>>,
+    writes: Cell<u64>,
+}
+
+/// Times that are so short that everything happens many times.
+pub fn options() -> CompactorOptions {
+    CompactorOptions {
+        interval: 5 * SECOND,
+        min_age: 60 * SECOND,
+        delete_delay: 20 * SECOND,
+        look_again: 30 * SECOND,
+        ..CompactorOptions::default()
+    }
+}
+
+impl Scene {
+    pub async fn new(nodes: u64) -> Rc<Self> {
+        let store = MemoryStore::new();
+        let nodes: Vec<_> = (1..=nodes).map(|id| Node::new(id, &store)).collect();
+        for node in &nodes {
+            node.start().await;
+        }
+        let catalog = MemoryCatalog::new(store.connect());
+        catalog.bucket_create(BUCKET).await.expect("creates it");
+        let client = Client { catalog, nodes: RemoteNodes { nodes: Rc::new(nodes), faults: Rc::default() } };
+        Rc::new(Self { store, client, expected: RefCell::default(), writes: Cell::default() })
+    }
+
+    pub fn nodes(&self) -> &[Node] {
+        &self.client.nodes.nodes
+    }
+
+    /// Makes a compactor in a process of its own, whose calls to nodes can fail.
+    pub fn compactor(
+        &self,
+        options: CompactorOptions,
+        faults: f64,
+    ) -> (MemoryMeta, Compactor<MemoryCatalog, MemoryMeta, RemoteNodes>) {
+        let meta = self.store.connect();
+        let nodes = RemoteNodes { faults: Rc::new(Cell::new(faults)), ..self.client.nodes.clone() };
+        (meta.clone(), Compactor::new(MemoryCatalog::new(meta.clone()), meta, nodes, options))
+    }
+
+    /// Runs compactors one after the other, each of which is killed at any moment, and
+    /// can't reach the store at times.
+    pub fn spawn_compactors(self: &Rc<Self>, options: CompactorOptions, faults: f64) -> JoinHandle<()> {
+        let scene = self.clone();
+        spawn(async move {
+            loop {
+                let (session, compactor) = scene.compactor(options, faults);
+                let life = SECOND.mul_f64(compio_sim::rand::f64() * if chance(0.5) { 20.0 } else { 200.0 });
+                let trouble = async {
+                    loop {
+                        sleep(SECOND * below(60) as u32).await;
+                        session.set_away(true);
+                        sleep(SECOND.mul_f64(compio_sim::rand::f64() * 5.0)).await;
+                        session.set_away(false);
+                    }
+                };
+                let work = async { drop(select(pin!(compactor.run()), pin!(trouble)).await) };
+                let _ = compio::time::timeout(life, work).await;
+                sleep(SECOND * below(5) as u32).await;
+                session.end_session();
+            }
+        })
+    }
+
+    fn set(&self, name: &str, etag: Option<String>) {
+        self.writes.set(self.writes.get() + 1);
+        self.expected.borrow_mut().insert(name.to_owned(), (self.writes.get(), etag));
+    }
+
+    fn expected(&self, name: &str) -> (u64, Option<String>) {
+        self.expected.borrow().get(name).cloned().unwrap_or_default()
+    }
+
+    pub async fn put(&self, name: &str, slow: Duration) {
+        let etag = self.client.object_put(name, slow).await;
+        self.set(name, etag.ok());
+    }
+
+    pub async fn delete(&self, name: &str) {
+        self.set(name, None);
+        self.client.catalog.object_delete(BUCKET, name, None).await.expect("the store works");
+    }
+
+    /// Aborts all uploads that nobody has completed.
+    pub async fn abort_uploads(&self) {
+        let catalog = &self.client.catalog;
+        for upload in catalog.upload_list(BUCKET, "", None, 1000).await.expect("the store works") {
+            catalog.upload_abort(BUCKET, &upload.name, upload.id).await.expect("nobody completes it");
+        }
+    }
+
+    /// Writes, replaces and deletes one object again and again.
+    pub async fn write(&self, name: &str, times: u32) {
+        for _ in 0..times {
+            // Shorter than the time after which unused chunks are deleted
+            let slow = 40 * SECOND;
+            match below(10) {
+                0..5 => self.put(name, slow).await,
+                5..8 => {
+                    let before = self.expected(name);
+                    // Each part takes that long
+                    match self.client.object_upload(name, slow).await {
+                        Ok(Some(etag)) => self.set(name, Some(etag)),
+                        Ok(None) => assert_eq!(self.expected(name), before),
+                        Err(_) => self.set(name, None),
+                    }
+                }
+                _ => self.delete(name).await,
+            }
+            sleep(SECOND * below(60) as u32).await;
+        }
+    }
+
+    /// Reads one object again and again, with a pause after it was looked up.
+    pub async fn read(&self, name: &str) {
+        loop {
+            sleep(SECOND.mul_f64(compio_sim::rand::f64() * 5.0)).await;
+            self.read_once(name, 10 * SECOND).await;
+        }
+    }
+
+    async fn read_once(&self, name: &str, pause: Duration) {
+        let before = self.expected(name);
+        let Some(object) = self.client.object_get(name).await else {
+            assert!(before.1.is_none() || self.expected(name) != before, "{name} is lost");
+            return;
+        };
+        let Some(chunks) = self.client.chunks(name, &object).await else {
+            assert!(self.expected(name) != before, "the parts of {name} are lost");
+            return;
+        };
+        // The compactor may move them now, but the old copies stay for a while
+        sleep(pause.mul_f64(compio_sim::rand::f64())).await;
+        if let Err(error) = self.client.chunks_check(&chunks, &object.etag).await {
+            panic!("{name}: {error}");
+        }
+    }
+
+    /// Checks that everything is there that should be, on `replicas` nodes each, and
+    /// returns where.
+    pub async fn check(&self, replicas: usize) -> Vec<Offset> {
+        let names: Vec<_> = self.expected.borrow().keys().cloned().collect();
+        let mut offsets = Vec::new();
+        for name in names {
+            self.read_once(&name, Duration::ZERO).await;
+            let Some(object) = self.client.object_get(&name).await else { continue };
+            if let (_, Some(etag)) = self.expected(&name) {
+                assert_eq!(object.etag, etag, "{name} is an old one");
+            }
+            for (owner, chunk) in self.client.chunks(&name, &object).await.expect("nobody deletes it") {
+                assert_eq!(chunk.offsets.len(), replicas, "{owner}: {:?}", chunk.offsets);
+                for offset in &chunk.offsets {
+                    let read = ouroblob_compactor::Nodes::chunk_read(&self.client.nodes, *offset).await;
+                    assert_eq!(read.expect("the copy is there").len() as u64, chunk.length);
+                }
+                offsets.extend(chunk.offsets);
+            }
+        }
+        offsets
+    }
+}

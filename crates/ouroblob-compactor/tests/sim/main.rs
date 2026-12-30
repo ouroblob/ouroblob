@@ -6,3 +6,4 @@
 mod client;
 mod node;
 mod nodes;
+mod scene;
