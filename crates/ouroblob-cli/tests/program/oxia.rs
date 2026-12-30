@@ -99,3 +99,20 @@ fn test_after_a_crash_a_node_waits_until_its_session_has_ended() {
     node.wait_for("another process runs as node 2");
     node.wait_for("the node runs");
 }
+
+#[test]
+fn test_two_nodes_with_the_same_id() {
+    let first = start(4, Path::new("/missing"));
+    first.wait_for("the node runs");
+    let mut second = start(4, Path::new("/missing"));
+    second.wait_for("another process runs as node 4");
+    let mut stopped = start(4, Path::new("/missing"));
+    stopped.wait_for("another process runs as node 4");
+    stopped.signal(Signal::TERM);
+    assert_eq!(stopped.exit().code(), Some(0));
+
+    // It has told once why it waits, and then why it ends
+    let last = second.wait_for("");
+    assert_eq!(last, "ouroblob: another process runs as node 4");
+    assert_eq!(second.exit().code(), Some(1));
+}
