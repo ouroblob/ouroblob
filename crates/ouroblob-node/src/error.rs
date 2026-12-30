@@ -54,6 +54,12 @@ pub enum Error {
         /// The shelf.
         shelf: ShelfId,
     },
+    /// The disk of the shelf hangs, or is very slow.
+    #[error("the disk of shelf {shelf} doesn't answer")]
+    NoAnswer {
+        /// The shelf.
+        shelf: ShelfId,
+    },
     /// No shelf can take a new volume.
     #[error("no {disk} takes new data")]
     NoShelf {

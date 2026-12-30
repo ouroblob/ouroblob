@@ -41,6 +41,8 @@ const CLAIM_EVERY: Duration = Duration::from_secs(10);
 const RETRY_EVERY: Duration = Duration::from_secs(10);
 /// How often to measure a shelf.
 const MEASURE_EVERY: Duration = Duration::from_secs(30);
+/// How long that may take before the disk counts as failing.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Controls the shelves of a node: opens them, decides where new volumes go, and
 /// keeps the cluster informed.
@@ -139,22 +141,35 @@ impl<M: Meta> Ctl<M> {
         }
     }
 
+    /// Measures a shelf. A disk that hangs counts as failing until it answers.
     async fn measure(&self, index: usize, shelf: &Shelf) {
-        let measured = measure(shelf).await;
-        // Another node may have taken it in the meantime
+        let mut measured = pin!(measure(shelf));
+        let result = match compio::time::timeout(PATIENCE, measured.as_mut()).await {
+            Ok(result) => result.map_err(Error::from),
+            Err(_) => {
+                self.note_stats(index, Err(Error::NoAnswer { shelf: shelf.info().id }));
+                self.report_shelf(index).await;
+                measured.await.map_err(Error::from)
+            }
+        };
+        self.note_stats(index, result);
+    }
+
+    /// Notes how a shelf is, unless another node has taken it in the meantime.
+    fn note_stats(&self, index: usize, measured: Result<ShelfStats, Error>) {
         let Ok(open) = &mut self.slots.borrow_mut()[index].shelf else { return };
-        let last = open.stats;
+        let (shelf, last) = (open.shelf.info().id, open.stats);
         open.stats = match measured {
             Ok(stats) => stats,
             Err(error) => {
                 if last.status != ShelfStatus::Failing {
-                    tracing::error!(shelf = %shelf.info().id, %error, "can't measure the shelf");
+                    tracing::error!(%shelf, %error, "can't measure the shelf");
                 }
                 ShelfStats { status: ShelfStatus::Failing, ..last }
             }
         };
         if open.stats.status != last.status {
-            tracing::warn!(shelf = %shelf.info().id, status = ?open.stats.status, "the shelf has changed");
+            tracing::warn!(%shelf, status = ?open.stats.status, "the shelf has changed");
         }
     }
 
