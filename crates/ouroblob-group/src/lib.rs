@@ -8,8 +8,10 @@ mod encoder;
 mod error;
 mod field;
 mod mixer;
+mod restorer;
 mod scheme;
 
 pub use encoder::Encoder;
 pub use error::Error;
+pub use restorer::Restorer;
 pub use scheme::Scheme;
