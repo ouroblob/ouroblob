@@ -31,6 +31,7 @@ acl          test_bucket_list_objects_anonymous
 acl          test_bucket_listv2_objects_anonymous
 acl          test_bucket_recreate_new_acl
 acl          test_bucket_recreate_overwrite_acl
+acl          test_cors_*
 acl          test_create_*
 acl          test_expected_bucket_owner
 acl          test_ignore_public_acls
@@ -95,8 +96,6 @@ client       test_object_create_bad_contentlength_none
 client       test_object_create_date_and_amz_date
 client       test_object_read_unreadable
 client       test_object_set_get_unicode_metadata
-cors         test_cors_*
-cors         test_set_cors
 encryption   test_bucket_policy_put_obj_kms_noenc
 encryption   test_bucket_policy_put_obj_kms_s3
 encryption   test_bucket_policy_put_obj_s3_*

@@ -191,7 +191,6 @@ fn get_setting(setting: &str, region: &str) -> Result<Answer, S3Error> {
         "versioning" => Xml::document("VersioningConfiguration", |_| {}),
         _ => {
             let code = match setting {
-                "cors" => Code::NoSuchCORSConfiguration,
                 "encryption" => Code::ServerSideEncryptionConfigurationNotFoundError,
                 "lifecycle" => Code::NoSuchLifecycleConfiguration,
                 "object-lock" => Code::ObjectLockConfigurationNotFoundError,
