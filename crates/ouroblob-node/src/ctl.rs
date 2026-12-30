@@ -537,6 +537,22 @@ impl<M: Meta> Ctl<M> {
     ///
     /// One that can't be claimed doesn't stop the others. Returns the first error.
     async fn claim_again(&self) -> Result<(), ouroblob_meta::Error> {
+        // First which shelves get new data: once the node is claimed again, clients find it
+        let dirs = self.dirs();
+        let reads = dirs.iter().map(|dir| async {
+            let Some(shelf) = self.shelf(dir) else { return Ok(()) };
+            let uuid = shelf.info().uuid;
+            match self.meta.shelf_find_fresh(uuid).await {
+                Ok(record) => self.note_record(dir, uuid, record.as_ref()),
+                // The others can be used all the same
+                Err(error @ ouroblob_meta::Error::Invalid { .. }) => {
+                    tracing::debug!(shelf = %shelf.info().id, %error, "can't read the state of the shelf");
+                }
+                Err(error) => return Err(error),
+            }
+            Ok(())
+        });
+        join_all(reads).await.into_iter().collect::<Result<(), _>>()?;
         let node = match self.meta.node_claim(self.options.id, self.record()).await {
             Ok(Claim::New) => {
                 tracing::warn!("claimed the node again");

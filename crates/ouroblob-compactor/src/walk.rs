@@ -273,7 +273,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let age = self.options.min_age;
         // Clients that can't reach the store either may still write to it for a moment
         if self.shelves.presence(shelf) != Presence::Here {
-            return self.shelves.is_away_for(shelf, age);
+            // A node that is just coming back may have read the state of before
+            let is_noticed = leaving.since.elapsed() >= self.options.settle_time;
+            return is_noticed && self.shelves.is_away_for(shelf, age);
         }
         // Its node must know that it gets nothing more
         let Ok(VolumeList { volumes, is_closed: true }) = self.nodes.volume_list(shelf).await else {
