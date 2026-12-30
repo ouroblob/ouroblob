@@ -1,3 +1,5 @@
+use std::net::SocketAddr;
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::time::Duration;
 use std::time::Instant;
@@ -22,6 +24,8 @@ const PATIENCE: Duration = Duration::from_secs(30);
 pub struct Cluster {
     pub nodes: Vec<Node>,
     pub meta: OxiaMeta,
+    /// Where they listen. Other runs of this test have others.
+    addresses: Vec<SocketAddr>,
     dir: TempDir,
 }
 
@@ -39,7 +43,8 @@ impl Cluster {
             session_timeout: Duration::from_secs(10),
         };
         let meta = OxiaMeta::connect(options).await.expect("connects");
-        let mut cluster = Self { nodes: Vec::new(), meta, dir };
+        let addresses = free_addresses(3);
+        let mut cluster = Self { nodes: Vec::new(), meta, addresses, dir };
         for id in 1..=3 {
             std::fs::create_dir_all(cluster.node_dir(id).join("disk1")).expect("creates it");
             cluster.nodes.push(cluster.start_node(id));
@@ -58,8 +63,9 @@ impl Cluster {
         Node::start(&format!(
             "id = {id}\ndir = {dir:?}\nallow_unmounted = true\n\
              [oxia]\naddress = \"{}\"\nnamespace = \"{NAMESPACE}\"\n\
-             [server]\nlisten = \"127.0.0.{id}:7000\"\nslots = 2\n",
-            address()
+             [server]\nlisten = \"{}\"\nslots = 2\n",
+            address(),
+            self.addresses[id - 1]
         ))
     }
 
@@ -85,4 +91,11 @@ impl Cluster {
         let options = ClientOptions { address, namespace, zone: String::new() };
         OxiaClient::connect(options).await.expect("connects")
     }
+}
+
+/// Returns addresses that nobody listens on.
+fn free_addresses(count: usize) -> Vec<SocketAddr> {
+    let listeners: Vec<_> =
+        (0..count).map(|_| TcpListener::bind("127.0.0.1:0").expect("a free port")).collect();
+    listeners.iter().map(|listener| listener.local_addr().expect("it has one")).collect()
 }
