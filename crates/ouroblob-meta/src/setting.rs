@@ -41,3 +41,7 @@ impl<T: SettingValue> Setting<T> {
         text.trim().parse().map_err(|_| invalid(&self.key(), format!("{text:?} is no value for it")))
     }
 }
+
+#[cfg(test)]
+#[path = "tests/setting.rs"]
+mod tests;

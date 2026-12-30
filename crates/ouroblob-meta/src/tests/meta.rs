@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use ouroblob_types::Disk;
 
 use super::*;
+use crate::AUTO_REGISTER_SHELVES;
 use crate::DiskStats;
 use crate::ShelfStats;
 use crate::ShelfStatus;
@@ -73,6 +74,7 @@ macro_rules! meta_tests {
             test_claims_go_away_with_the_session_of_their_owner
             test_stats_are_reported_by_the_owner_only
             test_a_shelf_is_found_once_it_is_registered
+            test_a_setting_is_the_same_for_all
         }
     };
     (@each $cluster:expr, $attrs:tt, $($name:ident)+) => {
@@ -260,4 +262,16 @@ pub(crate) async fn test_a_shelf_is_found_once_it_is_registered(cluster: &impl C
     assert_eq!(second.find_shelf(shelf.uuid).await.expect("looks"), None);
     let registered = first.register_shelf(shelf.clone()).await.expect("registers it");
     assert_eq!(second.find_shelf(shelf.uuid).await.expect("looks"), Some(registered));
+}
+
+pub(crate) async fn test_a_setting_is_the_same_for_all(cluster: &impl Cluster) {
+    let (first, second) = (cluster.join().await, cluster.join().await);
+    assert!(second.setting(AUTO_REGISTER_SHELVES).await.expect("has a default"));
+    first.init().await.expect("writes the default");
+    assert!(second.setting(AUTO_REGISTER_SHELVES).await.expect("reads it"));
+    for value in [false, true] {
+        first.set_setting(AUTO_REGISTER_SHELVES, value).await.expect("sets it");
+        second.init().await.expect("leaves it as it is");
+        assert_eq!(second.setting(AUTO_REGISTER_SHELVES).await.expect("reads it"), value);
+    }
 }
