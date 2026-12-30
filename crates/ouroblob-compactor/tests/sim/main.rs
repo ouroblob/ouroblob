@@ -3,5 +3,6 @@
 #![cfg(compio_sim)]
 #![allow(dead_code, reason = "what uses it is still to come")]
 
+mod client;
 mod node;
 mod nodes;

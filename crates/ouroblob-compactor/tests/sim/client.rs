@@ -1,0 +1,164 @@
+use std::time::Duration;
+
+use bytes::Bytes;
+use compio::time::sleep;
+use compio_sim::rand::below;
+use compio_sim::rand::range;
+use compio_sim::rand::shuffle;
+use ouroblob_catalog::Catalog;
+use ouroblob_catalog::Chunk;
+use ouroblob_catalog::ChunkOwner;
+use ouroblob_catalog::Condition;
+use ouroblob_catalog::Contents;
+use ouroblob_catalog::MemoryCatalog;
+use ouroblob_catalog::NewObject;
+use ouroblob_catalog::NewPart;
+use ouroblob_catalog::NewUpload;
+use ouroblob_catalog::ObjectRecord;
+use ouroblob_catalog::Read;
+use ouroblob_compactor::Nodes;
+
+use crate::nodes::RemoteNodes;
+
+pub const BUCKET: &str = "photos";
+pub const REPLICAS: usize = 3;
+
+/// Reads and writes objects, as users do.
+#[derive(Clone, Debug)]
+pub struct Client {
+    pub catalog: MemoryCatalog,
+    pub nodes: RemoteNodes,
+}
+
+/// Why an object couldn't be written. Nobody was told that it is there.
+#[derive(Debug)]
+pub struct NotWritten;
+
+/// The etag says what the content must be.
+fn etag(data: &[u8]) -> String {
+    format!("{:08x}", crc32c::crc32c(data))
+}
+
+impl Client {
+    /// Writes chunks to three nodes each, or two if there are no more. All together
+    /// take up to `slow`.
+    async fn chunks_write(
+        &self,
+        owner: &ChunkOwner,
+        slow: Duration,
+    ) -> Result<(Vec<Chunk>, Vec<u8>), NotWritten> {
+        let (mut chunks, mut all) = (Vec::new(), Vec::new());
+        let count = range(1..4);
+        for _ in 0..count {
+            let data = Bytes::from(vec![below(256) as u8; range(1..20_000) as usize]);
+            let mut nodes: Vec<_> = self.nodes.nodes.iter().map(|node| node.id).collect();
+            shuffle(&mut nodes);
+            let owner = Bytes::copy_from_slice(owner.as_str().as_bytes());
+            let mut offsets = Vec::new();
+            for node in nodes {
+                if offsets.len() < REPLICAS
+                    && let Ok(offset) = self.nodes.chunk_write(node, owner.clone(), data.clone()).await
+                {
+                    offsets.push(offset);
+                }
+            }
+            if offsets.len() < REPLICAS / 2 + 1 {
+                return Err(NotWritten);
+            }
+            chunks.push(Chunk { length: data.len() as u64, offsets });
+            all.extend_from_slice(&data);
+            sleep(slow.mul_f64(compio_sim::rand::f64() / count as f64)).await;
+        }
+        Ok((chunks, all))
+    }
+
+    /// Writes an object, and returns its etag. After an error of the store it may be
+    /// there or not.
+    pub async fn object_put(&self, name: &str, slow: Duration) -> Result<String, NotWritten> {
+        let owner = ChunkOwner::object(BUCKET, name).expect("the name is fine");
+        let (chunks, data) = self.chunks_write(&owner, slow).await?;
+        let etag = etag(&data);
+        let object =
+            NewObject { size: data.len() as u64, etag: etag.clone(), chunks, ..NewObject::default() };
+        self.catalog.object_commit(BUCKET, name, object, Condition::None).await.map_err(|_| NotWritten)?;
+        Ok(etag)
+    }
+
+    /// Writes an object in parts, some of which are written twice, and returns its etag.
+    /// Nothing if it is aborted, or left alone.
+    pub async fn object_upload(&self, name: &str, slow: Duration) -> Result<Option<String>, NotWritten> {
+        let upload = self.catalog.upload_create(BUCKET, name, NewUpload::default()).await;
+        let upload = upload.map_err(|_| NotWritten)?;
+        let mut parts = Vec::<(u32, String, Vec<u8>)>::new();
+        for number in [1, 2, 2, 5] {
+            let owner = ChunkOwner::part(upload, number).expect("the number is fine");
+            let (chunks, data) = self.chunks_write(&owner, slow).await?;
+            let part = NewPart { size: data.len() as u64, etag: etag(&data), chunks, ..NewPart::default() };
+            parts.retain(|(other, ..)| *other != number);
+            parts.push((number, part.etag.clone(), data));
+            self.catalog.part_commit(BUCKET, name, upload, number, part).await.map_err(|_| NotWritten)?;
+        }
+        match below(6) {
+            0 => return Ok(None),
+            1 => {
+                self.catalog.upload_abort(BUCKET, name, upload).await.map_err(|_| NotWritten)?;
+                return Ok(None);
+            }
+            // The last part is left out
+            2 => drop(parts.pop()),
+            _ => {}
+        }
+        let all: Vec<u8> = parts.iter().flat_map(|(.., data)| data).copied().collect();
+        let parts: Vec<_> = parts.into_iter().map(|(number, etag, _)| (number, etag)).collect();
+        let etag = etag(&all);
+        let done = self
+            .catalog
+            .upload_complete(BUCKET, name, upload, &parts, etag.clone(), None, Condition::None)
+            .await;
+        done.map_err(|_| NotWritten)?;
+        Ok(Some(etag))
+    }
+
+    pub async fn object_get(&self, name: &str) -> Option<ObjectRecord> {
+        self.catalog.object_get(BUCKET, name, Read::Fresh).await.expect("the store works")
+    }
+
+    /// Returns the chunks of an object, with their owners. Nothing if it is gone.
+    pub async fn chunks(&self, name: &str, object: &ObjectRecord) -> Option<Vec<(ChunkOwner, Chunk)>> {
+        let (upload, parts) = match &object.contents {
+            Contents::Chunks(chunks) => {
+                let owner = ChunkOwner::object(BUCKET, name).expect("the name is fine");
+                return Some(chunks.iter().map(|chunk| (owner.clone(), chunk.clone())).collect());
+            }
+            Contents::Parts { upload, parts } => (*upload, parts),
+        };
+        let mut chunks = Vec::new();
+        for part in parts {
+            let owner = ChunkOwner::part(upload, part.number).expect("the number is fine");
+            let found = self.catalog.part_get(upload, part, Read::Fresh).await.expect("the store works")?;
+            chunks.extend(found.part.chunks.into_iter().map(|chunk| (owner.clone(), chunk)));
+        }
+        Some(chunks)
+    }
+
+    /// Checks that chunks have what the etag says, from copies on nodes that run.
+    pub async fn chunks_check(&self, chunks: &[(ChunkOwner, Chunk)], expected: &str) -> Result<(), String> {
+        let mut all = Vec::new();
+        for (owner, chunk) in chunks {
+            all.extend_from_slice(&self.chunk_read(owner, chunk).await?);
+        }
+        let found = etag(&all);
+        if found == expected { Ok(()) } else { Err(format!("the etag is {found}, not {expected}")) }
+    }
+
+    async fn chunk_read(&self, owner: &ChunkOwner, chunk: &Chunk) -> Result<Bytes, String> {
+        let mut errors = Vec::new();
+        for offset in &chunk.offsets {
+            match self.nodes.chunk_read(*offset).await {
+                Ok(data) => return Ok(data),
+                Err(error) => errors.push(error.to_string()),
+            }
+        }
+        Err(format!("no copy of {owner} at {:?} can be read: {errors:?}", chunk.offsets))
+    }
+}
