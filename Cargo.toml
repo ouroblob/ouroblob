@@ -36,6 +36,7 @@ futures-util = { version = "0.3", default-features = false }
 grpc-compio = "0.14"
 grpc-compio-build = "0.14"
 hmac = "0.12"
+httpdate = "1"
 hyper = { version = "1", features = ["http1", "server"] }
 lru = "0.19"
 md-5 = "0.10"

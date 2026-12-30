@@ -2262,6 +2262,7 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "hmac",
+ "httpdate",
  "hyper",
  "md-5",
  "percent-encoding",

@@ -20,6 +20,7 @@ cyper-core.workspace = true
 futures-channel.workspace = true
 futures-util = { workspace = true, features = ["io", "std"] }
 hmac.workspace = true
+httpdate.workspace = true
 hyper.workspace = true
 md-5.workspace = true
 percent-encoding.workspace = true
