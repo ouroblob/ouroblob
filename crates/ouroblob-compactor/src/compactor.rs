@@ -1,7 +1,14 @@
 use std::cell::Cell;
+use std::pin::pin;
+use std::time::Duration;
 
+use compio::time::sleep;
+use compio::time::timeout;
+use futures_util::future::select;
 use ouroblob_catalog::Catalog;
+use ouroblob_meta::Claim;
 use ouroblob_meta::Cluster;
+use ouroblob_meta::Meta;
 
 use crate::CompactorOptions;
 use crate::Nodes;
@@ -9,6 +16,11 @@ use crate::Numbers;
 use crate::cluster_view::ClusterView;
 use crate::known::KnownVolumes;
 use crate::rate::Rate;
+
+/// How often to look whether this process is still the compactor.
+const CLAIM_EVERY: Duration = Duration::from_secs(5);
+/// How long the store may take to say so.
+const CLAIM_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Frees the space of deleted objects.
 ///
@@ -61,5 +73,53 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
 
     pub(crate) fn note_problem(&self) {
         self.count(|numbers| numbers.problems += 1);
+    }
+}
+
+impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
+    /// Works for as long as no other process does, and waits for it to end if one does.
+    /// It can be dropped at any time.
+    pub async fn run(&self) {
+        let mut last = None;
+        loop {
+            match self.cluster.compactor_claim().await {
+                Ok(_) => {
+                    last = None;
+                    tracing::info!("this is the compactor now");
+                    // Whatever it does stops at once when the claim is lost
+                    select(pin!(self.work()), pin!(self.until_lost())).await;
+                    tracing::warn!("this may not be the compactor any more");
+                }
+                Err(error) => {
+                    let reason = Some(error.to_string());
+                    if reason != last {
+                        tracing::info!(%error, "wait to be the compactor");
+                        last = reason;
+                    }
+                }
+            }
+            sleep(CLAIM_EVERY).await;
+        }
+    }
+
+    async fn work(&self) {
+        loop {
+            match self.round().await {
+                Ok(numbers) => tracing::info!("{numbers}"),
+                Err(error) => tracing::warn!(%error, "can't find the nodes"),
+            }
+            sleep(self.options.interval).await;
+        }
+    }
+
+    /// Waits until this process may not be the compactor any more.
+    async fn until_lost(&self) {
+        loop {
+            sleep(CLAIM_EVERY).await;
+            match timeout(CLAIM_TIMEOUT, self.cluster.compactor_claim()).await {
+                Ok(Ok(Claim::Kept)) => {}
+                _ => return,
+            }
+        }
     }
 }
