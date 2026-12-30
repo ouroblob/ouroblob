@@ -45,6 +45,8 @@ pub fn options() -> CompactorOptions {
         max_write_time: 30 * SECOND,
         delete_delay: 20 * SECOND,
         look_again: 30 * SECOND,
+        repair_interval: 30 * SECOND,
+        repair_after: 30 * SECOND,
         ..CompactorOptions::default()
     }
 }
@@ -117,6 +119,15 @@ impl Scene {
     pub async fn put(&self, name: &str, slow: Duration) {
         let etag = self.client.object_put(name, slow).await;
         self.set(name, etag.ok());
+    }
+
+    /// Writes an object in parts, until one is completed.
+    pub async fn upload(&self, name: &str) {
+        loop {
+            if let Some(etag) = self.client.object_upload(name, Duration::ZERO).await.expect("works") {
+                return self.set(name, Some(etag));
+            }
+        }
     }
 
     pub async fn delete(&self, name: &str) {
