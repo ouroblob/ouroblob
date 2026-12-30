@@ -132,3 +132,7 @@ impl Checksum {
         Ok(sum)
     }
 }
+
+#[cfg(test)]
+#[path = "tests/checksum.rs"]
+mod tests;
