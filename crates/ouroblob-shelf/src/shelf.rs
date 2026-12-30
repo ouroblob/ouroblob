@@ -214,9 +214,17 @@ impl Shelf {
 
     /// Returns whether the disk has failed to take new data since the shelf was
     /// opened, for any thread. Reads may still work, but new data should go
-    /// elsewhere. A full disk doesn't count as a failing one.
+    /// elsewhere. A disk that is [full](Self::full) doesn't count as a failing one.
     pub fn failing(&self) -> bool {
         self.0.health.failing()
+    }
+
+    /// Returns whether something couldn't be written or created for lack of room
+    /// since the shelf was opened, for any thread. There may still be
+    /// [free bytes](Self::free_bytes): a file system can also run out of files or
+    /// of space for its own data, and a quota can be used up.
+    pub fn full(&self) -> bool {
+        self.0.health.full()
     }
 
     /// Promises to create a volume soon, on this thread or another one. It counts
