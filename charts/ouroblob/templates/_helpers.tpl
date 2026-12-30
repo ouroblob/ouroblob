@@ -79,14 +79,15 @@ podAntiAffinity:
 {{- end }}
 
 {{- define "ouroblob.gatewayConfig" -}}
+{{ include "ouroblob.oxiaConfig" . }}
+
+[gateway]
 listen = "0.0.0.0:9000"
 {{- with .Values.gateway.domain }}
 domain = {{ quote . }}
 {{- end }}
 
-[[keys]]
+[[gateway.keys]]
 access_key = "${ACCESS_KEY}"
 secret_key = "${SECRET_KEY}"
-
-{{ include "ouroblob.oxiaConfig" . }}
 {{- end }}
