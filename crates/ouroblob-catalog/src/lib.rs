@@ -5,6 +5,7 @@ mod catalog;
 mod chunk;
 mod encoding;
 mod error;
+mod group;
 mod implementation;
 mod key;
 mod list;
@@ -20,6 +21,9 @@ pub use catalog::Condition;
 pub use catalog::ObjectPage;
 pub use catalog::Read;
 pub use error::Error;
+pub use group::GroupRecord;
+pub use group::GroupVolume;
+pub use group::Groups;
 pub use implementation::MemoryCatalog;
 #[cfg(not(compio_sim))]
 pub use implementation::OxiaCatalog;
