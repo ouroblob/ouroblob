@@ -1,3 +1,5 @@
+use std::iter;
+
 use bytes::Bytes;
 use futures_util::future::join_all;
 use ouroblob_catalog::Catalog;
@@ -43,12 +45,22 @@ async fn copy_restore<K: Cluster>(
         let id = VolumeId { shelf: volume.shelf.get(), volume: volume.volume.get() };
         Some((nodes.replica_of(volume.shelf).await?, id))
     });
-    let volumes = ReplicaVolumes::new(join_all(places).await);
+    let places = join_all(places).await;
     // Nobody knows how long the owner is that comes after the data
     let end = offset.position.checked_add(ouroblob_shelf::Chunk::max_size(length))?;
     let range = offset.position..end.min(group.data.get(number)?.length);
-    let bytes = restore(&volumes, scheme, number, range).await.ok()?;
-    // Whatever went wrong on the way, its CRCs tell
-    let restored = ouroblob_shelf::Chunk::parse(offset, &bytes.into()).ok()?;
-    restored.data.filter(|data| data.len() as u64 == length)
+    let others = (0..scheme.volumes()).filter(|other| *other != number);
+    for without in iter::once(None).chain(others.map(Some)) {
+        let mut places = places.clone();
+        if let Some(without) = without {
+            places[without] = None;
+        }
+        let volumes = ReplicaVolumes::new(places);
+        let bytes = restore(&volumes, scheme, number, range.clone()).await.ok()?;
+        // If its CRCs are wrong, one of the volumes is damaged, and nobody knows which
+        if let Ok(restored) = ouroblob_shelf::Chunk::parse(offset, &bytes.into()) {
+            return restored.data.filter(|data| data.len() as u64 == length);
+        }
+    }
+    None
 }
