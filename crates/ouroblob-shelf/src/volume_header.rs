@@ -39,3 +39,7 @@ impl VolumeHeader {
         Ok(Self { shelf: uuid_at(buf, 16), id: VolumeId::new(u64_at(buf, 32)), created_ms: u64_at(buf, 40) })
     }
 }
+
+#[cfg(test)]
+#[path = "tests/volume_header.rs"]
+mod tests;
