@@ -440,6 +440,7 @@ dependencies = [
  "compio-dst-io",
  "compio-dst-macros",
  "compio-dst-net",
+ "compio-dst-quic",
  "compio-dst-runtime",
  "compio-log",
 ]
@@ -512,6 +513,7 @@ version = "0.10.1-dst.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd462f4dc4316c2051b4e07993beb598e4cfea9f3a9594cf4ccd512dc5196ad7"
 dependencies = [
+ "bytemuck",
  "compio-buf",
  "futures-util",
  "libc",
@@ -553,6 +555,29 @@ dependencies = [
  "socket2",
  "synchrony",
  "widestring",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "compio-dst-quic"
+version = "0.8.2-dst.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8cd4c6d2e66ea203e463e232eb867f6463a58d8b005fbd4e11c050238aff0f8f"
+dependencies = [
+ "cfg_aliases",
+ "compio-buf",
+ "compio-dst-io",
+ "compio-dst-net",
+ "compio-dst-runtime",
+ "compio-log",
+ "flume",
+ "futures-util",
+ "libc",
+ "quinn-proto",
+ "rustc-hash",
+ "rustls",
+ "synchrony",
+ "thiserror 2.0.27",
  "windows-sys 0.61.2",
 ]
 
@@ -2312,9 +2337,13 @@ dependencies = [
  "compio-dst",
  "compio-sim",
  "crc32c",
+ "futures-channel",
  "futures-util",
+ "grpc-compio",
  "ouroblob-meta",
  "ouroblob-node",
+ "ouroblob-proto",
+ "ouroblob-server",
  "ouroblob-shelf",
  "ouroblob-types",
 ]
