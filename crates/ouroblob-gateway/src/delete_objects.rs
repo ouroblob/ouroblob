@@ -24,8 +24,11 @@ impl<S: Store> Gateway<S> {
     /// Deletes many objects, and tells which of them it couldn't delete.
     pub(crate) async fn delete_objects(&self, bucket: &str, payload: Payload<'_>) -> Result<Answer, S3Error> {
         let Delete { objects, quiet } = xml_request::read(payload).await?;
-        if objects.is_empty() || objects.len() > MAX_OBJECTS {
-            return Err(malformed("One request deletes from 1 to 1000 objects."));
+        if objects.is_empty()
+            || objects.len() > MAX_OBJECTS
+            || objects.iter().any(|object| object.key.is_empty())
+        {
+            return Err(malformed("One request deletes from 1 to 1000 objects, each with a key."));
         }
         self.store.bucket_get(bucket).await?;
         let deletions =

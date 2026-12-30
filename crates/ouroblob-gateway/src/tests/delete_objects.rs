@@ -30,7 +30,13 @@ async fn test_wrong_deletes() {
     let client = Client::start().await;
     client.send("PUT", "/bucket", &[], "");
     let many = format!("<Delete>{}</Delete>", "<Object><Key>a</Key></Object>".repeat(1001));
-    for body in ["", "<Delete></Delete>", "<Delete><Object></Object></Delete>", &many] {
+    for body in [
+        "",
+        "<Delete></Delete>",
+        "<Delete><Object></Object></Delete>",
+        "<Delete><Object><Key></Key></Object></Delete>",
+        &many,
+    ] {
         assert_eq!(client.send("POST", "/bucket?delete", &[], body).error(), (400, "MalformedXML"), "{body}");
     }
     let body = "<Delete><Object><Key>a</Key></Object></Delete>";
