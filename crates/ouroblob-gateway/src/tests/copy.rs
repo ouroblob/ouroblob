@@ -81,3 +81,17 @@ async fn test_a_part_is_copied_from_a_range() {
     assert_eq!(client.send("POST", &upload, &[], &parts).status, 200);
     assert_eq!(client.send("GET", "/bucket/b", &[], "").body, "89");
 }
+
+#[compio::test]
+async fn test_a_copy_has_the_checksum_of_the_source_or_another_one() {
+    let client = client().await;
+    let sum = ("x-amz-checksum-crc32", "y/Q5Jg==");
+    client.send("PUT", "/bucket/a", &[sum], "123456789");
+    let source = ("x-amz-copy-source", "bucket/a");
+    let answer = client.send("PUT", "/bucket/b", &[source], "");
+    assert_eq!(answer.text("ChecksumCRC32"), Some("y/Q5Jg=="), "{}", answer.body);
+    let headers = [source, ("x-amz-checksum-algorithm", "CRC64NVME")];
+    assert_eq!(client.send("PUT", "/bucket/b", &headers, "").status, 200);
+    let object = client.send("HEAD", "/bucket/b", &[("x-amz-checksum-mode", "ENABLED")], "");
+    assert_eq!(object.header("x-amz-checksum-crc64nvme"), Some("rosUhgp5mIg="));
+}
