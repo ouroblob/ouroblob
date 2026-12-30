@@ -9,7 +9,9 @@ use compio::runtime::spawn;
 use compio::time::sleep;
 use ouroblob_compactor::CompactorOptions;
 
+use crate::group::groups;
 use crate::group::old_objects;
+use crate::group::rounds;
 use crate::nodes::Hook;
 use crate::nodes::RemoteNodes;
 use crate::scene::SECOND;
@@ -106,4 +108,29 @@ async fn test_what_has_only_one_copy_left_is_repaired_first() {
     for index in 0..100 {
         scene.read_once(&format!("{index}"), Duration::ZERO).await;
     }
+}
+
+/// All groups are written anew, for which there may be no room at once.
+async fn damaged_groups_are_freed_while_others_are_saved() {
+    let scene = old_objects(150).await;
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    rounds(&compactor, 200).await;
+    let before = groups(&scene).await.len();
+    sleep(6000 * SECOND).await;
+    for node in &scene.nodes()[..2] {
+        node.kill();
+        node.end_session();
+    }
+    let (_, compactor) = scene.compactor(slow(), 0.0);
+    compactor.round().await.expect("works");
+    sleep(31 * SECOND).await;
+    let numbers = compactor.round().await.expect("works");
+    assert!(numbers.groups_made >= before as u64 / 2, "{before}: {numbers}");
+    assert!(numbers.groups_freed >= numbers.groups_made / 2, "{before}: {numbers}");
+    scene.check(3).await;
+}
+
+#[test]
+fn test_damaged_groups_are_freed_while_others_are_saved() {
+    long("damaged_groups_are_freed", damaged_groups_are_freed_while_others_are_saved);
 }
