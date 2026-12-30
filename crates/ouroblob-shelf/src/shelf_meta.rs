@@ -50,3 +50,7 @@ impl ShelfMeta {
         Ok(Self { id: ShelfId::new(u64_at(buf, 16)), uuid: uuid_at(buf, 24), disk })
     }
 }
+
+#[cfg(test)]
+#[path = "tests/shelf_meta.rs"]
+mod tests;
