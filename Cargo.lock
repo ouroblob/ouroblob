@@ -2178,6 +2178,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ouroblob-gateway"
+version = "0.0.1"
+
+[[package]]
 name = "ouroblob-integration"
 version = "0.0.1"
 dependencies = [
