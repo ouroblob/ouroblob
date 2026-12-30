@@ -128,10 +128,14 @@ impl<S: Meta + Records> RecordCatalog<S> {
         read: Read,
     ) -> Result<Option<PartRecord>, Error> {
         let key = key::part(upload, part.number)?;
-        let Some(value) = self.read(&key, read).await? else {
-            return Ok(None);
-        };
-        Ok(decode_part(&key, &value)?.sealed(&part.etag).map(|version| version.record.clone()))
+        // What is remembered may be from before the object was made
+        for read in [read, Read::Fresh] {
+            let Some(value) = self.read(&key, read).await? else { return Ok(None) };
+            if let Some(version) = decode_part(&key, &value)?.sealed(&part.etag) {
+                return Ok(Some(version.record.clone()));
+            }
+        }
+        Ok(None)
     }
 
     pub(crate) async fn part_clean(&self, min_age: Duration) -> Result<usize, Error> {

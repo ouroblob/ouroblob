@@ -23,6 +23,7 @@ use crate::catalog::tests::new_bucket;
 use crate::catalog::tests::object;
 use crate::encoding::decode_object;
 use crate::encoding::encode_object;
+use crate::upload::tests::complete;
 use crate::upload::tests::part;
 use crate::upload::tests::read;
 use crate::upload::tests::start;
@@ -210,4 +211,18 @@ pub(crate) async fn test_a_new_bucket_is_written_into_by_those_who_remember_the_
     other.bucket_delete(&bucket).await.expect("it is empty");
     let result = commit(None).await;
     assert!(matches!(result, Err(Error::NoSuchBucket { .. })), "{result:?}");
+}
+
+pub(crate) async fn test_a_part_is_found_also_if_it_is_remembered_from_before_the_object(store: &impl Store) {
+    let (lossy, other) = (Lossy::new(store.records().await), store.join().await);
+    let catalog = RecordCatalog::new(lossy.clone());
+    let bucket = new_bucket(store, &other).await;
+    let upload = start(&other, &bucket, "a", &[(1, 10)]).await;
+    let key = key::part(upload, 1).expect("a good number");
+    lossy.remember(lossy.record_get(&key).await.expect("reads it").expect("it is there"));
+    complete(&other, &bucket, "a", upload, &[(1, 10)]).await.expect("completes it");
+    let made = catalog.object_get(&bucket, "a", Read::Cached).await.expect("reads it").expect("is there");
+    let Contents::Parts { parts, .. } = made.contents else { panic!("it is from an upload") };
+    let found = catalog.part_get(upload, &parts[0], Read::Cached).await.expect("reads it");
+    assert_eq!(found.map(|found| found.part), Some(part(10)));
 }

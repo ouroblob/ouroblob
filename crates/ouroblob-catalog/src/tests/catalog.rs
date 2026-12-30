@@ -71,6 +71,7 @@ macro_rules! catalog_tests {
             test_an_object_from_an_upload_never_comes_back_either
             test_a_part_never_comes_back_over_a_later_one
             test_a_new_bucket_is_written_into_by_those_who_remember_the_old_one
+            test_a_part_is_found_also_if_it_is_remembered_from_before_the_object
         }
         crate::catalog::tests::catalog_tests! { @each chunk, $store, { $(#[$attr])+ },
             test_a_chunk_is_used_while_its_owner_lists_it
