@@ -26,7 +26,7 @@ fn object(contents: Contents) -> ObjectRecord {
 }
 
 fn objects() -> [ObjectRecord; 2] {
-    let part = PartRef { number: 3, size: 5, etag: "p".into() };
+    let part = PartRef { number: 3, size: 5, etag: "p".into(), checksum: Some("d".into()) };
     [Contents::Chunks(chunks()), Contents::Parts { upload: ID, parts: vec![part] }].map(object)
 }
 
@@ -58,7 +58,7 @@ fn test_the_bytes_of_the_records_do_not_change() {
     assert_eq!(encode_bucket(&bucket()), format!("{id}\x10\x06\x18\x03\x20\x01").as_bytes());
     let start = format!("{id}\x10\x06\x18\x05\x22\x01e{maps}");
     assert_eq!(encode_object(&chunks), format!("{start}\x3a\x0a{chunk}\x52\x01c").as_bytes());
-    let part_ref = "\x42\x100123456789abcdef\x4a\x07\x08\x03\x10\x05\x1a\x01p";
+    let part_ref = "\x42\x100123456789abcdef\x4a\x0a\x08\x03\x10\x05\x1a\x01p\x22\x01d";
     assert_eq!(encode_object(&parts), format!("{start}{part_ref}\x52\x01c").as_bytes());
     let maps = "\x12\x06\x0a\x01k\x12\x01h\x1a\x06\x0a\x01k\x12\x01m";
     let completing_bytes = format!("\x08\x06{maps}\x22\x100123456789abcdef\x28\x07");

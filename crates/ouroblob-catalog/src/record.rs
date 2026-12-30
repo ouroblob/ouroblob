@@ -89,6 +89,8 @@ pub struct PartRef {
     pub size: u64,
     /// The entity tag, without quotes.
     pub etag: String,
+    /// The checksum of the part, in the form that its writer gave.
+    pub checksum: Option<String>,
 }
 
 /// What a client knows about an object when it starts an upload.

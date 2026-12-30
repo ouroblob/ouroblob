@@ -148,7 +148,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
             let Some((mut part, stored)) = found else { return Err(Error::InvalidPart { number }) };
             let last = part.versions.last_mut().filter(|last| last.record.part.etag == etag);
             let last = last.ok_or(Error::InvalidPart { number })?;
-            let sealed = PartRef { number, size: last.record.part.size, etag: etag.to_owned() };
+            let NewPart { size, checksum, .. } = &last.record.part;
+            let sealed = PartRef { number, size: *size, etag: etag.to_owned(), checksum: checksum.clone() };
             if last.sealed {
                 return Ok(sealed);
             }

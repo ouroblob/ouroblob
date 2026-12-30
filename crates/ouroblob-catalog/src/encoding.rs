@@ -83,6 +83,8 @@ struct StoredPartRef {
     size: u64,
     #[prost(string, tag = "3")]
     etag: String,
+    #[prost(string, optional, tag = "4")]
+    checksum: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -235,6 +237,7 @@ pub(crate) fn encode_object(object: &ObjectRecord) -> Vec<u8> {
                 number: part.number,
                 size: part.size,
                 etag: part.etag.clone(),
+                checksum: part.checksum.clone(),
             };
             (Vec::new(), (*upload).into(), parts.iter().map(part).collect())
         }
@@ -256,7 +259,12 @@ pub(crate) fn encode_object(object: &ObjectRecord) -> Vec<u8> {
 
 pub(crate) fn decode_object(key: &str, value: &[u8]) -> Result<ObjectRecord, Error> {
     let object: StoredObject = decode(key, value)?;
-    let part = |part: StoredPartRef| PartRef { number: part.number, size: part.size, etag: part.etag };
+    let part = |part: StoredPartRef| PartRef {
+        number: part.number,
+        size: part.size,
+        etag: part.etag,
+        checksum: part.checksum,
+    };
     let contents = match optional_id(key, &object.upload)? {
         Some(upload) => Contents::Parts { upload, parts: object.parts.into_iter().map(part).collect() },
         None => Contents::Chunks(to_chunks(object.chunks)),
