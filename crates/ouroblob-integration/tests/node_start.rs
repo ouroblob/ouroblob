@@ -41,6 +41,11 @@ const DISKS: [(&str, u128); 3] = [("/ouroblob/disk1", 11), ("/ouroblob/disk2", 7
 const SOON: Duration = Duration::from_secs(25);
 /// Enough for a node to do everything that it does from time to time.
 const ROUND: Duration = Duration::from_secs(39);
+/// What a node does in a round: it claims itself and three shelves three times, and
+/// reports all four. It measures the shelves once, and reads their states.
+const META_OPS: u64 = 19;
+/// Those of [`lists`]: it measures each shelf once.
+const LISTS: u64 = 3;
 const EIO: i32 = 5;
 
 fn options() -> NodeOptions {
@@ -296,22 +301,31 @@ async fn check_a_failure_later(fail: impl Fn(&FaultyMeta)) {
     cluster.check_reports(1 << 39, since);
 }
 
+/// The operations on the disks of a node that runs which may fail. After an error
+/// of a write, which measures too, a disk gets nothing new.
+fn lists() -> OpFilter {
+    OpFilter::any().kinds([DiskOp::ReadDir])
+}
+
 #[compio_sim::test]
-async fn test_any_operation_of_a_node_that_runs_fails() {
+async fn test_a_node_that_runs_does_as_much_as_expected() {
     let (disk, meta) = (Disk::current(), Cluster::new().await.connect());
     let ctl = Ctl::start(meta.clone(), options()).await.expect("starts");
-    // After an error of a write, which measures too, a disk gets nothing new
-    let lists = OpFilter::any().kinds([DiskOp::ReadDir]);
-    let before = (meta.ops(), disk.ops(&lists));
+    let before = (meta.ops(), disk.ops(&lists()));
     run(&ctl, ROUND).await;
-    let (meta_ops, disk_ops) = (meta.ops() - before.0, disk.ops(&lists) - before.1);
-    // Claims the node and three shelves three times, and reports all four. It
-    // measures the shelves once, and reads their states
-    assert_eq!((meta_ops, disk_ops), (19, 3));
-    for (n, point) in steps(meta_ops) {
+    assert_eq!((meta.ops() - before.0, disk.ops(&lists()) - before.1), (META_OPS, LISTS));
+}
+
+#[compio_sim::test]
+async fn test_any_operation_of_a_node_that_runs_fails_on_the_cluster_state() {
+    for (n, point) in steps(META_OPS) {
         check_a_failure_later(|meta| meta.fail_at(n, point)).await;
     }
-    for n in 1..=disk_ops {
-        check_a_failure_later(|_| disk.fail_at(n, EIO, lists.clone())).await;
+}
+
+#[compio_sim::test]
+async fn test_any_operation_of_a_node_that_runs_fails_on_the_disks() {
+    for n in 1..=LISTS {
+        check_a_failure_later(|_| Disk::current().fail_at(n, EIO, lists())).await;
     }
 }
