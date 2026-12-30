@@ -116,8 +116,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 return;
             }
         };
+        self.nodes.rates.is_repair.set(true);
         // On the heap, as it would be a part of all other work
         Box::pin(mend).await;
+        self.nodes.rates.is_repair.set(false);
     }
 
     /// Whether shelves were lost since these were.
@@ -144,7 +146,9 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         let started = Stopwatch::start();
         let mut added = Vec::new();
         let (used, missing) = (self.nodes_of(&kept), replicas.saturating_sub(kept.len()));
-        if missing > 0 && node_pick(&self.good_nodes(), &used, None, chunk.length).is_some() {
+        if missing > 0
+            && node_pick(&self.good_nodes(), &used, None, chunk.length, &self.nodes.rates).is_some()
+        {
             let data = self.chunk_fetch(chunk).await?;
             let owner = Bytes::copy_from_slice(owner.as_str().as_bytes());
             // Also not where one is that is lost, as that shelf may come back
@@ -229,7 +233,9 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         while added.len() < count {
             let mut nodes = self.good_nodes();
             nodes.retain(|node| !failed.contains(&node.id));
-            let Some(node) = node_pick(&nodes, &used, first, data.len() as u64) else { break };
+            let Some(node) = node_pick(&nodes, &used, first, data.len() as u64, &self.nodes.rates) else {
+                break;
+            };
             let write = async {
                 let offset = self.nodes.chunk_write(node, owner.clone(), data.clone()).await?;
                 self.survey.borrow_mut().written.insert(offset.into());
@@ -304,7 +310,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     }
 
     async fn copy_read(&self, nodes: &Watched<N>, chunk: &Chunk, offset: Offset) -> Result<Bytes, Error> {
-        self.rate.take(chunk.length).await;
+        self.nodes.take(offset.shelf, chunk.length).await;
         let read = nodes.chunk_read(offset, chunk.crc32c).await;
         let data = read.and_then(|data| check_data(chunk, offset, data));
         data.inspect_err(|error| tracing::debug!(%offset, %error, "can't read a copy"))

@@ -405,7 +405,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     |copies: usize| copies > group.parity.len().saturating_sub(self.group_lost(&group));
                 let (good, mut nodes) = (self.good_nodes(), Vec::new());
                 while nodes.len() < wanted
-                    && let Some(node) = node_pick(&good, &nodes, None, chunk.length)
+                    && let Some(node) = node_pick(&good, &nodes, None, chunk.length, &self.nodes.rates)
                 {
                     nodes.push(node);
                 }

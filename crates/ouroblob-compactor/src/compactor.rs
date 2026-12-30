@@ -31,6 +31,7 @@ use crate::survey::KnownVolumes;
 use crate::survey::Survey;
 use crate::view::ClusterView;
 use crate::view::Shelves;
+use crate::watched::Rates;
 use crate::watched::Watched;
 
 /// How often to look whether this process is still the compactor.
@@ -49,7 +50,6 @@ pub struct Compactor<C, M, N> {
     pub(crate) cluster: M,
     pub(crate) nodes: Watched<N>,
     pub(crate) options: CompactorOptions,
-    pub(crate) rate: Rate,
     pub(crate) known: KnownVolumes,
     /// The damaged and lost volumes whose used chunks were moved, and when.
     pub(crate) saved: RefCell<HashMap<VolumeKey, Instant>>,
@@ -86,15 +86,14 @@ impl<C, M, N> Compactor<C, M, N> {
         if options.min_age < least {
             return Err(Error::TooYoung { least });
         }
-        let rate = Rate::new(options.max_rate);
         let view = Rc::<RefCell<Rc<ClusterView>>>::default();
+        let rates = Rates::new(options.max_rate, options.repair_rate);
         Ok(Self {
             catalog,
             again: Again::default(),
             cluster,
-            nodes: Watched::new(nodes, view.clone()),
+            nodes: Watched::new(nodes, view.clone(), rates),
             options,
-            rate,
             known: KnownVolumes::default(),
             saved: RefCell::default(),
             troubles: Troubles::default(),
@@ -235,8 +234,10 @@ pub struct CompactorOptions {
     pub max_used: f64,
     /// About how large the volumes of a group are.
     pub group_volume: u64,
-    /// About how many bytes it reads in a second.
+    /// About how many bytes it reads from each node in a second, and writes to it.
     pub max_rate: u64,
+    /// The same while it repairs what was lost.
+    pub repair_rate: u64,
     /// How long it goes by what it knows about a volume, before it looks again.
     pub look_again: Duration,
     /// How often it looks at the copies of all chunks.
@@ -261,6 +262,7 @@ impl Default for CompactorOptions {
             max_used: 0.5,
             group_volume: 256 << 20,
             max_rate: 100 << 20,
+            repair_rate: 400 << 20,
             look_again: 6 * HOUR,
             repair_interval: HOUR,
             repair_after: HOUR,
@@ -350,31 +352,3 @@ impl Again {
         }
     }
 }
-
-/// Keeps what is read below a number of bytes per second.
-#[derive(Debug)]
-pub(crate) struct Rate {
-    per_second: u64,
-    /// When all that was taken so far has had its time.
-    done: Cell<Instant>,
-}
-
-impl Rate {
-    pub(crate) fn new(per_second: u64) -> Self {
-        Self { per_second: per_second.max(1), done: Cell::new(Instant::now()) }
-    }
-
-    /// Waits until as many bytes may be read, after those that were taken before.
-    pub(crate) async fn take(&self, bytes: u64) {
-        let start = self.done.get().max(Instant::now());
-        self.done.set(start + Duration::from_secs_f64(bytes as f64 / self.per_second as f64));
-        let wait = start.saturating_duration_since(Instant::now());
-        if !wait.is_zero() {
-            compio::time::sleep(wait).await;
-        }
-    }
-}
-
-#[cfg(all(test, compio_sim))]
-#[path = "tests/compactor.rs"]
-mod tests;

@@ -83,7 +83,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 let mut start = 0;
                 while start < length {
                     let end = length.min(start + PIECE);
-                    self.rate.take(end - start).await;
+                    self.nodes.take(key.shelf, end - start).await;
                     let mut attempt = 1;
                     let bytes = loop {
                         match nodes.volume_read(key, start..end).await {

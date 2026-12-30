@@ -23,6 +23,7 @@ use crate::scene::options;
 fn slow() -> CompactorOptions {
     CompactorOptions {
         max_rate: 4 << 10,
+        repair_rate: 4 << 10,
         max_write_time: 3000 * SECOND,
         min_age: 6000 * SECOND,
         look_again: 21600 * SECOND,
@@ -101,7 +102,8 @@ async fn test_what_has_only_one_copy_left_is_repaired_first() {
     for index in 0..100 {
         scene.put(&format!("{index}"), Duration::ZERO).await;
     }
-    let (_, compactor) = scene.compactor(CompactorOptions { max_rate: 16 << 10, ..options() }, 0.0);
+    let (_, compactor) =
+        scene.compactor(CompactorOptions { max_rate: 16 << 10, repair_rate: 16 << 10, ..options() }, 0.0);
     compactor.round().await.expect("works");
     let work = spawn(async move { compactor.run().await });
     for (index, wait) in [(0, 0), (1, 0), (2, 85)] {
@@ -124,9 +126,13 @@ async fn damaged_groups_are_freed_while_others_are_saved() {
     sleep(6000 * SECOND).await;
     scene.nodes()[0].lose();
     let (_, compactor) = scene.compactor(slow(), 0.0);
-    compactor.round().await.expect("works");
-    sleep(31 * SECOND).await;
-    let numbers = compactor.round().await.expect("works");
+    // Until the shelf counts as lost, and all is saved
+    let (mut numbers, mut rounds) = (compactor.round().await.expect("works"), 0);
+    while numbers.groups_made == 0 && rounds < 10 {
+        sleep(31 * SECOND).await;
+        numbers = compactor.round().await.expect("works");
+        rounds += 1;
+    }
     assert!(numbers.groups_made >= before as u64 / 2, "{before}: {numbers}");
     assert!(numbers.groups_freed >= numbers.groups_made / 2, "{before}: {numbers}");
     scene.check(3).await;

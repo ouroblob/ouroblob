@@ -121,6 +121,7 @@ async fn takes_less_space_and_survives_a_lost_node() {
         settle_time: 3 * SECOND,
         group_volume: 16 * MIB as u64,
         max_rate: 10 << 30,
+        repair_rate: 10 << 30,
         ..CompactorOptions::default()
     };
     compio::time::sleep(options.min_age).await;

@@ -93,6 +93,7 @@ async fn never_waits_long() {
     // As slow for small volumes as 100 MiB per second is for large ones
     let options = CompactorOptions {
         max_rate: 25 << 10,
+        repair_rate: 25 << 10,
         max_write_time: 3000 * SECOND,
         min_age: 6000 * SECOND,
         look_again: 21_600 * SECOND,

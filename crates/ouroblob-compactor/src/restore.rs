@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use bytes::Bytes;
+use futures_util::future::join_all;
 use futures_util::stream;
 use futures_util::stream::Stream;
 use ouroblob_catalog::Catalog;
@@ -122,8 +123,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     ) -> Result<Bytes, Error> {
         let without = match way {
             Way::Direct => {
-                self.rate.take(range.end - range.start).await;
                 let volume = group.data[number];
+                self.nodes.take(volume.shelf, range.end - range.start).await;
                 let volume = VolumeKey { shelf: volume.shelf, volume: volume.volume };
                 return self.nodes.volume_read(volume, range).await;
             }
@@ -131,7 +132,12 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             Way::Without(volume) => Some(volume),
         };
         let scheme = Scheme::new(group.data.len(), group.parity.len())?;
-        self.rate.take((range.end - range.start) * group.data.len() as u64).await;
+        // Those that are asked if none fails
+        let asked = group.volumes().enumerate().filter(|(other, volume)| {
+            *other != number && Some(*other) != without && self.nodes.can_read(volume.shelf)
+        });
+        let asked = asked.take(scheme.data());
+        join_all(asked.map(|(_, volume)| self.nodes.take(volume.shelf, range.end - range.start))).await;
         let volumes = GroupVolumes { nodes: &self.nodes, group, without };
         let error = match restore(&volumes, scheme, number, range.clone()).await {
             Ok(bytes) => return Ok(bytes.into()),

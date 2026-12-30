@@ -49,6 +49,7 @@ async fn fails_at_times() {
     // To look at all copies takes some minutes
     let options = CompactorOptions {
         max_rate: 4 << 10,
+        repair_rate: 4 << 10,
         max_write_time: 3000 * SECOND,
         min_age: 6000 * SECOND,
         ..options()

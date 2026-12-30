@@ -112,6 +112,7 @@ async fn slow() {
         min_age: 7200 * SECOND,
         max_write_time: 3600 * SECOND,
         max_rate: 1 << 20,
+        repair_rate: 1 << 20,
         group_volume: 16 << 20,
         ..CompactorOptions::default()
     };
