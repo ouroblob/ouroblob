@@ -13,6 +13,8 @@ mod scene_check;
 #[cfg(compio_sim)]
 mod scene_disk;
 #[cfg(compio_sim)]
+mod scene_writer;
+#[cfg(compio_sim)]
 mod synced;
 
 #[cfg(compio_sim)]

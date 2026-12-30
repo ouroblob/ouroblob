@@ -13,6 +13,7 @@ use ouroblob_types::NodeId;
 use crate::NodeProcess;
 use crate::RemoteMeta;
 use crate::SceneDisk;
+use crate::Synced;
 use crate::node_options;
 use crate::plug;
 use crate::scene_disk::SETTLE;
@@ -22,12 +23,14 @@ pub(crate) const NODE: NodeId = NodeId::new(1);
 pub(crate) const OTHER: NodeId = NodeId::new(2);
 pub(crate) const GIB: u64 = 1 << 30;
 
-/// A node with two SSDs and two hard disks, and what has happened to it, which says
-/// how it should be.
+/// A node with two SSDs and two hard disks that writes all the time, and what has
+/// happened to it, which says how it should be.
 #[derive(Debug)]
 pub struct Scene {
     /// The disks of the node.
     pub disks: [SceneDisk; 4],
+    /// What the node has synced.
+    pub synced: Synced,
     pub(crate) store: MemoryStore,
     pub(crate) away: Cell<bool>,
     pub(crate) lossy: Rc<Cell<bool>>,
@@ -46,6 +49,7 @@ impl Scene {
                 SceneDisk::new("/disk3", Disk::Hdd, 3),
                 SceneDisk::new("/disk4", Disk::Hdd, 4),
             ],
+            synced: Synced::default(),
             store: MemoryStore::new(),
             away: Cell::default(),
             lossy: Rc::default(),
@@ -61,7 +65,8 @@ impl Scene {
             let meta = store.connect();
             (meta.clone(), RemoteMeta::new(meta, lossy.clone()))
         };
-        let node = NodeProcess::spawn(connect, options, |_| std::future::ready(()));
+        let writer = scene.clone();
+        let node = NodeProcess::spawn(connect, options, move |ctl| writer.clone().write(ctl));
         scene.disturb();
         // The shelves get their numbers in this order, before anything happens
         sleep(SETTLE).await;
