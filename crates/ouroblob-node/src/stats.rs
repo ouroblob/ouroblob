@@ -76,3 +76,7 @@ pub(crate) fn node_changed(old: &NodeStats, new: &NodeStats) -> bool {
 fn space_changed((old_total, old_free): (u64, u64), (total, free): (u64, u64)) -> bool {
     old_total != total || (old_free != free && old_free.abs_diff(free) >= total / 100)
 }
+
+#[cfg(test)]
+#[path = "tests/stats.rs"]
+mod tests;
