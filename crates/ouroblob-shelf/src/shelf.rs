@@ -23,6 +23,7 @@ use crate::health::is_no_room;
 use crate::lock::LOCK;
 use crate::lock::Lock;
 use crate::new_file::NewFile;
+use crate::parity_writer::ParityWriter;
 use crate::shelf_meta::ShelfMeta;
 use crate::shelf_uuid;
 use crate::shelf_uuid::NEW_UUID;
@@ -462,7 +463,7 @@ impl Shelf {
     /// When the shelf has no such volume, not even in the trash, or the file
     /// can't be moved. When it isn't closed.
     pub async fn volume_delete(&self, id: VolumeId) -> Result<(), Error> {
-        if id.get() >= self.0.first_new {
+        if self.is_new(id) {
             match self.volume_info(id).await {
                 Ok(VolumeInfo { closed: false, .. }) => {
                     return Err(Error::NotClosed { dir: self.0.dir.path().into(), id });
@@ -542,7 +543,12 @@ impl Shelf {
         let closed = footer.is_some();
         // Every volume with parity has a footer
         let kind = footer.map_or(VolumeKind::Data, |footer| footer.kind());
-        Ok(VolumeInfo { id, len, closed, in_use: !closed && id.get() >= self.0.first_new, closed_ms, kind })
+        Ok(VolumeInfo { id, len, closed, in_use: !closed && self.is_new(id), closed_ms, kind })
+    }
+
+    /// Whether this process has created it. Nobody can write to an older one.
+    fn is_new(&self, id: VolumeId) -> bool {
+        id.get() >= self.0.first_new
     }
 
     /// Opens the file of a volume to read it.
@@ -590,6 +596,16 @@ impl Reservation {
     pub async fn data_writer(self) -> Result<DataWriter, Error> {
         let file = NewFile::create(self.shelf.clone(), self.lock.clone()).await;
         DataWriter::new(file.inspect_err(|error| self.shelf.note(error))?).await
+    }
+
+    /// Starts a volume with parity, past the page cache of the system.
+    ///
+    /// # Errors
+    ///
+    /// When the file can't be created.
+    pub async fn parity_writer(self) -> Result<ParityWriter, Error> {
+        let file = NewFile::create(self.shelf.clone(), self.lock.clone()).await;
+        ParityWriter::new(file.inspect_err(|error| self.shelf.note(error))?).await
     }
 }
 

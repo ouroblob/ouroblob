@@ -24,7 +24,7 @@ fn test_decode_refuses_damage_and_other_versions() {
         assert!(VolumeHeader::decode(&buf[..at]).is_err(), "cut off at {at}");
     }
     let mut newer = buf;
-    newer[8] = 2;
+    newer[8] = 3;
     seal(&mut newer);
     assert_eq!(VolumeHeader::decode(&newer), Err("unknown version"));
 }
