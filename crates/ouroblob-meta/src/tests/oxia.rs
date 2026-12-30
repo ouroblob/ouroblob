@@ -1,6 +1,7 @@
-//! These need an Oxia server: `just oxia-test`.
+//! The ignored ones need an Oxia server: `just oxia-test`.
 
 use std::env;
+use std::net::TcpListener;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -78,6 +79,19 @@ meta_tests! {
     OxiaCluster::connect().await,
     #[compio::test]
     #[ignore = "needs an Oxia server"]
+}
+
+#[compio::test]
+async fn test_an_address_where_nobody_listens_is_an_error_at_once() {
+    let address = {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
+        listener.local_addr().expect("its address").to_string()
+    };
+    let started = Instant::now();
+    let error = OxiaMeta::connect(OxiaOptions::new(address)).await.expect_err("nobody listens");
+    assert!(matches!(error, Error::Unreachable(_)), "{error}");
+    assert!(error.to_string().contains("refused"), "{error}");
+    assert!(started.elapsed() < REACH_TIMEOUT);
 }
 
 async fn connect_with_short_session() -> OxiaMeta {
