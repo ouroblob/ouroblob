@@ -5,10 +5,18 @@ use std::pin::pin;
 use std::task::Context;
 use std::task::Poll;
 use std::task::Waker;
+use std::time::Instant;
 
 use ouroblob_meta::MemoryStore;
+use ouroblob_types::MAX_WRITE_TIME;
+use ouroblob_types::Stopwatch;
 
 use super::*;
+use crate::Contents;
+use crate::Headers;
+use crate::catalog::tests::object;
+use crate::key;
+use crate::object::FirstTry;
 use crate::upload::tests::complete;
 use crate::upload::tests::read;
 use crate::upload::tests::start;
@@ -132,4 +140,47 @@ fn test_an_object_is_whole_if_its_upload_is_aborted_at_the_same_time() {
         assert_eq!(is_there(&catalog), completed.is_ok(), "{first} {second}");
         assert!(!is_listed(&catalog));
     }
+}
+
+#[test]
+fn test_cleaning_up_takes_nothing_from_an_upload_that_is_completed_again() {
+    for (first, second) in (1..40).flat_map(|first| (0..40).map(move |second| (first, second))) {
+        let (catalog, upload) = upload();
+        let old = all(catalog.object_commit(BUCKET, "a", object(1), Condition::None));
+        assert_eq!(old.expect("writes it"), None);
+        if !stop_after(&catalog, upload, first) {
+            continue;
+        }
+        let mut clean = pin!(catalog.part_clean(Duration::ZERO));
+        let cleaned = steps(clean.as_mut(), second);
+        let completed = all(complete(&catalog, BUCKET, "a", upload, &PARTS));
+        cleaned.unwrap_or_else(|| all(clean)).expect("cleans up");
+        let found = all(read(&catalog, BUCKET, "a")).expect("either is there").len();
+        // It may have been completed before it stopped
+        assert!(found == 2 || completed.is_err(), "{first} {second}: {completed:?}");
+    }
+}
+
+#[test]
+fn test_an_object_is_not_written_once_its_upload_may_be_cleaned_up() {
+    let (catalog, upload) = upload();
+    assert!(stop_after(&catalog, upload, 1));
+    let key = key::object(BUCKET, "a").expect("good names");
+    let object = ObjectRecord {
+        id: Uuid::new_v4(),
+        created_ms: 1,
+        size: 0,
+        etag: String::new(),
+        checksum: None,
+        headers: Headers::new(),
+        metadata: Headers::new(),
+        contents: Contents::Parts { upload, parts: Vec::new() },
+    };
+    let place = |watch| {
+        let (first, end) = (FirstTry { over: None, watch }, Instant::now());
+        all(catalog.object_place(BUCKET, &key, &object, Condition::None, Some(&first), end))
+    };
+    let result = place(Stopwatch::started_before(MAX_WRITE_TIME));
+    assert!(matches!(result, Err(Error::TooSlow)), "{result:?}");
+    assert!(place(Stopwatch::start()).is_ok());
 }
