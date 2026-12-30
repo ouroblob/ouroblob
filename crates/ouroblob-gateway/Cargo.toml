@@ -17,8 +17,10 @@ compio = { workspace = true, features = ["io-compat", "net", "time"] }
 cyper-core.workspace = true
 futures-channel.workspace = true
 futures-util = { workspace = true, features = ["io", "std"] }
+hmac.workspace = true
 hyper.workspace = true
 percent-encoding.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tracing.workspace = true

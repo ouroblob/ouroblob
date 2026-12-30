@@ -32,6 +32,7 @@ futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false }
 grpc-compio = "0.14"
 grpc-compio-build = "0.14"
+hmac = "0.12"
 hyper = { version = "1", features = ["http1", "server"] }
 lru = "0.19"
 oxia-client = "0.3.1"
@@ -39,6 +40,7 @@ percent-encoding = "2"
 prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
 rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
 serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
 tempfile = "3"
 testcontainers = { version = "0.29.2", default-features = false, features = ["blocking"] }
 thiserror = "2"

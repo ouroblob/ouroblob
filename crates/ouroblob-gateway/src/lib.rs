@@ -12,6 +12,8 @@ mod options;
 #[allow(dead_code, reason = "what uses it is still to come")]
 mod s3_error;
 mod server;
+#[allow(dead_code, reason = "what uses it is still to come")]
+mod signature;
 mod store;
 mod stream;
 mod worker;
