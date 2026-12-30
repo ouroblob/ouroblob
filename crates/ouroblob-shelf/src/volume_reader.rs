@@ -24,6 +24,7 @@ use crate::chunk::MAX_DATA;
 use crate::chunk::MAX_HEAD;
 use crate::error::Error;
 use crate::format::PAGE;
+use crate::volume_header::VolumeHeader;
 
 /// How much of a chunk is read before its length is known. Enough for all of a
 /// small one.
@@ -63,6 +64,26 @@ impl Reader {
     /// The caller knows that the file is that volume.
     pub(crate) fn new(file: File, path: PathBuf, shelf: ShelfId, uuid: Uuid, id: VolumeId) -> Self {
         Self { file, path, shelf, uuid, id }
+    }
+
+    /// Opens a file and checks that it is that volume. Returns its length too.
+    pub(crate) async fn open(
+        path: PathBuf,
+        shelf: ShelfId,
+        uuid: Uuid,
+        id: VolumeId,
+    ) -> Result<(Self, u64), Error> {
+        let file = File::open(&path).await.map_err(Error::io(&path))?;
+        let page = read_at(&file, Vec::new(), 0, PAGE).await.map_err(Error::io(&path))?;
+        let header = match VolumeHeader::decode(&page) {
+            Ok(header) => header,
+            Err(reason) => return Err(Error::Invalid { path, reason }),
+        };
+        if (header.shelf, header.id) != (uuid, id) {
+            return Err(Error::Invalid { path, reason: "it is another volume" });
+        }
+        let len = file.metadata().await.map_err(Error::io(&path))?.len();
+        Ok((Self::new(file, path, shelf, uuid, id), len))
     }
 
     /// Reads `range` of the data of a chunk, or all of it.

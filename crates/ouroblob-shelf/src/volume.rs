@@ -1,3 +1,4 @@
+use std::marker::PhantomData;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -7,6 +8,7 @@ use compio::fs::OpenOptions;
 use compio::io::AsyncWriteAtExt;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
+use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
 
 use crate::error::Error;
@@ -25,8 +27,14 @@ use crate::volume_writer::Writer;
 #[derive(Debug)]
 pub struct Volume {
     id: VolumeId,
+    path: PathBuf,
     reader: Reader,
-    writer: Rc<Writer>,
+    /// The end of the file when it was opened.
+    opened_len: u64,
+    /// None if it is open only for reading.
+    writer: Option<Rc<Writer>>,
+    /// Also without a writer it stays on its thread.
+    _one_thread: PhantomData<Rc<()>>,
 }
 
 impl Volume {
@@ -46,8 +54,16 @@ impl Volume {
         // The caller may have created it with another one
         let path = path.with_file_name(format!("{id}.vol"));
         let reader = Reader::new(file.clone(), path.clone(), shelf, uuid, id);
-        let writer = Writer::new(file, path, shelf, uuid, id);
-        Ok(Self { id, reader, writer })
+        let writer = Writer::new(file, path.clone(), shelf, uuid, id);
+        let opened_len = writer.len();
+        Ok(Self { id, path, reader, opened_len, writer: Some(writer), _one_thread: PhantomData })
+    }
+
+    /// Opens an existing file only for reading, whether it is closed, was left
+    /// by a crash, or is still written to elsewhere.
+    pub(crate) async fn open(path: PathBuf, shelf: ShelfId, uuid: Uuid, id: VolumeId) -> Result<Self, Error> {
+        let (reader, opened_len) = Reader::open(path.clone(), shelf, uuid, id).await?;
+        Ok(Self { id, path, reader, opened_len, writer: None, _one_thread: PhantomData })
     }
 
     /// Returns its id, which is unique in the shelf.
@@ -57,9 +73,11 @@ impl Volume {
 
     /// Returns the bytes written so far, with the header of the file and the
     /// zeros between chunks.
+    ///
+    /// If it is open only for reading, this is its length when it was opened.
     #[expect(clippy::len_without_is_empty, reason = "it is never empty")]
     pub fn len(&self) -> u64 {
-        self.writer.len()
+        self.writer.as_ref().map_or(self.opened_len, |writer| writer.len())
     }
 
     /// Adds a chunk of up to 8 MiB for `owner`, which has up to 4096 bytes.
@@ -77,9 +95,10 @@ impl Volume {
     /// - [`Error::InvalidArgument`] when the owner or the data is too long, or
     ///   the data doesn't match its CRC.
     /// - [`Error::Io`] when writing failed.
-    /// - [`Error::NotWritable`] when an earlier write failed.
+    /// - [`Error::NotWritable`] when an earlier write failed, or the volume is open
+    ///   only for reading.
     pub async fn write(&self, owner: Bytes, data: Bytes, crc: u32) -> Result<Offset, Error> {
-        self.writer.write(owner, data, crc).await
+        self.writer()?.write(owner, data, crc).await
     }
 
     /// Reads the data of a chunk, and checks it.
@@ -104,5 +123,12 @@ impl Volume {
     /// range isn't in the data.
     pub async fn read_range(&self, offset: Offset, range: Range<u64>) -> Result<Bytes, Error> {
         self.reader.read(offset, Some(range)).await
+    }
+
+    fn writer(&self) -> Result<&Rc<Writer>, Error> {
+        self.writer.as_ref().ok_or_else(|| Error::NotWritable {
+            path: self.path.clone(),
+            reason: "it is open only for reading",
+        })
     }
 }

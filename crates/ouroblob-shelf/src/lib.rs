@@ -15,7 +15,6 @@ mod shelf;
 mod shelf_meta;
 #[allow(dead_code, reason = "only the shelf creates and opens volumes")]
 mod volume;
-#[allow(dead_code, reason = "creating and opening a volume needs it")]
 mod volume_header;
 mod volume_reader;
 mod volume_writer;
