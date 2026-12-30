@@ -8,6 +8,7 @@ mod empty;
 mod error;
 mod fetch;
 mod free;
+mod group_make;
 mod group_source;
 mod group_writer;
 mod groups;

@@ -19,6 +19,8 @@ pub struct CompactorOptions {
     pub delete_delay: Duration,
     /// Volumes of which less is used than this part, from 0 to 1, are emptied.
     pub max_used: f64,
+    /// About how large the volumes of a group are.
+    pub group_volume: u64,
     /// About how many bytes it reads in a second.
     pub max_rate: u64,
     /// How long it goes by what it knows about a volume, before it looks again.
@@ -38,6 +40,7 @@ impl Default for CompactorOptions {
             max_write_time: MAX_WRITE_TIME,
             delete_delay: HOUR,
             max_used: 0.5,
+            group_volume: 256 << 20,
             max_rate: 100 << 20,
             look_again: 6 * HOUR,
             repair_interval: HOUR,
