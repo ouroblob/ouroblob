@@ -59,3 +59,7 @@ fn facts(oxia: &OxiaOptions, node: &NodeOptions, lines: usize) -> Vec<(&'static 
     facts.push(("Version", env!("CARGO_PKG_VERSION").to_owned()));
     facts
 }
+
+#[cfg(test)]
+#[path = "tests/banner.rs"]
+mod tests;

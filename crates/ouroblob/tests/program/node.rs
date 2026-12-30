@@ -17,6 +17,13 @@ fn test_a_wrong_config_ends_it() {
 }
 
 #[test]
+fn test_without_a_terminal_there_is_no_logo() {
+    let node = Node::start(&config("127.0.0.1:1"));
+    let first = node.wait_for("");
+    assert!(first.contains("wait for the cluster state"), "{first}");
+}
+
+#[test]
 fn test_a_signal_ends_it_while_it_waits_for_oxia() {
     for signal in [Signal::TERM, Signal::INT] {
         // Nobody listens there
