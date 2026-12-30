@@ -9,6 +9,7 @@ use crate::Chunk;
 use crate::ChunkOwner;
 use crate::Error;
 use crate::Groups;
+use crate::Headers;
 use crate::NewObject;
 use crate::NewPart;
 use crate::NewUpload;
@@ -167,6 +168,17 @@ pub trait Catalog: Archives + Groups {
         name: &str,
         etag: Option<&str>,
     ) -> Result<Option<ObjectRecord>, Error>;
+
+    /// Replaces the tags of an object, and nothing else of it. Returns whether there is one.
+    ///
+    /// If somebody else replaces the object or its tags at the same moment, this counts as done
+    /// just before that.
+    ///
+    /// # Errors
+    ///
+    /// When a name is not allowed, or the store fails. [`Error::Busy`] when somebody has
+    /// deleted the object at the same moment.
+    async fn object_tag(&self, bucket: &str, name: &str, tags: Headers) -> Result<bool, Error>;
 
     /// Returns up to `limit` objects and common prefixes, of the objects whose
     /// names start with `prefix` and come after `start_after`.

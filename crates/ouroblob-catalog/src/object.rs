@@ -18,6 +18,7 @@ use ouroblob_types::Uuid;
 use crate::Condition;
 use crate::Contents;
 use crate::Error;
+use crate::Headers;
 use crate::NewObject;
 use crate::ObjectRecord;
 use crate::Read;
@@ -200,6 +201,42 @@ impl<S: Meta + Records> RecordCatalog<S> {
             }
         }
         Ok(None)
+    }
+
+    pub(crate) async fn object_tag(&self, bucket: &str, name: &str, tags: Headers) -> Result<bool, Error> {
+        key::check_name(name)?;
+        let (end, change) = (Instant::now() + self.patience, Uuid::new_v4());
+        let tag = async |bucket: BucketRef<'_>| {
+            let key = key::object(bucket.id, name)?;
+            let find = async || self.until(end, async || self.object_find(&key).await).await;
+            let Some(mut current) = find().await? else { return Ok(None) };
+            loop {
+                let before = (current.object.id, current.object.tagged);
+                let object =
+                    ObjectRecord { tags: tags.clone(), tagged: Some(change), ..current.object.clone() };
+                let version = Some(current.stored.version);
+                let put =
+                    self.store.record_put(&key, encode_object(&object, &current.stored.value), version).await;
+                if matches!(put, Ok(Some(_))) {
+                    return Ok(Some(()));
+                }
+                // It may be written all the same, and the reply was lost. If the object is gone, then
+                // nobody can tell: the tags may have been why it had to go
+                let now = find().await?.ok_or(Error::Busy)?;
+                if (now.object.id, now.object.tagged) != before {
+                    return Ok(Some(()));
+                }
+                if let Err(error) = put {
+                    let error = error.into();
+                    if !self.wait(&error, end).await {
+                        return Err(error);
+                    }
+                }
+                // Only its chunks have moved, or nothing was written
+                current = now;
+            }
+        };
+        Ok(self.bucket_search(bucket, tag).await?.is_some())
     }
 
     /// Writes an object if the condition is met and the bucket stays. What it has
