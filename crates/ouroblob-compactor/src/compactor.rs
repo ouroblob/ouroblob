@@ -121,36 +121,37 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
     pub async fn round(&self) -> Result<Numbers, ouroblob_meta::Error> {
         self.numbers.take();
         self.look_around().await?;
-        if let Err(error) = self.round_with().await {
+        let work = async {
+            self.survey_take().await?;
+            // What has lost copies goes first, and again before each thing that takes a while
+            self.step().await;
+            self.free_all().await;
+            let scheme = self.scheme().await?;
+            let sources = self.groups_look(scheme.is_some()).await;
+            // What a group leaves that fails takes space until it is old
+            let may_make =
+                self.group_failed.get().is_none_or(|at| at.elapsed() >= self.options.repair_interval);
+            let made = match scheme {
+                Some(scheme) if may_make => self.groups_make(scheme, sources).await,
+                Some(_) => Ok(()),
+                // There should be no groups any more
+                None => self.groups_scatter(sources).await,
+            };
+            if let Err(error) = made {
+                self.group_failed.set(Some(Instant::now()));
+                self.note_problem();
+                tracing::warn!(%error, "can't make a group");
+            }
+            // What fills no group stays as copies
+            self.empty_all().await;
+            self.check_all().await;
+            Ok::<_, Error>(())
+        };
+        if let Err(error) = work.await {
             self.note_problem();
             tracing::warn!(%error, "a round has stopped early");
         }
         Ok(self.numbers.get())
-    }
-
-    async fn round_with(&self) -> Result<(), Error> {
-        self.survey_take().await?;
-        self.step().await;
-        self.free_all().await;
-        let scheme = self.scheme().await?;
-        let sources = self.groups_look(scheme.is_some()).await;
-        // What a group leaves that fails takes space until it is old
-        let may_make = self.group_failed.get().is_none_or(|at| at.elapsed() >= self.options.repair_interval);
-        let made = match scheme {
-            Some(scheme) if may_make => self.groups_make(scheme, sources).await,
-            Some(_) => Ok(()),
-            // There should be no groups any more
-            None => self.groups_scatter(sources).await,
-        };
-        if let Err(error) = made {
-            self.group_failed.set(Some(Instant::now()));
-            self.note_problem();
-            tracing::warn!(%error, "can't make a group");
-        }
-        // What fills no group stays as copies
-        self.empty_all().await;
-        self.check_all().await;
-        Ok(())
     }
 }
 
@@ -170,6 +171,25 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
     /// Works for as long as no other process does, and waits for it to end if one does.
     /// It can be dropped at any time.
     pub async fn run(&self) {
+        let rounds = async || {
+            loop {
+                match self.round().await {
+                    Ok(numbers) => tracing::info!("{numbers}"),
+                    Err(error) => tracing::warn!(%error, "can't find the nodes"),
+                }
+                sleep(self.options.interval).await;
+            }
+        };
+        // Until this process may not be the compactor any more
+        let is_mine = async || {
+            loop {
+                sleep(CLAIM_EVERY).await;
+                match timeout(CLAIM_TIMEOUT, self.cluster.compactor_claim()).await {
+                    Ok(Ok(Claim::Kept)) => {}
+                    _ => return,
+                }
+            }
+        };
         let mut last = None;
         loop {
             match self.cluster.compactor_claim().await {
@@ -177,7 +197,7 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
                     last = None;
                     tracing::info!("this is the compactor now");
                     // Whatever it does stops at once when the claim is lost
-                    select(pin!(self.work()), pin!(self.until_lost())).await;
+                    select(pin!(rounds()), pin!(is_mine())).await;
                     tracing::warn!("this may not be the compactor any more");
                 }
                 Err(error) => {
@@ -189,27 +209,6 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
                 }
             }
             sleep(CLAIM_EVERY).await;
-        }
-    }
-
-    async fn work(&self) {
-        loop {
-            match self.round().await {
-                Ok(numbers) => tracing::info!("{numbers}"),
-                Err(error) => tracing::warn!(%error, "can't find the nodes"),
-            }
-            sleep(self.options.interval).await;
-        }
-    }
-
-    /// Waits until this process may not be the compactor any more.
-    async fn until_lost(&self) {
-        loop {
-            sleep(CLAIM_EVERY).await;
-            match timeout(CLAIM_TIMEOUT, self.cluster.compactor_claim()).await {
-                Ok(Ok(Claim::Kept)) => {}
-                _ => return,
-            }
         }
     }
 }
