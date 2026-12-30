@@ -3,6 +3,9 @@ use std::io;
 use std::io::Write;
 use std::path::PathBuf;
 
+use ouroblob_types::NodeId;
+use ouroblob_types::ShelfId;
+
 use crate::banner;
 use crate::compactor;
 use crate::compactor_config::CompactorConfig;
@@ -13,6 +16,9 @@ use crate::gateway;
 use crate::gateway_config::GatewayConfig;
 use crate::logs;
 use crate::node;
+use crate::shelves;
+use crate::shelves::Task;
+use crate::shelves::Which;
 
 const HELP: &str = "\
 Usage:
@@ -22,6 +28,14 @@ Usage:
                                       copies. One works at a time, however many run
   ouroblob --help                     Print this help
   ouroblob --version                  Print the version
+
+Take disks out of service. Each reads only `[oxia]` of the config file:
+  ouroblob shelves <config file>                    List all shelves
+  ouroblob drain <config file> shelf <id>           Move the data of a shelf to others
+  ouroblob drain <config file> node <id>            The same for all shelves of a node
+  ouroblob undrain <config file> shelf|node <id>    Use them again
+  ouroblob forget <config file> <id> [--force]      Give up on a shelf that is drained, or on
+                                                    any one, whatever is lost with it
 ";
 
 const VERSION: &str = concat!("ouroblob ", env!("CARGO_PKG_VERSION"), "\n");
@@ -34,6 +48,7 @@ pub(crate) enum Command {
     Node { config: PathBuf },
     Gateway { config: PathBuf },
     Compactor { config: PathBuf },
+    Shelves { config: PathBuf, task: Task },
 }
 
 impl Command {
@@ -45,6 +60,32 @@ impl Command {
             [node, config] if node == "node" => Ok(Self::Node { config: config.into() }),
             [gateway, config] if gateway == "gateway" => Ok(Self::Gateway { config: config.into() }),
             [compactor, config] if compactor == "compactor" => Ok(Self::Compactor { config: config.into() }),
+            [shelves, config] if shelves == "shelves" => {
+                Ok(Self::Shelves { config: config.into(), task: Task::List })
+            }
+            [verb, config, what, more @ ..] => {
+                let id = |id: &OsString| id.to_str().and_then(|id| id.parse().ok()).ok_or(Error::Arguments);
+                let task = match (verb.to_str(), what.to_str(), more) {
+                    (Some("forget"), _, _) => {
+                        let is_forced = match more {
+                            [] => false,
+                            [force] if force == "--force" => true,
+                            _ => return Err(Error::Arguments),
+                        };
+                        Task::Forget { shelf: ShelfId::new(id(what)?), is_forced }
+                    }
+                    (Some(verb @ ("drain" | "undrain")), Some(kind), [which]) => {
+                        let which = match kind {
+                            "shelf" => Which::Shelf(ShelfId::new(id(which)?)),
+                            "node" => Which::Node(NodeId::new(id(which)?)),
+                            _ => return Err(Error::Arguments),
+                        };
+                        if verb == "drain" { Task::Drain(which) } else { Task::Undrain(which) }
+                    }
+                    _ => return Err(Error::Arguments),
+                };
+                Ok(Self::Shelves { config: config.into(), task })
+            }
             _ => Err(Error::Arguments),
         }
     }
@@ -73,6 +114,10 @@ impl Command {
                 files::raise_limit();
                 banner::show(&banner::compactor_facts(&config.oxia()));
                 compactor::run(&config)
+            }
+            Self::Shelves { config, task } => {
+                logs::init()?;
+                print(&shelves::run(&config, task)?)
             }
         }
     }
