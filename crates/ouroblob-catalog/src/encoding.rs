@@ -78,6 +78,10 @@ struct StoredObject {
     parts: Vec<StoredPartRef>,
     #[prost(string, optional, tag = "10")]
     checksum: Option<String>,
+    // 11 to 13 are taken by the next version
+    /// Ids, one after the other.
+    #[prost(bytes = "vec", tag = "14")]
+    replaced: Vec<u8>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -267,6 +271,7 @@ pub(crate) fn encode_object(object: &ObjectRecord, old: &[u8]) -> Vec<u8> {
         upload,
         parts,
         checksum: object.checksum.clone(),
+        replaced: object.replaced.iter().flat_map(|id| *id.as_bytes()).collect(),
     };
     keep_unknown::<StoredObject>(stored.encode_to_vec(), old)
 }
@@ -292,6 +297,7 @@ pub(crate) fn decode_object(key: &str, value: &[u8]) -> Result<ObjectRecord, Err
         headers: object.headers,
         metadata: object.metadata,
         contents,
+        replaced: object.replaced.chunks(16).map(|bytes| id(key, bytes)).collect::<Result<_, _>>()?,
     })
 }
 

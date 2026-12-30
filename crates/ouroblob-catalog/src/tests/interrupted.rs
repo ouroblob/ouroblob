@@ -176,6 +176,7 @@ fn test_an_object_is_not_written_once_its_upload_may_be_cleaned_up() {
         headers: Headers::new(),
         metadata: Headers::new(),
         contents: Contents::Parts { upload, parts: Vec::new() },
+        replaced: Vec::new(),
     };
     let place = |watch| {
         let (first, end) = (FirstTry { over: None, watch }, Instant::now());
@@ -231,7 +232,7 @@ fn test_an_upload_is_not_thrown_away_if_the_object_has_changed_since_it_stopped(
             commit(2).expect("writes it");
         }
         let mut result = all(complete(&catalog, BUCKET, "a", upload, &PARTS));
-        if matches!(result, Err(Error::Conflict)) {
+        if matches!(result, Err(Error::Busy)) {
             conflicts += 1;
             assert!(is_listed(&catalog), "{count}");
             let found = all(read(&catalog, BUCKET, "a")).map_or(0, |chunks| chunks.len());

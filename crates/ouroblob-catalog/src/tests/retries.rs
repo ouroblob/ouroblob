@@ -72,10 +72,8 @@ pub(crate) async fn test_a_commit_never_comes_back_over_a_later_one<S: Store>(st
             commit.await.expect("sees the first one");
         };
         let (result, found) = commit_and_lose(store, lost, condition, replace).await;
-        match condition {
-            Condition::None => assert!(result.is_ok(), "{lost:?}: {result:?}"),
-            _ => assert!(matches!(result, Err(Error::Conflict)), "{lost:?} {condition:?}: {result:?}"),
-        }
+        // The later one says that it was there
+        assert!(result.is_ok(), "{lost:?} {condition:?}: {result:?}");
         assert_eq!(found, text("2"), "{lost:?} {condition:?}");
     }
 }
@@ -87,8 +85,8 @@ pub(crate) async fn test_a_commit_does_not_bring_back_what_was_deleted<S: Store>
         };
         let (result, found) = commit_and_lose(store, lost, condition, delete).await;
         match (condition, lost) {
-            (Condition::None, _) => assert!(result.is_ok(), "{lost:?}: {result:?}"),
             // Nobody can tell whether it was ever there
+            (Condition::None, _) => assert!(matches!(result, Err(Error::Busy)), "{lost:?}: {result:?}"),
             (Condition::IfNotExists, Lost::Error | Lost::Away) => {
                 assert!(matches!(result, Err(Error::Meta(_))))
             }
@@ -121,6 +119,7 @@ pub(crate) async fn test_an_object_from_an_upload_never_comes_back_either(store:
                     id: Uuid::new_v4(),
                     etag: "2".into(),
                     contents: Contents::Chunks(vec![chunk(2)]),
+                    replaced: vec![made.id, upload],
                     ..made
                 };
                 let value = encode_object(&newer, &[]);
@@ -140,7 +139,8 @@ pub(crate) async fn test_an_object_from_an_upload_never_comes_back_either(store:
                 result = complete().await;
             }
             match condition {
-                Condition::None if !has_given_up => assert!(result.is_ok(), "{lost:?}: {result:?}"),
+                _ if !has_given_up => assert!(result.is_ok(), "{lost:?}: {result:?}"),
+                Condition::None => assert!(matches!(result, Err(Error::Busy)), "{lost:?}: {result:?}"),
                 _ => assert!(matches!(result, Err(Error::Conflict)), "{lost:?} {condition:?}: {result:?}"),
             }
             assert_eq!(read(&other, &bucket, "a").await, Some(vec![chunk(2)]), "{lost:?} {condition:?}");

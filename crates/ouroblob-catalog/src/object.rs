@@ -1,7 +1,11 @@
 //! What is done with objects.
 
+use std::hash::BuildHasher;
+use std::hash::RandomState;
+use std::time::Duration;
 use std::time::Instant;
 
+use compio::time::sleep;
 use ouroblob_meta::Meta;
 use ouroblob_meta::RecordVersion;
 use ouroblob_meta::Records;
@@ -22,6 +26,11 @@ use crate::bucket::BucketRef;
 use crate::encoding::decode_object;
 use crate::encoding::encode_object;
 use crate::key;
+
+/// How many ids a record keeps of the objects before it.
+const MAX_REPLACED: usize = 8;
+/// How often to write or delete again what others have overtaken.
+const TRIES: u32 = 8;
 
 /// An object as it is in the store.
 #[derive(Debug)]
@@ -45,8 +54,7 @@ pub(crate) struct FirstTry {
 pub(crate) enum Placed {
     /// It is there, with this version, and has replaced this one.
     There(RecordVersion, Option<Box<FoundObject>>),
-    /// Somebody else has written or deleted an object at the same moment. It counts
-    /// as if this one had been there just before that.
+    /// It was there, but somebody else has replaced it since.
     Overtaken,
     /// Another object that was made from the same parts of the same upload is there.
     AlreadyMade,
@@ -60,6 +68,26 @@ impl ObjectRecord {
             Contents::Parts { upload, .. } => Some(*upload),
         }
     }
+
+    /// Whether nothing with the id `new`, nor from the upload, was there since the object
+    /// `before` was. If not, it may still be so.
+    pub(crate) fn is_right_after(&self, before: Option<Uuid>, new: Option<Uuid>) -> bool {
+        before.is_some_and(|before| self.replaced.contains(&before))
+            && !new.is_some_and(|new| self.replaced.contains(&new))
+    }
+}
+
+/// Waits a moment before something is tried again that others have overtaken. Fails if that
+/// was too often.
+async fn give_way(tries: &mut u32, end: Instant) -> Result<(), Error> {
+    *tries += 1;
+    if *tries >= TRIES || Instant::now() >= end {
+        return Err(Error::Busy);
+    }
+    // Not the global one of the crate, which the simulator can't repeat
+    let mut random = fastrand::Rng::with_seed(RandomState::new().hash_one(()));
+    sleep(Duration::from_micros(random.u64(..1000 << *tries))).await;
+    Ok(())
 }
 
 impl<S: Meta + Records> RecordCatalog<S> {
@@ -82,6 +110,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
             headers: object.headers,
             metadata: object.metadata,
             contents: Contents::Chunks(object.chunks),
+            replaced: Vec::new(),
         };
         let place = async |bucket: BucketRef<'_>| {
             let key = key::object(bucket.id, name)?;
@@ -133,6 +162,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         etag: Option<&str>,
     ) -> Result<Option<ObjectRecord>, Error> {
         let key = key::object(bucket.id, name)?;
+        let (end, mut tries) = (Instant::now() + self.patience, 0);
         let mut current = self.object_find(&key).await?;
         if current.is_none() && etag.is_some() {
             return Err(Error::ConditionFailed { found: None });
@@ -157,8 +187,14 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 Some(now) if now.object.id == found.object.id => {}
                 // Whoever has replaced it may have found this etag too, and only one can
                 Some(_) if etag.is_some() => return Err(Error::Conflict),
-                // It was replaced, which counts as if it had been deleted before
-                Some(_) => return Ok(None),
+                // It was only replaced, and still has to go
+                Some(now) if now.object.replaced.contains(&found.object.id) => {
+                    give_way(&mut tries, end).await?;
+                    current = self.object_find(&key).await?;
+                }
+                // There was a moment without any object, whoever has deleted it
+                Some(now) if now.object.replaced.len() < MAX_REPLACED => return Ok(None),
+                Some(_) => return Err(Error::Busy),
             }
         }
         Ok(None)
@@ -168,9 +204,11 @@ impl<S: Meta + Records> RecordCatalog<S> {
     /// replaced is not cleaned up yet.
     ///
     /// Until `end`, it tries again while the store fails, and it can't know then what
-    /// its earlier tries have done. So it writes only as long as nobody has changed the
-    /// object since the first one, and the condition fails only by what was there
-    /// before that. `first` is for an object from an upload.
+    /// its earlier tries have done. With a condition, it writes only as long as nobody has
+    /// changed the object since the first one, and the condition fails only by what was there
+    /// before that. Without one, it also writes over what has overtaken it, but only if no
+    /// answer was lost and the record there says that this one was never there: the client of
+    /// the store may have sent it twice. `first` is for an object from an upload.
     pub(crate) async fn object_place(
         &self,
         bucket: BucketRef<'_>,
@@ -180,7 +218,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
         first: Option<&FirstTry>,
         end: Instant,
     ) -> Result<Placed, Error> {
-        let value = encode_object(object, &[]);
+        // Whether the answer to a write was lost. Then it is never written over anything newer
+        let (mut tries, mut is_lost) = (0, false);
         let id = |found: &Option<FoundObject>| found.as_ref().map(|found| found.object.id);
         let find = async || self.until(end, async || self.object_find(key).await).await;
         // What to say if another process has made an object from the same upload
@@ -203,18 +242,30 @@ impl<S: Meta + Records> RecordCatalog<S> {
                     return Err(Error::NoSuchUpload { upload });
                 }
             }
-            if first.is_some_and(|first| first.over != id(&current)) {
-                break condition.overtaken()?;
+            if let Some(FirstTry { over, .. }) = first
+                && *over != id(&current)
+                && !(condition == Condition::None
+                    && current.as_ref().is_some_and(|now| now.object.is_right_after(*over, object.upload())))
+            {
+                return Err(condition.unsure());
             }
             condition.check(current.as_ref())?;
             if first.is_some_and(|first| first.watch.elapsed() >= MAX_WRITE_TIME) {
                 return Err(Error::TooSlow);
             }
             let expected = current.as_ref().map(|found| found.stored.version);
-            let put = self.store.record_put(key, value.clone(), expected).await;
+            let before = current.iter().flat_map(|FoundObject { object, .. }| {
+                [Some(object.id), object.upload()]
+                    .into_iter()
+                    .flatten()
+                    .chain(object.replaced.iter().copied())
+            });
+            let object = ObjectRecord { replaced: before.take(MAX_REPLACED).collect(), ..object.clone() };
+            let put = self.store.record_put(key, encode_object(&object, &[]), expected).await;
             if let Ok(Some(version)) = put {
                 break Placed::There(version, current.map(Box::new));
             }
+            is_lost |= put.is_err();
             // It may be written all the same, and the reply was lost
             let now = find().await?;
             if let Some(now) = &now
@@ -222,11 +273,24 @@ impl<S: Meta + Records> RecordCatalog<S> {
             {
                 break Placed::There(now.stored.version, current.map(Box::new));
             }
+            if now.as_ref().is_some_and(|now| now.object.replaced.contains(&object.id)) {
+                break Placed::Overtaken;
+            }
             if let Some(made) = made(&now) {
                 return made;
             }
             match put {
-                _ if id(&now) != id(&current) => break condition.overtaken()?,
+                _ if id(&now) != id(&current) => {
+                    let is_sure = now
+                        .as_ref()
+                        .is_some_and(|now| now.object.is_right_after(id(&current), object.upload()));
+                    if condition != Condition::None || is_lost || !is_sure {
+                        return Err(condition.unsure());
+                    }
+                    give_way(&mut tries, end).await?;
+                    current = find().await?;
+                    continue;
+                }
                 // If nothing was there and nothing is, then it was never written, or it
                 // was and is deleted already
                 Err(error) => {
@@ -235,13 +299,13 @@ impl<S: Meta + Records> RecordCatalog<S> {
                         return Err(error);
                     }
                 }
-                Ok(_) if now.is_none() => break condition.overtaken()?,
+                Ok(_) if now.is_none() => return Err(condition.unsure()),
                 // Only its chunks have moved
                 Ok(_) => {}
             }
             current = now;
         };
-        // Also if it was overtaken, as the other one may be taken back
+        // Also if it was replaced, as the other one may be taken back
         if self.until(end, async || self.bucket_hold(bucket).await).await? {
             return Ok(placed);
         }
@@ -269,10 +333,10 @@ impl<S: Meta + Records> RecordCatalog<S> {
 }
 
 impl Condition<'_> {
-    /// Returns what has become of an object when somebody else has changed it since the
-    /// condition was met.
-    fn overtaken(self) -> Result<Placed, Error> {
-        if self == Self::None { Ok(Placed::Overtaken) } else { Err(Error::Conflict) }
+    /// Returns what to say if somebody else has changed the object since the condition was
+    /// met, and nobody can tell whether the write was done before that.
+    pub(crate) fn unsure(self) -> Error {
+        if self == Self::None { Error::Busy } else { Error::Conflict }
     }
 
     pub(crate) fn check(self, current: Option<&FoundObject>) -> Result<(), Error> {

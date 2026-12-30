@@ -214,6 +214,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
             headers,
             metadata,
             contents: Contents::Parts { upload, parts },
+            replaced: Vec::new(),
         };
         let first = Some(&FirstTry { over: completing.over, watch });
         let replaced = match self.object_place(bucket, key, &object, condition, first, end).await {
@@ -377,7 +378,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
 
     /// Says that an object is being made from an upload, if the condition is met by what
     /// is there. If somebody has said that before, only the time changes, so that nobody
-    /// cleans the upload up now. But it is a conflict if the object has changed since then.
+    /// cleans the upload up now. But it fails if the object has changed since then.
     async fn upload_mark(
         &self,
         object: &str,
@@ -394,7 +395,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 // It was our own write and its reply was lost, or somebody was faster
                 Some(completing) if is_marked && completing.since_ms >= since_ms => {
                     if has_changed {
-                        return Err(Error::Conflict);
+                        return Err(condition.unsure());
                     }
                     return Ok((found.record.upload, completing));
                 }

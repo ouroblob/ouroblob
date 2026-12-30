@@ -110,8 +110,8 @@ pub trait Catalog: Groups {
     /// Writes an object, and returns the one that it has replaced.
     ///
     /// Of several commits at once that can't all meet their conditions, only one
-    /// does. Without a condition, one that is overtaken by another counts as done
-    /// just before that one, and returns nothing.
+    /// does. Without a condition, one that is overtaken by another is written again, over
+    /// that one. If it was there and is already replaced, it returns nothing.
     ///
     /// While the store fails, it tries again for a while, but never writes over
     /// anything that has come after its first try.
@@ -120,7 +120,8 @@ pub trait Catalog: Groups {
     ///
     /// When the condition isn't met, there is no such bucket, the name is not
     /// allowed, or the store fails. [`Error::Conflict`] when the object has changed
-    /// since the condition was met.
+    /// since the condition was met. [`Error::Busy`] without a condition, when others were
+    /// faster too often, or nobody can tell whether it was written and is gone already.
     async fn object_commit(
         &self,
         bucket: &str,
@@ -145,7 +146,8 @@ pub trait Catalog: Groups {
     ///
     /// When the object has another etag, a name is not allowed, or the store fails.
     /// [`Error::Conflict`] when there is an etag, and somebody else has replaced or deleted
-    /// the object at the same moment.
+    /// the object at the same moment. [`Error::Busy`] without one, when others have replaced it
+    /// too often.
     async fn object_delete(
         &self,
         bucket: &str,
@@ -277,7 +279,8 @@ pub trait Catalog: Groups {
     /// aren't in order, the condition isn't met, or the store fails. The upload
     /// stays as it is then, and can be completed again or aborted. [`Error::Conflict`] when the object has changed since the condition was
     /// met, and then the upload is gone. Also when it has changed since an earlier try that
-    /// was interrupted: then the upload stays, and can be completed again.
+    /// was interrupted: then the upload stays, and can be completed again. Without a condition,
+    /// it is [`Error::Busy`] instead, and the upload always stays.
     #[allow(clippy::too_many_arguments, reason = "each of them is something else")]
     async fn upload_complete(
         &self,
