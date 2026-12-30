@@ -3,6 +3,7 @@ use std::fs;
 use super::*;
 
 const SMALLEST: &str = "id = 1\noxia.address = \"oxia:6648\"\n";
+const SECRET: &str = "cluster.secret = \"12345678901234567890123456789012\"\n";
 
 /// Reads a file with that text. An error must name it.
 fn read(text: &str) -> Result<Config, String> {
@@ -165,7 +166,7 @@ fn test_where_users_reach_a_node() {
 #[test]
 fn test_where_other_nodes_reach_a_node() {
     let read_server =
-        |server: &str| read(&format!("{SMALLEST}[server]\nlisten = \"10.0.0.1:7000\"\n{server}\n"));
+        |server: &str| read(&format!("{SMALLEST}{SECRET}[server]\nlisten = \"10.0.0.1:7000\"\n{server}\n"));
     let name = format!("{}:7001", uname().nodename().to_string_lossy());
     for (server, listen, address) in [
         ("", None, ""),
@@ -180,6 +181,31 @@ fn test_where_other_nodes_reach_a_node() {
     }
     for server in ["internal_listen = \"0.0.0.0:0\"", "internal_advertise = \"n1:1\""] {
         read_server(server).expect_err(server);
+    }
+}
+
+#[test]
+fn test_other_nodes_are_served_only_with_a_secret() {
+    let server = "server = { listen = \"10.0.0.1:7000\", internal_listen = \"10.0.0.1:7001\" }\n";
+    let error = read(&format!("{SMALLEST}{server}")).expect_err("everybody could delete data");
+    assert!(error.contains("needs the `secret` of the `cluster`"), "{error}");
+    for (cluster, is_insecure) in [
+        (SECRET, false),
+        ("cluster.insecure_internal = true\n", true),
+        (&format!("{SECRET}cluster.old_secret = \"{}\"\n", "b".repeat(32)), false),
+    ] {
+        let config = read(&format!("{SMALLEST}{cluster}{server}")).expect(cluster);
+        assert_eq!(config.trust().secrets().insecure, is_insecure);
+        assert!(!format!("{config:?}").contains("1234567890"), "{config:?}");
+    }
+    for (cluster, reason) in [
+        ("cluster.secret = \"short\"\n", "32 characters or more"),
+        (&format!("{SECRET}cluster.old_secret = \"short\"\n"), "32 characters or more"),
+        (&format!("cluster.old_secret = \"{}\"\n", "b".repeat(32)), "needs a `secret`"),
+        ("cluster.secrets = []\n", "unknown field `secrets`"),
+    ] {
+        let error = read(&format!("{SMALLEST}{cluster}")).expect_err(cluster);
+        assert!(error.contains(reason), "{error}");
     }
 }
 
