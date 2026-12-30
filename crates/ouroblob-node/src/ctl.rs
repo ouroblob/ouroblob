@@ -376,8 +376,12 @@ impl<M: Meta> Ctl<M> {
     /// Checks that the disk of a shelf is still at its directory. Any other error than
     /// those that say that it isn't means that nobody can tell just now.
     async fn check_disk(&self, dir: &Path, shelf: &Shelf) -> Result<(), Error> {
-        match self.look_at(dir).await {
-            Ok(found) if found.uuid == shelf.info().uuid => Ok(()),
+        let uuid = match self.options.allow_unmounted {
+            true => Shelf::uuid_find(dir).await.map_err(Error::from),
+            false => self.look_at(dir).await.map(|found| Some(found.uuid)),
+        };
+        match uuid {
+            Ok(uuid) if uuid == Some(shelf.info().uuid) => Ok(()),
             Ok(_) | Err(Error::Shelf(ouroblob_shelf::Error::NoUuid { .. })) => {
                 Err(Error::OtherDisk { shelf: shelf.info().id, dir: dir.into() })
             }
@@ -705,27 +709,36 @@ impl<M: Meta> Ctl<M> {
         self.open_found(dir, found).await
     }
 
-    /// Finds out what is mounted at a directory.
+    /// Finds out what is mounted at a directory, where something must be.
     async fn look_at(&self, dir: &Path) -> Result<Found, Error> {
-        let found = probe(dir).await;
+        let found = probe(dir, None).await;
         let mount_point = match &found {
             Ok(found) => found.mount_point,
             // A container may have a file system that has none
             Err(ouroblob_shelf::Error::NoUuid { mount_point, .. }) => *mount_point,
             Err(_) => return Ok(found?),
         };
-        let allowed = self.options.allow_unmounted;
         match mount_point {
-            Some(false) if !allowed => Err(Error::NotMounted { dir: dir.into() }),
-            None if !allowed => Err(Error::UnknownMount { dir: dir.into() }),
-            _ => Ok(found?),
+            Some(false) => Err(Error::NotMounted { dir: dir.into() }),
+            None => Err(Error::UnknownMount { dir: dir.into() }),
+            Some(true) => Ok(found?),
         }
+    }
+
+    /// Finds what a shelf is on, and gives it a UUID of its own if the disk may be
+    /// shared.
+    async fn look_at_shared(&self, dir: &Path) -> Result<Found, Error> {
+        let uuid = Shelf::uuid_create(dir).await?;
+        Ok(probe(dir, Some(uuid)).await?)
     }
 
     /// Finds the file system of a shelf, which no other shelf may be on.
     async fn find(&self, dir: &Path) -> Result<Found, Error> {
         let not_open = || Error::NotOpen { dir: dir.into() };
-        let found = self.look_at(dir).await;
+        let found = match self.options.allow_unmounted {
+            true => self.look_at_shared(dir).await,
+            false => self.look_at(dir).await,
+        };
         // Without an await until it is noted, as others may look at the same time
         let mut slots = self.slots.borrow_mut();
         slots.get_mut(dir).ok_or_else(not_open)?.uuid = None;

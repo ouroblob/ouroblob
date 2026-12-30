@@ -6,6 +6,7 @@ use std::path::Path;
 use ::oxia::OxiaClient;
 use ::oxia::OxiaError;
 use ouroblob_shelf::FileSystem;
+use ouroblob_shelf::Shelf;
 use ouroblob_test_oxia::address;
 use rustix::process::Signal;
 
@@ -45,15 +46,13 @@ fn opened(node: &Node, dir: &str) -> u64 {
     opened.rsplit_once("shelf=").expect("the id").1.parse().expect("a number")
 }
 
-/// The only test with a shelf, as the disk can be that of one node at a time.
 #[compio::test]
 async fn test_a_disk_keeps_its_id_and_is_free_after_a_clean_stop() {
     let temp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temporary directory");
-    let uuid = match FileSystem::of(temp.path()).await {
-        Ok(found) => found.uuid,
+    if let Err(error) = FileSystem::disk(temp.path()).await {
         // As in some containers
-        Err(error) => return eprintln!("skipped: {error}"),
-    };
+        return eprintln!("skipped: {error}");
+    }
     let client = OxiaClient::builder().service_address(address()).build().await.expect("connects");
     std::fs::create_dir(temp.path().join("disk1")).expect("creates it");
 
@@ -67,6 +66,7 @@ async fn test_a_disk_keeps_its_id_and_is_free_after_a_clean_stop() {
         assert_eq!(*last.get_or_insert(id), id);
         node.wait_for("the node runs");
 
+        let uuid = Shelf::uuid_find(temp.path().join("disk1")).await.expect("reads it").expect("has one");
         let (disk, shelf) = (format!("shelf:{uuid}"), format!("shelf:online:{id:020}"));
         let keys = [disk.as_str(), "node:online:00000000000000000001", shelf.as_str()];
         assert_eq!(present(&client, keys).await, [true, true, true]);

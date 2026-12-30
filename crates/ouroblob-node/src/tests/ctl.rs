@@ -629,11 +629,14 @@ async fn test_a_directory_may_be_unmounted_if_the_options_say_so() {
         plug_disk(2, 7, kind).await;
         let options = NodeOptions { allow_unmounted: true, ..options() };
         let ctl = Ctl::start(MemoryStore::new().connect(), options).await.expect("starts");
-        assert_eq!(ids(&ctl), [1]);
-        let (path, error) = only_problem(&ctl);
-        assert!(path == dir(2) && matches!(*error, Error::SameDisk { .. }), "{error}");
-        unplug(2).await;
-        compio::fs::rename("/unplugged", format!("/old-{kind}")).await.expect("moves it");
+        // Also if they share a file system
+        assert_eq!(ids(&ctl), [1, 2]);
+        assert_eq!(ctl.problems().len(), 0);
+        for number in [1, 2] {
+            wipe(number).await;
+            unplug(number).await;
+            compio::fs::rename("/unplugged", format!("/old-{kind}-{number}")).await.expect("moves it");
+        }
     }
 }
 

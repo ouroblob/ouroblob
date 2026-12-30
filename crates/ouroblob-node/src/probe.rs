@@ -36,10 +36,14 @@ pub(crate) async fn list(dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(compio::fs::read_dir(dir).await?.map(|entry| entry.path()).collect())
 }
 
-/// Finds out about the file system of `dir`.
+/// Finds out about the file system of `dir`. If the directory has a UUID of its
+/// `own`, that one counts.
 #[cfg(not(compio_sim))]
-pub(crate) async fn probe(dir: &Path) -> Result<Found, Error> {
-    let found = ouroblob_shelf::FileSystem::of(dir).await?;
+pub(crate) async fn probe(dir: &Path, own: Option<Uuid>) -> Result<Found, Error> {
+    let found = match own {
+        Some(uuid) => ouroblob_shelf::FileSystem::with_uuid(dir, uuid).await?,
+        None => ouroblob_shelf::FileSystem::of(dir).await?,
+    };
     Ok(Found {
         uuid: found.uuid,
         mount_point: found.mount_point,
@@ -63,7 +67,7 @@ pub(crate) async fn disk_kind(dir: &Path) -> Result<Disk, Error> {
 ///
 /// Without that file, there is no disk either.
 #[cfg(compio_sim)]
-pub(crate) async fn probe(dir: &Path) -> Result<Found, Error> {
+pub(crate) async fn probe(dir: &Path, own: Option<Uuid>) -> Result<Found, Error> {
     compio::fs::metadata(dir).await.map_err(|source| Error::Io { path: dir.into(), source })?;
     let told = match tell(dir).await {
         Err(Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
@@ -72,7 +76,8 @@ pub(crate) async fn probe(dir: &Path) -> Result<Found, Error> {
         told => told?,
     };
     let mut words = told.split_whitespace();
-    let uuid = words.next().unwrap_or_default();
+    let uuid = own.map(|uuid| uuid.to_string());
+    let uuid = uuid.as_deref().or(words.next()).unwrap_or_default();
     let mount_point = words.nth(1).map_or(Some(true), |word| word.parse().ok());
     if uuid == "none" {
         let source = io::ErrorKind::Unsupported.into();

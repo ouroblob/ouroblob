@@ -33,7 +33,7 @@ const SYSFS: &str = "/sys";
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FileSystem {
-    /// Its UUID.
+    /// Its UUID, or that of the directory from [`with_uuid`](Self::with_uuid).
     pub uuid: Uuid,
     /// Its size, also of what it keeps for root. It doesn't change with its use.
     pub capacity_bytes: u64,
@@ -56,7 +56,19 @@ impl FileSystem {
     /// When `dir` can't be read, or its file system has no UUID.
     pub async fn of(dir: impl AsRef<Path>) -> Result<Self, Error> {
         let dir = dir.as_ref().to_path_buf();
-        blocking::run(move || Self::read(&dir)).await
+        blocking::run(move || Self::read(&dir, None)).await
+    }
+
+    /// Like [`of`](Self::of), for a directory that has a UUID of its own, such as
+    /// that of [`Shelf::uuid_create`](crate::Shelf::uuid_create). The file system
+    /// needs none.
+    ///
+    /// # Errors
+    ///
+    /// When `dir` can't be read.
+    pub async fn with_uuid(dir: impl AsRef<Path>, uuid: Uuid) -> Result<Self, Error> {
+        let dir = dir.as_ref().to_path_buf();
+        blocking::run(move || Self::read(&dir, Some(uuid))).await
     }
 
     /// Finds out whether `dir`, which must exist, is on an SSD or a hard disk.
@@ -85,11 +97,11 @@ impl FileSystem {
             .map_err(|source| Error::UnknownDisk { dir: dir.into(), source })
     }
 
-    fn read(dir: &Path) -> Result<Self, Error> {
+    fn read(dir: &Path, own: Option<Uuid>) -> Result<Self, Error> {
         let file = File::open(dir).map_err(Error::io(dir))?;
         let device_number = file.metadata().map_err(Error::io(dir))?.dev();
         let mount_point = is_mount_point(&file);
-        let uuid = match uuid_from_kernel(&file) {
+        let uuid = match own.map_or_else(|| uuid_from_kernel(&file), Ok) {
             Ok(uuid) => uuid,
             // The kernel is older than 6.9, or the file system can't say
             Err(source) => match uuid_from_links(Path::new(BY_UUID), device_number) {

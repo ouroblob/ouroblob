@@ -48,8 +48,8 @@ pub enum Error {
         /// The directory of the shelf.
         dir: PathBuf,
     },
-    /// Two shelves of the node are on the same file system.
-    #[error("{} is on the same file system as {}", dir.display(), other.display())]
+    /// Two shelves of the node have the same UUID.
+    #[error("{} is on the same file system as {}, or a copy of it", dir.display(), other.display())]
     SameDisk {
         /// The shelf that is refused.
         dir: PathBuf,
