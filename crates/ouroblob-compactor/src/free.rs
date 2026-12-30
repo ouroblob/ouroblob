@@ -98,11 +98,25 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
 
     /// Does the next step to free an old volume in no group, if there is one to do now.
     pub(crate) async fn volume_tend(&self, volume: &VolumeInfo) {
-        let freed = match volume.kind {
-            VolumeKind::Data => self.volume_free(volume).await,
-            VolumeKind::Parity => self.parity_free(volume).await,
+        let is_over = match (volume.kind, self.known.get(volume.key)) {
+            (VolumeKind::Data, _) => self.volume_is_over(volume).await,
+            // Nobody reads parity whose group was never written, or is gone
+            (VolumeKind::Parity, Some(Known::Unused { since })) => {
+                since.elapsed() >= self.options.delete_delay
+            }
+            (VolumeKind::Parity, _) => {
+                self.known.set(volume.key, Known::Unused { since: Instant::now() });
+                false
+            }
         };
-        if let Err(error) = freed {
+        if !is_over {
+            return;
+        }
+        let free = async {
+            // The others of a group may need it, whatever is in it
+            if self.volume_is_grouped(volume.key).await? { Ok(()) } else { self.volume_delete(volume).await }
+        };
+        if let Err(error) = free.await {
             self.note_unknown(volume, &error);
             self.known.put_off(volume.key);
         }
@@ -149,41 +163,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         old.copied().collect()
     }
 
-    /// Does the next step to free an old volume. An error leaves it as it is.
-    async fn volume_free(&self, volume: &VolumeInfo) -> Result<(), Error> {
-        if self.volume_is_over(volume).await {
-            // The others of a group may need it, whatever is in it
-            if self.volume_is_grouped(volume.key).await? {
-                return Ok(());
-            }
-            return self.volume_delete(volume).await;
-        }
-        Ok(())
-    }
-
     /// Asks again whether a volume is in a group, as whoever has listed the groups may have
     /// missed one.
     async fn volume_is_grouped(&self, volume: VolumeKey) -> Result<bool, Error> {
         let find = async || self.catalog.group_find(volume.shelf, volume.volume, Read::Fresh).await;
         Ok(self.again.call(find).await?.is_some())
-    }
-
-    /// Frees parity whose group was never written, or is gone. Nobody reads it.
-    async fn parity_free(&self, volume: &VolumeInfo) -> Result<(), Error> {
-        match self.known.get(volume.key) {
-            Some(Known::Unused { since }) if since.elapsed() >= self.options.delete_delay => {
-                // Whoever has listed the groups may have missed one
-                if self.volume_is_grouped(volume.key).await? {
-                    return Ok(());
-                }
-                self.volume_delete(volume).await
-            }
-            Some(Known::Unused { .. }) => Ok(()),
-            _ => {
-                self.known.set(volume.key, Known::Unused { since: Instant::now() });
-                Ok(())
-            }
-        }
     }
 
     /// Deletes a volume. Nothing in it was used when it was looked at twice.
