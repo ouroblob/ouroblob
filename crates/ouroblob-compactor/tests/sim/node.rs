@@ -65,6 +65,8 @@ pub struct Node {
     synced: Cell<u64>,
     /// Whether it knows that its shelf should become empty.
     pub is_closed: Cell<bool>,
+    /// Where it says that it is from its next start on.
+    pub zone: RefCell<String>,
 }
 
 /// What doesn't work on a node that is there.
@@ -88,11 +90,24 @@ impl Node {
     pub fn new(id: u64, store: &MemoryStore) -> Self {
         let (running, session, left_open) = Default::default();
         let (free_bytes, sick) = (Cell::new(1 << 40), Cell::default());
-        let (unsynced, synced, is_closed) = Default::default();
+        let (unsynced, synced, is_closed, zone) = Default::default();
         let store = store.clone();
         let id = NodeId::new(id);
         let owner = Cell::new(id);
-        Self { id, owner, store, running, session, left_open, free_bytes, sick, unsynced, synced, is_closed }
+        Self {
+            id,
+            owner,
+            store,
+            running,
+            session,
+            left_open,
+            free_bytes,
+            sick,
+            unsynced,
+            synced,
+            is_closed,
+            zone,
+        }
     }
 
     pub fn shelf_id(&self) -> ShelfId {
@@ -113,7 +128,7 @@ impl Node {
         let new = NewShelf {
             uuid,
             disk: Disk::Ssd,
-            zone: String::new(),
+            zone: self.zone.borrow().clone(),
             capacity_bytes: 1 << 40,
             filesystem: String::new(),
             device: String::new(),
@@ -126,7 +141,8 @@ impl Node {
         }
         self.is_closed.set(matches!(record.state, ShelfState::Draining | ShelfState::Drained));
         let (data_address, replica_address) = (self.id.to_string(), self.id.to_string());
-        let record = NodeRecord { data_address, replica_address, ..NodeRecord::default() };
+        let zone = self.zone.borrow().clone();
+        let record = NodeRecord { data_address, replica_address, zone, ..NodeRecord::default() };
         if self.owner.get() == self.id {
             session.node_claim(self.id, record).await.expect("is free");
         }

@@ -71,7 +71,7 @@ fn etag(data: &[u8]) -> String {
 }
 
 impl Client {
-    /// Writes chunks to three nodes each, or two if it is lazy or there are no more. All together
+    /// Writes chunks to three nodes each, in as many zones as possible, or two if it is lazy or there are no more. All together
     /// take up to `slow`.
     pub async fn chunks_write(
         &self,
@@ -83,16 +83,20 @@ impl Client {
         let count = range(1..4);
         for _ in 0..count {
             let data = Bytes::from(vec![below(256) as u8; range(1..20_000) as usize]);
-            let mut nodes: Vec<_> = self.nodes.nodes.iter().map(|node| node.owner.get()).collect();
-            nodes.dedup();
+            let mut nodes: Vec<_> = self.nodes.nodes.iter().collect();
+            nodes.dedup_by_key(|node| node.owner.get());
             shuffle(&mut nodes);
+            let mut zones = Vec::new();
             let owner = Bytes::copy_from_slice(owner.as_str().as_bytes());
             let mut offsets = Vec::new();
-            for node in nodes {
-                if offsets.len() < copies
-                    && let Ok(offset) = self.nodes.chunk_write(node, owner.clone(), data.clone()).await
-                {
+            while !nodes.is_empty() && offsets.len() < copies {
+                let in_zone = |node: &Node| zones.iter().filter(|zone| **zone == *node.zone.borrow()).count();
+                let best = (0..nodes.len()).min_by_key(|index| in_zone(nodes[*index]));
+                let node = nodes.remove(best.expect("there are some"));
+                let written = self.nodes.chunk_write(node.owner.get(), owner.clone(), data.clone()).await;
+                if let Ok(offset) = written {
                     offsets.push(offset);
+                    zones.push(node.zone.borrow().clone());
                 }
             }
             if offsets.len() < REPLICAS / 2 + 1 {
@@ -119,8 +123,11 @@ impl Client {
                 sleep(Duration::from_millis(below(3000))).await;
                 let mut nodes: Vec<_> = client.nodes.nodes.iter().collect();
                 shuffle(&mut nodes);
-                let has_none = |node: &&&Node| chunk.offsets.iter().all(|at| at.shelf != node.shelf_id());
-                let node = nodes.iter().find(has_none).expect("there are more").id;
+                let (others, mut nodes): (Vec<_>, Vec<_>) = nodes
+                    .into_iter()
+                    .partition(|node| chunk.offsets.iter().any(|at| at.shelf == node.shelf_id()));
+                nodes.sort_by_key(|node| others.iter().filter(|other| other.zone == node.zone).count());
+                let node = nodes.first().expect("there are more").id;
                 let bytes = Bytes::copy_from_slice(owner.as_str().as_bytes());
                 if let Ok(offset) = client.nodes.chunk_write(node, bytes, data).await {
                     let offsets = [chunk.offsets.clone(), vec![offset]].concat();
