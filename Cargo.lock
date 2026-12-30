@@ -726,6 +726,9 @@ dependencies = [
 name = "ouroblob-meta"
 version = "0.0.1"
 dependencies = [
+ "compio",
+ "compio-dst",
+ "compio-sim",
  "ouroblob-types",
  "prost",
  "thiserror",

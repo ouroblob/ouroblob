@@ -34,3 +34,7 @@ pub trait Meta {
     /// When there is no such shelf, or the store fails.
     async fn set_shelf_state(&self, uuid: Uuid, state: ShelfState) -> Result<(), Error>;
 }
+
+#[cfg(test)]
+#[path = "tests/meta.rs"]
+pub(crate) mod tests;

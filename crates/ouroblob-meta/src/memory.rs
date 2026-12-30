@@ -111,3 +111,7 @@ impl Meta for MemoryMeta {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "tests/memory.rs"]
+mod tests;

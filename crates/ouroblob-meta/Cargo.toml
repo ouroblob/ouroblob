@@ -15,3 +15,10 @@ workspace = true
 ouroblob-types.workspace = true
 prost.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(not(compio_sim))'.dev-dependencies]
+compio = { workspace = true, features = ["macros"] }
+
+[target.'cfg(compio_sim)'.dev-dependencies]
+compio-dst = { workspace = true, features = ["macros"] }
+compio-sim.workspace = true
