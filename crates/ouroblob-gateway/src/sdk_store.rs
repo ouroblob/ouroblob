@@ -187,3 +187,7 @@ impl<C: Catalog + 'static, K: Cluster + 'static> ObjectReader for SdkObjectReade
         Ok(self.reader.read().await?)
     }
 }
+
+#[cfg(test)]
+#[path = "tests/sdk_store.rs"]
+mod tests;
