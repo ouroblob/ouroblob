@@ -14,6 +14,7 @@ use ouroblob_types::VolumeId;
 
 use crate::clock::now_ms;
 use crate::directory;
+use crate::directory::Directory;
 use crate::error::Error;
 use crate::health::Health;
 use crate::health::is_no_room;
@@ -123,6 +124,8 @@ pub struct Shelf(Arc<Inner>);
 #[derive(Debug)]
 struct Inner {
     dir: PathBuf,
+    volumes: Directory,
+    trash: Directory,
     info: ShelfInfo,
     /// The first id that this process gives out. Nobody writes to a volume with
     /// a lower one any more.
@@ -162,16 +165,16 @@ impl Shelf {
         // The numbers of deleted volumes must not come back: a stale place
         // would find other data. The highest is always there to be seen, as
         // its file is only removed once there is a higher one.
+        let trash = Directory::open(dir.join(TRASH)).await?;
+        let volumes = Directory::open(dir.join(VOLUMES)).await?;
         let mut highest = 0;
-        for sub in [TRASH, VOLUMES] {
-            let sub = dir.join(sub);
-            let names = directory::list(&sub).await.map_err(Error::io(&sub))?;
-            for name in names {
-                let path = sub.join(&name);
+        for sub in [&trash, &volumes] {
+            for name in sub.list().await? {
                 if is_unfinished(&name) {
-                    directory::remove_file(&path).await.map_err(Error::io(&path))?;
+                    sub.remove_file(&name).await?;
                 } else if let Some(number) = volume_number(&name) {
                     if number > HIGHEST_VOLUME {
+                        let path = sub.path_of(&name);
                         return Err(Error::Invalid { path, reason: "the number is too high" });
                     }
                     highest = highest.max(number);
@@ -179,11 +182,13 @@ impl Shelf {
             }
             // An earlier process may have died before its own sync, and what is
             // seen now must stay
-            directory::sync(&sub).await.map_err(Error::io(&sub))?;
+            sub.sync().await?;
         }
 
         Ok(Self(Arc::new(Inner {
             dir: dir.to_path_buf(),
+            volumes,
+            trash,
             info: ShelfInfo { id: meta.id, uuid: meta.uuid, disk: meta.disk },
             first_new: highest + 1,
             next_volume: AtomicU64::new(highest + 1),
@@ -226,8 +231,7 @@ impl Shelf {
     pub async fn stats(&self) -> Result<Stats, Error> {
         self.probe().await?;
         let space = self.space()?;
-        let volumes = self.0.dir.join(VOLUMES);
-        let names = directory::list(&volumes).await.map_err(Error::io(&volumes))?;
+        let names = self.0.volumes.list().await?;
         let count = names.iter().filter(|name| volume_number(name).is_some()).count();
         Ok(Stats { total_bytes: space.total, free_bytes: space.free, volumes: count as u64 })
     }
@@ -288,32 +292,32 @@ impl Shelf {
     async fn create(&self, lock: Arc<Lock>) -> Result<Volume, Error> {
         // Only the uniqueness of the id matters
         let id = VolumeId::new(self.0.next_volume.fetch_add(1, Ordering::Relaxed));
-        let volumes = self.0.dir.join(VOLUMES);
+        let volumes = &self.0.volumes;
         // Under its final name, a file is always whole
-        let path = volumes.join(volume_name(id));
-        let new_path = volumes.join(volume_name(id) + NEW);
+        let name = volume_name(id);
+        let new_name = name.clone() + NEW;
         let header = VolumeHeader { shelf: self.0.info.uuid, id, created_ms: now_ms() };
         let created = async {
             let health = self.0.health.clone();
             let mut options = OpenOptions::new();
             options.read(true).write(true).create_new(true);
-            let file = options.open(&new_path).await.map_err(Error::io(&new_path))?;
-            let volume = Volume::create(file, path.clone(), self.0.info.id, header, lock, health).await?;
-            // Not a rename, which would replace a volume that is there: another
-            // disk may have been mounted here
-            compio::fs::hard_link(&new_path, &path).await.map_err(Error::io(&path))?;
-            directory::remove_file(&new_path).await.map_err(Error::io(&new_path))?;
+            let file = volumes.open_file(&new_name, &options).await?;
+            let path = volumes.path_of(&name);
+            let volume = Volume::create(file, path, self.0.info.id, header, lock, health).await?;
+            // Not a rename, which would replace a volume that is there
+            volumes.hard_link(&new_name, &name).await?;
+            volumes.remove_file(&new_name).await?;
             Ok(volume)
         };
         let volume = match created.await {
             Ok(volume) => volume,
             Err(error) => {
                 // If this fails too, the next open does it
-                let _ = directory::remove_file(&new_path).await;
+                let _ = volumes.remove_file(&new_name).await;
                 return Err(error);
             }
         };
-        directory::sync(&volumes).await.map_err(Error::io(&volumes))?;
+        volumes.sync().await?;
         Ok(volume)
     }
 
@@ -335,8 +339,7 @@ impl Shelf {
     ///
     /// When the file system fails.
     pub async fn volume_list(&self) -> Result<Vec<VolumeInfo>, Error> {
-        let dir = self.0.dir.join(VOLUMES);
-        let names = directory::list(&dir).await.map_err(Error::io(&dir))?;
+        let names = self.0.volumes.list().await?;
         let mut numbers: Vec<_> = names.iter().filter_map(|name| volume_number(name)).collect();
         numbers.sort_unstable();
         let mut volumes = Vec::with_capacity(numbers.len());
@@ -374,28 +377,21 @@ impl Shelf {
                 Err(error) => return Err(error),
             }
         }
-        let (volumes, trash) = (self.0.dir.join(VOLUMES), self.0.dir.join(TRASH));
-        let (path, trashed) = (volumes.join(volume_name(id)), trash.join(volume_name(id)));
-        match compio::fs::rename(&path, &trashed).await {
-            // After a crash the file may have both names, and then the rename
-            // does nothing
-            Ok(()) => directory::remove_file(&path).await.map_err(Error::io(&path))?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                match compio::fs::metadata(&trashed).await {
-                    Ok(_) => {}
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        return Err(Error::NoVolume { dir: self.0.dir.clone(), id });
-                    }
-                    Err(error) => return Err(Error::io(trashed)(error)),
+        let (volumes, trash, name) = (&self.0.volumes, &self.0.trash, volume_name(id));
+        match volumes.move_file(&name, trash).await {
+            // After a crash the file may have both names, and then the move does
+            // nothing
+            Ok(()) => volumes.remove_file(&name).await?,
+            Err(error) if error.is_not_found() => {
+                if !trash.has(&name).await? {
+                    return Err(Error::NoVolume { dir: self.0.dir.clone(), id });
                 }
             }
-            Err(error) => return Err(Error::io(path)(error)),
+            Err(error) => return Err(error),
         }
         // The new name first: a crash must not leave the file without one
-        for dir in [trash, volumes] {
-            directory::sync(&dir).await.map_err(Error::io(&dir))?;
-        }
-        Ok(())
+        trash.sync().await?;
+        volumes.sync().await
     }
 
     async fn inspect(&self, id: VolumeId) -> Result<VolumeInfo, Error> {
@@ -406,13 +402,11 @@ impl Shelf {
 
     /// Opens the file of a volume to read it.
     async fn open_file(&self, id: VolumeId) -> Result<(File, PathBuf), Error> {
-        let path = self.0.dir.join(VOLUMES).join(volume_name(id));
-        match File::open(&path).await {
-            Ok(file) => Ok((file, path)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                Err(Error::NoVolume { dir: self.0.dir.clone(), id })
-            }
-            Err(error) => Err(Error::io(path)(error)),
+        let (volumes, name) = (&self.0.volumes, volume_name(id));
+        match volumes.open_file(&name, OpenOptions::new().read(true)).await {
+            Ok(file) => Ok((file, volumes.path_of(&name))),
+            Err(error) if error.is_not_found() => Err(Error::NoVolume { dir: self.0.dir.clone(), id }),
+            Err(error) => Err(error),
         }
     }
 }

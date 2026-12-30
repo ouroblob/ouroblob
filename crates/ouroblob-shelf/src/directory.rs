@@ -1,14 +1,146 @@
 use std::io;
+#[cfg(not(compio_sim))]
+use std::os::fd::AsFd;
+#[cfg(not(compio_sim))]
+use std::os::fd::FromRawFd;
+#[cfg(not(compio_sim))]
+use std::os::fd::IntoRawFd;
+#[cfg(not(compio_sim))]
+use std::os::fd::OwnedFd;
 use std::path::Path;
+use std::path::PathBuf;
 
 use compio::buf::BufResult;
+use compio::fs::Dir;
 use compio::fs::File;
 use compio::fs::OpenOptions;
 use compio::io::AsyncWriteAtExt;
 
 #[cfg(not(compio_sim))]
 use crate::blocking;
+use crate::error::Error;
 use crate::format::PAGE;
+
+/// An open directory. All in it is reached through it, and not by its path, where
+/// another one may be mounted later.
+#[derive(Debug)]
+pub(crate) struct Directory {
+    /// Not a [`Dir`], which can't go to another thread.
+    #[cfg(not(compio_sim))]
+    fd: OwnedFd,
+    /// A simulation has a single thread.
+    #[cfg(compio_sim)]
+    dir: Dir,
+    /// Only for messages.
+    path: PathBuf,
+}
+
+impl Directory {
+    pub(crate) async fn open(path: impl Into<PathBuf>) -> Result<Self, Error> {
+        let path = path.into();
+        let dir = Dir::open(&path).await.map_err(Error::io(&path))?;
+        #[cfg(not(compio_sim))]
+        return Ok(Self { fd: dir.as_fd().try_clone_to_owned().map_err(Error::io(&path))?, path });
+        #[cfg(compio_sim)]
+        Ok(Self { dir, path })
+    }
+
+    /// Returns the path of what is called `name` in it, for messages.
+    pub(crate) fn path_of(&self, name: &str) -> PathBuf {
+        self.path.join(name)
+    }
+
+    /// Returns it for use on this thread.
+    #[cfg(not(compio_sim))]
+    #[allow(unsafe_code)]
+    fn dir(&self) -> io::Result<Dir> {
+        let fd = self.fd.try_clone()?;
+        // SAFETY: the descriptor is a new one, and nobody else owns it
+        Ok(unsafe { Dir::from_raw_fd(fd.into_raw_fd()) })
+    }
+
+    #[cfg(compio_sim)]
+    fn dir(&self) -> io::Result<Dir> {
+        Ok(self.dir.clone())
+    }
+
+    /// The names in it.
+    pub(crate) async fn list(&self) -> Result<Vec<String>, Error> {
+        #[cfg(compio_sim)]
+        let names = list(&self.path).await;
+        #[cfg(not(compio_sim))]
+        let names = match self.fd.try_clone() {
+            Ok(fd) => blocking::run(move || read_names(&fd)).await,
+            Err(error) => Err(error),
+        };
+        names.map_err(Error::io(&self.path))
+    }
+
+    /// Opens a file in it.
+    pub(crate) async fn open_file(&self, name: &str, options: &OpenOptions) -> Result<File, Error> {
+        let opened = async { self.dir()?.open_file_with(name, options).await };
+        opened.await.map_err(Error::io(self.path_of(name)))
+    }
+
+    /// Gives a file a second name, which must be free.
+    pub(crate) async fn hard_link(&self, name: &str, new: &str) -> Result<(), Error> {
+        let linked = async {
+            let dir = self.dir()?;
+            dir.hard_link(name, &dir, new).await
+        };
+        linked.await.map_err(Error::io(self.path_of(new)))
+    }
+
+    /// Moves a file to another directory, where it replaces one of the same name.
+    pub(crate) async fn move_file(&self, name: &str, to: &Self) -> Result<(), Error> {
+        let moved = async { self.dir()?.rename(name, &to.dir()?, name).await };
+        moved.await.map_err(Error::io(self.path_of(name)))
+    }
+
+    /// Whether it has something called `name`.
+    pub(crate) async fn has(&self, name: &str) -> Result<bool, Error> {
+        let found = async { self.dir()?.metadata(name).await };
+        match found.await {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(Error::io(self.path_of(name))(error)),
+        }
+    }
+
+    /// Removes a file, unless it is gone already.
+    pub(crate) async fn remove_file(&self, name: &str) -> Result<(), Error> {
+        let removed = async { self.dir()?.remove_file(name).await };
+        match removed.await {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                Err(Error::io(self.path_of(name))(error))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Makes the names in it durable.
+    pub(crate) async fn sync(&self) -> Result<(), Error> {
+        let synced = async {
+            let file = self.dir()?.open_file(".").await?;
+            file.sync_all().await?;
+            file.close().await
+        };
+        synced.await.map_err(Error::io(&self.path))
+    }
+}
+
+/// Lists an open directory.
+#[cfg(not(compio_sim))]
+fn read_names(dir: &OwnedFd) -> io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in rustix::fs::Dir::read_from(dir)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if name != "." && name != ".." {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
 
 /// The names of the entries of `dir`.
 ///

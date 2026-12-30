@@ -24,11 +24,11 @@ thiserror.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(not(compio_sim))'.dependencies]
-compio.workspace = true
+compio = { workspace = true, features = ["fs-dir"] }
 rustix.workspace = true
 
 [target.'cfg(compio_sim)'.dependencies]
-compio-dst.workspace = true
+compio-dst = { workspace = true, features = ["fs-dir"] }
 
 [target.'cfg(not(compio_sim))'.dev-dependencies]
 compio = { workspace = true, features = ["macros"] }

@@ -492,6 +492,7 @@ version = "0.12.1-dst.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8bb23cd55e041e01671a8a0dc7ace2b0f89ab61898f9f40af7dfc26f342b9810"
 dependencies = [
+ "cap-primitives",
  "cfg_aliases",
  "compio-buf",
  "compio-dst-driver",
@@ -594,6 +595,7 @@ version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7bedb8bb33d5438120fd437c14c091858e0f8403545331e9a74e74fca7b2ae1d"
 dependencies = [
+ "cap-primitives",
  "cfg_aliases",
  "compio-buf",
  "compio-driver",
