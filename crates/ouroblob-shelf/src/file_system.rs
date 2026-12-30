@@ -57,7 +57,7 @@ impl FileSystem {
             Err(source) => uuid_from_links(Path::new(BY_UUID), device_number)
                 .ok_or_else(|| Error::NoUuid { dir: dir.into(), source })?,
         };
-        let capacity_bytes = Space::read(dir).map_err(Error::io(dir))?.total;
+        let capacity_bytes = Space::of(&file).map_err(Error::io(dir))?.total;
 
         let mount = Mount::of(&file).unwrap_or_default();
         let device = device_name(device_number, &mount.source).unwrap_or_default();

@@ -100,7 +100,7 @@ struct Inner {
     /// Every volume that is written to has a clone.
     writing: Arc<()>,
     health: Health,
-    _lock: Lock,
+    lock: Lock,
 }
 
 impl Shelf {
@@ -158,7 +158,7 @@ impl Shelf {
             next_volume: AtomicU64::new(highest + 1),
             writing: Arc::default(),
             health: Health::default(),
-            _lock: lock,
+            lock,
         })))
     }
 
@@ -167,19 +167,38 @@ impl Shelf {
         &self.0.info
     }
 
-    /// Returns how full the shelf is. In a simulation, the disk is always an
-    /// empty one of 1 TiB.
+    /// Returns how full the shelf is. In a simulation, the disk has 1 TiB, and
+    /// is empty unless the test says otherwise.
     ///
     /// # Errors
     ///
     /// When the file system fails.
     pub async fn stats(&self) -> Result<Stats, Error> {
-        let dir = &self.0.dir;
-        let space = Space::of(dir).await.map_err(Error::io(dir))?;
-        let volumes = dir.join(VOLUMES);
+        let space = self.space()?;
+        let volumes = self.0.dir.join(VOLUMES);
         let names = directory::list(&volumes).await.map_err(Error::io(&volumes))?;
         let count = names.iter().filter(|name| volume_number(name).is_some()).count();
         Ok(Stats { total_bytes: space.total, free_bytes: space.free, volumes: count as u64 })
+    }
+
+    /// Returns the space that is left, as in [`stats`](Self::stats), but doesn't
+    /// wait for the disk.
+    ///
+    /// # Errors
+    ///
+    /// When the file system fails.
+    pub fn free_bytes(&self) -> Result<u64, Error> {
+        Ok(self.space()?.free)
+    }
+
+    /// Sets the space that is left on a simulated disk.
+    #[cfg(compio_sim)]
+    pub fn set_free_bytes(&self, bytes: u64) {
+        self.0.lock.free.store(bytes, Ordering::Relaxed);
+    }
+
+    fn space(&self) -> Result<Space, Error> {
+        self.0.lock.space().map_err(Error::io(&self.0.dir))
     }
 
     /// Returns the number of volumes that are being written: those of
@@ -416,12 +435,20 @@ fn is_unfinished(name: &str) -> bool {
     name.strip_suffix(NEW).is_some_and(|name| volume_number(name).is_some())
 }
 
+/// The size of a simulated disk.
+#[cfg(compio_sim)]
+const SIMULATED_BYTES: u64 = 1 << 40;
+
 /// Keeps other processes out of a shelf. The system releases it when the
 /// process ends. A simulation has a single process, and no lock.
 #[derive(Debug)]
 struct Lock {
+    /// It also leads to the file system of the shelf.
     #[cfg(not(compio_sim))]
-    _file: std::fs::File,
+    file: std::fs::File,
+    /// What a simulated disk says about its space.
+    #[cfg(compio_sim)]
+    free: AtomicU64,
 }
 
 impl Lock {
@@ -433,7 +460,7 @@ impl Lock {
             let path = dir.join(LOCK);
             let file = std::fs::File::create(&path).map_err(Error::io(&path))?;
             match file.try_lock() {
-                Ok(()) => Ok(Self { _file: file }),
+                Ok(()) => Ok(Self { file }),
                 Err(std::fs::TryLockError::WouldBlock) => Err(Error::Locked { dir }),
                 Err(std::fs::TryLockError::Error(error)) => Err(Error::io(&path)(error)),
             }
@@ -443,7 +470,17 @@ impl Lock {
 
     #[cfg(compio_sim)]
     async fn take(_dir: &Path) -> Result<Self, Error> {
-        Ok(Self {})
+        Ok(Self { free: AtomicU64::new(SIMULATED_BYTES) })
+    }
+
+    #[cfg(not(compio_sim))]
+    fn space(&self) -> io::Result<Space> {
+        Space::of(&self.file)
+    }
+
+    #[cfg(compio_sim)]
+    fn space(&self) -> io::Result<Space> {
+        Ok(Space { total: SIMULATED_BYTES, free: self.free.load(Ordering::Relaxed) })
     }
 }
 
