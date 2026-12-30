@@ -26,6 +26,12 @@ use crate::volume_footer::VolumeFooter;
 
 /// A batch takes no more chunks once it has this many bytes.
 const BATCH: usize = 16 * 1024 * 1024;
+/// Once so many bytes are not on disk, a sync starts next to the writes.
+const FLUSH_AT: u64 = 8 * 1024 * 1024;
+/// With so many, the next batch waits for it, so a volume never has more than this and one
+/// batch. The system would take far more than a slow disk can write in time, and then stop
+/// all writes for seconds.
+const MAX_UNSYNCED: u64 = 32 * 1024 * 1024;
 
 type Answer<T> = oneshot::Sender<Result<T, Error>>;
 
@@ -142,6 +148,8 @@ impl Writer {
     ) -> Result<Offset, Error> {
         let chunk = NewChunk::new(owner, data, crc)?;
         self.ask(|state, answer| {
+            // While the disk hangs, nothing else lets go of the data of those who gave up
+            state.writes.retain(|write| !write.answer.is_canceled());
             state.writes.push_back(Write { chunk, synced, answer });
         })
         .await
@@ -154,13 +162,21 @@ impl Writer {
     /// Syncs what was written since the last sync, next to the task, so that no write waits
     /// for it. Does nothing if another sync runs. If it fails, nothing more is written.
     pub(crate) async fn flush(self: &Rc<Self>) -> Result<(), Error> {
+        if let Some(reason) = self.state.borrow().stopped {
+            return Err(self.not_writable(reason));
+        }
+        match self.start_flush() {
+            Some(answered) => answered.await.unwrap_or_else(|_| Err(self.not_writable("its writer ended"))),
+            None => Ok(()),
+        }
+    }
+
+    /// Starts what [`flush`](Self::flush) does, unless there is nothing to do.
+    fn start_flush(self: &Rc<Self>) -> Option<oneshot::Receiver<Result<(), Error>>> {
         let end = {
             let mut state = self.state.borrow_mut();
-            if let Some(reason) = state.stopped {
-                return Err(self.not_writable(reason));
-            }
-            if state.flushing || state.syncing || state.synced == state.end {
-                return Ok(());
+            if state.stopped.is_some() || state.flushing || state.syncing || state.synced == state.end {
+                return None;
             }
             state.flushing = true;
             state.end
@@ -183,10 +199,14 @@ impl Writer {
                 // Dropping it is enough
                 state.flushed = None;
             }
-            let _ = answer.send(result.map_err(|error| writer.io(&error)));
+            // Those who write later only hear that a sync has failed
+            if let Err(Err(error)) = answer.send(result.map_err(|error| writer.io(&error))) {
+                let (shelf, volume) = (writer.shelf, writer.id);
+                tracing::error!(%shelf, %volume, %error, "the disk may have lost chunks of the volume");
+            }
         };
         compio::runtime::spawn(flush).detach();
-        answered.await.unwrap_or_else(|_| Err(self.not_writable("its writer ended")))
+        Some(answered)
     }
 
     pub(crate) async fn close(self: &Rc<Self>) -> Result<(), Error> {
@@ -403,8 +423,36 @@ impl Task {
     async fn run(self) {
         let writer = &*self.0;
         loop {
+            // Whoever writes faster than the disk waits here for its turn
+            loop {
+                let flushed = {
+                    let mut state = writer.state.borrow_mut();
+                    let has_room = state.end - state.synced < MAX_UNSYNCED;
+                    if has_room || state.writes.is_empty() {
+                        break;
+                    }
+                    let (sender, flushed) = oneshot::channel();
+                    state.flushed = Some(sender);
+                    flushed
+                };
+                // One may run already. If it fails, no writes are left
+                self.0.start_flush();
+                let _ = flushed.await;
+            }
             let chunks = match writer.next_batch() {
-                Some(batch) => writer.write_batch(batch).await,
+                Some(batch) => {
+                    let chunks = writer.write_batch(batch).await;
+                    let is_due = {
+                        let state = writer.state.borrow();
+                        // One that somebody waits for comes next, and does the same
+                        let is_asked = state.syncs.iter().any(|sync| !sync.is_canceled());
+                        chunks.is_empty() && !is_asked && state.end - state.synced >= FLUSH_AT
+                    };
+                    if is_due {
+                        self.0.start_flush();
+                    }
+                    chunks
+                }
                 None => Vec::new(),
             };
             let mut syncs = std::mem::take(&mut writer.state.borrow_mut().syncs);
