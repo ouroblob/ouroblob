@@ -1543,3 +1543,45 @@ async fn test_a_shelf_with_another_record_than_before_is_let_go() {
         wipe(1).await;
     }
 }
+
+#[compio_sim::test]
+async fn test_a_node_shows_how_its_shelves_are() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1, 2]).await;
+    let is_shown = |line: &str| {
+        let mut page = Page::default();
+        process.ctl.metrics(&mut page);
+        let text = page.into_text();
+        assert!(text.lines().any(|found| found == line), "{line} is not in\n{text}");
+    };
+    let first = "shelf=\"1\",dir=\"/ouroblob/disk1\",disk=\"SSD\"";
+    is_shown(&format!("ouroblob_shelf_size_bytes{{{first}}} 1099511627776"));
+    is_shown(&format!("ouroblob_shelf_state{{{first},state=\"online\"}} 1"));
+    is_shown(&format!("ouroblob_shelf_state{{{first},state=\"failing\"}} 0"));
+    is_shown("ouroblob_disks_unusable 0");
+    process.ctl.ready().expect("it has shelves");
+
+    let shelf = process.ctl.shelves().remove(0);
+    shelf.set_free_bytes(7);
+    is_shown(&format!("ouroblob_shelf_free_bytes{{{first}}} 7"));
+    sleep(MEASURED).await;
+    is_shown(&format!("ouroblob_shelf_state{{{first},state=\"full\"}} 1"));
+
+    // Another node can have its shelves some time after the last claim
+    store.set_away(true);
+    sleep(Duration::from_secs(1000)).await;
+    let mut page = Page::default();
+    process.ctl.metrics(&mut page);
+    let text = page.into_text();
+    let age = text.lines().find_map(|line| line.strip_prefix("ouroblob_claims_age_seconds "));
+    let age: f64 = age.expect("it is there").parse().expect("a number");
+    assert!((1000.0..1010.0).contains(&age), "{age}");
+    process.ctl.ready().expect("it still has its data");
+
+    drop(shelf);
+    store.set_away(false);
+    unplug(1).await;
+    unplug(2).await;
+    sleep(SOON).await;
+    process.ctl.ready().expect_err("it has no disk");
+}

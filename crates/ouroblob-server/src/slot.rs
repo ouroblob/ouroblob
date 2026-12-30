@@ -1,11 +1,14 @@
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::convert::Infallible;
 use std::iter;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -27,9 +30,14 @@ use grpc_compio::Request;
 use grpc_compio::Response;
 use grpc_compio::Status;
 use grpc_compio::codec::Streaming;
+use grpc_compio::routing::SlotId;
 use grpc_compio::server::Mailbox;
 use grpc_compio::server::SlotContext;
 use lru::LruCache;
+use ouroblob_metrics::Calls;
+use ouroblob_metrics::Counter;
+use ouroblob_metrics::Histogram;
+use ouroblob_metrics::Verdict;
 use ouroblob_proto::ReadRequest;
 use ouroblob_proto::ReadResponse;
 use ouroblob_proto::WriteAck;
@@ -69,6 +77,34 @@ const NEARLY_FULL: u64 = 192 << 20;
 const MAX_AGE: Duration = Duration::from_secs(60 * 60);
 /// The volumes that stay open to be read: those that were read last.
 const OPEN_VOLUMES: NonZeroUsize = NonZeroUsize::new(64).expect("it isn't zero");
+
+/// The chunks that clients have written and read.
+pub(crate) static WRITES: Calls = Calls::new();
+pub(crate) static READS: Calls = Calls::new();
+pub(crate) static WRITTEN_BYTES: Counter = Counter::new();
+pub(crate) static READ_BYTES: Counter = Counter::new();
+/// How long the syncs take that no write waits for, and how many have failed.
+pub(crate) static SYNCS: Histogram = Histogram::new();
+pub(crate) static SYNCS_FAILED: Counter = Counter::new();
+/// For each slot: all that was confirmed before this is on disk, or its volume is being closed.
+static SYNCED: Mutex<BTreeMap<SlotId, Instant>> = Mutex::new(BTreeMap::new());
+
+/// Returns how long ago the last chunk was confirmed that may not be on disk, at most.
+pub(crate) fn sync_lag() -> Duration {
+    let synced = SYNCED.lock().unwrap_or_else(PoisonError::into_inner);
+    synced.values().map(Instant::elapsed).max().unwrap_or_default()
+}
+
+/// Returns how a call counts that ends like this.
+pub(crate) fn verdict<T>(result: &Result<T, Status>) -> Verdict {
+    match result.as_ref().map_err(Status::code) {
+        Ok(_) => Verdict::Done,
+        Err(Code::InvalidArgument | Code::OutOfRange | Code::NotFound | Code::FailedPrecondition) => {
+            Verdict::Refused
+        }
+        Err(_) => Verdict::Failed,
+    }
+}
 
 /// What the calls on a slot share.
 #[derive(Debug)]
@@ -129,14 +165,24 @@ impl DataSlot {
         // What was written is put on disk from time to time, so that only the last seconds can
         // be lost with the power. No write waits for it.
         let flushed = writer.clone();
+        let id = slot.id();
         slot.spawn::<_, Infallible>(async move {
             loop {
+                SYNCED.lock().unwrap_or_else(PoisonError::into_inner).entry(id).or_insert_with(Instant::now);
                 sleep(FLUSH_EVERY).await;
+                let since = Instant::now();
                 // One that is full or old by then is synced as it is closed
                 let open = flushed.volume.borrow().clone();
-                if let Some(open) = open
-                    && let Err(error) = open.volume().flush().await
-                {
+                let Some(open) = open else {
+                    SYNCED.lock().unwrap_or_else(PoisonError::into_inner).insert(id, since);
+                    continue;
+                };
+                let synced = open.volume().flush().await;
+                SYNCS.add(since.elapsed());
+                // What a failed one has lost isn't behind any more: it is counted as such
+                SYNCED.lock().unwrap_or_else(PoisonError::into_inner).insert(id, since);
+                if let Err(error) = synced {
+                    SYNCS_FAILED.add(1);
                     let reason = error.to_string();
                     flushed.give_up(&open, "the disk may have lost chunks of the volume", &reason);
                 }
@@ -179,7 +225,7 @@ impl Mailbox for DataSlot {
     }
 
     /// Closes all volumes, once nobody writes any more.
-    async fn stop(&self, _slot: &SlotContext<Self>) {
+    async fn stop(&self, slot: &SlotContext<Self>) {
         let opening = self.writer.opening.borrow().clone();
         if let Some(opening) = opening {
             // If it fails, there is nothing to close
@@ -193,6 +239,7 @@ impl Mailbox for DataSlot {
             // It can only be cancelled with the slot
             let _ = task.await;
         }
+        SYNCED.lock().unwrap_or_else(PoisonError::into_inner).remove(&slot.id());
     }
 }
 
@@ -223,7 +270,12 @@ impl Ouroblob for Service {
         let acks = chunks.map(move |chunk| {
             let writer = writer.clone();
             async move {
-                let Offset { shelf, volume, position } = writer.write(chunk?).await?;
+                let (chunk, since) = (chunk?, Instant::now());
+                let bytes = chunk.data.len() as u64;
+                let written = writer.write(chunk).await;
+                WRITES.add(since, verdict(&written));
+                let Offset { shelf, volume, position } = written?;
+                WRITTEN_BYTES.add(bytes);
                 let offset = ouroblob_proto::Offset { shelf: shelf.get(), volume: volume.get(), position };
                 Ok(WriteAck { offset: Some(offset) })
             }
@@ -241,7 +293,11 @@ impl Ouroblob for Service {
             volume: VolumeId::new(offset.volume),
             position: offset.position,
         };
-        let mut data = self.slot.local().reader.read(offset, crc, start, length).await?;
+        let since = Instant::now();
+        let read = self.slot.local().reader.read(offset, crc, start, length).await;
+        READS.add(since, verdict(&read));
+        let mut data = read?;
+        READ_BYTES.add(data.len() as u64);
         let pieces = iter::from_fn(move || {
             let piece = data.split_to(data.len().min(PIECE));
             (!piece.is_empty()).then(|| Ok(ReadResponse { crc32c: crc32c(&piece), data: piece }))

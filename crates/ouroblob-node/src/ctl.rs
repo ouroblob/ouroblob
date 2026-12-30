@@ -13,6 +13,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
+use std::time::Instant;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -34,10 +35,12 @@ use ouroblob_meta::ShelfRecord;
 use ouroblob_meta::ShelfState;
 use ouroblob_meta::ShelfStats;
 use ouroblob_meta::ShelfStatus;
+use ouroblob_metrics::Page;
 use ouroblob_shelf::Directory;
 use ouroblob_shelf::Load;
 use ouroblob_shelf::Reservation;
 use ouroblob_shelf::Shelf;
+use ouroblob_shelf::ShelfInfo;
 use ouroblob_types::Disk;
 use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
@@ -115,6 +118,8 @@ pub struct Ctl<M> {
     found_nothing: RefCell<Option<String>>,
     /// Whether the cluster state could not be reached the last time.
     away: Cell<bool>,
+    /// When the store has last confirmed all claims.
+    claimed: Cell<Instant>,
     /// Whether [`shelves`](Self::shelves) or [`shelves_closed`](Self::shelves_closed) has changed.
     changed: Cell<bool>,
     /// Who waits for that.
@@ -195,6 +200,7 @@ impl<M: Meta> Ctl<M> {
             reported,
             found_nothing,
             away,
+            claimed: Cell::new(Instant::now()),
             changed: Cell::default(),
             waiter: AtomicWaker::new(),
         };
@@ -230,7 +236,11 @@ impl<M: Meta> Ctl<M> {
                     }
                 }
                 compio::time::sleep(CLAIM_EVERY).await;
-                match self.claim_again().await {
+                let claimed = self.claim_again().await;
+                if claimed.is_ok() {
+                    self.claimed.set(Instant::now());
+                }
+                match claimed {
                     Ok(()) if self.away.take() => tracing::info!("reached the cluster state again"),
                     Ok(()) => {}
                     Err(error @ ouroblob_meta::Error::NodeClaimed { .. }) => return Error::from(error),
@@ -669,6 +679,62 @@ impl<M: Meta> Ctl<M> {
         let slots = self.slots.borrow();
         let open = slots.values().filter_map(|slot| slot.shelf.as_ref().ok());
         open.filter(|open| !open.active).map(|open| open.shelf.info().uuid).collect()
+    }
+
+    /// Tells why the node can't do its work now, if it can't. It can while the cluster state is
+    /// away.
+    ///
+    /// # Errors
+    ///
+    /// When no shelf can be used.
+    pub fn ready(&self) -> Result<(), String> {
+        let slots = self.slots.borrow();
+        let is_usable = |slot: &Slot| slot.shelf.is_ok();
+        if slots.values().any(is_usable) { Ok(()) } else { Err("no disk can be used".to_owned()) }
+    }
+
+    /// Writes how the shelves are, and how old the claims are.
+    pub fn metrics(&self, page: &mut Page) {
+        let slots = self.slots.borrow();
+        let open: Vec<_> = slots
+            .iter()
+            .filter_map(|(dir, slot)| {
+                let open = slot.shelf.as_ref().ok()?;
+                let ShelfInfo { id, disk, .. } = open.shelf.info();
+                let dir = Page::label("dir", &dir.to_string_lossy());
+                Some((format!("shelf=\"{id}\",{dir},disk=\"{disk}\""), open))
+            })
+            .collect();
+        let mut gauge = |name, help, value: fn(&Open) -> f64| {
+            page.gauge(name, help, open.iter().map(|(labels, open)| (labels.clone(), value(open))));
+        };
+        gauge("ouroblob_shelf_size_bytes", "The size of the disk of a shelf.", |open| {
+            open.stats.total_bytes as f64
+        });
+        gauge("ouroblob_shelf_free_bytes", "What is still free on the disk of a shelf.", |open| {
+            open.shelf.load().free_bytes as f64
+        });
+        gauge("ouroblob_shelf_volumes", "How many volumes a shelf has.", |open| open.stats.volumes as f64);
+        gauge("ouroblob_shelf_writing", "How many volumes of a shelf are being written.", |open| {
+            open.shelf.load().writing as f64
+        });
+        let states = open.iter().flat_map(|(labels, open)| {
+            let status = match open.stats.status {
+                ShelfStatus::Failing => "failing",
+                _ if !open.active => "draining",
+                ShelfStatus::Full => "full",
+                ShelfStatus::Online => "online",
+            };
+            ["online", "full", "failing", "draining"]
+                .map(|state| (format!("{labels},state=\"{state}\""), f64::from(u8::from(state == status))))
+        });
+        page.gauge("ouroblob_shelf_state", "1 for the state that a shelf is in.", states);
+        let unusable = slots.values().filter(|slot| slot.listed && slot.shelf.is_err()).count();
+        let help = "How many disks are there that can't be used. The log says why.";
+        page.gauge("ouroblob_disks_unusable", help, [(String::new(), unusable as f64)]);
+        let help = "How long ago the cluster state has last confirmed that this node has its shelves.";
+        let age = self.claimed.get().elapsed().as_secs_f64();
+        page.gauge("ouroblob_claims_age_seconds", help, [(String::new(), age)]);
     }
 
     /// Waits until [`shelves`](Self::shelves) or [`shelves_closed`](Self::shelves_closed) has

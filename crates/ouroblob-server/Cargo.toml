@@ -19,6 +19,7 @@ futures-util = { workspace = true, features = ["sink", "std"] }
 grpc-compio.workspace = true
 lru.workspace = true
 ouroblob-meta.workspace = true
+ouroblob-metrics.workspace = true
 ouroblob-node.workspace = true
 ouroblob-proto.workspace = true
 ouroblob-shelf.workspace = true

@@ -7,6 +7,7 @@ use std::mem;
 use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
+use std::time::Instant;
 
 use compio::time::timeout;
 use futures_channel::mpsc;
@@ -26,6 +27,8 @@ use grpc_compio::Status;
 use grpc_compio::codec::Streaming;
 use grpc_compio::server::Mailbox;
 use grpc_compio::server::SlotContext;
+use ouroblob_metrics::Calls;
+use ouroblob_metrics::Counter;
 use ouroblob_proto::replica;
 use ouroblob_proto::replica::Chunk;
 use ouroblob_proto::replica::ChunkInfo;
@@ -53,6 +56,7 @@ use ouroblob_types::VolumeId;
 
 use crate::slot::NodeShelves;
 use crate::slot::stopping;
+use crate::slot::verdict;
 
 /// How many volumes are looked at, at the same time.
 const VOLUMES: usize = 16;
@@ -62,10 +66,18 @@ const CHUNKS: usize = 64;
 /// once.
 const PIECE: u64 = 1 << 20;
 /// How many pieces are read at the same time.
-const READS: usize = 4;
+const READ_AT_ONCE: usize = 4;
 /// How long a client may take for its next message. Its volume keeps space, and its shelf
 /// open.
 const PATIENCE: Duration = Duration::from_secs(60);
+
+/// The volumes that others have written, the pieces of volumes that they have read, and the
+/// volumes that they have deleted.
+pub(crate) static WRITES: Calls = Calls::new();
+pub(crate) static READS: Calls = Calls::new();
+pub(crate) static DELETES: Calls = Calls::new();
+pub(crate) static WRITTEN_BYTES: Counter = Counter::new();
+pub(crate) static READ_BYTES: Counter = Counter::new();
 
 /// Asks the node for a shelf that gets a whole volume.
 #[derive(Debug)]
@@ -264,11 +276,14 @@ impl Replica for ReplicaService {
         &self,
         request: Request<VolumeDeleteRequest>,
     ) -> Result<Response<VolumeDeleteResponse>, Status> {
+        let since = Instant::now();
         let (shelf, id) = self.find(request.into_inner().id)?;
-        match shelf.volume_delete(id).await {
+        let deleted = match shelf.volume_delete(id).await {
             Ok(()) | Err(Error::NoVolume { .. }) => Ok(Response::new(VolumeDeleteResponse {})),
             Err(error) => Err(status(&error)),
-        }
+        };
+        DELETES.add(since, verdict(&deleted));
+        deleted
     }
 
     type VolumeWriteStream = LocalBoxStream<'static, Result<VolumeWriteResponse, Status>>;
@@ -278,9 +293,9 @@ impl Replica for ReplicaService {
         &self,
         request: Request<Streaming<VolumeWriteRequest>>,
     ) -> Result<Response<Self::VolumeWriteStream>, Status> {
-        let write = Some((self.slot.clone(), request.into_inner(), State::New));
+        let write = Some((self.slot.clone(), request.into_inner(), State::New, Instant::now()));
         let answers = stream::unfold(write, async |write| {
-            let (slot, mut parts, mut state) = write?;
+            let (slot, mut parts, mut state, since) = write?;
             // Takes parts until there is something to answer
             let answer = async {
                 let slot = slot.local();
@@ -362,10 +377,17 @@ impl Replica for ReplicaService {
                     }
                 }
             };
-            match answer.await {
+            let answer = answer.await;
+            if !matches!(answer, Ok(Answer::Start(_) | Answer::Position(_))) {
+                WRITES.add(since, verdict(&answer));
+            }
+            match answer {
                 Ok(answer) => {
+                    if let Answer::ClosedLength(length) = answer {
+                        WRITTEN_BYTES.add(length);
+                    }
                     let is_last = matches!(answer, Answer::ClosedLength(_));
-                    let next = (!is_last).then_some((slot, parts, state));
+                    let next = (!is_last).then_some((slot, parts, state, since));
                     Some((Ok(VolumeWriteResponse { part: Some(answer) }), next))
                 }
                 Err(status) => Some((Err(status), None)),
@@ -393,11 +415,15 @@ impl Replica for ReplicaService {
         let read = move |piece| {
             let volume = volume.clone();
             async move {
-                let data = volume.read(piece).await.map_err(|error| status(&error))?;
+                let since = Instant::now();
+                let read = volume.read(piece).await.map_err(|error| status(&error));
+                READS.add(since, verdict(&read));
+                let data = read?;
+                READ_BYTES.add(data.len() as u64);
                 Ok(VolumeReadResponse { crc32c: crc32c::crc32c(&data), data })
             }
         };
-        Ok(Response::new(stream::iter(pieces).map(read).buffered(READS).boxed_local()))
+        Ok(Response::new(stream::iter(pieces).map(read).buffered(READ_AT_ONCE).boxed_local()))
     }
 }
 

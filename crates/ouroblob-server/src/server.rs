@@ -13,6 +13,7 @@ use futures_util::future::select;
 use grpc_compio::server::Slots;
 use grpc_compio::server::SlotsHandle;
 use ouroblob_meta::Meta;
+use ouroblob_metrics::Page;
 use ouroblob_node::Ctl;
 use ouroblob_proto::MAX_FRAME;
 use ouroblob_proto::MAX_MESSAGE;
@@ -20,9 +21,11 @@ use ouroblob_proto::ouroblob_server::OuroblobServer;
 use ouroblob_proto::replica::replica_server::ReplicaServer;
 use ouroblob_types::Disk;
 
+use crate::replica;
 use crate::replica::PlaceRequest;
 use crate::replica::ReplicaService;
 use crate::replica::ReplicaSlot;
+use crate::slot;
 use crate::slot::DataSlot;
 use crate::slot::NodeShelves;
 use crate::slot::Service;
@@ -215,4 +218,32 @@ impl Server {
             Either::Right(((never, (), ()), _)) => never,
         }
     }
+}
+
+/// Writes what the slots of this process have done.
+pub fn metrics(page: &mut Page) {
+    page.calls(
+        "ouroblob_node_calls",
+        "The calls to this node: chunks of clients, and what others do with whole volumes.",
+        &[
+            ("chunk_write", &slot::WRITES),
+            ("chunk_read", &slot::READS),
+            ("volume_write", &replica::WRITES),
+            ("volume_read", &replica::READS),
+            ("volume_delete", &replica::DELETES),
+        ],
+    );
+    let bytes = [
+        ("kind=\"chunk_write\"", slot::WRITTEN_BYTES.get()),
+        ("kind=\"chunk_read\"", slot::READ_BYTES.get()),
+        ("kind=\"volume_write\"", replica::WRITTEN_BYTES.get()),
+        ("kind=\"volume_read\"", replica::READ_BYTES.get()),
+    ];
+    page.counter("ouroblob_node_bytes_total", "The data of these calls.", bytes);
+    let help = "How long the syncs take that no write waits for.";
+    page.histogram("ouroblob_sync_seconds", help, [(String::new(), &slot::SYNCS)]);
+    let help = "How many of them have failed. Then chunks may be lost that were confirmed.";
+    page.counter("ouroblob_sync_failed_total", help, [("", slot::SYNCS_FAILED.get())]);
+    let help = "All that was confirmed before that time is on disk, or its volume is being closed.";
+    page.gauge("ouroblob_sync_lag_seconds", help, [(String::new(), slot::sync_lag().as_secs_f64())]);
 }

@@ -8,3 +8,4 @@ mod slot;
 pub use server::Error;
 pub use server::Server;
 pub use server::ServerOptions;
+pub use server::metrics;
