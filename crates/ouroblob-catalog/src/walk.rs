@@ -9,6 +9,7 @@ use ouroblob_meta::StoredRecord;
 use ouroblob_meta::now_ms;
 use ouroblob_types::Uuid;
 
+use crate::BucketRecord;
 use crate::Chunk;
 use crate::Contents;
 use crate::Error;
@@ -18,6 +19,7 @@ use crate::Read;
 use crate::RecordCatalog;
 use crate::Upload;
 use crate::WalkPage;
+use crate::encoding::decode_bucket;
 use crate::encoding::decode_object;
 use crate::encoding::decode_part;
 use crate::encoding::decode_upload;
@@ -41,23 +43,45 @@ fn written_ms(all: &str, stored: &StoredRecord) -> Result<u64, Error> {
     Ok(upload.record.created_ms.max(completing_ms).max(upload.aborted_ms.unwrap_or_default()))
 }
 
+/// The first record that can't be read, and that must not keep anybody from the others.
+#[derive(Debug, Default)]
+pub(crate) struct Unread(Option<Error>);
+
+impl Unread {
+    /// Returns nothing for a record that can't be read, and notes it. Other errors go on.
+    pub(crate) fn skip<T>(&mut self, result: Result<T, Error>) -> Result<Option<T>, Error> {
+        match result {
+            Err(error @ Error::Meta(ouroblob_meta::Error::Invalid { .. })) => {
+                self.0.get_or_insert(error);
+                Ok(None)
+            }
+            result => result.map(Some),
+        }
+    }
+
+    /// Tells about it, once all others are done.
+    pub(crate) fn end<T>(self, result: T) -> Result<T, Error> {
+        self.0.map_or(Ok(result), Err)
+    }
+}
+
 impl<S: Meta + Records> RecordCatalog<S> {
     pub(crate) async fn bucket_clean(&self, min_age: Duration) -> Result<usize, Error> {
         // Only to leave out what is there. Nothing is deleted because it isn't in here
         let known = self.bucket_ids().await?;
-        let mut deleted = 0;
+        let (mut deleted, mut unread) = (0, Unread::default());
         for all in [key::UPLOADS, key::OBJECTS] {
             let (mut start, end) = (all.to_owned(), key::after(all));
             while let Some(first) = self.store.record_scan(&start, &end, 1).await?.pop() {
                 let bucket =
                     key::bucket_of(all, &first.key).ok_or_else(|| invalid(&first.key, "it has no bucket"))?;
                 if !known.contains(&bucket) {
-                    deleted += self.leftovers_delete(all, bucket, min_age).await?;
+                    deleted += self.leftovers_delete(all, bucket, min_age, &mut unread).await?;
                 }
                 start = key::after(&format!("{all}{bucket}:"));
             }
         }
-        Ok(deleted)
+        unread.end(deleted)
     }
 
     async fn bucket_ids(&self) -> Result<BTreeSet<Uuid>, Error> {
@@ -66,12 +90,19 @@ impl<S: Meta + Records> RecordCatalog<S> {
 
     /// Deletes the old objects or uploads under the id of a bucket, if it is gone, with
     /// their parts. `all` is what the keys of either start with.
-    async fn leftovers_delete(&self, all: &str, bucket: Uuid, min_age: Duration) -> Result<usize, Error> {
+    async fn leftovers_delete(
+        &self,
+        all: &str,
+        bucket: Uuid,
+        min_age: Duration,
+        unread: &mut Unread,
+    ) -> Result<usize, Error> {
         let mut deleted = 0;
         let mut pages = self.pages(&format!("{all}{bucket}:"));
         while let Some(mut page) = pages.next().await? {
             for index in (0..page.len()).rev() {
-                if !is_older(written_ms(all, &page[index])?, min_age) {
+                let written_ms = unread.skip(written_ms(all, &page[index]))?;
+                if !written_ms.is_some_and(|written_ms| is_older(written_ms, min_age)) {
                     page.swap_remove(index);
                 }
             }
@@ -81,7 +112,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 break;
             }
             for stored in page {
-                deleted += usize::from(self.leftover_delete(all, bucket, stored).await?);
+                let is_deleted = unread.skip(self.leftover_delete(all, bucket, stored).await)?;
+                deleted += usize::from(is_deleted.unwrap_or(false));
             }
         }
         Ok(deleted)
@@ -128,15 +160,15 @@ impl<S: Meta + Records> RecordCatalog<S> {
         Ok(self.store.record_delete(&key, found.stored.version).await?)
     }
 
-    /// Reads up to `limit` records whose keys start with `all`.
-    async fn walk_page<T>(
+    /// Reads up to `limit` records whose keys are at least `all`, and below `end`.
+    pub(crate) async fn walk_page<T>(
         &self,
-        all: &str,
+        (all, end): (&str, &str),
         start: Option<&str>,
         limit: usize,
         read: impl Fn(&StoredRecord) -> Result<T, Error>,
     ) -> Result<WalkPage<T>, Error> {
-        let records = self.store.record_scan(start.unwrap_or(all), &key::after(all), limit).await?;
+        let records = self.store.record_scan(start.unwrap_or(all), end, limit).await?;
         let last = records.last().filter(|_| records.len() == limit);
         let next = last.map(|record| format!("{}\0", record.key));
         let mut page = WalkPage { found: Vec::with_capacity(records.len()), damaged: Vec::new(), next };
@@ -149,6 +181,18 @@ impl<S: Meta + Records> RecordCatalog<S> {
         Ok(page)
     }
 
+    pub(crate) async fn bucket_walk(
+        &self,
+        start: Option<&str>,
+        limit: usize,
+    ) -> Result<WalkPage<(String, BucketRecord)>, Error> {
+        let read = |stored: &StoredRecord| {
+            let name = stored.key[key::BUCKETS.len()..].to_owned();
+            Ok((name, decode_bucket(&stored.key, &stored.value)?.record))
+        };
+        self.walk_page((key::BUCKETS, &key::after(key::BUCKETS)), start, limit, read).await
+    }
+
     pub(crate) async fn object_walk(
         &self,
         bucket: Uuid,
@@ -159,7 +203,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         let read = |stored: &StoredRecord| {
             Ok((key::decode_name(&stored.key[all.len()..]), decode_object(&stored.key, &stored.value)?))
         };
-        self.walk_page(&all, start, limit, read).await
+        self.walk_page((&all, &key::after(&all)), start, limit, read).await
     }
 
     pub(crate) async fn upload_walk(
@@ -174,11 +218,21 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 .ok_or_else(|| invalid(&stored.key, "it is not the key of an upload"))?;
             Ok((key::object(bucket, &name)?, name, id, found))
         };
-        let WalkPage { found, damaged, next } =
-            self.walk_page(&key::uploads(bucket), start, limit, read).await?;
+        let all = key::uploads(bucket);
+        let WalkPage { found, mut damaged, next } =
+            self.walk_page((&all, &key::after(&all)), start, limit, read).await?;
         let mut uploads = Vec::with_capacity(found.len());
         for (object, name, id, found) in found {
-            if self.upload_is_going(&object, id, &found).await? {
+            let is_going = match self.upload_is_going(&object, id, &found).await {
+                Ok(is_going) => is_going,
+                // Nobody can tell if its object can't be read, so its parts may be needed
+                Err(error @ Error::Meta(ouroblob_meta::Error::Invalid { .. })) => {
+                    damaged.push(error);
+                    true
+                }
+                Err(error) => return Err(error),
+            };
+            if is_going {
                 uploads.push(Upload { name, id, record: found.record });
             }
         }
@@ -197,7 +251,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
             let part = number.zip(last.map(|last| last.record));
             part.ok_or_else(|| invalid(&stored.key, "it has no part"))
         };
-        self.walk_page(&key::parts(upload), start, limit, read).await
+        let all = key::parts(upload);
+        self.walk_page((&all, &key::after(&all)), start, limit, read).await
     }
 
     pub(crate) async fn part_chunks(

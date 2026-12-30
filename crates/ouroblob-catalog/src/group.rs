@@ -4,6 +4,7 @@ use ouroblob_types::VolumeId;
 
 use crate::Error;
 use crate::Read;
+use crate::WalkPage;
 
 /// Volumes that are on a node each, and of which some can be restored from the others.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +72,14 @@ pub trait Groups {
     ///
     /// When the store fails.
     async fn group_list(&self) -> Result<Vec<GroupRecord>, Error>;
+
+    /// Returns up to `limit` groups, from where the last page says. Unlike
+    /// [`Self::group_list`], it goes on after a record that can't be read.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    async fn group_walk(&self, start: Option<&str>, limit: usize) -> Result<WalkPage<GroupRecord>, Error>;
 
     /// Deletes a group, but not its volumes. If it is gone already, that is fine.
     ///

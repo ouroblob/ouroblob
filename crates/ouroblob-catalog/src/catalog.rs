@@ -96,6 +96,18 @@ pub trait Catalog: Groups {
     /// When the store fails.
     async fn bucket_list(&self) -> Result<Vec<(String, BucketRecord)>, Error>;
 
+    /// Returns up to `limit` buckets with their names, from where the last page says. Unlike
+    /// [`Self::bucket_list`], it goes on after a record that can't be read.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    async fn bucket_walk(
+        &self,
+        start: Option<&str>,
+        limit: usize,
+    ) -> Result<WalkPage<(String, BucketRecord)>, Error>;
+
     /// Deletes a bucket without objects and uploads.
     ///
     /// Of this and a commit at the same moment, only one succeeds, so no object is
@@ -353,7 +365,8 @@ pub trait Catalog: Groups {
         limit: usize,
     ) -> Result<WalkPage<(String, ObjectRecord)>, Error>;
 
-    /// Like [`Self::object_walk`], for the uploads that are neither completed nor aborted.
+    /// Like [`Self::object_walk`], for the uploads that are neither completed nor aborted, or
+    /// that may be, as their object can't be read.
     ///
     /// # Errors
     ///
