@@ -65,8 +65,10 @@ A node serves the clients that write and read chunks if its config has an addres
 ```toml
 [server]
 listen = "0.0.0.0:7000"
-advertise = "node-1:7000"   # what clients connect to: the name of the machine if left out
-slots = 4                   # threads that serve them: one for each core if left out
+advertise = "node-1:7000"             # what clients connect to: the name of the machine if left out
+slots = 4                             # threads that serve them: one for each core if left out
+internal_listen = "0.0.0.0:7001"      # for other nodes, which move volumes: keep users away from it
+internal_advertise = "node-1:7001"    # what they connect to: the name of the machine if left out
 ```
 
 In a container, pass the folder with `-v /ouroblob:/ouroblob:rslave`, so that the node sees disks that are mounted later.

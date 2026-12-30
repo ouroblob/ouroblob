@@ -47,19 +47,36 @@ struct Listener {
     advertise: Option<String>,
     /// The number of threads that serve them: one for each core if it is left out.
     slots: Option<NonZeroUsize>,
+    /// Where it listens for other nodes, which move volumes. Without it, they can't.
+    #[serde(default, deserialize_with = "config_file::optional_listen_address")]
+    internal_listen: Option<SocketAddr>,
+    /// What other nodes connect to, if that is another address.
+    #[serde(default, deserialize_with = "config_file::advertised_address")]
+    internal_advertise: Option<String>,
 }
 
 impl Listener {
-    /// Where users reach the node. An address that stands for all of the machine says
-    /// nothing to others, so its name is told then.
+    /// Where users reach the node.
     fn address(&self) -> String {
-        match &self.advertise {
-            Some(address) => address.clone(),
-            None if self.listen.ip().is_unspecified() => {
-                format!("{}:{}", uname().nodename().to_string_lossy(), self.listen.port())
-            }
-            None => self.listen.to_string(),
+        address_of(self.listen, self.advertise.as_ref())
+    }
+
+    /// Where other nodes reach it, or nothing.
+    fn internal_address(&self) -> String {
+        let address = |listen| address_of(listen, self.internal_advertise.as_ref());
+        self.internal_listen.map(address).unwrap_or_default()
+    }
+}
+
+/// Where others reach who listens there. An address that stands for all of the machine
+/// says nothing to them, so its name is told then.
+fn address_of(listen: SocketAddr, advertise: Option<&String>) -> String {
+    match advertise {
+        Some(address) => address.clone(),
+        None if listen.ip().is_unspecified() => {
+            format!("{}:{}", uname().nodename().to_string_lossy(), listen.port())
         }
+        None => listen.to_string(),
     }
 }
 
@@ -69,7 +86,18 @@ fn default_dir() -> PathBuf {
 
 impl Config {
     pub(crate) fn read(path: &Path) -> Result<Self, Error> {
-        config_file::read(path, |config: &Self| config.node_id().map(drop))
+        config_file::read(path, |config: &Self| config.check())
+    }
+
+    /// Checks what fits together only as a whole.
+    fn check(&self) -> Result<(), &'static str> {
+        self.node_id()?;
+        match &self.server {
+            Some(Listener { internal_listen: None, internal_advertise: Some(_), .. }) => {
+                Err("`internal_advertise` needs `internal_listen`")
+            }
+            _ => Ok(()),
+        }
     }
 
     /// How to reach the cluster state.
@@ -93,7 +121,7 @@ impl Config {
             id: self.node_id().expect("it was checked when it was read"),
             zone: self.zone.clone(),
             data_address: self.server.as_ref().map(Listener::address).unwrap_or_default(),
-            replica_address: String::new(),
+            replica_address: self.server.as_ref().map(Listener::internal_address).unwrap_or_default(),
             dir: self.dir.clone(),
             allow_unmounted: self.allow_unmounted,
         }
@@ -101,9 +129,13 @@ impl Config {
 
     /// How to serve users, if it does.
     pub(crate) fn server(&self) -> Option<ServerOptions> {
-        let Listener { listen, slots, .. } = self.server.as_ref()?;
+        let Listener { listen, slots, internal_listen, .. } = self.server.as_ref()?;
         let cores = || thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
-        Some(ServerOptions { listen: *listen, slots: slots.unwrap_or_else(cores), internal_listen: None })
+        Some(ServerOptions {
+            listen: *listen,
+            slots: slots.unwrap_or_else(cores),
+            internal_listen: *internal_listen,
+        })
     }
 }
 

@@ -80,6 +80,12 @@ pub(crate) fn listen_address<'de, D: Deserializer<'de>>(deserializer: D) -> Resu
     if address.port() == 0 { Err(D::Error::custom("port 0 can't be used")) } else { Ok(address) }
 }
 
+pub(crate) fn optional_listen_address<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SocketAddr>, D::Error> {
+    listen_address(deserializer).map(Some)
+}
+
 /// Whether it is a host, or an IPv6 address in brackets, with a port.
 fn is_address(address: &str) -> bool {
     let Some((host, port)) = address.rsplit_once(':') else { return false };
