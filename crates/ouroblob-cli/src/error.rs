@@ -25,6 +25,9 @@ pub(crate) enum Error {
     /// Nodes and gateways that run can't begin or end to use TLS.
     #[error("TLS begins or ends only with a restart")]
     Restart,
+    /// They would not understand what the others write after the upgrade.
+    #[error("these are still older, so the upgrade isn't finished: {0}")]
+    OldParts(String),
     /// `RUST_LOG` makes no sense.
     #[error("wrong RUST_LOG: {0}")]
     LogFilter(#[source] ParseError),

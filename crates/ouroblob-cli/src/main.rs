@@ -20,6 +20,7 @@ mod node;
 mod shelves;
 mod status;
 mod stop;
+mod upgrade;
 mod variables;
 mod wait;
 
