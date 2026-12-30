@@ -22,7 +22,7 @@ impl Synced {
     ///
     /// The first one, after which it stops.
     pub async fn write_volume(&self, reservation: Reservation) -> Result<(), Error> {
-        let volume = reservation.new_volume().await?;
+        let volume = reservation.volume_create().await?;
         let mut written = Vec::new();
         for _ in 0..=below(4) {
             let data = Bytes::from(vec![below(256) as u8; below(20_000) as usize]);
@@ -57,7 +57,7 @@ impl Synced {
         for (offset, data) in chunks {
             let shelf = shelves.iter().find(|shelf| shelf.info().id == offset.shelf);
             let shelf = shelf.unwrap_or_else(|| panic!("the shelf of {offset} is not there"));
-            let volume = shelf.open_volume(offset.volume).await;
+            let volume = shelf.volume_open(offset.volume).await;
             let read = volume.unwrap_or_else(|error| panic!("{offset}: {error}")).read(offset).await;
             assert!(
                 read.as_ref().is_ok_and(|read| *read == data),

@@ -137,7 +137,7 @@ async fn test_a_disk_keeps_its_id_wherever_it_is() {
     plug(1).await;
     plug(2).await;
     let (meta, ctl) = start(&store).await;
-    let volume = ctl.shelves()[1].new_volume().await.expect("creates one").id();
+    let volume = ctl.shelves()[1].volume_create().await.expect("creates one").id();
     drop(ctl);
     meta.end_session();
 
@@ -147,7 +147,7 @@ async fn test_a_disk_keeps_its_id_wherever_it_is() {
     plug_as(2, 1).await;
     let (_, ctl) = start(&store).await;
     assert_eq!(ids(&ctl), [2, 1]);
-    ctl.shelves()[0].open_volume(volume).await.expect("came with its disk");
+    ctl.shelves()[0].volume_open(volume).await.expect("came with its disk");
 }
 
 /// Registers the disk with that UUID, and does nothing else.
@@ -295,7 +295,7 @@ async fn test_a_disk_with_data_of_another_cluster_is_refused() {
     plug(2).await;
     let (_, ctl) = start(&first).await;
     for shelf in ctl.shelves() {
-        shelf.new_volume().await.expect("creates one");
+        shelf.volume_create().await.expect("creates one");
     }
     drop(ctl);
     unplug(2).await;
@@ -348,7 +348,7 @@ async fn test_a_volume_goes_where_the_fewest_are_written_then_where_most_is_free
     assert_eq!(reserve(&ctl, &mut reserved, 7), [2, 3, 1, 2, 3, 1, 2]);
     // One is given up, and another one is created and then closed
     drop(reserved.remove(1));
-    let volume = reserved.remove(1).new_volume().await.expect("creates it");
+    let volume = reserved.remove(1).volume_create().await.expect("creates it");
     assert_eq!(reserve(&ctl, &mut reserved, 1), [3]);
     volume.close().await.expect("closes it");
     assert_eq!(reserve(&ctl, &mut reserved, 1), [1]);
@@ -418,7 +418,7 @@ async fn test_no_volume_goes_to_a_disk_that_fails() {
     let mut reserved = Vec::new();
     assert_eq!(reserve(&ctl, &mut reserved, 1), [1]);
     simulated_disk().fail_at(1, EIO, OpFilter::any());
-    assert!(reserved.remove(0).new_volume().await.is_err(), "the disk fails");
+    assert!(reserved.remove(0).volume_create().await.is_err(), "the disk fails");
     assert_eq!(reserve(&ctl, &mut reserved, 3), [2, 2, 2]);
     assert_no_shelf(&ctl, Disk::Hdd);
 }
@@ -494,7 +494,7 @@ async fn test_a_node_goes_on_while_the_store_is_away() {
     process.meta.end_session();
     sleep(Duration::from_secs(600)).await;
     assert_eq!(ids(&process.ctl), [1, 2]);
-    process.ctl.reserve(Disk::Ssd).expect("has room").new_volume().await.expect("creates it");
+    process.ctl.reserve(Disk::Ssd).expect("has room").volume_create().await.expect("creates it");
     store.set_away(false);
     sleep(SOON).await;
     assert_claimed(&store, &[1, 2]);
@@ -833,7 +833,7 @@ async fn test_a_disk_that_moves_with_its_directory_is_used_there() {
     plug_as(3, 1).await;
     sleep(SOON * 2).await;
     assert_eq!((ids(&process.ctl), process.ctl.problems().len()), (vec![2, 1], 0));
-    assert_eq!(process.ctl.shelves()[1].new_volume().await.expect("creates it").id().get(), 1);
+    assert_eq!(process.ctl.shelves()[1].volume_create().await.expect("creates it").id().get(), 1);
     assert_eq!(store.node_stats(NODE).expect("was reported").ssd.shelves, 2);
 }
 
@@ -945,7 +945,7 @@ async fn test_a_shelf_is_measured_again_and_again() {
         sleep(MEASURED).await;
         let stats = ShelfStats { status, total_bytes: 1 << 40, free_bytes, volumes: volumes as u64 };
         assert_eq!(measured(&process, 0), stats);
-        shelf.new_volume().await.expect("creates one");
+        shelf.volume_create().await.expect("creates one");
     }
 }
 
@@ -957,7 +957,7 @@ async fn test_a_shelf_that_cant_create_files_gets_no_volumes_until_it_can() {
         simulated_disk().fail_at(1, errno, OpFilter::any().under("/ouroblob/disk1").kinds([DiskOp::Open]));
     };
     next_file_fails(ENOSPC);
-    assert!(shelf.new_volume().await.is_err(), "it is full");
+    assert!(shelf.volume_create().await.is_err(), "it is full");
     let mut reserved = Vec::new();
     assert_eq!(reserve(&process.ctl, &mut reserved, 3), [2, 2, 2]);
     // The measurement finds no room either
@@ -971,7 +971,7 @@ async fn test_a_shelf_that_cant_create_files_gets_no_volumes_until_it_can() {
 
     // Failing is worse than full
     next_file_fails(EIO);
-    assert!(shelf.new_volume().await.is_err(), "the disk fails");
+    assert!(shelf.volume_create().await.is_err(), "the disk fails");
     next_file_fails(ENOSPC);
     sleep(MEASURED).await;
     assert!(shelf.full());
@@ -1038,7 +1038,7 @@ async fn test_a_node_tells_how_much_room_it_has() {
     );
 
     simulated_disk().fail_at(1, EIO, OpFilter::any().under("/ouroblob/disk1"));
-    assert!(process.ctl.shelves()[0].new_volume().await.is_err(), "the disk fails");
+    assert!(process.ctl.shelves()[0].volume_create().await.is_err(), "the disk fails");
     sleep(MEASURED + SOON).await;
     assert_reported(&store, 1, ShelfStatus::Failing, empty);
     assert_eq!(node().ssd, DiskStats { shelves: 2, ..ssd });
@@ -1184,7 +1184,7 @@ async fn test_a_disk_that_failed_gets_no_volumes_when_its_shelf_comes_back() {
             sleep(MEASURED).await;
         } else {
             simulated_disk().fail_at(1, EIO, OpFilter::any().under("/ouroblob/disk1"));
-            assert!(process.ctl.shelves()[0].new_volume().await.is_err(), "the disk fails");
+            assert!(process.ctl.shelves()[0].volume_create().await.is_err(), "the disk fails");
         }
         let other = take(&store, &process).await;
         other.end_session();
@@ -1210,7 +1210,7 @@ async fn test_a_disk_that_failed_gets_no_volumes_when_its_shelf_comes_back() {
 async fn test_a_disk_that_fails_after_its_shelf_was_taken_gets_no_volumes_later() {
     let store = MemoryStore::new();
     let process = run(&store, &[1, 2]).await;
-    let volume = process.ctl.shelves()[0].new_volume().await.expect("creates it");
+    let volume = process.ctl.shelves()[0].volume_create().await.expect("creates it");
     let other = take(&store, &process).await;
     other.end_session();
     sleep(MEASURED).await;
@@ -1315,7 +1315,7 @@ async fn test_a_shelf_that_is_let_go_is_free_for_other_nodes() {
 async fn test_a_shelf_is_free_only_once_nobody_writes_to_it() {
     let store = MemoryStore::new();
     let process = run(&store, &[1]).await;
-    let volume = process.ctl.shelves()[0].new_volume().await.expect("creates it");
+    let volume = process.ctl.shelves()[0].volume_create().await.expect("creates it");
     // Its file moves along, and it is the only disk
     unplug(1).await;
     sleep(MEASURED * 3).await;
@@ -1364,7 +1364,7 @@ async fn test_no_two_shelves_have_the_same_id_when_the_store_has_lost_its_data()
     for written in [false, true] {
         let store = MemoryStore::new();
         let process = run(&store, &[1]).await;
-        let volume = process.ctl.shelves()[0].new_volume().await.expect("creates it");
+        let volume = process.ctl.shelves()[0].volume_create().await.expect("creates it");
         let volume = written.then_some(volume);
         store.lose_data();
         plug(2).await;

@@ -35,14 +35,14 @@ async fn work(dir: &str, seen: &mut Seen) -> Result<(), Error> {
     let shelf = Shelf::open(dir, OPTIONS).await?;
     // Deletes the highest one, too: its id must stay taken
     for delete in [false, true, false, true] {
-        let volume = shelf.new_volume().await?;
+        let volume = shelf.volume_create().await?;
         let id = volume.id();
         seen.volumes.insert(id.get());
         if delete {
             volume.close().await?;
             seen.volumes.remove(&id.get());
             seen.deleting = Some(id.get());
-            shelf.delete_volume(id).await?;
+            shelf.volume_delete(id).await?;
             seen.deleting = None;
             seen.deleted.insert(id.get());
         }
@@ -85,12 +85,12 @@ async fn check(dir: &str, shelf: &Shelf, seen: &Seen) {
 
     if let Some(number) = seen.deleting {
         assert!(volumes.contains(&number) || trash.contains(&number), "{dir}: volume {number} is lost");
-        shelf.delete_volume(VolumeId::new(number)).await.expect("deletes it again");
+        shelf.volume_delete(VolumeId::new(number)).await.expect("deletes it again");
         assert!(!numbers(dir, "volumes").await.contains(&number), "{dir}: volume {number} stays");
         assert!(numbers(dir, "trash").await.contains(&number), "{dir}: volume {number} is lost");
     }
 
-    let next = shelf.new_volume().await.expect("creates one").id().get();
+    let next = shelf.volume_create().await.expect("creates one").id().get();
     let used = volumes.union(&trash).chain(&seen.volumes).chain(&seen.deleted).chain(&seen.deleting);
     assert!(used.into_iter().all(|number| *number < next), "{dir}: volume {next} is used again");
 }

@@ -10,7 +10,7 @@ const OPTIONS: ShelfOptions =
 
 /// Creates a volume and closes it.
 async fn closed_volume(shelf: &Shelf) -> VolumeId {
-    let volume = shelf.new_volume().await.expect("creates one");
+    let volume = shelf.volume_create().await.expect("creates one");
     let id = volume.id();
     volume.close().await.expect("closes it");
     id
@@ -49,7 +49,7 @@ async fn test_open_refuses_a_directory_with_other_files() {
 async fn test_open_refuses_volumes_without_a_meta() {
     let temp = temp_dir();
     let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
-    shelf.new_volume().await.expect("creates a volume");
+    shelf.volume_create().await.expect("creates a volume");
     drop(shelf);
     fs::remove_file(temp.path().join(META)).expect("removes it");
     let error = Shelf::open(temp.path(), OPTIONS).await.expect_err("lost its meta");
@@ -119,7 +119,7 @@ fn test_threads_with_clones_get_different_volumes() {
                 run().block_on(async {
                     let mut numbers = Vec::new();
                     for _ in 0..10 {
-                        numbers.push(shelf.new_volume().await.expect("creates one").id().get());
+                        numbers.push(shelf.volume_create().await.expect("creates one").id().get());
                     }
                     numbers
                 })
@@ -137,12 +137,12 @@ async fn test_numbers_go_on_after_the_highest_file_also_in_the_trash() {
     let temp = temp_dir();
     let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
     for expected in 1..=3 {
-        assert_eq!(shelf.new_volume().await.expect("creates one").id().get(), expected);
+        assert_eq!(shelf.volume_create().await.expect("creates one").id().get(), expected);
     }
     drop(shelf);
     fs::rename(temp.path().join("volumes/3.vol"), temp.path().join("trash/3.vol")).expect("moves it");
     let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("opens it");
-    assert_eq!(shelf.new_volume().await.expect("creates one").id().get(), 4);
+    assert_eq!(shelf.volume_create().await.expect("creates one").id().get(), 4);
 }
 
 #[compio::test]
@@ -180,7 +180,7 @@ async fn test_open_finishes_a_creation_that_was_cut_off() {
         let error = Shelf::open(temp.path(), ShelfOptions { create: false, ..OPTIONS }).await;
         assert!(matches!(error, Err(Error::Missing { .. })), "after {done} steps: {error:?}");
         let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("finishes it");
-        assert_eq!(shelf.new_volume().await.expect("creates one").id().get(), 1);
+        assert_eq!(shelf.volume_create().await.expect("creates one").id().get(), 1);
         assert!(!temp.path().join(NEW_META).exists());
     }
 }
@@ -192,7 +192,7 @@ async fn test_open_works_through_a_link() {
     fs::create_dir(temp.path().join("disk1")).expect("creates it");
     std::os::unix::fs::symlink("disk1", &link).expect("links it");
     let shelf = Shelf::open(&link, OPTIONS).await.expect("creates a shelf");
-    shelf.new_volume().await.expect("creates a volume");
+    shelf.volume_create().await.expect("creates a volume");
     assert!(temp.path().join("disk1/volumes/1.vol").exists());
 }
 
@@ -211,7 +211,7 @@ async fn test_other_names_are_ignored_and_unfinished_volumes_removed() {
     let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("opens it");
     assert_eq!(shelf.stats().await.expect("has some").volumes, 0);
     assert!(!temp.path().join("volumes/12.vol.new").exists());
-    assert_eq!(shelf.new_volume().await.expect("creates one").id().get(), 1);
+    assert_eq!(shelf.volume_create().await.expect("creates one").id().get(), 1);
     for sub in [VOLUMES, TRASH] {
         for name in others {
             assert!(temp.path().join(sub).join(name).exists(), "{sub}/{name} stays");
@@ -236,10 +236,10 @@ async fn test_a_volume_that_cannot_be_created_leaves_nothing() {
     // A directory in its place makes the rename fail
     let taken = temp.path().join("volumes/1.vol");
     fs::create_dir(&taken).expect("creates it");
-    let error = shelf.new_volume().await.expect_err("the name is taken");
+    let error = shelf.volume_create().await.expect_err("the name is taken");
     assert!(matches!(error, Error::Io { .. }), "{error}");
     assert!(!temp.path().join("volumes/1.vol.new").exists());
-    assert_eq!(shelf.new_volume().await.expect("the next one works").id().get(), 2);
+    assert_eq!(shelf.volume_create().await.expect("the next one works").id().get(), 2);
 }
 
 #[compio::test]
@@ -249,7 +249,7 @@ async fn test_a_new_volume_never_replaces_one_that_is_there() {
     // As after another disk was mounted over this one
     let other = temp.path().join("volumes/1.vol");
     fs::write(&other, "mine").expect("writes it");
-    let error = shelf.new_volume().await.expect_err("there is one");
+    let error = shelf.volume_create().await.expect_err("there is one");
     assert!(matches!(error, Error::Io { .. }), "{error}");
     assert_eq!(fs::read(&other).expect("is still there"), b"mine");
     assert!(shelf.failing(), "others go elsewhere");
@@ -268,7 +268,7 @@ async fn test_stats_have_the_space_and_the_number_of_volumes() {
         closed_volume(&shelf).await;
     }
     assert_eq!(shelf.stats().await.expect("has some").volumes, 3);
-    shelf.delete_volume(VolumeId::new(2)).await.expect("deletes it");
+    shelf.volume_delete(VolumeId::new(2)).await.expect("deletes it");
     assert_eq!(shelf.stats().await.expect("has some").volumes, 2);
 }
 
@@ -278,23 +278,23 @@ async fn test_a_deleted_volume_is_in_the_trash_and_its_number_stays_taken() {
     let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
     let id = closed_volume(&shelf).await;
     let content = fs::read(temp.path().join("volumes/1.vol")).expect("reads it");
-    shelf.delete_volume(id).await.expect("deletes it");
+    shelf.volume_delete(id).await.expect("deletes it");
     assert!(!temp.path().join("volumes/1.vol").exists());
     assert_eq!(fs::read(temp.path().join("trash/1.vol")).expect("reads it"), content);
-    shelf.delete_volume(id).await.expect("may be repeated");
+    shelf.volume_delete(id).await.expect("may be repeated");
 
     drop(shelf);
     let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("opens it");
-    shelf.delete_volume(id).await.expect("may be repeated later");
-    assert_eq!(shelf.new_volume().await.expect("creates one").id().get(), 2);
+    shelf.volume_delete(id).await.expect("may be repeated later");
+    assert_eq!(shelf.volume_create().await.expect("creates one").id().get(), 2);
 }
 
 #[compio::test]
 async fn test_deleting_an_unknown_volume_is_an_error() {
     let temp = temp_dir();
     let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
-    shelf.new_volume().await.expect("creates one");
-    let error = shelf.delete_volume(VolumeId::new(2)).await.expect_err("unknown");
+    shelf.volume_create().await.expect("creates one");
+    let error = shelf.volume_delete(VolumeId::new(2)).await.expect_err("unknown");
     assert!(matches!(error, Error::NoVolume { id, .. } if id.get() == 2), "{error}");
 }
 
@@ -305,7 +305,7 @@ async fn test_a_delete_that_left_both_names_is_finished() {
     let id = closed_volume(&shelf).await;
     let (path, trashed) = (temp.path().join("volumes/1.vol"), temp.path().join("trash/1.vol"));
     fs::hard_link(&path, &trashed).expect("links it");
-    shelf.delete_volume(id).await.expect("finishes it");
+    shelf.volume_delete(id).await.expect("finishes it");
     assert!(!path.exists() && trashed.exists());
 }
 
@@ -321,11 +321,11 @@ fn test_threads_with_clones_create_and_delete_at_once() {
             let shelf = shelf.clone();
             std::thread::spawn(move || {
                 run().block_on(async {
-                    shelf.delete_volume(shared).await.expect("deletes it, or finds it deleted");
+                    shelf.volume_delete(shared).await.expect("deletes it, or finds it deleted");
                     for number in 0..10 {
                         let id = closed_volume(&shelf).await;
                         if number % 2 == 0 {
-                            shelf.delete_volume(id).await.expect("deletes it");
+                            shelf.volume_delete(id).await.expect("deletes it");
                         }
                         shelf.stats().await.expect("has some");
                     }
@@ -341,7 +341,7 @@ fn test_threads_with_clones_create_and_delete_at_once() {
     run().block_on(async {
         let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("opens it");
         assert_eq!(shelf.stats().await.expect("has some").volumes, 20);
-        assert_eq!(shelf.new_volume().await.expect("creates one").id().get(), 42);
+        assert_eq!(shelf.volume_create().await.expect("creates one").id().get(), 42);
     });
 }
 
@@ -349,13 +349,13 @@ fn test_threads_with_clones_create_and_delete_at_once() {
 async fn test_a_volume_is_read_while_it_is_written_and_after() {
     let temp = temp_dir();
     let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
-    let volume = shelf.new_volume().await.expect("creates one");
+    let volume = shelf.volume_create().await.expect("creates one");
     let data = Bytes::from_static(b"meow");
     let write = || volume.write(Bytes::from_static(b"photos/cat.jpg"), data.clone(), crc32c::crc32c(&data));
     let first = write().await.expect("writes it");
     assert_eq!(first.to_string(), "1:1:4096");
 
-    let reader = shelf.open_volume(volume.id()).await.expect("opens it");
+    let reader = shelf.volume_open(volume.id()).await.expect("opens it");
     assert_eq!(reader.read(first).await.expect("reads it"), data);
     let second = write().await.expect("writes it");
     assert_eq!(reader.read(second).await.expect("sees what came later"), data);
@@ -365,7 +365,7 @@ async fn test_a_volume_is_read_while_it_is_written_and_after() {
     volume.close().await.expect("closes it");
     drop(shelf);
     let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("opens it");
-    let reader = shelf.open_volume(first.volume).await.expect("opens it");
+    let reader = shelf.volume_open(first.volume).await.expect("opens it");
     assert_eq!(reader.read(second).await.expect("reads it"), data);
 }
 
@@ -374,9 +374,9 @@ async fn test_opening_an_unknown_or_deleted_volume_is_an_error() {
     let temp = temp_dir();
     let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
     let deleted = closed_volume(&shelf).await;
-    shelf.delete_volume(deleted).await.expect("deletes it");
+    shelf.volume_delete(deleted).await.expect("deletes it");
     for id in [deleted, VolumeId::new(2)] {
-        let error = shelf.open_volume(id).await.expect_err("isn't there");
+        let error = shelf.volume_open(id).await.expect_err("isn't there");
         assert!(matches!(error, Error::NoVolume { .. }), "{error}");
     }
 }
@@ -388,15 +388,15 @@ async fn test_volumes_are_listed_by_id() {
     let mut open = Vec::new();
     for number in 1..=11 {
         if number % 2 == 0 {
-            open.push(shelf.new_volume().await.expect("creates one"));
+            open.push(shelf.volume_create().await.expect("creates one"));
         } else {
             closed_volume(&shelf).await;
         }
     }
-    shelf.delete_volume(VolumeId::new(3)).await.expect("deletes it");
+    shelf.volume_delete(VolumeId::new(3)).await.expect("deletes it");
     fs::write(temp.path().join("volumes/notes.txt"), "mine").expect("writes it");
 
-    let volumes = shelf.volumes().await.expect("lists them");
+    let volumes = shelf.volume_list().await.expect("lists them");
     let ids: Vec<_> = volumes.iter().map(|volume| volume.id.get()).collect();
     assert_eq!(ids, [1, 2, 4, 5, 6, 7, 8, 9, 10, 11]);
     for volume in volumes {
@@ -409,27 +409,27 @@ async fn test_volumes_are_listed_by_id() {
 async fn test_a_volume_that_is_written_to_is_not_deleted() {
     let temp = temp_dir();
     let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
-    let volume = shelf.new_volume().await.expect("creates one");
+    let volume = shelf.volume_create().await.expect("creates one");
     let id = volume.id();
-    let error = shelf.delete_volume(id).await.expect_err("isn't closed");
+    let error = shelf.volume_delete(id).await.expect_err("isn't closed");
     assert!(matches!(error, Error::NotClosed { .. }), "{error}");
     assert_eq!(shelf.stats().await.expect("has some").volumes, 1);
 
     // As after a crash: nobody can close it any more
     drop((volume, shelf));
     let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("opens it");
-    assert!(!shelf.volumes().await.expect("lists them")[0].closed);
-    shelf.delete_volume(id).await.expect("nobody writes to it");
-    assert_eq!(shelf.volumes().await.expect("lists them"), []);
+    assert!(!shelf.volume_list().await.expect("lists them")[0].closed);
+    shelf.volume_delete(id).await.expect("nobody writes to it");
+    assert_eq!(shelf.volume_list().await.expect("lists them"), []);
 }
 
 #[compio::test]
 async fn test_volumes_count_as_written_until_they_are_closed_or_dropped() {
     let temp = temp_dir();
     let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
-    let first = shelf.new_volume().await.expect("creates one");
-    let second = shelf.clone().new_volume().await.expect("creates one");
-    let _reader = shelf.open_volume(first.id()).await.expect("opens it");
+    let first = shelf.volume_create().await.expect("creates one");
+    let second = shelf.clone().volume_create().await.expect("creates one");
+    let _reader = shelf.volume_open(first.id()).await.expect("opens it");
     assert_eq!(shelf.writing(), 2);
     first.close().await.expect("closes it");
     assert_eq!(shelf.writing(), 1);
@@ -442,7 +442,7 @@ fn test_a_reserved_volume_counts_as_written_and_any_thread_may_create_it() {
     let temp = temp_dir();
     let run = || compio::runtime::Runtime::new().expect("a runtime");
     let shelf = run().block_on(Shelf::open(temp.path(), OPTIONS)).expect("creates it");
-    let (first, second) = (shelf.reserve(), shelf.reserve());
+    let (first, second) = (shelf.volume_reserve(), shelf.volume_reserve());
     assert_eq!(first.shelf().info(), shelf.info());
     assert_eq!(shelf.writing(), 2);
     drop(first);
@@ -451,7 +451,7 @@ fn test_a_reserved_volume_counts_as_written_and_any_thread_may_create_it() {
     let clone = shelf.clone();
     let thread = std::thread::spawn(move || {
         run().block_on(async {
-            let volume = second.new_volume().await.expect("creates it");
+            let volume = second.volume_create().await.expect("creates it");
             assert_eq!((volume.id().get(), clone.writing()), (1, 1));
             volume.close().await.expect("closes it");
         });
@@ -470,10 +470,10 @@ fn is_locked(dir: &Path) -> bool {
 async fn test_a_shelf_is_locked_while_a_volume_is_written_to() {
     let temp = temp_dir();
     let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
-    let reservation = shelf.reserve();
+    let reservation = shelf.volume_reserve();
     drop(shelf);
     assert!(is_locked(temp.path()), "a volume is reserved");
-    let volume = reservation.new_volume().await.expect("creates it");
+    let volume = reservation.volume_create().await.expect("creates it");
     let error = Shelf::open(temp.path(), OPTIONS).await.expect_err("still written to");
     assert!(matches!(error, Error::Locked { .. }), "{error}");
     volume.close().await.expect("closes it");
@@ -484,7 +484,7 @@ async fn test_a_shelf_is_locked_while_a_volume_is_written_to() {
 async fn test_a_shelf_is_locked_until_a_cancelled_close_is_done() {
     let temp = temp_dir();
     let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
-    let volume = shelf.new_volume().await.expect("creates one");
+    let volume = shelf.volume_create().await.expect("creates one");
     drop(shelf);
     assert!(volume.close().now_or_never().is_none(), "it is not done yet");
     assert!(is_locked(temp.path()), "its task still writes");
@@ -494,7 +494,7 @@ async fn test_a_shelf_is_locked_until_a_cancelled_close_is_done() {
             result => break result.expect("opens it"),
         }
     };
-    assert!(shelf.volumes().await.expect("lists them")[0].closed);
+    assert!(shelf.volume_list().await.expect("lists them")[0].closed);
 }
 
 #[compio::test]
@@ -502,7 +502,7 @@ async fn test_a_volume_that_is_only_read_leaves_the_shelf_unlocked() {
     let temp = temp_dir();
     let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
     let id = closed_volume(&shelf).await;
-    let _reader = shelf.open_volume(id).await.expect("opens it");
+    let _reader = shelf.volume_open(id).await.expect("opens it");
     drop(shelf);
     assert!(!is_locked(temp.path()));
 }

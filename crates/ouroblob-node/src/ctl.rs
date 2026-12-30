@@ -629,7 +629,7 @@ impl<M: Meta> Ctl<M> {
             .filter_map(|shelf| Some((shelf, shelf.free_bytes().ok()?)))
             .filter(|(shelf, free_bytes)| has_room(*free_bytes, shelf.writing()))
             .min_by_key(|(shelf, free_bytes)| (shelf.writing(), Reverse(*free_bytes)))
-            .map(|(shelf, _)| shelf.reserve())
+            .map(|(shelf, _)| shelf.volume_reserve())
             .ok_or(Error::NoShelf { disk })
     }
 
@@ -735,7 +735,7 @@ impl<M: Meta> Ctl<M> {
         let stats = self.stats(dir, &shelf).await?;
         if new {
             // Nobody writes before it is active, so these came with the disk
-            if !shelf.volumes().await?.is_empty() {
+            if !shelf.volume_list().await?.is_empty() {
                 return Err(Error::Foreign { dir: dir.into() });
             }
             self.meta.shelf_set_state(uuid, ShelfState::Registered, ShelfState::Active).await?;

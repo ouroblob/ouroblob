@@ -244,8 +244,8 @@ impl Shelf {
     }
 
     /// Returns the number of volumes that are being written: those of
-    /// [`new_volume`](Self::new_volume) that aren't closed or dropped yet, and
-    /// those that are [reserved](Self::reserve), on any thread. A dropped one counts
+    /// [`volume_create`](Self::volume_create) that aren't closed or dropped yet, and
+    /// those that are [reserved](Self::volume_reserve), on any thread. A dropped one counts
     /// until what was started is written.
     pub fn writing(&self) -> usize {
         // One is the shelf's own
@@ -269,7 +269,7 @@ impl Shelf {
 
     /// Promises to create a volume soon, on this thread or another one. It counts
     /// as [`writing`](Self::writing) from now on, so that others can go elsewhere.
-    pub fn reserve(&self) -> Reservation {
+    pub fn volume_reserve(&self) -> Reservation {
         Reservation { shelf: self.clone(), lock: self.0.lock.clone() }
     }
 
@@ -280,11 +280,11 @@ impl Shelf {
     /// # Errors
     ///
     /// When the file can't be created.
-    pub async fn new_volume(&self) -> Result<Volume, Error> {
-        self.reserve().new_volume().await
+    pub async fn volume_create(&self) -> Result<Volume, Error> {
+        self.volume_reserve().volume_create().await
     }
 
-    async fn create_volume(&self, lock: Arc<Lock>) -> Result<Volume, Error> {
+    async fn create(&self, lock: Arc<Lock>) -> Result<Volume, Error> {
         // Only the uniqueness of the id matters
         let id = VolumeId::new(self.0.next_volume.fetch_add(1, Ordering::Relaxed));
         let volumes = self.0.dir.join(VOLUMES);
@@ -319,7 +319,7 @@ impl Shelf {
     /// # Errors
     ///
     /// When the shelf has no such volume, or its header is damaged.
-    pub async fn open_volume(&self, id: VolumeId) -> Result<Volume, Error> {
+    pub async fn volume_open(&self, id: VolumeId) -> Result<Volume, Error> {
         let info = &self.0.info;
         let path = self.0.dir.join(VOLUMES).join(volume_name(id));
         Volume::open(path, info.id, info.uuid, id).await.map_err(|error| self.no_volume(id, error))
@@ -330,7 +330,7 @@ impl Shelf {
     /// # Errors
     ///
     /// When the file system fails.
-    pub async fn volumes(&self) -> Result<Vec<VolumeInfo>, Error> {
+    pub async fn volume_list(&self) -> Result<Vec<VolumeInfo>, Error> {
         let dir = self.0.dir.join(VOLUMES);
         let names = directory::list(&dir).await.map_err(Error::io(&dir))?;
         let mut numbers: Vec<_> = names.iter().filter_map(|name| volume_number(name)).collect();
@@ -359,7 +359,7 @@ impl Shelf {
     ///
     /// When the shelf has no such volume, not even in the trash, or the file
     /// can't be moved. When it isn't closed.
-    pub async fn delete_volume(&self, id: VolumeId) -> Result<(), Error> {
+    pub async fn volume_delete(&self, id: VolumeId) -> Result<(), Error> {
         if id.get() >= self.0.first_new {
             match self.inspect(id).await {
                 Ok(VolumeInfo { closed: false, .. }) => {
@@ -413,7 +413,7 @@ impl Shelf {
     }
 }
 
-/// A volume that will be created on a shelf, from [`Shelf::reserve`]. Dropping it
+/// A volume that will be created on a shelf, from [`Shelf::volume_reserve`]. Dropping it
 /// breaks the promise.
 #[derive(Debug)]
 pub struct Reservation {
@@ -427,14 +427,14 @@ impl Reservation {
         &self.shelf
     }
 
-    /// Creates the volume, like [`Shelf::new_volume`].
+    /// Creates the volume, like [`Shelf::volume_create`].
     ///
     /// # Errors
     ///
     /// When the file can't be created.
-    pub async fn new_volume(self) -> Result<Volume, Error> {
+    pub async fn volume_create(self) -> Result<Volume, Error> {
         // Counts as being written until its error is noted
-        let volume = self.shelf.create_volume(self.lock.clone()).await;
+        let volume = self.shelf.create(self.lock.clone()).await;
         if let Err(Error::Io { source, .. }) = &volume {
             self.shelf.0.health.note(source);
         }

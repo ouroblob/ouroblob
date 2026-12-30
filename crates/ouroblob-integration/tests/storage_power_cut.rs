@@ -64,7 +64,7 @@ async fn work(store: &MemoryStore, dir: &str, uuid: Uuid, seen: &mut Seen) -> Re
     let shelf = start(store, dir, uuid).await?;
     seen.shelf = Some(shelf.info().id);
     for _ in 0..2 {
-        let volume = shelf.new_volume().await?;
+        let volume = shelf.volume_create().await?;
         for _ in 0..2 {
             let chunk = write(&volume).await?;
             volume.sync().await?;
@@ -83,7 +83,7 @@ async fn check(shelf: &Shelf, seen: &Seen) {
         assert_eq!(shelf.info().id, id);
     }
     for (offset, data) in &seen.synced {
-        let volume = shelf.open_volume(offset.volume).await.expect("the volume is there");
+        let volume = shelf.volume_open(offset.volume).await.expect("the volume is there");
         assert_eq!(volume.read(*offset).await.expect("the chunk is there"), data, "{offset}");
     }
 }
@@ -117,7 +117,7 @@ async fn test_a_power_cut_at_any_time_is_repaired_by_the_next_start() {
             let shelf = start(&store, &dir, uuid).await.expect("starts again");
             check(&shelf, &seen).await;
             // And it goes on as before
-            let volume = shelf.new_volume().await.expect("creates one");
+            let volume = shelf.volume_create().await.expect("creates one");
             assert!(seen.synced.iter().all(|(offset, _)| offset.volume < volume.id()), "an id is used again");
             let (offset, data) = write(&volume).await.expect("writes it");
             assert_eq!(volume.read(offset).await.expect("reads it"), data);

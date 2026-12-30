@@ -63,7 +63,7 @@ async fn test_a_volume_stops_at_the_first_error() {
     let shelf = Shelf::open("/shelf", OPTIONS).await.expect("creates it");
     for kind in [DiskOp::Write, DiskOp::DataSync] {
         disk.set_faults(DiskFaults::new().cancelled_write_lands(0.5).slow(0.5, Duration::from_micros(500)));
-        let volume = Rc::new(shelf.new_volume().await.expect("creates it"));
+        let volume = Rc::new(shelf.volume_create().await.expect("creates it"));
         let filter = OpFilter::any().kinds([kind]);
         disk.fail_at(5 + below(10), EIO, filter);
         let chunks = Chunks::default();

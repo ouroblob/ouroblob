@@ -82,7 +82,7 @@ impl Cluster {
     }
 
     async fn write(&mut self, shelf: &Shelf) {
-        let volume = shelf.new_volume().await.expect("creates it");
+        let volume = shelf.volume_create().await.expect("creates it");
         let data: Bytes = (0..below(500)).map(|_| below(256) as u8).collect();
         let written = volume.write(Bytes::new(), data.clone(), crc32c::crc32c(&data)).await;
         self.chunks.push((written.expect("writes it"), data));
@@ -126,7 +126,7 @@ impl Cluster {
         }
         for (offset, data) in &self.chunks {
             let shelf = shelves.iter().find(|shelf| shelf.info().id == offset.shelf).expect("is there");
-            let volume = shelf.open_volume(offset.volume).await.expect("the volume is there");
+            let volume = shelf.volume_open(offset.volume).await.expect("the volume is there");
             assert_eq!(volume.read(*offset).await.expect("the chunk is there"), data, "{offset}");
         }
     }

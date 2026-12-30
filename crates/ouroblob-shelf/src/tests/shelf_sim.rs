@@ -17,7 +17,7 @@ const ENOSPC: i32 = 28;
 
 /// All that is done to a volume that is written to.
 async fn work(shelf: &Shelf) -> Result<(), Error> {
-    let volume = shelf.new_volume().await?;
+    let volume = shelf.volume_create().await?;
     let data = Bytes::from_static(b"meow");
     volume.write(Bytes::new(), data.clone(), crc32c::crc32c(&data)).await?;
     volume.sync().await?;
@@ -41,7 +41,7 @@ async fn test_a_shelf_is_failing_or_full_after_any_error_of_its_disk() {
             let error = work(&shelf.clone()).await.expect_err("an operation failed");
             assert_eq!((shelf.failing(), shelf.full()), (failing, !failing), "operation {n}: {error}");
             // It is up to the others to stop using it
-            shelf.new_volume().await.expect("works again");
+            shelf.volume_create().await.expect("works again");
             assert_eq!(shelf.failing(), failing);
         }
     }
@@ -87,7 +87,7 @@ async fn test_a_shelf_is_full_until_stats_find_room() {
     let disk = compio_sim::fs::Disk::current();
     let shelf = Shelf::open("/shelf", OPTIONS).await.expect("creates it");
     disk.set_capacity(disk.usage());
-    assert!(shelf.new_volume().await.is_err(), "there is no room");
+    assert!(shelf.volume_create().await.is_err(), "there is no room");
     for _ in 0..2 {
         shelf.stats().await.expect("the disk works");
         assert!(shelf.full() && !shelf.failing());
