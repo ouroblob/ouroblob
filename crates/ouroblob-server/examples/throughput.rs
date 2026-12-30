@@ -1,0 +1,120 @@
+//! Measures how fast a node on this machine writes and reads: `cargo run --release -p
+//! ouroblob-server --example throughput <directory>`. It leaves nothing in the directory,
+//! whose disk is the one that is measured.
+
+use std::path::Path;
+use std::pin::pin;
+use std::process::exit;
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
+
+use bytes::Bytes;
+use compio::runtime::Runtime;
+use futures_channel::oneshot;
+use futures_util::StreamExt;
+use futures_util::future::select;
+use futures_util::stream;
+use grpc_compio::client::Endpoint;
+use ouroblob_meta::MemoryStore;
+use ouroblob_node::Ctl;
+use ouroblob_node::NodeOptions;
+use ouroblob_proto::MAX_CHUNK;
+use ouroblob_proto::Offset;
+use ouroblob_proto::ReadRequest;
+use ouroblob_proto::WriteRequest;
+use ouroblob_proto::ouroblob_client::OuroblobClient;
+use ouroblob_server::Server;
+use ouroblob_server::ServerOptions;
+use ouroblob_types::NodeId;
+
+const SLOTS: usize = 4;
+/// How long each stream writes.
+const LASTS: Duration = Duration::from_secs(5);
+
+#[compio::main]
+async fn main() {
+    let Some(parent) = std::env::args_os().nth(1) else {
+        eprintln!("usage: throughput <directory>");
+        exit(2);
+    };
+    let dir = tempfile::tempdir_in(parent).expect("a temporary directory");
+    std::fs::create_dir(dir.path().join("disk1")).expect("creates it");
+    let ctl = Ctl::start(MemoryStore::new().connect(), options(dir.path())).await.expect("starts");
+    assert!(ctl.problems().is_empty(), "{:?}", ctl.problems());
+    let listen = ([127, 0, 0, 1], 0).into();
+    let slots = SLOTS.try_into().expect("isn't zero");
+    let mut server =
+        Server::start(ServerOptions { listen, slots, internal_listen: None }).await.expect("starts");
+    let address = format!("http://{}", server.address());
+    let (done, all_done) = oneshot::channel::<()>();
+    let clients = thread::spawn(move || {
+        for (streams, len) in [(1, MAX_CHUNK), (16, MAX_CHUNK), (1, 4096), (16, 4096)] {
+            measure(&address, streams, len);
+        }
+        drop(done);
+    });
+    select(pin!(server.run(&ctl)), all_done).await;
+    clients.join().expect("doesn't panic");
+    server.stop(&ctl).await.expect("stops");
+}
+
+fn options(dir: &Path) -> NodeOptions {
+    NodeOptions {
+        id: NodeId::new(1),
+        zone: String::new(),
+        data_address: String::new(),
+        replica_address: String::new(),
+        dir: dir.into(),
+        allow_unmounted: true,
+    }
+}
+
+/// Writes with that many streams, each on a thread and a connection of its own, and
+/// reads what they have written.
+fn measure(address: &str, streams: usize, len: usize) {
+    let run = || {
+        let address = address.to_owned();
+        thread::spawn(move || Runtime::new().expect("a runtime").block_on(client(address, len)))
+    };
+    let clients: Vec<_> = (0..streams).map(|_| run()).collect();
+    let (mut writes, mut reads) = (0.0, 0.0);
+    for client in clients {
+        let (write, read) = client.join().expect("doesn't panic");
+        writes += write;
+        reads += read;
+    }
+    let speed = |chunks: f64| chunks * len as f64 / 1e6;
+    println!(
+        "{streams:2} streams, chunks of {len:7}: wrote {:7.1} MB/s ({writes:6.0}/s), read {:7.1} MB/s ({reads:6.0}/s)",
+        speed(writes),
+        speed(reads),
+    );
+}
+
+/// Returns how many chunks it has written and read in a second.
+async fn client(address: String, len: usize) -> (f64, f64) {
+    let endpoint = Endpoint::from_shared(address).expect("an address");
+    let client = OuroblobClient::new(endpoint.connect().await.expect("connects"));
+    let data = Bytes::from(vec![7; len]);
+    let chunk = WriteRequest { crc32c: crc32c::crc32c(&data), data, owner: Bytes::from_static(b"owner") };
+    let start = Instant::now();
+    let chunks = stream::repeat(chunk).take_while(move |_| {
+        let goes_on = start.elapsed() < LASTS;
+        async move { goes_on }
+    });
+    let acks = client.write(chunks).await.expect("starts it").into_inner();
+    let offsets: Vec<_> = acks.map(|ack| ack.expect("writes it").offset.expect("has one")).collect().await;
+    let writes = offsets.len() as f64 / start.elapsed().as_secs_f64();
+
+    let start = Instant::now();
+    let reads = stream::iter(&offsets).take(20_000).map(|offset| read(&client, *offset)).buffered(8);
+    let count = reads.count().await;
+    (writes, count as f64 / start.elapsed().as_secs_f64())
+}
+
+async fn read(client: &OuroblobClient<grpc_compio::client::Channel>, offset: Offset) {
+    let request = ReadRequest { offset: Some(offset), ..ReadRequest::default() };
+    let mut pieces = client.read(request).await.expect("finds it").into_inner();
+    while pieces.message().await.expect("reads it").is_some() {}
+}
