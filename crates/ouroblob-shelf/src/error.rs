@@ -75,6 +75,14 @@ pub enum Error {
         /// The volume.
         id: VolumeId,
     },
+    /// The UUID of the file system can't be found.
+    #[error("{}: can't find the UUID of its file system: {source}", dir.display())]
+    NoUuid {
+        /// A directory on the file system.
+        dir: PathBuf,
+        /// What the kernel answered.
+        source: io::Error,
+    },
     /// No chunk starts at the offset. Either the offset is wrong, or the file
     /// lost what was there.
     #[error("no chunk at {offset}")]
