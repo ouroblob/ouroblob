@@ -131,6 +131,10 @@ impl Meta for FaultyMeta {
         self.run(self.meta.node_report(node, stats)).await
     }
 
+    async fn compactor_claim(&self) -> Result<Claim, Error> {
+        self.run(self.meta.compactor_claim()).await
+    }
+
     async fn config_get<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error> {
         self.run(self.meta.config_get(key)).await
     }

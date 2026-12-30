@@ -114,6 +114,10 @@ impl Meta for RemoteMeta {
         self.ask(self.meta.node_report(node, stats)).await
     }
 
+    async fn compactor_claim(&self) -> Result<Claim, Error> {
+        self.ask(self.meta.compactor_claim()).await
+    }
+
     async fn config_get<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error> {
         self.ask(self.meta.config_get(key)).await
     }

@@ -18,6 +18,9 @@ pub(crate) fn shelf_online(shelf: ShelfId) -> String {
     format!("shelf:online:{}", digits(shelf.get()))
 }
 
+/// Is there as long as the process lives that is the compactor.
+pub(crate) const COMPACTOR: &str = "compactor:online";
+
 /// The keys of the live nodes and their stats start with it, and no others.
 pub(crate) const NODES: &str = "node:online:";
 /// Comes after all keys that start with [`NODES`].

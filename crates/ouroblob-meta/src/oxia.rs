@@ -371,6 +371,10 @@ impl Meta for OxiaMeta {
         self.report(key::node_online(node), encoding::encode_node_stats(stats)).await
     }
 
+    async fn compactor_claim(&self) -> Result<Claim, Error> {
+        self.claim(key::COMPACTOR, Vec::new()).await?.map_err(|_| Error::CompactorClaimed)
+    }
+
     async fn config_get<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error> {
         let found = self.get_cached(&key.key()).await?;
         key.decode(found.as_deref())

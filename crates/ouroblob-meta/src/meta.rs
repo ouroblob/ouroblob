@@ -98,6 +98,14 @@ pub trait Meta {
     /// When this process doesn't have the node (any more), or the store fails.
     async fn node_report(&self, node: NodeId, stats: NodeStats) -> Result<(), Error>;
 
+    /// Says that this process is the one that frees space and repairs copies. Doing it
+    /// again changes nothing, unless the claim was lost.
+    ///
+    /// # Errors
+    ///
+    /// When another process is, or the store fails.
+    async fn compactor_claim(&self) -> Result<Claim, Error>;
+
     /// Returns a config of the cluster, or its default if nobody has set it.
     ///
     /// # Errors

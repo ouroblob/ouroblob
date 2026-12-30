@@ -305,6 +305,11 @@ impl Meta for MemoryMeta {
         self.report(key::node_online(node), encoding::encode_node_stats(stats))
     }
 
+    async fn compactor_claim(&self) -> Result<Claim, Error> {
+        self.store.check()?;
+        self.claim(key::COMPACTOR.to_owned(), Vec::new()).map_err(|_| Error::CompactorClaimed)
+    }
+
     async fn config_get<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error> {
         self.store.check()?;
         key.decode(self.store.lock().value(&key.key()))

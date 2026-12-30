@@ -23,6 +23,9 @@ pub enum Error {
         /// The id.
         node: NodeId,
     },
+    /// Another live process is the compactor.
+    #[error("another process is the compactor")]
+    CompactorClaimed,
     /// This process hasn't claimed the node or shelf, or has lost it since.
     #[error("{key} is not claimed by this process")]
     NotClaimed {
