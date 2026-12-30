@@ -39,6 +39,12 @@ pub(crate) enum Error {
     /// The compactor can't start.
     #[error(transparent)]
     Compactor(#[from] ouroblob_compactor::Error),
+    /// The cluster state can't be read or changed.
+    #[error(transparent)]
+    Meta(#[from] ouroblob_meta::Error),
+    /// Something can't be done with a shelf.
+    #[error("{0}")]
+    Shelf(String),
     /// The output can't be written.
     #[error("can't write the output: {0}")]
     Output(#[source] io::Error),

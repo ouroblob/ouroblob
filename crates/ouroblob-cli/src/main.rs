@@ -15,6 +15,7 @@ mod gateway;
 mod gateway_config;
 mod logs;
 mod node;
+mod shelves;
 mod stop;
 mod variables;
 mod wait;
