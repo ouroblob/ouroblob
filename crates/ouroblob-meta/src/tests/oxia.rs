@@ -1,11 +1,14 @@
 //! They need Docker, for an Oxia server.
 
+use std::io::Read;
+use std::io::Write;
 use std::net::Shutdown;
 use std::net::TcpListener;
 use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::thread;
@@ -221,6 +224,8 @@ struct Proxy {
     address: String,
     /// The connections, until they are cut.
     streams: Arc<Mutex<Option<Vec<TcpStream>>>>,
+    /// Whether answers wait.
+    held: Arc<AtomicBool>,
 }
 
 impl Proxy {
@@ -229,24 +234,27 @@ impl Proxy {
         let address = listener.local_addr().expect("its address").to_string();
         let streams = Arc::new(Mutex::new(Some(Vec::new())));
         let accepted = Arc::clone(&streams);
+        let held = Arc::new(AtomicBool::new(false));
+        let hold = Arc::clone(&held);
         thread::spawn(move || {
             for client in listener.incoming() {
                 let client = client.expect("accepts it");
                 // Once it is cut, new connections end at once
                 let Some(streams) = &mut *accepted.lock().expect("no panic") else { return };
                 let server = TcpStream::connect(options().address).expect("the server listens");
-                for (from, to) in [(&client, &server), (&server, &client)] {
-                    let (mut from, mut to) = (clone(from), clone(to));
+                let never = Arc::default();
+                for (from, to, held) in [(&client, &server, &never), (&server, &client, &hold)] {
+                    let (mut from, mut to, held) = (clone(from), clone(to), Arc::clone(held));
                     streams.push(clone(&from));
                     thread::spawn(move || {
                         // It ends with an error when it is cut
-                        _ = std::io::copy(&mut from, &mut to);
+                        _ = pass_on(&mut from, &mut to, &held);
                         _ = to.shutdown(Shutdown::Both);
                     });
                 }
             }
         });
-        Self { address, streams }
+        Self { address, streams, held }
     }
 
     /// Ends all connections, and lets no new ones through.
@@ -254,6 +262,11 @@ impl Proxy {
         for stream in self.streams.lock().expect("no panic").take().into_iter().flatten() {
             _ = stream.shutdown(Shutdown::Both);
         }
+    }
+
+    /// Makes the answers of the server wait, or lets them through again.
+    fn hold(&self, held: bool) {
+        self.held.store(held, Ordering::SeqCst);
     }
 
     /// Starts a process that reaches the server through this, and soon gives up
@@ -268,6 +281,20 @@ impl Proxy {
             .request_timeout(Duration::from_secs(2))
             .build();
         OxiaMeta { client: client.await.expect("connects"), ..meta }
+    }
+}
+
+fn pass_on(from: &mut TcpStream, to: &mut TcpStream, held: &AtomicBool) -> std::io::Result<()> {
+    let mut bytes = [0; 4096];
+    loop {
+        let count = from.read(&mut bytes)?;
+        if count == 0 {
+            return Ok(());
+        }
+        while held.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        to.write_all(&bytes[..count])?;
     }
 }
 
@@ -383,4 +410,28 @@ async fn test_it_listens_until_it_is_closed_or_the_last_clone_is_gone() {
     assert_eq!(Rc::strong_count(&meta.cache), 1, "it still listens");
     let result = meta.shelf_find(uuid).await;
     assert!(result.is_err(), "it is closed: {result:?}");
+}
+
+#[compio::test]
+async fn test_an_answer_that_a_change_has_overtaken_is_not_remembered() {
+    const A_WHILE: Duration = Duration::from_millis(500);
+    let cluster = OxiaCluster::connect().await;
+    let (proxy, writer) = (Proxy::start(), cluster.join().await);
+    // Only its questions go through the proxy, not what it hears of changes
+    let reader = OxiaMeta { client: proxy.join().await.client, ..cluster.join().await };
+    let shelf = new_shelf(&cluster);
+    let uuid = shelf.uuid;
+    writer.shelf_register(shelf).await.expect("registers it");
+    remember(&reader, uuid).await;
+    reader.cache.borrow_mut().clear();
+
+    proxy.hold(true);
+    let asking = reader.clone();
+    let old = spawn(async move { state(&asking, uuid).await });
+    compio::time::sleep(A_WHILE).await;
+    writer.shelf_set_state(uuid, ShelfState::Registered, ShelfState::Active).await.expect("changes it");
+    compio::time::sleep(A_WHILE).await;
+    proxy.hold(false);
+    assert_eq!(old.await.expect("no panic"), Some(ShelfState::Registered), "it was asked before the change");
+    assert_eq!(state(&reader, uuid).await, Some(ShelfState::Active));
 }
