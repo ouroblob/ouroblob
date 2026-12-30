@@ -1,8 +1,6 @@
 //! They need Docker, for an Oxia server.
 
 use std::path::Path;
-use std::time::Duration;
-use std::time::Instant;
 
 use ::oxia::OxiaClient;
 use ::oxia::OxiaError;
@@ -91,25 +89,13 @@ fn test_a_directory_without_a_disk_is_left_alone() {
 }
 
 #[test]
-fn test_after_a_crash_a_node_is_refused_until_its_session_has_ended() {
+fn test_after_a_crash_a_node_waits_until_its_session_has_ended() {
     let mut node = start(2, Path::new("/missing"));
     node.wait_for("the node runs");
     node.signal(Signal::KILL);
     node.exit();
 
-    let crashed = Instant::now();
-    let mut refused = 0;
-    loop {
-        let mut node = start(2, Path::new("/missing"));
-        let line = node.wait_for("runs");
-        if line.contains("the node runs") {
-            break;
-        }
-        assert!(line.contains("another process runs as node 2"), "{line}");
-        assert_eq!(node.exit().code(), Some(1));
-        refused += 1;
-        assert!(crashed.elapsed() < Duration::from_secs(60), "the session didn't end");
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    assert!(refused > 0);
+    let node = start(2, Path::new("/missing"));
+    node.wait_for("another process runs as node 2");
+    node.wait_for("the node runs");
 }

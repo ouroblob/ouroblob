@@ -1,6 +1,7 @@
 use std::pin::Pin;
 use std::pin::pin;
 use std::time::Duration;
+use std::time::Instant;
 
 use compio::runtime::Runtime;
 use compio::signal::unix::signal;
@@ -16,8 +17,12 @@ use rustix::process::Signal;
 use crate::config::Config;
 use crate::error::Error;
 
-/// How long to wait before it tries again to reach the cluster state.
+/// How long to wait before it tries again to reach the cluster state, or to get
+/// the id of the node.
 const RETRY_EVERY: Duration = Duration::from_secs(3);
+/// How much longer than a session to wait for the id of the node, as Oxia needs a
+/// moment to end the session of a process that has crashed.
+const SESSION_GRACE: Duration = Duration::from_secs(5);
 /// How long to wait for the cluster state when the start was cut off.
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -29,10 +34,11 @@ pub(crate) fn run(config: &Config) -> Result<(), Error> {
 
 async fn run_node(oxia: OxiaOptions, options: NodeOptions) -> Result<(), Error> {
     let mut stop = pin!(stop_signal());
-    let connect = until_reachable(async || Ok(OxiaMeta::connect(oxia.clone()).await?));
+    let claimed_for = oxia.session_timeout + SESSION_GRACE;
+    let connect = until_possible(claimed_for, async || Ok(OxiaMeta::connect(oxia.clone()).await?));
     let Some(meta) = unless_stopped(stop.as_mut(), connect).await? else { return Ok(()) };
     // Always with the same connection, as one attempt may leave claims to the next
-    let start = until_reachable(async || Ctl::start(meta.clone(), options.clone()).await);
+    let start = until_possible(claimed_for, async || Ctl::start(meta.clone(), options.clone()).await);
     let ctl = match unless_stopped(stop.as_mut(), start).await {
         Ok(Some(ctl)) => ctl,
         stopped => {
@@ -69,21 +75,37 @@ async fn unless_stopped<T>(
     }
 }
 
-/// Tries again and again while the cluster state can't be reached.
-async fn until_reachable<T>(
+/// Tries again and again while the cluster state can't be reached, and for
+/// `claimed_for` while another process has the id of the node: that can be the last
+/// one of this node, which has crashed.
+async fn until_possible<T>(
+    claimed_for: Duration,
     mut attempt: impl AsyncFnMut() -> Result<T, ouroblob_node::Error>,
 ) -> Result<T, Error> {
     let mut last = None;
+    let mut claimed_since = None;
     loop {
-        match attempt().await {
-            Err(ouroblob_node::Error::Meta(error @ ouroblob_meta::Error::Unreachable(_))) => {
-                let reason = Some(error.to_string());
-                if reason != last {
-                    tracing::warn!(%error, "wait for the cluster state");
-                    last = reason;
-                }
-            }
+        let error = match attempt().await {
+            Err(ouroblob_node::Error::Meta(error)) => error,
             result => return Ok(result?),
+        };
+        let wait_for = match error {
+            ouroblob_meta::Error::Unreachable(_) => {
+                // The sessions may start anew when it is back
+                claimed_since = None;
+                "the cluster state"
+            }
+            ouroblob_meta::Error::NodeClaimed { .. }
+                if claimed_since.get_or_insert_with(Instant::now).elapsed() < claimed_for =>
+            {
+                "the end of the other process, or of its session after a crash"
+            }
+            _ => return Err(ouroblob_node::Error::from(error).into()),
+        };
+        let reason = Some(error.to_string());
+        if reason != last {
+            tracing::warn!(%error, "wait for {wait_for}");
+            last = reason;
         }
         compio::time::sleep(RETRY_EVERY).await;
     }
