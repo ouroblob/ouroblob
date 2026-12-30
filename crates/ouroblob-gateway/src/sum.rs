@@ -43,10 +43,15 @@ impl Sum {
         if self.value.contains('-') { "COMPOSITE" } else { "FULL_OBJECT" }
     }
 
-    /// Writes the elements that have it.
+    /// Writes the elements that have it and its type.
     pub(crate) fn write_xml(&self, xml: &mut Xml) {
-        xml.text(&format!("Checksum{}", self.algorithm.name()), &self.value);
+        self.write_value(xml);
         xml.text("ChecksumType", self.kind());
+    }
+
+    /// Writes the element that has it.
+    pub(crate) fn write_value(&self, xml: &mut Xml) {
+        xml.text(&format!("Checksum{}", self.algorithm.name()), &self.value);
     }
 
     /// Writes the headers that have it.

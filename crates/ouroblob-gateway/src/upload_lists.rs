@@ -1,3 +1,4 @@
+use crate::Part;
 use crate::Store;
 use crate::Upload;
 use crate::answer;
@@ -10,6 +11,7 @@ use crate::gateway::Gateway;
 use crate::list::ListOptions;
 use crate::list::parse_limit;
 use crate::s3_error::S3Error;
+use crate::sum::Sum;
 use crate::xml::Xml;
 
 impl<S: Store> Gateway<S> {
@@ -53,12 +55,16 @@ impl<S: Store> Gateway<S> {
         let wrong = |_| S3Error::invalid_argument("The part-number-marker must be a number.");
         let after = marker.parse().map_err(wrong)?;
         let list = self.store.part_list(upload, after, limit).await?;
+        let sum = |part: &Part| part.checksum.as_deref().and_then(Sum::parse);
         let next = list.parts.last().filter(|_| list.more);
         Ok(answer::xml(Xml::document("ListPartsResult", |xml| {
             xml.text("Bucket", &upload.bucket);
             xml.text("Key", &upload.name);
             xml.text("UploadId", &upload.id);
             write_who(xml);
+            if let Some(sum) = list.parts.first().and_then(sum) {
+                xml.text("ChecksumAlgorithm", sum.algorithm.name());
+            }
             xml.text("PartNumberMarker", after);
             xml.text("MaxParts", limit);
             xml.text("IsTruncated", next.is_some());
@@ -71,6 +77,9 @@ impl<S: Store> Gateway<S> {
                     xml.text("LastModified", iso8601(part.modified));
                     xml.text("ETag", format_args!("\"{}\"", part.etag));
                     xml.text("Size", part.size);
+                    if let Some(sum) = sum(part) {
+                        sum.write_value(xml);
+                    }
                 });
             }
         })))

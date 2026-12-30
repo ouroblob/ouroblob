@@ -1,6 +1,7 @@
 use hyper::Method;
 use hyper::StatusCode;
 use hyper::header::HOST;
+use hyper::header::HeaderValue;
 use md5::Digest;
 use md5::Md5;
 
@@ -11,6 +12,7 @@ use crate::StoreError;
 use crate::Upload;
 use crate::answer;
 use crate::answer::Answer;
+use crate::checksum::Algorithm;
 use crate::copy::COPY_SOURCE;
 use crate::encoding::hex;
 use crate::encoding::unhex;
@@ -47,12 +49,22 @@ impl<S: Store> Gateway<S> {
     ) -> Result<Answer, S3Error> {
         unsupported::check_headers(call.headers)?;
         let options = object_headers::writer_options(call.headers)?;
+        let algorithm = call.headers.get("x-amz-checksum-algorithm");
+        let algorithm =
+            algorithm.map(|name| Algorithm::parse(name.to_str().unwrap_or_default())).transpose()?;
+        let kind = call.headers.get("x-amz-checksum-type").map(|kind| kind.to_str().unwrap_or_default());
+        upload_sum::is_composite(kind, algorithm)?;
         let id = self.store.upload_create(bucket, name, options).await?;
-        Ok(answer::xml(Xml::document("InitiateMultipartUploadResult", |xml| {
+        let mut answer = answer::xml(Xml::document("InitiateMultipartUploadResult", |xml| {
             xml.text("Bucket", bucket);
             xml.text("Key", name);
             xml.text("UploadId", id);
-        })))
+        }));
+        if let Some(algorithm) = algorithm {
+            let name = HeaderValue::from_static(algorithm.name());
+            answer.headers_mut().insert("x-amz-checksum-algorithm", name);
+        }
+        Ok(answer)
     }
 
     /// Answers a request that is about an upload.
