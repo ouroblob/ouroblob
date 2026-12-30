@@ -1,6 +1,7 @@
 use std::io;
 use std::path::PathBuf;
 
+use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 
 /// Why an operation on a shelf failed.
@@ -54,6 +55,21 @@ pub enum Error {
     Invalid {
         /// The file.
         path: PathBuf,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+    /// No chunk starts at the offset. Either the offset is wrong, or the file
+    /// lost what was there.
+    #[error("no chunk at {offset}")]
+    NoChunk {
+        /// Where a chunk should start.
+        offset: Offset,
+    },
+    /// The chunk is damaged, so it can't be read.
+    #[error("the chunk at {offset} is damaged: {reason}")]
+    Damaged {
+        /// Where the chunk starts.
+        offset: Offset,
         /// What is wrong with it.
         reason: &'static str,
     },
