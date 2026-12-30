@@ -10,7 +10,6 @@ use futures_util::stream::Stream;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Chunk;
 use ouroblob_catalog::ChunkOwner;
-use ouroblob_catalog::GroupRecord;
 use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Meta;
@@ -50,32 +49,35 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             self.note_problem();
             tracing::warn!(%error, "can't find out which nodes there are now");
         }
-        self.free_due().await;
-        self.paused.set(Some(Instant::now()));
-    }
 
-    /// Deletes what needs only the last look, and puts off what fails.
-    async fn free_due(&self) {
+        // Deletes what needs only the last look, and puts off what fails
+        let is_due = |volume: VolumeKey| {
+            let known = self.known.get(volume);
+            matches!(known, Some(Known::Unused { since }) if since.elapsed() >= self.options.delete_delay)
+        };
         let start = Instant::now();
         for volume in self.old_volumes() {
-            if self.is_due(volume.key) && self.can_ask(volume.key.shelf) {
+            if start.elapsed() < PAUSE_LIMIT && is_due(volume.key) && self.can_ask(volume.key.shelf) {
                 self.volume_tend(&volume).await;
-            }
-            if start.elapsed() >= PAUSE_LIMIT {
-                return;
             }
         }
         let groups = self.survey.borrow().all_groups();
         for group in groups {
-            if self.is_group_due(&group) && !self.group_tend(&group).await {
+            let is_over = |key| {
+                is_due(key) || matches!(self.known.get(key), Some(Known::Damaged { is_unused: true, .. }))
+            };
+            let mut keys = group.data.iter().map(|v| VolumeKey { shelf: v.shelf, volume: v.volume });
+            if start.elapsed() < PAUSE_LIMIT
+                && group.volumes().all(|volume| self.nodes.can_read(volume.shelf))
+                && keys.all(is_over)
+                && !self.group_tend(&group).await
+            {
                 group.data.iter().for_each(|v| {
                     self.known.put_off(VolumeKey { shelf: v.shelf, volume: v.volume });
                 });
             }
-            if start.elapsed() >= PAUSE_LIMIT {
-                return;
-            }
         }
+        self.paused.set(Some(Instant::now()));
     }
 
     /// Whether a shelf is there, and its node can be expected to answer.
@@ -83,23 +85,6 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         self.shelves.presence(shelf) == Presence::Here && self.nodes.can_read(shelf)
     }
 
-    fn is_group_due(&self, group: &GroupRecord) -> bool {
-        if group.volumes().any(|volume| !self.nodes.can_read(volume.shelf)) {
-            return false;
-        }
-        let is_over = |known| matches!(known, Some(Known::Damaged { is_unused: true, .. }));
-        let mut keys = group.data.iter().map(|v| VolumeKey { shelf: v.shelf, volume: v.volume });
-        keys.all(|key| self.is_due(key) || is_over(self.known.get(key)))
-    }
-
-    /// Whether nothing was used in a volume for so long that nobody reads it any more.
-    fn is_due(&self, volume: VolumeKey) -> bool {
-        let known = self.known.get(volume);
-        matches!(known, Some(Known::Unused { since }) if since.elapsed() >= self.options.delete_delay)
-    }
-}
-
-impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Frees what it can of the volumes that are in no group. One that fails doesn't stop
     /// the others.
     pub(crate) async fn free_all(&self) {
