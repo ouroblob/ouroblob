@@ -17,6 +17,7 @@ use crate::direct;
 use crate::error::Error;
 use crate::format::PAGE;
 use crate::volume_footer::VolumeFooter;
+use crate::volume_header::VolumeHeader;
 use crate::volume_reader::read_at;
 
 /// A volume that nobody writes to any more, whose bytes are read as they are, past the
@@ -48,6 +49,11 @@ impl RawVolume {
         len: u64,
         footer: Option<VolumeFooter>,
     ) -> Result<Self, Error> {
+        if footer.is_none() {
+            // Whoever takes parity for the bytes of a file gets something else
+            let page = read_at(cached, Vec::new(), 0, PAGE).await.map_err(Error::io(&path))?;
+            VolumeHeader::decode(&page).map_err(|reason| Error::Damaged { offset, reason })?;
+        }
         let Some(parity) = footer.and_then(|footer| footer.parity) else {
             return Ok(Self { file, path, offset, start: 0, len, crcs: None });
         };
