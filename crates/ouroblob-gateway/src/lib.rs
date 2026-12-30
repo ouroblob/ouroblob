@@ -6,6 +6,7 @@ mod store;
 
 pub use memory::MemoryObjectReader;
 pub use memory::MemoryObjectWriter;
+pub use memory::MemoryPartWriter;
 pub use memory::MemoryStore;
 pub use object::Bucket;
 pub use object::Condition;
@@ -22,5 +23,6 @@ pub use object::UploadList;
 pub use object::WriterOptions;
 pub use store::ObjectReader;
 pub use store::ObjectWriter;
+pub use store::PartWriter;
 pub use store::Store;
 pub use store::StoreError;

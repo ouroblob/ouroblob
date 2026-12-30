@@ -15,9 +15,16 @@ use crate::ObjectEntry;
 use crate::ObjectList;
 use crate::ObjectReader;
 use crate::ObjectWriter;
+use crate::Part;
+use crate::PartId;
+use crate::PartList;
+use crate::PartWriter;
 use crate::Range;
 use crate::Store;
 use crate::StoreError;
+use crate::Upload;
+use crate::UploadEntry;
+use crate::UploadList;
 use crate::WriterOptions;
 
 /// A store in memory, for tests. Clones are the same store.
@@ -29,18 +36,28 @@ pub struct MemoryStore {
 #[derive(Debug, Default)]
 struct State {
     buckets: BTreeMap<String, MemoryBucket>,
+    uploads_made: u64,
 }
 
 #[derive(Debug)]
 struct MemoryBucket {
     created: SystemTime,
     objects: BTreeMap<String, MemoryObject>,
+    /// By the name of the object and the id.
+    uploads: BTreeMap<(String, String), MemoryUpload>,
 }
 
 #[derive(Clone, Debug)]
 struct MemoryObject {
     object: Object,
     data: Vec<Bytes>,
+}
+
+#[derive(Debug)]
+struct MemoryUpload {
+    created: SystemTime,
+    options: WriterOptions,
+    parts: BTreeMap<u32, (Part, Vec<Bytes>)>,
 }
 
 impl MemoryStore {
@@ -57,6 +74,11 @@ impl MemoryStore {
 impl State {
     fn bucket(&mut self, bucket: &str) -> Result<&mut MemoryBucket, StoreError> {
         self.buckets.get_mut(bucket).ok_or(StoreError::NoBucket)
+    }
+
+    fn upload(&mut self, upload: &Upload) -> Result<&mut MemoryUpload, StoreError> {
+        let key = (upload.name.clone(), upload.id.clone());
+        self.bucket(&upload.bucket)?.uploads.get_mut(&key).ok_or(StoreError::NoUpload)
     }
 }
 
@@ -92,13 +114,15 @@ fn length(data: &[Bytes]) -> u64 {
 impl Store for MemoryStore {
     type ObjectWriter = MemoryObjectWriter;
     type ObjectReader = MemoryObjectReader;
+    type PartWriter = MemoryPartWriter;
 
     async fn bucket_create(&self, bucket: &str) -> Result<(), StoreError> {
         let mut state = self.lock();
         if state.buckets.contains_key(bucket) {
             return Err(StoreError::BucketExists);
         }
-        let empty = MemoryBucket { created: SystemTime::now(), objects: BTreeMap::new() };
+        let empty =
+            MemoryBucket { created: SystemTime::now(), objects: BTreeMap::new(), uploads: BTreeMap::new() };
         state.buckets.insert(bucket.to_owned(), empty);
         Ok(())
     }
@@ -117,7 +141,7 @@ impl Store for MemoryStore {
     async fn bucket_delete(&self, bucket: &str) -> Result<(), StoreError> {
         let mut state = self.lock();
         let found = state.bucket(bucket)?;
-        if !found.objects.is_empty() {
+        if !found.objects.is_empty() || !found.uploads.is_empty() {
             return Err(StoreError::BucketNotEmpty);
         }
         state.buckets.remove(bucket);
@@ -196,6 +220,85 @@ impl Store for MemoryStore {
         self.lock().bucket(bucket)?.objects.remove(name);
         Ok(())
     }
+
+    async fn upload_create(
+        &self,
+        bucket: &str,
+        name: &str,
+        options: WriterOptions,
+    ) -> Result<String, StoreError> {
+        let mut state = self.lock();
+        state.uploads_made += 1;
+        let id = format!("upload-{}", state.uploads_made);
+        let upload = MemoryUpload { created: SystemTime::now(), options, parts: BTreeMap::new() };
+        state.bucket(bucket)?.uploads.insert((name.to_owned(), id.clone()), upload);
+        Ok(id)
+    }
+
+    async fn upload_writer(&self, upload: &Upload, part: u32) -> Result<MemoryPartWriter, StoreError> {
+        self.lock().upload(upload)?;
+        Ok(MemoryPartWriter { store: self.clone(), upload: upload.clone(), number: part, data: Vec::new() })
+    }
+
+    async fn upload_complete(
+        &self,
+        upload: &Upload,
+        parts: &[PartId],
+        etag: String,
+        condition: Option<Condition>,
+    ) -> Result<Object, StoreError> {
+        let mut state = self.lock();
+        let found = state.upload(upload)?;
+        let mut data = Vec::new();
+        for part in parts {
+            match found.parts.get(&part.number) {
+                Some((found, pieces)) if found.etag == part.etag => data.extend_from_slice(pieces),
+                _ => return Err(StoreError::NoPart),
+            }
+        }
+        let options = found.options.clone();
+        let bucket = state.bucket(&upload.bucket)?;
+        bucket.check(&upload.name, condition.as_ref())?;
+        bucket.uploads.remove(&(upload.name.clone(), upload.id.clone()));
+        Ok(bucket.put(&upload.name, options, data, etag))
+    }
+
+    async fn upload_abort(&self, upload: &Upload) -> Result<(), StoreError> {
+        let mut state = self.lock();
+        state.upload(upload)?;
+        state.bucket(&upload.bucket)?.uploads.remove(&(upload.name.clone(), upload.id.clone()));
+        Ok(())
+    }
+
+    async fn upload_list(
+        &self,
+        bucket: &str,
+        prefix: &str,
+        after: Option<(&str, Option<&str>)>,
+        limit: usize,
+    ) -> Result<UploadList, StoreError> {
+        let mut state = self.lock();
+        let is_after = |name: &str, id: &str| match after {
+            None => true,
+            Some((after, None)) => name > after,
+            Some((after, Some(after_id))) => (name, id) > (after, after_id),
+        };
+        let mut uploads = (state.bucket(bucket)?.uploads.iter())
+            .filter(|((name, id), _)| name.starts_with(prefix) && is_after(name, id))
+            .map(|((name, id), upload)| UploadEntry {
+                name: name.clone(),
+                id: id.clone(),
+                created: upload.created,
+            });
+        Ok(UploadList { uploads: uploads.by_ref().take(limit).collect(), more: uploads.next().is_some() })
+    }
+
+    async fn part_list(&self, upload: &Upload, after: u32, limit: usize) -> Result<PartList, StoreError> {
+        let mut state = self.lock();
+        let mut parts =
+            state.upload(upload)?.parts.range(after.saturating_add(1)..).map(|(_, (part, _))| part.clone());
+        Ok(PartList { parts: parts.by_ref().take(limit).collect(), more: parts.next().is_some() })
+    }
 }
 
 /// Writes an object of a [`MemoryStore`].
@@ -219,6 +322,29 @@ impl ObjectWriter for MemoryObjectWriter {
         let bucket = state.bucket(&self.bucket)?;
         bucket.check(&self.name, self.options.condition.as_ref())?;
         Ok(bucket.put(&self.name, self.options, self.data, etag))
+    }
+}
+
+/// Writes a part of an upload of a [`MemoryStore`].
+#[derive(Debug)]
+pub struct MemoryPartWriter {
+    store: MemoryStore,
+    upload: Upload,
+    number: u32,
+    data: Vec<Bytes>,
+}
+
+impl PartWriter for MemoryPartWriter {
+    async fn write(&mut self, data: Bytes) -> Result<(), StoreError> {
+        self.data.push(data);
+        Ok(())
+    }
+
+    async fn close(self, etag: String) -> Result<Part, StoreError> {
+        let mut state = self.store.lock();
+        let part = Part { number: self.number, size: length(&self.data), etag, modified: SystemTime::now() };
+        state.upload(&self.upload)?.parts.insert(self.number, (part.clone(), self.data));
+        Ok(part)
     }
 }
 

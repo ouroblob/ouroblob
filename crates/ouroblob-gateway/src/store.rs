@@ -1,9 +1,15 @@
 use bytes::Bytes;
 
 use crate::Bucket;
+use crate::Condition;
 use crate::Object;
 use crate::ObjectList;
+use crate::Part;
+use crate::PartId;
+use crate::PartList;
 use crate::Range;
+use crate::Upload;
+use crate::UploadList;
 use crate::WriterOptions;
 
 /// Why a store can't do what it was asked for.
@@ -17,12 +23,18 @@ pub enum StoreError {
     /// There is a bucket with that name.
     #[error("the bucket is there already")]
     BucketExists,
-    /// The bucket still has objects.
+    /// The bucket still has objects or uploads.
     #[error("the bucket is not empty")]
     BucketNotEmpty,
     /// There is no such object.
     #[error("there is no such object")]
     NoObject,
+    /// There is no such upload (any more).
+    #[error("there is no such upload")]
+    NoUpload,
+    /// The upload has no such part, or one with another etag.
+    #[error("there is no such part")]
+    NoPart,
     /// The object has none of the bytes of the range.
     #[error("the range is outside the object")]
     OutsideRange,
@@ -45,6 +57,8 @@ pub trait Store: 'static {
     type ObjectWriter: ObjectWriter;
     /// Reads an object.
     type ObjectReader: ObjectReader;
+    /// Writes a part of an upload.
+    type PartWriter: PartWriter;
 
     /// Makes a bucket. If there is one, it stays, and that is an error.
     async fn bucket_create(&self, bucket: &str) -> Result<(), StoreError>;
@@ -87,6 +101,38 @@ pub trait Store: 'static {
     ) -> Result<ObjectList, StoreError>;
     /// Removes an object. If there is none, that is fine.
     async fn object_delete(&self, bucket: &str, name: &str) -> Result<(), StoreError>;
+
+    /// Starts an upload in parts, and returns its id. The options have no condition.
+    async fn upload_create(
+        &self,
+        bucket: &str,
+        name: &str,
+        options: WriterOptions,
+    ) -> Result<String, StoreError>;
+    /// Starts to write a part, which replaces the one with the same number.
+    async fn upload_writer(&self, upload: &Upload, part: u32) -> Result<Self::PartWriter, StoreError>;
+    /// Makes the object from the parts, in that order, and forgets the upload. If a
+    /// part isn't there with its etag, nothing changes.
+    async fn upload_complete(
+        &self,
+        upload: &Upload,
+        parts: &[PartId],
+        etag: String,
+        condition: Option<Condition>,
+    ) -> Result<Object, StoreError>;
+    /// Forgets an upload and its parts.
+    async fn upload_abort(&self, upload: &Upload) -> Result<(), StoreError>;
+    /// Lists the uploads of objects whose names start with `prefix`, after the
+    /// upload `after`: a name, and an id if some of that name are to come.
+    async fn upload_list(
+        &self,
+        bucket: &str,
+        prefix: &str,
+        after: Option<(&str, Option<&str>)>,
+        limit: usize,
+    ) -> Result<UploadList, StoreError>;
+    /// Lists the parts of an upload with numbers higher than `after`.
+    async fn part_list(&self, upload: &Upload, after: u32, limit: usize) -> Result<PartList, StoreError>;
 }
 
 /// Writes an object, which exists only once this is closed. If it is dropped before,
@@ -97,6 +143,16 @@ pub trait ObjectWriter {
     async fn write(&mut self, data: Bytes) -> Result<(), StoreError>;
     /// Makes the object exist, if the condition is true.
     async fn close(self, etag: String) -> Result<Object, StoreError>;
+}
+
+/// Writes a part, which exists only once this is closed. If it is dropped before,
+/// nothing is left.
+#[allow(async_fn_in_trait, reason = "it is used on one thread, so its futures need no Send")]
+pub trait PartWriter {
+    /// Adds data to the end.
+    async fn write(&mut self, data: Bytes) -> Result<(), StoreError>;
+    /// Makes the part exist.
+    async fn close(self, etag: String) -> Result<Part, StoreError>;
 }
 
 /// Reads an object, or a range of it.
