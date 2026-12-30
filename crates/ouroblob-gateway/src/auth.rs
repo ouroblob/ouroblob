@@ -190,3 +190,7 @@ fn other_algorithm() -> S3Error {
         format!("This way of signing is not supported. Please use {ALGORITHM}."),
     )
 }
+
+#[cfg(test)]
+#[path = "tests/auth.rs"]
+mod tests;

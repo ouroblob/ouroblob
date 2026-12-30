@@ -81,3 +81,7 @@ impl fmt::Debug for ChunkSigner {
         f.debug_struct("ChunkSigner").finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+#[path = "tests/content.rs"]
+mod tests;
