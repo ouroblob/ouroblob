@@ -23,6 +23,14 @@ mod memory {
             RecordCatalog::new(self.store.connect())
         }
 
+        async fn has_record(&self, key: &str) -> bool {
+            self.join().await.store.record_get(key).await.expect("reads it").is_some()
+        }
+
+        async fn remove_record(&self, key: &str) {
+            self.join().await.record_remove(key).await.expect("deletes it");
+        }
+
         fn unique(&self) -> u64 {
             self.last.set(self.last.get() + 1);
             self.last.get()
@@ -56,6 +64,14 @@ mod oxia {
             // The only namespace of a standalone server
             let options = OxiaOptions { namespace: "default".into(), ..OxiaOptions::new(address) };
             RecordCatalog::new(OxiaMeta::connect(options).await.expect("connects"))
+        }
+
+        async fn has_record(&self, key: &str) -> bool {
+            self.join().await.store.record_get(key).await.expect("reads it").is_some()
+        }
+
+        async fn remove_record(&self, key: &str) {
+            self.join().await.record_remove(key).await.expect("deletes it");
         }
 
         fn unique(&self) -> u64 {

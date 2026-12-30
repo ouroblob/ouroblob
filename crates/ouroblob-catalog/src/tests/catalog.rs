@@ -17,6 +17,12 @@ pub(crate) trait Store {
     /// Starts a process.
     async fn join(&self) -> Self::Catalog;
 
+    /// Returns whether there is a record with this key.
+    async fn has_record(&self, key: &str) -> bool;
+
+    /// Deletes a record, whatever it means to the others.
+    async fn remove_record(&self, key: &str);
+
     /// Returns a number that no other test on the store uses.
     fn unique(&self) -> u64;
 }
@@ -48,6 +54,11 @@ macro_rules! catalog_tests {
             test_the_parts_go_with_the_upload_or_the_object
             test_uploads_are_listed_until_they_end
             test_an_object_has_all_its_parts_whatever_happens_at_once
+        }
+        crate::catalog::tests::catalog_tests! { @each chunk, $store, { $(#[$attr])+ },
+            test_a_chunk_is_used_while_its_owner_lists_it
+            test_the_copies_of_a_part_can_move
+            test_only_old_parts_that_nobody_has_are_cleaned_up
         }
     };
     (@each $module:ident, $store:expr, $attrs:tt, $($name:ident)+) => {
