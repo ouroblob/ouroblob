@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use crate::config::Config;
 use crate::error::Error;
+use crate::logs;
 
 const HELP: &str = "\
 Usage:
@@ -40,6 +41,7 @@ impl Command {
             Self::Version => print(VERSION),
             Self::Node { config } => {
                 let config = Config::read(&config)?;
+                logs::init()?;
                 print(&format!("{:?}\n{:?}\n", config.oxia(), config.node()))
             }
         }

@@ -1,6 +1,8 @@
 use std::io;
 use std::path::PathBuf;
 
+use tracing_subscriber::filter::ParseError;
+
 /// Why the program fails.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
@@ -13,6 +15,9 @@ pub(crate) enum Error {
     /// The config file has something else in it than it should.
     #[error("wrong config in {}: {source}", path.display())]
     Config { path: PathBuf, source: toml::de::Error },
+    /// `RUST_LOG` makes no sense.
+    #[error("wrong RUST_LOG: {0}")]
+    LogFilter(#[source] ParseError),
     /// The output can't be written.
     #[error("can't write the output: {0}")]
     Output(#[source] io::Error),

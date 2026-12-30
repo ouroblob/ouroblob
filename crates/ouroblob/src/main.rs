@@ -3,6 +3,7 @@
 mod command;
 mod config;
 mod error;
+mod logs;
 
 use std::env;
 use std::io;
