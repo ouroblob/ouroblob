@@ -165,6 +165,8 @@ impl Scene {
     }
 
     async fn toggle(&self, dir: &'static str) {
+        // Also before it is done
+        self.disturb();
         let done = if self.empty.borrow_mut().remove(dir) {
             // It fails if somebody has written there
             compio::fs::remove_dir(dir).await
