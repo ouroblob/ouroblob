@@ -26,25 +26,29 @@ use ouroblob_types::Uuid;
 #[derive(Clone, Debug)]
 pub struct RemoteMeta {
     meta: MemoryMeta,
-    /// Whether half of the answers get lost, after the store has done its part.
+    /// Whether some of the questions and the answers get lost.
     lossy: Rc<Cell<bool>>,
 }
 
 impl RemoteMeta {
-    /// While `lossy` is set, half of the answers get lost, although the store has
-    /// done what it was asked to.
+    /// While `lossy` is set, half of the calls fail: the question gets lost, or the
+    /// answer, after the store has done its part.
     pub fn new(meta: MemoryMeta, lossy: Rc<Cell<bool>>) -> Self {
         Self { meta, lossy }
     }
 
     async fn ask<T>(&self, answer: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
         sleep(Duration::from_micros(below(5000))).await;
+        self.lose("question")?;
         let answer = answer.await?;
         sleep(Duration::from_micros(below(5000))).await;
-        if self.lossy.get() && chance(0.5) {
-            return Err(Error::Store("the answer got lost".into()));
-        }
+        self.lose("answer")?;
         Ok(answer)
+    }
+
+    fn lose(&self, what: &str) -> Result<(), Error> {
+        let lost = self.lossy.get() && chance(0.3);
+        if lost { Err(Error::Store(format!("the {what} got lost").into())) } else { Ok(()) }
     }
 }
 
