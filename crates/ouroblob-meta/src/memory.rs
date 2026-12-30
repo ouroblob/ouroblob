@@ -89,7 +89,7 @@ impl MemoryStore {
     }
 
     fn check(&self) -> Result<(), Error> {
-        if self.lock().away { Err(Error::Store("the store is away".into())) } else { Ok(()) }
+        if self.lock().away { Err(Error::Unreachable("it is away".into())) } else { Ok(()) }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

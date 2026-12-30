@@ -41,6 +41,10 @@ pub enum Error {
         /// What is wrong with it.
         reason: String,
     },
+    /// The store of the cluster state can't be reached, or doesn't answer. It may
+    /// work later.
+    #[error("the meta store can't be reached: {0}")]
+    Unreachable(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The store of the cluster state failed.
     #[error("the meta store failed: {0}")]
     Store(#[source] Box<dyn std::error::Error + Send + Sync>),

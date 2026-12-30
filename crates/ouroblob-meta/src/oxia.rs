@@ -274,7 +274,11 @@ fn value(record: &GetResult) -> &[u8] {
 }
 
 fn store(error: OxiaError) -> Error {
-    Error::Store(Box::new(error))
+    if error.is_retryable() || matches!(error, OxiaError::Timeout) {
+        Error::Unreachable(Box::new(error))
+    } else {
+        Error::Store(Box::new(error))
+    }
 }
 
 #[cfg(test)]

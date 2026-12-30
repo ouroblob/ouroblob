@@ -584,6 +584,6 @@ async fn test_a_stop_while_the_store_is_away_leaves_the_claims() {
     let process = run(&store, &[1]).await;
     store.set_away(true);
     let error = stop(process).await.expect_err("the store is away");
-    assert!(matches!(error, Error::Meta(ouroblob_meta::Error::Store(_))), "{error}");
+    assert!(matches!(error, Error::Meta(ouroblob_meta::Error::Unreachable(_))), "{error}");
     assert_claimed(&store, &[1]);
 }
