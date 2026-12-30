@@ -2436,7 +2436,6 @@ version = "0.0.1"
 dependencies = [
  "bytes",
  "compio",
- "crc32c",
  "compio-dst",
  "fastrand",
  "futures-channel",

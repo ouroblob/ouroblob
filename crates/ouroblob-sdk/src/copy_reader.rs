@@ -9,6 +9,7 @@ use grpc_compio::client::Channel;
 use ouroblob_proto::ReadRequest;
 use ouroblob_proto::ouroblob_client::OuroblobClient;
 use ouroblob_types::Offset;
+use ouroblob_types::crc32c;
 
 use crate::Error;
 
@@ -31,7 +32,7 @@ pub(crate) async fn copy_read(
         let piece = in_time(stream.message()).await?;
         let piece = piece.ok_or_else(|| Status::data_loss("the node has sent too little"))?;
         let length = piece.data.len() as u64;
-        if length == 0 || length > range.end - range.start || crc32c::crc32c(&piece.data) != piece.crc32c {
+        if length == 0 || length > range.end - range.start || crc32c(&piece.data) != piece.crc32c {
             return Err(Status::data_loss("the node has sent something else"));
         }
         range.start += length;

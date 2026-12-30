@@ -20,6 +20,7 @@ use ouroblob_proto::ouroblob_server::Ouroblob;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use ouroblob_types::VolumeId;
+use ouroblob_types::crc32c;
 
 use crate::slot::DataSlot;
 use crate::slot::Stopped;
@@ -98,6 +99,6 @@ fn until_stopped(
 fn pieces(mut data: Bytes) -> impl Iterator<Item = ReadResponse> {
     iter::from_fn(move || {
         let piece = data.split_to(data.len().min(PIECE));
-        (!piece.is_empty()).then(|| ReadResponse { crc32c: crc32c::crc32c(&piece), data: piece })
+        (!piece.is_empty()).then(|| ReadResponse { crc32c: crc32c(&piece), data: piece })
     })
 }

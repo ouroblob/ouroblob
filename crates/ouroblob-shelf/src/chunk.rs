@@ -1,5 +1,6 @@
 use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
+use ouroblob_types::crc32c;
 
 use crate::format::seal;
 use crate::format::u16_at;
@@ -109,7 +110,7 @@ pub(crate) fn chunk_size(data_len: usize, owner_len: usize) -> usize {
 pub(crate) fn check_blocks(data: &[u8], crcs: &[u8]) -> Result<u32, &'static str> {
     let mut all = 0;
     for (index, block) in data.chunks(BLOCK).enumerate() {
-        let crc = crc32c::crc32c(block);
+        let crc = crc32c(block);
         if crcs.get(index * CRC..(index + 1) * CRC) != Some(&crc.to_le_bytes()) {
             return Err("the data has a wrong CRC");
         }

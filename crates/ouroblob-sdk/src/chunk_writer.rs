@@ -14,6 +14,7 @@ use ouroblob_proto::MAX_CHUNK;
 use ouroblob_proto::WriteRequest;
 use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::Stopwatch;
+use ouroblob_types::crc32c;
 
 use crate::Error;
 use crate::copies::Copies;
@@ -104,7 +105,7 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
         }
         let copies = self.copies.clone();
         let length = data.len() as u64;
-        let request = WriteRequest { crc32c: crc32c::crc32c(&data), data, owner: self.owner.clone() };
+        let request = WriteRequest { crc32c: crc32c(&data), data, owner: self.owner.clone() };
         // As a task, it goes on while the caller gets more data
         self.writing.push_back(spawn(async move {
             let offsets = copies.write(request).await?;

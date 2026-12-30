@@ -1,6 +1,7 @@
 use bytes::Bytes;
 use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
+use ouroblob_types::crc32c;
 
 use crate::chunk::BLOCK;
 use crate::chunk::CRC;
@@ -30,7 +31,7 @@ impl NewChunk {
         if data.len() > MAX_DATA {
             return Err(Error::InvalidArgument { reason: "the data is longer than 8 MiB" });
         }
-        let block_crcs: Vec<u32> = data.chunks(BLOCK).map(crc32c::crc32c).collect();
+        let block_crcs: Vec<u32> = data.chunks(BLOCK).map(crc32c).collect();
         // Made of the CRCs of the blocks, so that those are right as well
         let data_crc = data
             .chunks(BLOCK)
