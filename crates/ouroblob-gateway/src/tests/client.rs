@@ -15,6 +15,8 @@ use crate::AccessKey;
 use crate::MemoryStore;
 use crate::Server;
 use crate::ServerOptions;
+use crate::Store;
+use crate::StoreError;
 use crate::clock::iso8601;
 use crate::encoding::Query;
 use crate::encoding::decode_path;
@@ -46,13 +48,20 @@ impl Client {
     /// Starts it with other options.
     pub(crate) async fn start_with(change: impl FnOnce(&mut ServerOptions)) -> Self {
         let store = MemoryStore::new();
+        Self::start_on(async move || Ok(store.clone()), change).await
+    }
+
+    /// Starts it with another store.
+    pub(crate) async fn start_on<S: Store>(
+        open: impl AsyncFn() -> Result<S, StoreError> + Send + Sync + 'static,
+        change: impl FnOnce(&mut ServerOptions),
+    ) -> Self {
         let key = AccessKey { access_key: "key".into(), secret_key: SECRET_KEY.into() };
         let mut options = ServerOptions::new(([127, 0, 0, 1], 0).into(), vec![key]);
         options.threads = NonZeroUsize::new(1);
         options.domain = Some("s3.test".to_owned());
         change(&mut options);
-        let server = Server::start(options, async move || Ok(store.clone())).await.expect("starts");
-        Self { server }
+        Self { server: Server::start(options, open).await.expect("starts") }
     }
 
     /// Sends a request with a signature, and `uri` as it is.

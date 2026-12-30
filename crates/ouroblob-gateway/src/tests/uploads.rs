@@ -87,3 +87,28 @@ async fn test_an_upload_is_given_up() {
     assert_eq!(answer.error(), (404, "NoSuchUpload"));
     assert_eq!(client.send("DELETE", "/bucket", &[], "").status, 204);
 }
+
+#[compio::test]
+async fn test_an_upload_is_completed_by_two_at_once() {
+    let store = ouroblob_meta::MemoryStore::new();
+    let open = async move || {
+        let meta = store.connect();
+        Ok(ouroblob_sdk::Client::new(ouroblob_catalog::MemoryCatalog::new(meta.clone()), meta, ""))
+    };
+    // Each request can come to another thread
+    let client = Client::start_on(open, |options| options.threads = std::num::NonZeroUsize::new(4)).await;
+    client.send("PUT", "/bucket", &[], "");
+    for round in 0..50 {
+        let answer = client.send("POST", &format!("/bucket/{round}?uploads"), &[], "");
+        let id = answer.text("UploadId").expect("it is made");
+        let upload = format!("/bucket/{round}?uploadId={id}");
+        let parts = document(&[(1, &put_part(&client, &upload, "1", ""))]);
+        let complete = || client.send("POST", &upload, &[], &parts);
+        let answers = std::thread::scope(|scope| {
+            [scope.spawn(complete), scope.spawn(complete)].map(|answer| answer.join().expect("answers"))
+        });
+        for answer in answers {
+            assert_eq!(answer.status, 200, "{round}: {}", answer.body);
+        }
+    }
+}
