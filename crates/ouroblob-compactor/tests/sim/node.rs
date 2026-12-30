@@ -1,0 +1,141 @@
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use bytes::Bytes;
+use futures_util::lock::Mutex;
+use ouroblob_compactor::Error;
+use ouroblob_compactor::VolumeInfo;
+use ouroblob_compactor::VolumeKey;
+use ouroblob_compactor::VolumeKind;
+use ouroblob_meta::DiskStats;
+use ouroblob_meta::MemoryMeta;
+use ouroblob_meta::MemoryStore;
+use ouroblob_meta::Meta;
+use ouroblob_meta::NodeRecord;
+use ouroblob_meta::NodeStats;
+use ouroblob_shelf::Shelf;
+use ouroblob_shelf::ShelfOptions;
+use ouroblob_shelf::Volume;
+use ouroblob_types::Disk;
+use ouroblob_types::NodeId;
+use ouroblob_types::Offset;
+use ouroblob_types::ShelfId;
+use ouroblob_types::Uuid;
+
+/// The size at which a volume is closed.
+const FULL: u64 = 64 << 10;
+
+/// When a simulation starts, in milliseconds since 1970.
+const START_MS: u64 = 1_735_689_600_000;
+
+/// A node with one shelf, which has the same number.
+#[derive(Debug)]
+pub struct Node {
+    pub id: NodeId,
+    store: MemoryStore,
+    running: RefCell<Option<Rc<Running>>>,
+    /// The connection to the store of the last process.
+    session: RefCell<Option<MemoryMeta>>,
+    pub free_bytes: Cell<u64>,
+}
+
+#[derive(Debug)]
+pub struct Running {
+    pub shelf: Shelf,
+    open: Mutex<Option<Volume>>,
+}
+
+impl Node {
+    /// Makes a node that doesn't run yet.
+    pub fn new(id: u64, store: &MemoryStore) -> Self {
+        let (running, session) = Default::default();
+        Self { id: NodeId::new(id), store: store.clone(), running, session, free_bytes: Cell::new(1 << 40) }
+    }
+
+    pub fn shelf_id(&self) -> ShelfId {
+        ShelfId::new(self.id.get())
+    }
+
+    fn dir(&self) -> String {
+        format!("/node{}", self.id)
+    }
+
+    /// Starts the next process, once the store has forgotten the last one.
+    pub async fn start(&self) {
+        self.end_session();
+        let (id, uuid) = (self.shelf_id(), Uuid::from_u128(self.id.get().into()));
+        let options = ShelfOptions { id, uuid, disk: Disk::Ssd, create: true };
+        let shelf = Shelf::open(self.dir(), options).await.expect("opens it");
+        let session = self.store.connect();
+        let record = NodeRecord { data_address: self.id.to_string(), ..NodeRecord::default() };
+        session.node_claim(self.id, record).await.expect("is free");
+        session.shelf_claim(id, self.id).await.expect("is free");
+        let ssd =
+            DiskStats { shelves: 1, writable: 1, total_bytes: 1 << 40, free_bytes: self.free_bytes.get() };
+        session.node_report(self.id, NodeStats { ssd, ..NodeStats::default() }).await.expect("has it");
+        self.session.replace(Some(session));
+        self.running.replace(Some(Rc::new(Running { shelf, open: Mutex::default() })));
+    }
+
+    /// Ends the process, which leaves its volume open, and its claims.
+    pub fn kill(&self) {
+        self.running.take();
+    }
+
+    /// Lets the store forget the process.
+    pub fn end_session(&self) {
+        if let Some(session) = self.session.take() {
+            session.end_session();
+        }
+    }
+
+    pub fn running(&self) -> Result<Rc<Running>, Error> {
+        self.running.borrow().clone().ok_or_else(|| Error::Node(format!("node {} is down", self.id)))
+    }
+
+    pub async fn volumes(&self) -> Result<Vec<VolumeInfo>, Error> {
+        let running = self.running()?;
+        let mut volumes = Vec::new();
+        for volume in running.shelf.volume_list().await.map_err(failed)? {
+            // The times of simulated files count from the start of the simulation
+            let start_ms = if volume.closed { 0 } else { START_MS };
+            volumes.push(VolumeInfo {
+                key: VolumeKey { shelf: self.shelf_id(), volume: volume.id },
+                kind: VolumeKind::Data,
+                length: volume.len,
+                closed_ms: (!volume.in_use).then_some(start_ms + volume.closed_ms),
+            });
+        }
+        Ok(volumes)
+    }
+
+    pub async fn write(&self, owner: Bytes, data: Bytes) -> Result<Offset, Error> {
+        let running = self.running()?;
+        let mut open = running.open.lock().await;
+        if let Some(full) = open.take_if(|volume| volume.len() >= FULL) {
+            full.close().await.map_err(failed)?;
+        }
+        if open.is_none() {
+            *open = Some(running.shelf.volume_create().await.map_err(failed)?);
+        }
+        let volume = open.as_ref().expect("it was just opened");
+        let crc = crc32c::crc32c(&data);
+        let offset = volume.write(owner, data, crc).await.map_err(failed)?;
+        volume.sync().await.map_err(failed)?;
+        Ok(offset)
+    }
+
+    /// Closes the volume that is written to, as when it is full.
+    pub async fn close(&self) {
+        let Ok(running) = self.running() else { return };
+        let open = running.open.lock().await.take();
+        if let Some(open) = open {
+            open.close().await.expect("the disk works");
+        }
+    }
+}
+
+pub fn failed(error: ouroblob_shelf::Error) -> Error {
+    Error::Node(error.to_string())
+}

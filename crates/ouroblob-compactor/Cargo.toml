@@ -30,5 +30,6 @@ compio = { workspace = true, features = ["time"] }
 compio-dst = { workspace = true, features = ["time"] }
 
 [target.'cfg(compio_sim)'.dev-dependencies]
+ouroblob-shelf.workspace = true
 compio-dst = { workspace = true, features = ["macros"] }
 compio-sim.workspace = true
