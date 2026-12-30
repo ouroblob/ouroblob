@@ -42,3 +42,7 @@ impl FromStr for Offset {
         parse().ok_or_else(|| ParseOffsetError(text.into()))
     }
 }
+
+#[cfg(test)]
+#[path = "tests/offset.rs"]
+mod tests;
