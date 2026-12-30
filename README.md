@@ -4,7 +4,7 @@
 
 <h2 align="center">ouroblob</h2>
 
-A distributed object store for objects of any size. It speaks S3.
+**Endless S3 storage for your AI infra.** A distributed object store for objects of any size.
 
 <p align="center">
   <a href="skills/README.md">Skills</a> | <a href="skills/getting-started/SKILL.md">Getting started</a> | <a href="skills/kubernetes/SKILL.md">Kubernetes</a> | <a href="tests/perf/RESULTS.md">Performance</a> | <a href="https://github.com/ouroblob/ouroblob/releases">Releases</a>
@@ -17,12 +17,13 @@ A distributed object store for objects of any size. It speaks S3.
 
 ### Why ouroblob
 
-- **Works with S3 clients**, such as the AWS command line, rclone and the AWS SDKs.
-- **Survives lost disks and nodes.** New data has three copies on three nodes. From six nodes on, old data takes half that space, and still survives the loss of any two.
-- **Heals itself.** Copies that are missing or damaged are made again, and the space of deleted objects comes back.
-- **Runs on plain disks.** Mount a disk, and a running node finds it. The state of the cluster is in [Oxia](https://github.com/oxia-db/oxia).
+- **∞ volumes.** Out of space? Add a disk or a node, and keep going.
+- **Low latency.** Your GPUs compute, they don't wait.
+- **Hot stays fast, cold gets cheap.** Data moves by itself as it ages. Coming: cold data at any cheaper vendor.
+- **S3 compatible.** Change the address, keep your code.
+- **RDMA.** Coming: straight from memory to memory.
 
-The name joins *ouroboros*, the snake that eats its own tail, with *blob*. It is in early development, and runs on Linux.
+The name joins *ouroboros*, the snake that eats its own tail, with *blob*. It keeps its state in [Oxia](https://github.com/oxia-db/oxia), is in early development, and runs on Linux.
 
 ### Try it
 
