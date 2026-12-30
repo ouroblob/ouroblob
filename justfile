@@ -50,6 +50,10 @@ s3-tests *args:
 perf target="cluster" *workloads:
     tests/perf/run.sh "$@"
 
+# Build the image with the tests that run for long in a cluster: see tests/cluster.
+tests-image tag="ouroblob-tests:dev" *args:
+    docker build --tag {{tag}} --file tests/cluster/Dockerfile {{args}} .
+
 # Build the container image.
 image tag="ouroblob:dev" *args:
     docker build --tag {{tag}} {{args}} .
