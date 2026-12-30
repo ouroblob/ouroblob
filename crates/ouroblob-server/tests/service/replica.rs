@@ -14,7 +14,10 @@ use ouroblob_group::ReplicaVolumes;
 use ouroblob_group::Scheme;
 use ouroblob_group::restore;
 use ouroblob_proto::ReadRequest;
+use ouroblob_proto::replica::ChunkCheckRequest;
 use ouroblob_proto::replica::ChunkListRequest;
+use ouroblob_proto::replica::ChunkState;
+use ouroblob_proto::replica::ExpectedChunk;
 use ouroblob_proto::replica::Volume;
 use ouroblob_proto::replica::VolumeDeleteRequest;
 use ouroblob_proto::replica::VolumeId;
@@ -288,12 +291,16 @@ async fn test_what_a_newer_version_has_written_is_told_from_damage() {
         pieces.message().await
     };
     assert_eq!(answer.await.expect_err("nobody knows it").code(), Code::Unimplemented);
+    let both = [(id.volume, positions[0], data(1, 100)), (id.volume, positions[1], data(2, 100))];
+    let expected = [ChunkState::NotChecked, ChunkState::Same];
+    assert_eq!(check(&client, id.shelf, &both).await.expect("works"), expected);
 
     // The version of the volume
     change(0, 4096, 8);
     let listed = self::list(&client, id.shelf).await.remove(0);
     assert_eq!((listed.kind(), listed.closed, listed.abandoned), (VolumeKind::Unset, true, false));
     assert_eq!(chunks(&client, id).await.expect_err("nobody knows it").code(), Code::Unimplemented);
+    assert_eq!(check(&client, id.shelf, &both).await.expect("works"), [ChunkState::NotChecked; 2]);
     node.stop().await;
 }
 
@@ -320,4 +327,71 @@ async fn test_without_a_secret_nobody_is_served() {
     let error =
         Server::start(options, NodeId::new(1), Trust::default()).await.expect_err("anyone could call it");
     assert!(matches!(error, ouroblob_server::Error::NoSecret), "{error}");
+}
+
+/// Returns what the node says about these chunks: a volume, a position and the data that
+/// should be there.
+async fn check(client: &Client, shelf: u64, chunks: &[(u64, u64, Bytes)]) -> Result<Vec<ChunkState>, Status> {
+    let expected = |(volume, position, data): &(u64, u64, Bytes)| ExpectedChunk {
+        volume: *volume,
+        position: *position,
+        crc32c: crc32c::crc32c(data),
+    };
+    let request = ChunkCheckRequest { shelf, chunks: chunks.iter().map(expected).collect() };
+    let answer = client.chunk_check(request).await?.into_inner();
+    Ok(answer.states().collect())
+}
+
+#[compio::test]
+async fn test_chunks_are_compared_with_what_they_should_be() {
+    let Some(node) = Node::start(1).await else { return };
+    let client = node.replica_client().await;
+    let lens = [100_000, 8 << 20, 0, 5];
+    let parts: Vec<_> = lens.iter().enumerate().map(|(seed, len)| chunk(seed, *len)).collect();
+    let (id, positions, _) = volume(&client, VolumeKind::Data, parts.clone()).await;
+    let (last, others, _) = volume(&client, VolumeKind::Data, parts).await;
+    let (parity, ..) = volume(&client, VolumeKind::Parity, vec![bytes(data(1, 9000))]).await;
+
+    // They are read in another order than they are asked for
+    let mut chunks: Vec<_> = lens
+        .iter()
+        .enumerate()
+        .flat_map(|(seed, len)| {
+            [(last.volume, others[seed], data(seed, *len)), (id.volume, positions[seed], data(seed, *len))]
+        })
+        .collect();
+    assert_eq!(check(&client, id.shelf, &chunks).await.expect("works"), [ChunkState::Same; 8]);
+    chunks[2].2 = data(5, 7);
+    chunks[3].1 += 8;
+    chunks[4].1 = 1 << 40;
+    chunks[5].0 = 77;
+    chunks[6].0 = parity.volume;
+    let expected = [
+        ChunkState::Same,
+        ChunkState::Same,
+        ChunkState::Other,
+        ChunkState::Missing,
+        ChunkState::Missing,
+        ChunkState::Missing,
+        ChunkState::Damaged,
+        ChunkState::Same,
+    ];
+    assert_eq!(check(&client, id.shelf, &chunks).await.expect("works"), expected);
+
+    // A byte in the data isn't noticed, but one in the header is
+    let path = node.shelf().join(format!("volumes/{}.vol", id.volume));
+    let mut file = std::fs::read(&path).expect("reads it");
+    file[positions[0] as usize + 1000] ^= 1;
+    file[positions[1] as usize + 9] ^= 1;
+    std::fs::write(&path, file).expect("writes it");
+    let chunks: Vec<_> = (0..4).map(|seed| (id.volume, positions[seed], data(seed, lens[seed]))).collect();
+    let expected = [ChunkState::Same, ChunkState::Damaged, ChunkState::Same, ChunkState::Same];
+    assert_eq!(check(&client, id.shelf, &chunks).await.expect("works"), expected);
+    assert_eq!(check(&client, id.shelf, &[]).await.expect("works"), []);
+
+    let error = check(&client, 99, &chunks).await.expect_err("it has no such shelf");
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    let many = vec![chunks[0].clone(); 1025];
+    let error = check(&client, id.shelf, &many).await.expect_err("these are too many");
+    assert_eq!(error.code(), Code::InvalidArgument);
 }
