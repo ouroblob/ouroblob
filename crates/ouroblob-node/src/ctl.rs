@@ -21,6 +21,7 @@ use ouroblob_meta::Meta;
 use ouroblob_meta::NewShelf;
 use ouroblob_meta::NodeRecord;
 use ouroblob_meta::NodeStats;
+use ouroblob_meta::ShelfRecord;
 use ouroblob_meta::ShelfState;
 use ouroblob_meta::ShelfStats;
 use ouroblob_meta::ShelfStatus;
@@ -32,6 +33,8 @@ use ouroblob_types::Uuid;
 use crate::Error;
 use crate::NodeOptions;
 use crate::ShelfOptions;
+use crate::probe::Found;
+use crate::probe::disk_kind;
 use crate::probe::probe;
 use crate::stats::add_up;
 use crate::stats::has_room;
@@ -75,8 +78,8 @@ pub struct Ctl<M> {
 /// The place of a shelf, whether it could be opened or not.
 #[derive(Debug)]
 struct Slot {
-    /// The kind of its disk.
-    disk: Disk,
+    /// The kind of its disk, once it was found.
+    disk: Option<Disk>,
     /// The file system, once it was found.
     uuid: Option<Uuid>,
     /// Open and claimed, or why not.
@@ -297,7 +300,7 @@ impl<M: Meta> Ctl<M> {
         let stats = {
             let slots = self.slots.borrow();
             let usable = |slot: &Slot| Some(slot.shelf.as_ref().ok().filter(|open| open.active)?.stats);
-            add_up(slots.values().map(|slot| (slot.disk, usable(slot))))
+            add_up(slots.values().filter_map(|slot| Some((slot.disk?, usable(slot)))))
         };
         if self.reported.get().is_some_and(|last| !node_changed(&last, &stats)) {
             return;
@@ -405,8 +408,8 @@ impl<M: Meta> Ctl<M> {
         let slots = self.slots.borrow();
         slots
             .values()
-            .filter(|slot| slot.disk == disk)
             .filter_map(|slot| slot.shelf.as_ref().ok())
+            .filter(|open| open.shelf.info().disk == disk)
             .filter(|open| open.active && open.stats.status != ShelfStatus::Failing)
             .map(|open| &open.shelf)
             // All of this may be different from when it was measured
@@ -445,10 +448,9 @@ impl<M: Meta> Ctl<M> {
     }
 
     /// Finds the file system of a shelf, which no other shelf may be on.
-    async fn find(&self, dir: &Path) -> Result<NewShelf, Error> {
+    async fn find(&self, dir: &Path) -> Result<Found, Error> {
         let not_open = || Error::NotOpen { dir: dir.into() };
-        let disk = self.slots.borrow().get(dir).ok_or_else(not_open)?.disk;
-        let found = probe(dir, disk, &self.options.zone).await;
+        let found = probe(dir).await;
         // Without an await until it is noted, as others may look at the same time
         let mut slots = self.slots.borrow_mut();
         slots.get_mut(dir).ok_or_else(not_open)?.uuid = None;
@@ -462,23 +464,18 @@ impl<M: Meta> Ctl<M> {
 
     /// Registers, opens and claims a shelf. A crash at any point is fine: the
     /// next start goes on from there.
-    async fn open_found(&self, dir: &Path, found: NewShelf) -> Result<Open, Error> {
-        let (uuid, disk) = (found.uuid, found.disk);
+    async fn open_found(&self, dir: &Path, found: Found) -> Result<Open, Error> {
+        let uuid = found.uuid;
         let record = match self.meta.find_shelf(uuid).await? {
             Some(record) => record,
-            None if self.meta.setting(AUTO_REGISTER_SHELVES).await? => {
-                self.meta.register_shelf(found).await?
-            }
-            None => return Err(Error::NotRegistered { dir: dir.into(), uuid }),
+            None => self.register(dir, found).await?,
         };
-        let id = record.id;
+        // Linux may say something else now
+        let (id, disk) = (record.id, record.shelf.disk);
+        self.note_kind(dir, disk);
         if record.state == ShelfState::Removed {
             return Err(Error::Removed { shelf: id });
         }
-        if record.shelf.disk != disk {
-            return Err(Error::WrongDisk { shelf: id, registered: record.shelf.disk, configured: disk });
-        }
-
         if self.given_up.borrow().iter().any(|shelf| shelf.info().uuid == uuid) {
             // Somebody still writes to it
             return Err(ouroblob_shelf::Error::Locked { dir: dir.into() }.into());
@@ -497,6 +494,25 @@ impl<M: Meta> Ctl<M> {
         let stats = self.stats(&shelf).await?;
         self.meta.claim_shelf(id, self.options.id).await?;
         Ok(Open { shelf, active: record.state != ShelfState::Draining, stats, reported: None })
+    }
+
+    /// Registers the disk at `dir`, if the settings allow it.
+    async fn register(&self, dir: &Path, found: Found) -> Result<ShelfRecord, Error> {
+        let disk = disk_kind(dir).await?;
+        self.note_kind(dir, disk);
+        let Found { uuid, capacity_bytes, filesystem, device, serial } = found;
+        if !self.meta.setting(AUTO_REGISTER_SHELVES).await? {
+            return Err(Error::NotRegistered { dir: dir.into(), uuid });
+        }
+        let zone = self.options.zone.clone();
+        let shelf = NewShelf { uuid, disk, zone, capacity_bytes, filesystem, device, serial };
+        Ok(self.meta.register_shelf(shelf).await?)
+    }
+
+    fn note_kind(&self, dir: &Path, disk: Disk) {
+        if let Some(slot) = self.slots.borrow_mut().get_mut(dir) {
+            slot.disk = Some(disk);
+        }
     }
 
     /// What the cluster is told about the node.
@@ -519,7 +535,7 @@ fn open_at<'a>(slots: &'a mut BTreeMap<PathBuf, Slot>, dir: &Path) -> Option<&'a
 fn closed(options: &NodeOptions) -> BTreeMap<PathBuf, Slot> {
     let slot = |shelf: &ShelfOptions| {
         let error = Error::NotOpen { dir: shelf.dir.clone() };
-        (shelf.dir.clone(), Slot { disk: shelf.disk, uuid: None, shelf: Err(Arc::new(error)) })
+        (shelf.dir.clone(), Slot { disk: None, uuid: None, shelf: Err(Arc::new(error)) })
     };
     options.shelves.iter().map(slot).collect()
 }

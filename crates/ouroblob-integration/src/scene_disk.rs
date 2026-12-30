@@ -37,6 +37,8 @@ pub struct SceneDisk {
     pub other: RefCell<Option<MemoryMeta>>,
     /// Whether the node has a reason to give it up.
     pub(crate) taken: Cell<bool>,
+    /// Whether the process of the node must know its kind.
+    pub(crate) known: Cell<bool>,
     /// Whether a writer got an error of the disk.
     pub(crate) bad: Cell<bool>,
     /// When the process of the node was started.
@@ -64,6 +66,7 @@ impl SceneDisk {
             missing: Cell::default(),
             other: RefCell::default(),
             taken: Cell::default(),
+            known: Cell::default(),
             bad: Cell::default(),
             process_since: Cell::default(),
             used_since: Cell::default(),

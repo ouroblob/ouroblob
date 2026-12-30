@@ -143,6 +143,7 @@ impl Scene {
     /// Starts the node after it was killed.
     pub fn restart(&self, node: &NodeProcess) {
         for disk in &self.disks {
+            disk.known.set(false);
             disk.bad.set(false);
             disk.process_since.set(elapsed());
             disk.used_since.set(None);

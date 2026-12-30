@@ -27,6 +27,12 @@ async fn plug_as(number: u32, uuid: u128) {
     compio::fs::write(format!("/disk{number}.uuid"), content).await.0.expect("writes it");
 }
 
+/// Puts a disk at `/disk<number>` whose kind is said to be that.
+async fn plug_kind(number: u32, kind: &str) {
+    let content = format!("{} {kind}", Uuid::from_u128(number.into()));
+    compio::fs::write(format!("/disk{number}.uuid"), content).await.0.expect("writes it");
+}
+
 async fn plug(number: u32) {
     plug_as(number, number.into()).await;
 }
@@ -106,8 +112,16 @@ async fn test_a_disk_keeps_its_id_wherever_it_is() {
 async fn test_a_registration_that_was_cut_off_is_finished() {
     let store = MemoryStore::new();
     plug(1).await;
-    let found = probe("/disk1".as_ref(), Disk::Ssd, "a").await.expect("has a UUID");
-    let record = store.connect().register_shelf(found).await.expect("registers it");
+    let shelf = NewShelf {
+        uuid: Uuid::from_u128(1),
+        disk: Disk::Ssd,
+        zone: "a".into(),
+        capacity_bytes: 1,
+        filesystem: String::new(),
+        device: String::new(),
+        serial: String::new(),
+    };
+    let record = store.connect().register_shelf(shelf).await.expect("registers it");
     assert_eq!(record.state, ShelfState::Registered);
 
     let (meta, ctl) = start(&store, &[1]).await;
@@ -183,13 +197,11 @@ async fn test_an_unknown_disk_is_left_alone_if_the_cluster_says_so() {
 }
 
 #[compio_sim::test]
-async fn test_a_disk_of_another_kind_or_a_removed_one_is_refused() {
+async fn test_a_removed_disk_is_refused() {
     let store = MemoryStore::new();
     plug(1).await;
     let (meta, _) = start(&store, &[1]).await;
     meta.end_session();
-    let error = refused(&store, ShelfOptions { disk: Disk::Hdd, ..shelf(1) }).await;
-    assert!(matches!(*error, Error::WrongDisk { registered: Disk::Ssd, .. }), "{error}");
     meta.set_shelf_state(Uuid::from_u128(1), ShelfState::Active, ShelfState::Removed)
         .await
         .expect("removes it");
@@ -281,10 +293,8 @@ async fn test_a_volume_goes_where_the_others_leave_room_for_it() {
 #[compio_sim::test]
 async fn test_a_volume_needs_the_right_kind_of_disk() {
     plug(1).await;
-    plug(2).await;
-    let mut options = options(&[1, 2]);
-    options.shelves[1].disk = Disk::Hdd;
-    let ctl = Ctl::start(MemoryStore::new().connect(), options).await.expect("starts");
+    plug_kind(2, "hdd").await;
+    let ctl = start(&MemoryStore::new(), &[1, 2]).await.1;
     let mut reserved = Vec::new();
     assert_eq!(reserve(&ctl, &mut reserved, 3), [1, 1, 1]);
     assert_eq!(ctl.reserve(Disk::Hdd).expect("has one").shelf().info().id.get(), 2);
@@ -518,12 +528,12 @@ fn assert_reported(store: &MemoryStore, shelf: u64, status: ShelfStatus, free_by
 async fn test_a_node_tells_how_much_room_it_has() {
     let store = MemoryStore::new();
     plug(1).await;
-    // The second one is missing
+    // The second one is missing, and nobody knows its kind
     let process = run_as_it_is(&store, &[1, 2]).await;
     sleep(Duration::from_millis(1)).await;
     let empty = 1 << 40;
     assert_reported(&store, 1, ShelfStatus::Online, empty);
-    let ssd = DiskStats { shelves: 2, writable: 1, total_bytes: empty, free_bytes: empty };
+    let ssd = DiskStats { shelves: 1, writable: 1, total_bytes: empty, free_bytes: empty };
     let node = || store.node_stats(NODE).expect("was reported");
     assert_eq!(node(), NodeStats { ssd, ..NodeStats::default() });
 

@@ -38,16 +38,6 @@ pub enum Error {
         /// The UUID of its file system.
         uuid: Uuid,
     },
-    /// The shelf was registered with another kind of disk.
-    #[error("shelf {shelf} is registered as {registered}, not {configured}")]
-    WrongDisk {
-        /// The shelf.
-        shelf: ShelfId,
-        /// What the cluster knows.
-        registered: Disk,
-        /// What the options say.
-        configured: Disk,
-    },
     /// The shelf was removed from the cluster.
     #[error("shelf {shelf} was removed from the cluster")]
     Removed {

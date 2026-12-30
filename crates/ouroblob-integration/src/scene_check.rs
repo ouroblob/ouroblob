@@ -71,7 +71,10 @@ impl Scene {
             let count = ctl.shelves().iter().filter(|shelf| shelf.info().id == disk.shelf()).count();
             match (disk.used_since.get(), count) {
                 (None, 0) | (Some(_), 1) => {}
-                (None, 1) => disk.used_since.set(Some(elapsed())),
+                (None, 1) => {
+                    disk.known.set(true);
+                    disk.used_since.set(Some(elapsed()));
+                }
                 (Some(_), 0) => {
                     assert!(disk.taken.get(), "{} was given up", disk.dir);
                     disk.taken.set(disk.other.borrow().is_some());
@@ -87,6 +90,7 @@ impl Scene {
         let (dir, id) = (disk.dir, disk.shelf());
         let problem = ctl.problems().into_iter().find(|(problem, _)| problem == dir.as_ref() as &Path);
         let taken = disk.other.borrow().is_some();
+        disk.known.set(disk.known.get() || !disk.missing.get());
         if taken || (disk.missing.get() && !disk.is_used(ctl)) {
             assert!(!disk.is_used(ctl), "{dir} belongs to another node");
             let (_, error) = problem.unwrap_or_else(|| panic!("{dir} is no problem"));
@@ -117,9 +121,12 @@ impl Scene {
     fn check_node(&self, ctl: &Ctl<RemoteMeta>) {
         let node = self.store.node_stats(NODE).expect("the node was reported");
         for (kind, stats) in [(Disk::Ssd, node.ssd), (Disk::Hdd, node.hdd)] {
-            let mut sum = DiskStats::default();
-            for disk in self.disks.iter().filter(|disk| disk.kind == kind) {
-                sum.shelves += 1;
+            let mut sum = DiskStats { shelves: stats.shelves, ..DiskStats::default() };
+            let disks = || self.disks.iter().filter(|disk| disk.kind == kind);
+            // It may have seen one that is missing now, or not
+            let known = disks().filter(|disk| disk.known.get()).count();
+            assert!((known..=disks().count()).contains(&(stats.shelves as usize)), "{kind}: {stats:?}");
+            for disk in disks() {
                 if let Some((ShelfStatus::Online, free_bytes)) = expected(disk, ctl) {
                     sum.writable += 1;
                     sum.total_bytes += 1 << 40;
