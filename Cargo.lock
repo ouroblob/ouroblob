@@ -702,6 +702,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ouroblob-meta"
+version = "0.0.1"
+dependencies = [
+ "ouroblob-types",
+ "thiserror",
+]
+
+[[package]]
 name = "ouroblob-shelf"
 version = "0.0.1"
 dependencies = [
