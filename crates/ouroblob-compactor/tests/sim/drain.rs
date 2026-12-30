@@ -1,7 +1,10 @@
 //! Shelves are emptied, so that their disks can be taken away.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
+use compio::time::sleep;
 use futures_util::future::join;
 use ouroblob_meta::ShelfState;
 use ouroblob_types::ShelfId;
@@ -9,6 +12,8 @@ use ouroblob_types::ShelfId;
 use crate::group::grouped;
 use crate::group::groups;
 use crate::group::rounds;
+use crate::nodes::Hook;
+use crate::nodes::RemoteNodes;
 use crate::scene::SECOND;
 use crate::scene::Scene;
 use crate::scene::options;
@@ -122,4 +127,54 @@ async fn test_a_broken_disk_can_be_taken_out_of_service() {
     rounds(&compactor, 100).await;
     assert_eq!(node.state().await, ShelfState::Drained);
     scene.check(3).await;
+}
+
+/// It is used again and drained once more while the compactor waits for an answer.
+#[compio_sim::test]
+async fn test_a_shelf_that_was_used_in_between_is_not_drained() {
+    // At which of the last calls
+    for last in 0..4 {
+        let scene = Scene::new(4).await;
+        let node = &scene.nodes()[0];
+        scene.put("first", Duration::ZERO).await;
+        let calls = Rc::new(Cell::new(None::<u32>));
+        let counted = calls.clone();
+        let after = Hook::new(move |call, shelf| {
+            if call != "volume_list" || shelf != ShelfId::new(1) {
+                return Duration::ZERO;
+            }
+            counted.set(counted.get().map(|count| count + 1));
+            if counted.get() == Some(last + 1) { 20 * SECOND } else { Duration::ZERO }
+        });
+        let nodes = RemoteNodes { after, ..scene.client.nodes.clone() };
+        let (_, compactor) = scene.compactor_with(options(), nodes);
+        node.change_state(ShelfState::Draining).await;
+        rounds(&compactor, 30).await;
+        sleep(35 * SECOND).await;
+        assert_eq!(
+            (scene.listed_on(ShelfId::new(1)).await, node.state().await),
+            (vec![], ShelfState::Draining)
+        );
+
+        // All that is there is old now
+        calls.set(Some(0));
+        let work = rounds(&compactor, 60);
+        let change = async {
+            while calls.get() <= Some(last) {
+                sleep(SECOND / 10).await;
+            }
+            node.change_state(ShelfState::Active).await;
+            for index in 0..5 {
+                scene.put(&format!("{index}"), Duration::ZERO).await;
+            }
+            node.change_state(ShelfState::Draining).await;
+            for _ in 0..30 {
+                sleep(SECOND).await;
+                let is_drained = node.state().await == ShelfState::Drained;
+                assert!(!is_drained || scene.listed_on(ShelfId::new(1)).await.is_empty(), "call {last}");
+            }
+        };
+        join(work, change).await;
+        scene.check(3).await;
+    }
 }
