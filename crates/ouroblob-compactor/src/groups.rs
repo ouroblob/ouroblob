@@ -309,7 +309,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                                 let share = bytes.div_ceil(scheme.data() as u64);
                                 let limit = share + share / 20 + largest.unwrap_or_default();
                                 let most = self.options.group_volume;
-                                self.group_begin(scheme, limit.clamp(most / 256, 2 * most))
+                                self.group_begin(scheme, limit.clamp(most / 256, 2 * most), false)
                             });
                             is_whole &= match writer {
                                 Some(writer) => {
