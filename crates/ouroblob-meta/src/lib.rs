@@ -25,6 +25,8 @@ pub use config::AUTO_REGISTER_SHELVES;
 pub use config::BUCKET_REPLICAS;
 pub use config::ConfigKey;
 pub use config::ConfigValue;
+pub use config::GROUP_DATA;
+pub use config::GROUP_PARITY;
 pub use error::Error;
 pub use memory::MemoryMeta;
 pub use memory::MemoryStore;

@@ -15,11 +15,22 @@ pub const AUTO_REGISTER_SHELVES: ConfigKey<bool> = ConfigKey { name: "shelf:auto
 pub const BUCKET_REPLICAS: ConfigKey<NonZeroU32> =
     ConfigKey { name: "bucket:replicas", default: NonZeroU32::new(3).expect("not zero") };
 
+/// How many volumes with data each group has. Data that is old goes into groups, where
+/// lost volumes are restored from others instead of copies.
+pub const GROUP_DATA: ConfigKey<NonZeroU32> =
+    ConfigKey { name: "group:data", default: NonZeroU32::new(4).expect("not zero") };
+
+/// How many volumes with parity each group has: as many can be lost. With 0, there are
+/// no groups.
+pub const GROUP_PARITY: ConfigKey<u32> = ConfigKey { name: "group:parity", default: 2 };
+
 /// Returns the keys of all configs with their defaults.
-pub(crate) fn defaults() -> [(String, String); 2] {
+pub(crate) fn defaults() -> [(String, String); 4] {
     [
         (AUTO_REGISTER_SHELVES.key(), AUTO_REGISTER_SHELVES.encode_default()),
         (BUCKET_REPLICAS.key(), BUCKET_REPLICAS.encode_default()),
+        (GROUP_DATA.key(), GROUP_DATA.encode_default()),
+        (GROUP_PARITY.key(), GROUP_PARITY.encode_default()),
     ]
 }
 
