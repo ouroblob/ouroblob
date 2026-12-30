@@ -27,6 +27,6 @@ What isn't there is refused, mostly with `NotImplemented`: also a write with a q
 
 ## Tried with
 
-- The AWS command line, in the tests of this crate with a store in memory, and in those of `ouroblob-cli` with real nodes. `just aws-test` runs all of them.
+- The AWS command line, in the tests of `ouroblob-cli`, with real nodes. `just aws-test` runs all of them.
 - The S3 tests of Ceph: `just s3-tests`. [expected.txt](../../tests/s3/expected.txt) has those that don't pass, and why.
 - By hand: boto3, the AWS SDKs for Java and JavaScript, minio-go, rclone and s5cmd. boto3 signs URLs with version 2 unless it is told `signature_version='s3v4'`.

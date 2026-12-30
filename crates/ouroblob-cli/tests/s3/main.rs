@@ -20,8 +20,17 @@ fn run(nodes: u64, scenarios: &[fn(&Aws)]) {
 }
 
 #[test]
-fn test_a_few_scenarios() {
-    run(3, &[ouroblob_test_s3::requests, ouroblob_test_s3::uploads]);
+fn test_most_scenarios() {
+    run(
+        3,
+        &[
+            ouroblob_test_s3::files,
+            ouroblob_test_s3::requests,
+            ouroblob_test_s3::presigned_urls,
+            ouroblob_test_s3::checksums,
+            ouroblob_test_s3::uploads,
+        ],
+    );
 }
 
 #[test]
