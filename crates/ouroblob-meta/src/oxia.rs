@@ -1,9 +1,23 @@
 use std::time::Duration;
 
+use ::oxia::GetResult;
 use ::oxia::OxiaClient;
 use ::oxia::OxiaError;
+use ouroblob_types::ShelfId;
+use ouroblob_types::Uuid;
 
 use crate::Error;
+use crate::Meta;
+use crate::NewShelf;
+use crate::ShelfRecord;
+use crate::ShelfState;
+use crate::clock::now_ms;
+use crate::encoding;
+use crate::key;
+
+/// The secondary index that finds a shelf by its id, with 20 digits.
+const SHELF_ID_INDEX: &str = "shelf-id";
+
 /// How to reach the cluster state in Oxia.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OxiaOptions {
@@ -60,7 +74,98 @@ impl OxiaMeta {
     pub async fn close(&self) -> Result<(), Error> {
         self.client.close().await.map_err(store)
     }
+
+    async fn get(&self, key: &str) -> Result<Option<GetResult>, Error> {
+        match self.client.get(key).await {
+            Ok(record) => Ok(Some(record)),
+            Err(OxiaError::KeyNotFound) => Ok(None),
+            Err(error) => Err(store(error)),
+        }
+    }
+
+    /// Gives out the next shelf id.
+    ///
+    /// If the reply to the write is lost, the client may send it again and see
+    /// a conflict with itself. The id is then skipped, since nobody can tell
+    /// who got it.
+    async fn next_shelf_id(&self) -> Result<ShelfId, Error> {
+        loop {
+            let last = self.get(key::SHELF_SEQUENCE).await?;
+            let next = encoding::next_shelf_id(key::SHELF_SEQUENCE, last.as_ref().map(value))?;
+            let put = self.client.put(key::SHELF_SEQUENCE, encoding::encode_sequence(next));
+            let put = match last {
+                Some(last) => put.expected_version_id(last.version.version_id),
+                None => put.expected_record_not_exists(),
+            };
+            match put.await {
+                Ok(_) => return Ok(next),
+                Err(OxiaError::UnexpectedVersionId) => {}
+                Err(error) => return Err(store(error)),
+            }
+        }
+    }
 }
+
+impl Meta for OxiaMeta {
+    async fn register_shelf(&self, shelf: NewShelf) -> Result<ShelfRecord, Error> {
+        let key = key::shelf(shelf.uuid);
+        if let Some(found) = self.get(&key).await? {
+            return encoding::decode_shelf(&key, shelf.uuid, value(&found));
+        }
+        let id = self.next_shelf_id().await?;
+        let record = ShelfRecord { id, state: ShelfState::Registered, created_ms: now_ms(), shelf };
+        let put = self
+            .client
+            .put(key.as_str(), encoding::encode_shelf(&record))
+            .expected_record_not_exists()
+            .secondary_index(SHELF_ID_INDEX, key::digits(id.get()));
+        match put.await {
+            Ok(_) => Ok(record),
+            // Another process registered it first, or our own write did and its
+            // reply was lost. Either way the one that is there counts.
+            Err(OxiaError::UnexpectedVersionId) => {
+                let uuid = record.shelf.uuid;
+                let found = self.get(&key).await?.ok_or(Error::UnknownShelf { uuid })?;
+                encoding::decode_shelf(&key, uuid, value(&found))
+            }
+            Err(error) => Err(store(error)),
+        }
+    }
+
+    async fn find_shelf(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error> {
+        let key = key::shelf(uuid);
+        let found = self.get(&key).await?;
+        found.map(|found| encoding::decode_shelf(&key, uuid, value(&found))).transpose()
+    }
+
+    async fn set_shelf_state(&self, uuid: Uuid, state: ShelfState) -> Result<(), Error> {
+        let key = key::shelf(uuid);
+        loop {
+            let found = self.get(&key).await?.ok_or(Error::UnknownShelf { uuid })?;
+            let record = encoding::decode_shelf(&key, uuid, value(&found))?;
+            if record.state == state {
+                return Ok(());
+            }
+            let record = ShelfRecord { state, ..record };
+            // A put replaces the index too, so it has to be there again.
+            let put = self
+                .client
+                .put(key.as_str(), encoding::encode_shelf(&record))
+                .expected_version_id(found.version.version_id)
+                .secondary_index(SHELF_ID_INDEX, key::digits(record.id.get()));
+            match put.await {
+                Ok(_) => return Ok(()),
+                Err(OxiaError::UnexpectedVersionId) => {}
+                Err(error) => return Err(store(error)),
+            }
+        }
+    }
+}
+
+fn value(record: &GetResult) -> &[u8] {
+    record.value.as_deref().unwrap_or_default()
+}
+
 fn store(error: OxiaError) -> Error {
     Error::Store(Box::new(error))
 }
