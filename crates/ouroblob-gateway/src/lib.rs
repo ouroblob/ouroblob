@@ -20,6 +20,7 @@ mod store;
 mod uploads;
 mod xml;
 
+pub use gateway::metrics;
 pub use sdk_store::SdkObjectReader;
 pub use server::AccessKey;
 pub use server::Error;

@@ -8,6 +8,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures_channel::oneshot;
 use lru::LruCache;
+use ouroblob_metrics::Counter;
+use ouroblob_metrics::Page;
 use ouroblob_types::Stopwatch;
 
 use crate::Error;
@@ -20,6 +22,10 @@ use crate::key;
 pub(crate) const MAX_AGE: Duration = Duration::from_secs(10);
 /// What a remembered record takes besides its key and its value, about.
 const OVERHEAD: u64 = 200;
+
+/// The reads of records that this process has remembered, and all others.
+static HITS: Counter = Counter::new();
+static MISSES: Counter = Counter::new();
 
 /// The records that a process remembers, for all of its threads.
 ///
@@ -131,6 +137,19 @@ impl MetaCache {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Writes how often it was of use, and how much it has.
+    pub fn metrics(&self, page: &mut Page) {
+        let reads = [("result=\"hit\"", HITS.get()), ("result=\"miss\"", MISSES.get())];
+        let help = "The reads of records, and whether this process has remembered them.";
+        page.counter("ouroblob_cache_reads_total", help, reads);
+        let used = self.lock().used as f64;
+        page.gauge(
+            "ouroblob_cache_bytes",
+            "What the records take that are remembered.",
+            [(String::new(), used)],
+        );
+    }
+
     /// Returns a record from here if it can, and otherwise reads it. Several at once for
     /// the same one do only one real read.
     pub(crate) async fn read(
@@ -138,13 +157,16 @@ impl MetaCache {
         key: &str,
         real: impl AsyncFn() -> Result<Option<StoredRecord>, Error>,
     ) -> Result<Option<StoredRecord>, Error> {
-        let mut has_waited = false;
+        let (mut is_first, mut has_waited) = (true, false);
         loop {
             let answer = {
                 let mut state = self.lock();
                 if let Some(record) = state.get(key) {
+                    HITS.add(u64::from(is_first));
                     return Ok(Some(record));
                 }
+                MISSES.add(u64::from(is_first));
+                is_first = false;
                 let era = state.is_on.then_some(state.era);
                 // One that may have read what is old by now is of no use
                 let joined = state.calls.get_mut(key).and_then(|calls| {

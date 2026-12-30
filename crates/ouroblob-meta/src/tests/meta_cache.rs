@@ -241,3 +241,24 @@ fn test_it_never_returns_what_is_older_than_what_was_returned_or_written_before(
     }
     assert!(remembered > 1000, "{remembered}");
 }
+
+#[test]
+fn test_it_shows_how_often_it_was_of_use() {
+    // Other tests add to them at the same time
+    let shown = |cache: &MetaCache, line: &str| -> f64 {
+        let mut page = Page::default();
+        cache.metrics(&mut page);
+        let text = page.into_text();
+        let value = text.lines().find_map(|found| found.strip_prefix(line)?.strip_prefix(' '));
+        value.unwrap_or_else(|| panic!("{line} is not in\n{text}")).parse().expect("a number")
+    };
+    const HIT: &str = "ouroblob_cache_reads_total{result=\"hit\"}";
+    const MISS: &str = "ouroblob_cache_reads_total{result=\"miss\"}";
+    let (cache, _listening) = cache(10_000);
+    let before = (shown(&cache, HIT), shown(&cache, MISS));
+    read(&cache, KEY, Some(1));
+    read(&cache, KEY, Some(1));
+    assert!(shown(&cache, HIT) >= before.0 + 1.0);
+    assert!(shown(&cache, MISS) >= before.1 + 1.0);
+    assert_eq!(shown(&cache, "ouroblob_cache_bytes"), 202.0);
+}

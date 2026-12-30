@@ -1,15 +1,23 @@
+use std::cell::Cell;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
+use std::time::Instant;
 use std::time::SystemTime;
 
 use hyper::HeaderMap;
 use hyper::Method;
 use hyper::Request;
 use hyper::StatusCode;
+use hyper::body::Body;
 use hyper::body::Incoming;
+use hyper::header::CONTENT_LENGTH;
 use hyper::header::EXPECT;
 use hyper::header::HOST;
 use hyper::header::HeaderValue;
+use ouroblob_metrics::Calls;
+use ouroblob_metrics::Counter;
+use ouroblob_metrics::Page;
+use ouroblob_metrics::Verdict;
 use uuid::Uuid;
 
 use crate::Store;
@@ -31,6 +39,36 @@ use crate::payload::RequestBody;
 
 /// Where anyone can ask if the server runs. No bucket can have this name.
 const HEALTHY: &str = "/-/healthy";
+
+/// The requests by what they are about, and the bytes of their bodies.
+static LISTS: Calls = Calls::new();
+static GETS: Calls = Calls::new();
+static HEADS: Calls = Calls::new();
+static PUTS: Calls = Calls::new();
+static COPIES: Calls = Calls::new();
+static DELETES: Calls = Calls::new();
+static OTHERS: Calls = Calls::new();
+static RECEIVED_BYTES: Counter = Counter::new();
+static SENT_BYTES: Counter = Counter::new();
+
+/// Writes what the gateways of this process have done.
+pub fn metrics(page: &mut Page) {
+    page.calls(
+        "ouroblob_gateway_requests",
+        "The requests of clients. They take until the answer begins.",
+        &[
+            ("list", &LISTS),
+            ("get", &GETS),
+            ("head", &HEADS),
+            ("put", &PUTS),
+            ("copy", &COPIES),
+            ("delete", &DELETES),
+            ("other", &OTHERS),
+        ],
+    );
+    let bytes = [("direction=\"received\"", RECEIVED_BYTES.get()), ("direction=\"sent\"", SENT_BYTES.get())];
+    page.counter("ouroblob_gateway_bytes_total", "The bodies of requests and answers.", bytes);
+}
 
 /// What all threads need to know to understand a request.
 pub(crate) struct Settings {
@@ -68,6 +106,7 @@ impl<S: Store> Gateway<S> {
         if path == HEALTHY && method == Method::GET && bucket_of_host(host, domain).is_none() {
             return Answer::new("ok\n".to_owned().into());
         }
+        let (since, calls) = (Instant::now(), Cell::new(&OTHERS));
         let request_id = Uuid::new_v4().simple().to_string()[..16].to_ascii_uppercase();
         let mut body = RequestBody::new(body, head.headers.contains_key(EXPECT));
 
@@ -89,6 +128,15 @@ impl<S: Store> Gateway<S> {
 
             // What it is about
             let address = Address::find(host, &decoded_path, domain)?;
+            calls.set(match (address, method) {
+                (Address::Service | Address::Bucket(_), &Method::GET) => &LISTS,
+                (Address::Object(..), &Method::GET) => &GETS,
+                (_, &Method::HEAD) => &HEADS,
+                (Address::Object(..), &Method::PUT) if head.headers.contains_key(COPY_SOURCE) => &COPIES,
+                (Address::Object(..), &Method::PUT) => &PUTS,
+                (_, &Method::DELETE) => &DELETES,
+                _ => &OTHERS,
+            });
             let region = self.settings.region.as_deref().unwrap_or(&access.region);
             let payload = Payload::new(&mut body, &headers, access.content)?;
             let call = Call {
@@ -199,6 +247,23 @@ impl<S: Store> Gateway<S> {
         };
         let request_id = HeaderValue::try_from(request_id).expect("it has only hex digits");
         answer.headers_mut().insert("x-amz-request-id", request_id);
+
+        // Not to have something isn't a failure
+        calls.get().add(
+            since,
+            match answer.status() {
+                status if status == StatusCode::NOT_IMPLEMENTED || status.is_client_error() => {
+                    Verdict::Refused
+                }
+                status if status.is_server_error() => Verdict::Failed,
+                _ => Verdict::Done,
+            },
+        );
+        let received = head.headers.get(CONTENT_LENGTH).and_then(|length| length.to_str().ok()?.parse().ok());
+        RECEIVED_BYTES.add(received.unwrap_or_default());
+        if method != Method::HEAD {
+            SENT_BYTES.add(answer.body().size_hint().exact().unwrap_or_default());
+        }
         answer
     }
 }

@@ -63,3 +63,33 @@ fn test_names_are_checked() {
     let long = format!("/bucket/{}", "a".repeat(1025));
     assert_eq!(find("host", &long), Err(Code::KeyTooLongError));
 }
+
+#[compio::test]
+async fn test_requests_are_counted_by_what_they_are_about() {
+    // Other tests add to them at the same time
+    let value = |line: &str| -> f64 {
+        let mut page = Page::default();
+        metrics(&mut page);
+        let text = page.into_text();
+        let value = text.lines().find_map(|found| found.strip_prefix(line)?.strip_prefix(' '));
+        value.unwrap_or_else(|| panic!("{line} is not in\n{text}")).parse().expect("a number")
+    };
+    let lines = [
+        ("ouroblob_gateway_requests_total{kind=\"put\",result=\"done\"}", 1.0),
+        ("ouroblob_gateway_requests_total{kind=\"get\",result=\"refused\"}", 1.0),
+        ("ouroblob_gateway_requests_total{kind=\"list\",result=\"done\"}", 2.0),
+        ("ouroblob_gateway_requests_seconds_count{kind=\"put\"}", 1.0),
+        ("ouroblob_gateway_bytes_total{direction=\"received\"}", 5.0),
+        ("ouroblob_gateway_bytes_total{direction=\"sent\"}", 100.0),
+    ];
+    let before = lines.map(|(line, _)| value(line));
+    let client = Client::start().await;
+    assert_eq!(client.send("PUT", "/bucket", &[], "").status, 200);
+    assert_eq!(client.send("PUT", "/bucket/name", &[], "bytes").status, 200);
+    assert_eq!(client.send("GET", "/bucket/other", &[], "").status, 404);
+    assert_eq!(client.send("GET", "/bucket", &[], "").status, 200);
+    assert_eq!(client.send("GET", "/", &[], "").status, 200);
+    for ((line, least), before) in lines.into_iter().zip(before) {
+        assert!(value(line) >= before + least, "{line}: {before}, {}", value(line));
+    }
+}
