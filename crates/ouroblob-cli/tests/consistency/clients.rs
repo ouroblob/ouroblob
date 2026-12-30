@@ -1,0 +1,326 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::ops::Range;
+use std::time::Duration;
+
+use bytes::Bytes;
+use compio::io::AsyncRead;
+use compio::io::AsyncWriteExt;
+use compio::net::TcpStream;
+use compio::time::sleep;
+use compio::time::timeout;
+use hmac::Hmac;
+use hmac::Mac;
+use md5::Digest;
+use md5::Md5;
+use ouroblob_test_history::Answer;
+use ouroblob_test_history::Condition;
+use ouroblob_test_history::Content;
+use ouroblob_test_history::Target;
+use sha2::Sha256;
+use time::OffsetDateTime;
+
+pub const BUCKET: &str = "consistency";
+pub const ACCESS_KEY: &str = "key";
+pub const SECRET_KEY: &str = "secret";
+/// The least bytes of each part of an upload but the last one.
+const LEAST_PART: u64 = 5 << 20;
+/// How long a client waits for an answer.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// Clients that speak S3 with some gateways, over a new connection for each request.
+pub struct S3Clients {
+    /// Where the gateways listen.
+    pub gateways: Vec<String>,
+    pub random: RefCell<fastrand::Rng>,
+    /// Which version has an etag, of all that were ever sent.
+    pub versions: RefCell<HashMap<String, u64>>,
+}
+
+/// An answer that has come to its end.
+#[derive(Debug)]
+pub struct Response {
+    pub status: u16,
+    /// In lower case.
+    head: String,
+    body: Vec<u8>,
+}
+
+impl Response {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.head.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':')).map(str::trim)
+    }
+
+    /// Returns the texts of all elements with this name.
+    fn texts(&self, element: &str) -> Vec<String> {
+        let body = String::from_utf8_lossy(&self.body);
+        let start = format!("<{element}>");
+        let parts = body.split(&start).skip(1);
+        parts.filter_map(|part| Some(part.split_once("</")?.0.replace("&quot;", "\""))).collect()
+    }
+
+    /// Returns what the client hears of a change.
+    fn answer(&self) -> Answer {
+        let code = self.texts("Code").concat();
+        match (self.status, code.as_str()) {
+            (200 | 204, "") => Answer::Done,
+            // Without an object, no etag can be right
+            (412, _) | (404, "NoSuchKey") => Answer::Refused,
+            (404, "NoSuchUpload") | (409 | 500.., _) => Answer::Unknown,
+            // Such as that the bucket is gone, or that a signature is wrong
+            (status, code) => Answer::Damaged(format!("{status} {code}")),
+        }
+    }
+}
+
+fn hex(bytes: impl AsRef<[u8]>) -> String {
+    bytes.as_ref().iter().fold(String::new(), |mut text, byte| {
+        write!(text, "{byte:02x}").expect("a string takes everything");
+        text
+    })
+}
+
+fn encode(text: &str, kept: &str) -> String {
+    text.bytes().fold(String::new(), |mut text, byte| {
+        match char::from(byte) {
+            plain if plain.is_ascii_alphanumeric() || kept.contains(plain) => text.push(plain),
+            _ => write!(text, "%{byte:02X}").expect("a string takes everything"),
+        }
+        text
+    })
+}
+
+impl S3Clients {
+    /// Sends a request about an object, or about the bucket if `name` is empty. Returns nothing
+    /// if no whole answer comes.
+    pub async fn send(
+        &self,
+        gateway: usize,
+        method: &str,
+        name: &str,
+        query: &[(&str, &str)],
+        headers: &[(&str, String)],
+        body: Vec<u8>,
+    ) -> Option<Response> {
+        let host = &self.gateways[gateway];
+        let path = encode(&format!("/{BUCKET}/{name}"), "-_.~/");
+        let mut query: Vec<_> =
+            query.iter().map(|(name, value)| format!("{name}={}", encode(value, "-_.~"))).collect();
+        query.sort();
+        let query = query.join("&");
+
+        // The signature
+        let now = OffsetDateTime::now_utc();
+        let date = format!("{:04}{:02}{:02}", now.year(), u8::from(now.month()), now.day());
+        let time = format!("{date}T{:02}{:02}{:02}Z", now.hour(), now.minute(), now.second());
+        let content =
+            if self.below(2) == 0 { "UNSIGNED-PAYLOAD".to_owned() } else { hex(Sha256::digest(&body)) };
+        let names = "host;x-amz-content-sha256;x-amz-date";
+        let signed = format!(
+            "{method}\n{path}\n{query}\nhost:{host}\nx-amz-content-sha256:{content}\nx-amz-date:{time}\n\n\
+             {names}\n{content}"
+        );
+        let scope = format!("{date}/any/s3/aws4_request");
+        let text = format!("AWS4-HMAC-SHA256\n{time}\n{scope}\n{}", hex(Sha256::digest(signed)));
+        let mut key = format!("AWS4{SECRET_KEY}").into_bytes();
+        for part in [date.as_str(), "any", "s3", "aws4_request", &text] {
+            let mac = Hmac::<Sha256>::new_from_slice(&key).expect("any length is fine");
+            key = mac.chain_update(part).finalize().into_bytes().to_vec();
+        }
+        let signature = hex(key);
+
+        let mut request = format!(
+            "{method} {path}?{query} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\ncontent-length: {}\r\n\
+             x-amz-date: {time}\r\nx-amz-content-sha256: {content}\r\nauthorization: AWS4-HMAC-SHA256 \
+             Credential={ACCESS_KEY}/{scope},SignedHeaders={names},Signature={signature}\r\n",
+            body.len()
+        );
+        for (name, value) in headers {
+            request += &format!("{name}: {value}\r\n");
+        }
+        let request = [format!("{request}\r\n").into_bytes(), body].concat();
+
+        let exchange = async {
+            let mut stream = TcpStream::connect(host.as_str()).await.ok()?;
+            stream.write_all(Bytes::from(request)).await.0.ok()?;
+            let (mut answer, mut buffer) = (Vec::new(), Vec::with_capacity(256 << 10));
+            loop {
+                buffer.clear();
+                let (read, data) = stream.read(buffer).await.into();
+                buffer = data;
+                match read.ok()? {
+                    0 => return Some(answer),
+                    _ => answer.extend_from_slice(&buffer),
+                }
+            }
+        };
+        // Some clients go away before the answer, or while they still send
+        let patience = if self.below(50) == 0 { Duration::from_micros(self.below(50_000)) } else { PATIENCE };
+        let answer = timeout(patience, exchange).await.ok()??;
+        let end = answer.windows(4).position(|end| end == b"\r\n\r\n")?;
+        let head = String::from_utf8_lossy(&answer[..end]).to_ascii_lowercase();
+        let status = head.split(' ').nth(1)?.parse().ok()?;
+        let response = Response { status, head, body: answer[end + 4..].to_vec() };
+        // It was cut off if there is less than it says
+        let length = response.header("content-length").and_then(|length| length.parse().ok());
+        let is_whole = method == "HEAD" || status == 204 || length == Some(response.body.len());
+        is_whole.then_some(response)
+    }
+
+    /// Returns the etag of a version, and remembers it.
+    fn etag(&self, content: Content) -> String {
+        let hash = |range: Range<u64>| Md5::digest(content.bytes(range));
+        let etag = match content.first_part {
+            None => hex(hash(0..content.size)),
+            Some(middle) => {
+                let parts = [hash(0..middle), hash(middle..content.size)].concat();
+                format!("{}-2", hex(Md5::digest(parts)))
+            }
+        };
+        self.versions.borrow_mut().insert(etag.clone(), content.version);
+        etag
+    }
+
+    /// Returns the version with an etag as it comes in an answer.
+    fn version(&self, etag: &str) -> Result<u64, Answer> {
+        let version = self.versions.borrow().get(etag.trim_matches('"')).copied();
+        version.ok_or_else(|| Answer::Damaged(format!("nobody has written what has the etag {etag}")))
+    }
+
+    fn condition(&self, condition: Condition) -> Vec<(&'static str, String)> {
+        match condition {
+            Condition::None => Vec::new(),
+            Condition::Absent => vec![("if-none-match", "*".to_owned())],
+            Condition::Is(version) => {
+                vec![("if-match", format!("\"{}\"", self.etag(Content::of(version, LEAST_PART))))]
+            }
+        }
+    }
+}
+
+impl Target for S3Clients {
+    fn below(&self, limit: u64) -> u64 {
+        self.random.borrow_mut().u64(..limit)
+    }
+
+    async fn sleep(&self, duration: Duration) {
+        sleep(duration).await;
+    }
+
+    async fn write(&self, gateway: usize, name: &str, version: u64, condition: Condition) -> Option<Answer> {
+        let content = Content::of(version, LEAST_PART);
+        self.etag(content);
+        let condition = self.condition(condition);
+        let Some(middle) = content.first_part else {
+            let data = content.bytes(0..content.size);
+            let response = self.send(gateway, "PUT", name, &[], &condition, data).await;
+            return Some(response.map_or(Answer::Unknown, |response| response.answer()));
+        };
+
+        let response = self.send(gateway, "POST", name, &[("uploads", "")], &[], Vec::new()).await?;
+        let id = response.texts("UploadId").pop()?;
+        let mut parts = String::new();
+        for (number, range) in [("1", 0..middle), ("2", middle..content.size)] {
+            let query = [("partNumber", number), ("uploadId", &id)];
+            let data = content.bytes(range);
+            let etag = hex(Md5::digest(&data));
+            if self.below(5) == 0 {
+                // It is replaced by the right one
+                self.send(gateway, "PUT", name, &query, &[], b"something else".to_vec()).await;
+            }
+            // Through any gateway
+            let any = self.below(self.gateways.len() as u64) as usize;
+            let response = self.send(any, "PUT", name, &query, &[], data).await?;
+            if response.status != 200 {
+                return None;
+            }
+            parts += &format!("<Part><PartNumber>{number}</PartNumber><ETag>{etag}</ETag></Part>");
+        }
+        let upload = [("uploadId", id.as_str())];
+        if self.below(10) == 0 {
+            self.send(gateway, "DELETE", name, &upload, &[], Vec::new()).await;
+            return None;
+        }
+
+        // Without an answer, it asks again, also elsewhere
+        let body = format!("<CompleteMultipartUpload>{parts}</CompleteMultipartUpload>").into_bytes();
+        let mut answer = Answer::Unknown;
+        for attempt in 0..4 {
+            let gateway =
+                if attempt == 0 { gateway } else { self.below(self.gateways.len() as u64) as usize };
+            let response = self.send(gateway, "POST", name, &upload, &condition, body.clone()).await;
+            match response.map_or(Answer::Unknown, |response| response.answer()) {
+                Answer::Unknown => sleep(Duration::from_millis(self.below(1000))).await,
+                // The first try may have been done, and why the next one was refused
+                Answer::Refused if attempt > 0 => break,
+                other => {
+                    answer = other;
+                    break;
+                }
+            }
+        }
+        Some(answer)
+    }
+
+    async fn delete(&self, gateway: usize, name: &str, condition: Condition) -> Answer {
+        let condition = self.condition(condition);
+        let response = self.send(gateway, "DELETE", name, &[], &condition, Vec::new()).await;
+        response.map_or(Answer::Unknown, |response| response.answer())
+    }
+
+    async fn read(&self, gateway: usize, name: &str) -> Answer {
+        let method = if self.below(5) == 0 { "HEAD" } else { "GET" };
+        let start = self.below(8);
+        let end = start + self.below(1 << self.below(24));
+        let has_range = method == "GET" && self.below(3) == 0;
+        let range = if has_range { vec![("range", format!("bytes={start}-{end}"))] } else { Vec::new() };
+        let response = self.send(gateway, method, name, &[], &range, Vec::new()).await;
+        let Some(response) = response else { return Answer::Unknown };
+        match (response.status, response.texts("Code").concat().as_str()) {
+            (200 | 206, _) => {}
+            (404, "NoSuchKey") => return Answer::Found(None),
+            (404, _) if method == "HEAD" => return Answer::Found(None),
+            (500.., _) => return Answer::Unknown,
+            (status, code) => return Answer::Damaged(format!("{status} {code}")),
+        }
+        let version = match self.version(response.header("etag").unwrap_or_default()) {
+            Ok(version) => version,
+            Err(wrong) => return wrong,
+        };
+        let content = Content::of(version, LEAST_PART);
+        let range = if has_range { start..content.size.min(end + 1) } else { 0..content.size };
+        let is_right = match method {
+            "HEAD" => response.header("content-length") == Some(&content.size.to_string()),
+            _ => response.body == content.bytes(range.clone()),
+        };
+        if is_right {
+            return Answer::Found(Some(version));
+        }
+        Answer::Damaged(format!("{method} {range:?} of {content:?} has {} bytes", response.body.len()))
+    }
+
+    async fn list(&self, gateway: usize, prefix: &str) -> Option<BTreeMap<String, u64>> {
+        let limit = ["1", "3", "1000"][self.below(3) as usize];
+        let (mut found, mut token) = (BTreeMap::new(), None::<String>);
+        loop {
+            let mut query = vec![("list-type", "2"), ("max-keys", limit), ("prefix", prefix)];
+            query.extend(token.as_deref().map(|token| ("continuation-token", token)));
+            let response = self.send(gateway, "GET", "", &query, &[], Vec::new()).await?;
+            if response.status >= 500 {
+                return None;
+            }
+            assert_eq!(response.status, 200, "{response:?}");
+            for (name, etag) in response.texts("Key").into_iter().zip(response.texts("ETag")) {
+                let is_next = found.last_key_value().is_none_or(|(last, _)| *last < name);
+                assert!(is_next && name.starts_with(prefix), "{name} after {found:?}");
+                found.insert(name, self.version(&etag).unwrap_or_else(|wrong| panic!("{wrong:?}")));
+            }
+            token = response.texts("NextContinuationToken").pop();
+            if token.is_none() {
+                return Some(found);
+            }
+        }
+    }
+}
