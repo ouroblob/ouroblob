@@ -39,6 +39,8 @@ pub use object_writer::ObjectWriter;
 pub use object_writer::PartWriter;
 pub use ouroblob_archive::BucketOptions;
 pub use ouroblob_archive::Error as ArchiveError;
+pub use ouroblob_catalog::BucketChange;
+pub use ouroblob_catalog::CorsRule;
 pub use ouroblob_catalog::Error as CatalogError;
 pub use ouroblob_catalog::Headers;
 pub use ouroblob_catalog::PartRef;

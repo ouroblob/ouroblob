@@ -14,6 +14,7 @@ use ouroblob_meta::StoredRecord;
 use ouroblob_meta::now_ms;
 use ouroblob_types::Uuid;
 
+use crate::BucketChange;
 use crate::BucketRecord;
 use crate::Error;
 use crate::Read;
@@ -36,8 +37,9 @@ impl<S: Meta + Records> RecordCatalog<S> {
     pub(crate) async fn bucket_create(&self, bucket: &str) -> Result<BucketRecord, Error> {
         let key = key::bucket(bucket)?;
         let replicas = self.store.config_get(BUCKET_REPLICAS).await?.get();
-        let record = BucketRecord { id: Uuid::new_v4(), created_ms: now_ms(), replicas };
-        let value = encode_bucket(&Bucket { record: record.clone(), deleting: false }, &[]);
+        let record = BucketRecord { id: Uuid::new_v4(), created_ms: now_ms(), replicas, cors: Vec::new() };
+        let value =
+            encode_bucket(&Bucket { record: record.clone(), deleting: false, cors_change: None }, &[]);
         if self.store.record_put(&key, value, None).await?.is_some() {
             return Ok(record);
         }
@@ -96,6 +98,45 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 // It is gone: our own delete may have done it, and its reply was lost
                 _ => return Ok(()),
             }
+        }
+    }
+
+    pub(crate) async fn bucket_configure(&self, bucket: &str, change: BucketChange) -> Result<(), Error> {
+        let key = key::bucket(bucket)?;
+        let (end, id) = (Instant::now() + self.patience, Uuid::new_v4());
+        let find = async || self.until(end, async || self.bucket_find(&key).await).await;
+        let last = |found: &Bucket| match change {
+            BucketChange::Cors(_) => (found.record.id, found.cors_change),
+        };
+        let found = find().await?;
+        let (mut found, mut stored) =
+            found.ok_or_else(|| Error::NoSuchBucket { bucket: bucket.to_owned() })?;
+        loop {
+            let before = last(&found);
+            match &change {
+                BucketChange::Cors(rules) => {
+                    found.record.cors = rules.clone();
+                    found.cors_change = Some(id);
+                }
+            }
+            let put =
+                self.store.record_put(&key, encode_bucket(&found, &stored.value), Some(stored.version)).await;
+            if matches!(put, Ok(Some(_))) {
+                return Ok(());
+            }
+            // It may be written all the same, and the reply was lost
+            let Some(now) = find().await? else { return Ok(()) };
+            if last(&now.0) != before {
+                return Ok(());
+            }
+            if let Err(error) = put {
+                let error = error.into();
+                if !self.wait(&error, end).await {
+                    return Err(error);
+                }
+            }
+            // Only something else of the bucket has changed, or nothing was written
+            (found, stored) = now;
         }
     }
 

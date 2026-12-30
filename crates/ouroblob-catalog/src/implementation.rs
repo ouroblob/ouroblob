@@ -11,6 +11,7 @@ use ouroblob_types::Offset;
 use ouroblob_types::Stopwatch;
 use ouroblob_types::Uuid;
 
+use crate::BucketChange;
 use crate::BucketRecord;
 use crate::Catalog;
 use crate::Chunk;
@@ -60,6 +61,10 @@ impl<S: Meta + Records> Catalog for RecordCatalog<S> {
 
     async fn bucket_delete(&self, bucket: &str) -> Result<(), Error> {
         self.bucket_delete(bucket).await
+    }
+
+    async fn bucket_configure(&self, bucket: &str, change: BucketChange) -> Result<(), Error> {
+        self.bucket_configure(bucket, change).await
     }
 
     async fn object_commit(
