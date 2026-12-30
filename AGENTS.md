@@ -4,7 +4,7 @@ Rules for everyone working on ouroblob, people and coding agents alike.
 
 ## Build and test
 
-All tasks run through [`just`](https://github.com/casey/just). `just check` is what every change must pass.
+All tasks run through [`just`](https://github.com/casey/just). `just check` is what every change must pass. It needs Docker, for the tests that run a real Oxia server.
 
 ## Code
 

@@ -28,14 +28,3 @@ jobs:
           tool: just@1.40.0
       - uses: Swatinem/rust-cache@v2
       - run: just check
-
-  oxia:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: just@1.40.0
-      - uses: Swatinem/rust-cache@v2
-      - run: just oxia-test
