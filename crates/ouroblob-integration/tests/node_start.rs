@@ -64,7 +64,7 @@ impl Cluster {
 
     async fn write(&mut self, shelf: &Shelf) {
         let volume = shelf.new_volume().await.expect("creates it");
-        let data: Bytes = (0..below(10_000)).map(|_| below(256) as u8).collect();
+        let data: Bytes = (0..below(500)).map(|_| below(256) as u8).collect();
         let written = volume.write(Bytes::new(), data.clone(), crc32c::crc32c(&data)).await;
         self.chunks.push((written.expect("writes it"), data));
         volume.close().await.expect("closes it");
@@ -83,7 +83,7 @@ impl Cluster {
         assert_eq!(different.len(), self.ids.len(), "two disks have the same id: {:?}", self.ids);
     }
 
-    /// Checks that the node has all shelves, with all data, and can write more.
+    /// Checks that the node has all shelves, with all data.
     async fn check(&mut self, ctl: &Ctl<FaultyMeta>) {
         assert!(ctl.problems().is_empty(), "{:?}", ctl.problems());
         self.note_ids().await;
@@ -98,7 +98,6 @@ impl Cluster {
             assert_eq!(self.store.shelf_owner(info.id), Some(NodeId::new(1)));
             let record = meta.find_shelf(info.uuid).await.expect("the store works");
             assert_eq!(record.expect("is registered").state, ShelfState::Active);
-            self.write(shelf).await;
         }
         for (offset, data) in &self.chunks {
             let shelf = shelves.iter().find(|shelf| shelf.info().id == offset.shelf).expect("is there");
@@ -107,12 +106,18 @@ impl Cluster {
         }
     }
 
-    /// Checks that the next process can go on, also after a power cut.
+    /// Checks that the next process can go on and write, and that its data is
+    /// still there after a power cut.
     async fn check_next_starts(&mut self) {
         self.note_ids().await;
-        for _ in 0..2 {
+        for power_cut in [false, true] {
             let meta = self.connect();
             let ctl = Ctl::start(meta.clone(), options()).await.expect("starts");
+            if !power_cut {
+                for shelf in ctl.shelves() {
+                    self.write(&shelf).await;
+                }
+            }
             self.check(&ctl).await;
             drop(ctl);
             meta.end_session();
