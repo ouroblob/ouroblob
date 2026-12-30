@@ -32,6 +32,7 @@ mod volume_chunks;
 mod volume_footer;
 mod volume_header;
 mod volume_kind;
+mod volume_names;
 mod volume_parser;
 mod volume_reader;
 mod volume_writer;

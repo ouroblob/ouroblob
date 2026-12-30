@@ -2,8 +2,6 @@ use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use compio::fs::File;
@@ -32,6 +30,7 @@ use crate::space::Space;
 use crate::volume::Volume;
 use crate::volume_header::VolumeHeader;
 use crate::volume_kind::VolumeKind;
+use crate::volume_names::VolumeNames;
 
 const META: &str = "shelf.meta";
 const NEW_META: &str = "shelf.meta.new";
@@ -39,10 +38,11 @@ const NEW_META: &str = "shelf.meta.new";
 const PROBE: &str = "probe";
 const VOLUMES: &str = "volumes";
 const TRASH: &str = "trash";
+/// Has the list of volumes. It is not next to `shelf.meta`, so that all that is written while a
+/// shelf is open is in a directory that only a shelf has.
+const INDEX: &str = "index";
 /// Ends the name of a file that is being created.
 pub(crate) const NEW: &str = ".new";
-/// Higher numbers of volumes are refused, so that counting on never overflows.
-const HIGHEST_VOLUME: u64 = u64::MAX / 2;
 /// Made by ext4 at the root of a disk.
 const LOST_AND_FOUND: &str = "lost+found";
 
@@ -142,8 +142,9 @@ struct Inner {
     dir: Directory,
     volumes: Directory,
     trash: Directory,
+    index: Directory,
     info: ShelfInfo,
-    next_volume: AtomicU64,
+    names: VolumeNames,
     health: Health,
     /// Every volume that is written to, or reserved, has a clone. So the shelf
     /// stays locked as long as somebody writes.
@@ -184,35 +185,17 @@ impl Shelf {
             create_shelf(&dir, options).await?
         };
 
-        // The numbers of deleted volumes must not come back: a stale place
-        // would find other data. The highest is always there to be seen, as
-        // its file is only removed once there is a higher one.
         let trash = dir.open_dir(TRASH).await?;
         let volumes = dir.open_dir(VOLUMES).await?;
-        let (mut highest, mut files) = (0, Vec::new());
-        for sub in [&trash, &volumes] {
-            files.clear();
-            for name in sub.list().await? {
-                if is_unfinished(&name) {
-                    sub.remove_file(&name).await?;
-                } else if let Some(number) = volume_number(&name) {
-                    if number > HIGHEST_VOLUME {
-                        let path = sub.path_of(&name);
-                        return Err(Error::Invalid { path, reason: "the number is too high" });
-                    }
-                    highest = highest.max(number);
-                    files.push(name);
-                }
-            }
-            // An earlier process may have died before its own sync, and what is
-            // seen now must stay
-            sub.sync().await?;
-        }
-
-        // A process that has crashed may have confirmed what only the system has. If the disk
-        // doesn't take it, there may still be something to read.
+        let index = dir.open_dir(INDEX).await?;
+        let (names, all_synced) = VolumeNames::open(&index, &volumes, &trash).await?;
+        // An earlier process may have died before its own sync, and what is seen now must stay
+        index.sync().await?;
+        trash.sync().await?;
+        volumes.sync().await?;
+        // There may still be something to read
         let health = Health::default();
-        if volumes.sync_file_system(&files).await.is_err() {
+        if !all_synced {
             health.fail();
         }
 
@@ -221,8 +204,9 @@ impl Shelf {
             dir,
             volumes,
             trash,
+            index,
             info: ShelfInfo { id: meta.id, uuid: meta.uuid, disk: meta.disk },
-            next_volume: AtomicU64::new(highest + 1),
+            names,
             health,
             lock: Arc::new(lock),
         });
@@ -307,9 +291,8 @@ impl Shelf {
     pub async fn stats(&self) -> Result<Stats, Error> {
         self.probe().await?;
         let space = self.space()?;
-        let names = self.0.volumes.list().await?;
-        let count = names.iter().filter(|name| volume_number(name).is_some()).count();
-        Ok(Stats { total_bytes: space.total, free_bytes: space.free, volumes: count as u64 })
+        let volumes = self.0.names.volumes().len() as u64;
+        Ok(Stats { total_bytes: space.total, free_bytes: space.free, volumes })
     }
 
     /// Writes to the disk. The space and the names of the volumes come from
@@ -365,9 +348,13 @@ impl Shelf {
     }
 
     /// Returns the id of a new volume.
-    pub(crate) fn next_id(&self) -> VolumeId {
-        // Only its uniqueness matters
-        VolumeId::new(self.0.next_volume.fetch_add(1, Ordering::Relaxed))
+    pub(crate) async fn next_id(&self) -> Result<VolumeId, Error> {
+        self.0.names.next_id(&self.0.index, &self.0.lock).await
+    }
+
+    /// Returns what the shelf knows about its volumes.
+    pub(crate) fn names(&self) -> &VolumeNames {
+        &self.0.names
     }
 
     /// Returns the directory with the volumes.
@@ -383,7 +370,7 @@ impl Shelf {
     }
 
     async fn create(&self, lock: Arc<Lock>) -> Result<Volume, Error> {
-        let id = self.next_id();
+        let id = self.next_id().await?;
         let volumes = &self.0.volumes;
         // Under its final name, a file is always whole
         let name = volume_name(id);
@@ -398,6 +385,7 @@ impl Shelf {
             let volume = Volume::create(file, path, self.0.info.id, header, lock, health).await?;
             // Not a rename, which would replace a volume that is there
             volumes.hard_link(&new_name, &name).await?;
+            self.0.names.created(id);
             volumes.remove_file(&new_name).await?;
             Ok(volume)
         };
@@ -405,10 +393,13 @@ impl Shelf {
             Ok(volume) => volume,
             Err(error) => {
                 // If this fails too, the next open does it
-                let _ = volumes.remove_file(&new_name).await;
+                if volumes.remove_file(&new_name).await.is_ok() {
+                    self.0.names.finished(id);
+                }
                 return Err(error);
             }
         };
+        self.0.names.finished(id);
         volumes.sync().await?;
         Ok(volume)
     }
@@ -441,17 +432,11 @@ impl Shelf {
         RawVolume::open(file, &cached, path, start, len, footer).await
     }
 
-    /// Returns the ids of all volumes, sorted, without those in the trash. This is quicker
-    /// than [`volume_list`](Self::volume_list), which looks into each file.
-    ///
-    /// # Errors
-    ///
-    /// When the file system fails.
-    pub async fn volume_ids(&self) -> Result<Vec<VolumeId>, Error> {
-        let names = self.0.volumes.list().await?;
-        let mut numbers: Vec<_> = names.iter().filter_map(|name| volume_number(name)).collect();
-        numbers.sort_unstable();
-        Ok(numbers.into_iter().map(VolumeId::new).collect())
+    /// Returns the ids of all volumes, sorted, without those in the trash. This never
+    /// waits for the disk, unlike [`volume_list`](Self::volume_list), which looks into each
+    /// file.
+    pub fn volume_ids(&self) -> Vec<VolumeId> {
+        self.0.names.volumes()
     }
 
     /// Returns all volumes, sorted by their id, without those in the trash.
@@ -460,7 +445,7 @@ impl Shelf {
     ///
     /// When the file system fails.
     pub async fn volume_list(&self) -> Result<Vec<VolumeInfo>, Error> {
-        let ids = self.volume_ids().await?;
+        let ids = self.volume_ids();
         let mut volumes = Vec::with_capacity(ids.len());
         for id in ids {
             match self.volume_info(id).await {
@@ -508,6 +493,7 @@ impl Shelf {
             }
             Err(error) => return Err(error),
         }
+        self.0.names.trashed(id);
         // The new name first: a crash must not leave the file without one
         trash.sync().await?;
         volumes.sync().await
@@ -522,33 +508,24 @@ impl Shelf {
     pub async fn trash_clean(&self, min_age: Duration) -> Result<usize, Error> {
         let (volumes, trash) = (&self.0.volumes, &self.0.trash);
         let mut old = Vec::new();
-        for name in trash.list().await? {
+        // Its highest number stays, as it keeps the number from being used again
+        for id in self.0.names.trash() {
             // One whose time is still to come isn't old
-            let age = trash.changed(&name).await?.and_then(|changed| changed.elapsed().ok());
-            if let Some(number) = volume_number(&name).filter(|_| age.is_some_and(|age| age >= min_age)) {
-                old.push((number, name));
+            let age = trash.changed(&volume_name(id)).await?.and_then(|changed| changed.elapsed().ok());
+            if age.is_some_and(|age| age >= min_age) {
+                old.push(id);
             }
         }
-        if old.is_empty() {
-            return Ok(0);
-        }
-        // The one with the highest number stays, as it keeps the number from being
-        // used again
-        let mut highest = 0;
-        for sub in [volumes, trash] {
-            let names = sub.list().await?;
-            highest = names.iter().filter_map(|name| volume_number(name)).fold(highest, u64::max);
-        }
-        old.retain(|(number, _)| *number < highest);
         // Often only that one is old, and then nothing has to be written
         if old.is_empty() {
             return Ok(0);
         }
-        // A crash must not take away its name
+        // A crash must not take away the name of the highest
         volumes.sync().await?;
         trash.sync().await?;
-        for (_, name) in &old {
-            trash.remove_file(name).await?;
+        for id in &old {
+            trash.remove_file(&volume_name(*id)).await?;
+            self.0.names.removed(*id);
         }
         Ok(old.len())
     }
@@ -651,7 +628,7 @@ async fn has_meta(dir: &Directory) -> Result<bool, Error> {
     }
     let Some(directories) = dir.count_directories().await? else { return Ok(false) };
     let mut own = 0;
-    for name in [VOLUMES, TRASH, LOST_AND_FOUND] {
+    for name in [VOLUMES, TRASH, INDEX, LOST_AND_FOUND] {
         own += u64::from(dir.has(name).await?);
     }
     if directories > own {
@@ -707,6 +684,10 @@ async fn create_shelf(dir: &Directory, options: ShelfOptions) -> Result<ShelfMet
         }
         dir.create_dir(sub).await?;
     }
+    dir.create_dir(INDEX).await?;
+    let index = dir.open_dir(INDEX).await?;
+    VolumeNames::create(&index).await?;
+    index.sync().await?;
     let meta = ShelfMeta { id: options.id, uuid: options.uuid, disk: options.disk };
     dir.remove_file(NEW_META).await?;
     dir.create_file(NEW_META, meta.encode()).await?;
@@ -716,20 +697,8 @@ async fn create_shelf(dir: &Directory, options: ShelfOptions) -> Result<ShelfMet
     Ok(meta)
 }
 
-/// The number in the name of a volume file, such as `42.vol`.
-fn volume_number(name: &str) -> Option<u64> {
-    let number = name.strip_suffix(".vol")?.parse().ok()?;
-    // Not `007.vol` or `+7.vol`
-    (volume_name(VolumeId::new(number)) == name).then_some(number)
-}
-
 pub(crate) fn volume_name(id: VolumeId) -> String {
     format!("{id}.vol")
-}
-
-/// Whether it is the name of a volume whose creation didn't finish.
-fn is_unfinished(name: &str) -> bool {
-    name.strip_suffix(NEW).is_some_and(|name| volume_number(name).is_some())
 }
 
 #[cfg(all(test, not(compio_sim)))]

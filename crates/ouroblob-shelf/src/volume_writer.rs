@@ -44,7 +44,7 @@ pub(crate) struct Writer {
     uuid: Uuid,
     id: VolumeId,
     /// Keeps the shelf locked, and tells it that the volume is written to.
-    _writing: Writing,
+    writing: Writing,
     health: Health,
     // Never borrowed across an await
     state: RefCell<State>,
@@ -123,7 +123,7 @@ impl Writer {
             chunks: 0,
         };
         let writing = Writing::new(lock, id);
-        Rc::new(Self { file, path, shelf, uuid, id, _writing: writing, health, state: RefCell::new(state) })
+        Rc::new(Self { file, path, shelf, uuid, id, writing, health, state: RefCell::new(state) })
     }
 
     /// The length of the file.
@@ -422,6 +422,9 @@ impl Task {
             };
             let Some(answer) = close else { return };
             let result = writer.finish().await;
+            if result.is_ok() {
+                writer.writing.closed();
+            }
             writer.stop("it is closed");
             let _ = answer.send(result);
         }

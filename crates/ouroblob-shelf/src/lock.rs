@@ -16,6 +16,7 @@ use crate::error::Error;
 use crate::space::Space;
 
 /// The name of the file that is locked.
+#[cfg(not(compio_sim))]
 pub(crate) const LOCK: &str = "lock";
 
 /// The size of a simulated disk.
@@ -34,6 +35,8 @@ pub(crate) struct Lock {
     free: AtomicU64,
     /// The volumes that somebody writes to, on any thread.
     written: Mutex<HashSet<VolumeId>>,
+    /// Those that this process has written to, and that have no end.
+    unclosed: Mutex<HashSet<VolumeId>>,
 }
 
 /// Keeps a shelf locked, and says that a volume is written to, until it is dropped.
@@ -46,7 +49,13 @@ pub(crate) struct Writing {
 impl Writing {
     pub(crate) fn new(lock: Arc<Lock>, volume: VolumeId) -> Self {
         lock.written().insert(volume);
+        lock.unclosed().insert(volume);
         Self { lock, volume }
+    }
+
+    /// Notes that the volume has an end, which is on disk.
+    pub(crate) fn closed(&self) {
+        self.lock.unclosed().remove(&self.volume);
     }
 }
 
@@ -60,6 +69,11 @@ impl Lock {
     fn written(&self) -> MutexGuard<'_, HashSet<VolumeId>> {
         // Every change is a single one, so a panic elsewhere leaves nothing half done
         self.written.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The volumes that this process has written to, and that have no end.
+    pub(crate) fn unclosed(&self) -> MutexGuard<'_, HashSet<VolumeId>> {
+        self.unclosed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether somebody writes to a volume.
@@ -79,7 +93,7 @@ impl Lock {
             // The same open file, which stays locked until this one is closed
             let file = std::fs::File::from(file.as_fd().try_clone_to_owned().map_err(TryLockError::Error)?);
             // The kernel keeps locks in memory, and this one doesn't wait for another process
-            file.try_lock().map(|()| Self { file, written: Mutex::default() })
+            file.try_lock().map(|()| Self { file, written: Mutex::default(), unclosed: Mutex::default() })
         };
         locked().map_err(|error: TryLockError| match error {
             TryLockError::WouldBlock => Error::Locked { dir: dir.path().into() },
@@ -89,7 +103,11 @@ impl Lock {
 
     #[cfg(compio_sim)]
     pub(crate) async fn take(_dir: &Directory) -> Result<Self, Error> {
-        Ok(Self { free: AtomicU64::new(SIMULATED_BYTES), written: Mutex::default() })
+        Ok(Self {
+            free: AtomicU64::new(SIMULATED_BYTES),
+            written: Mutex::default(),
+            unclosed: Mutex::default(),
+        })
     }
 
     #[cfg(not(compio_sim))]

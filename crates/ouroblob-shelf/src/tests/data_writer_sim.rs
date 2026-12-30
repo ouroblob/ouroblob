@@ -61,7 +61,8 @@ async fn test_a_volume_is_whole_or_not_there_after_a_power_cut() {
         drop(shelf);
         let shelf = Shelf::open(&dir, ShelfOptions { create: false, ..OPTIONS }).await.expect("opens it");
         check(&shelf, closed).await;
-        assert!(shelf.volumes().list().await.expect("lists them").iter().all(|name| !name.ends_with(".new")));
+        let mut entries = compio::fs::read_dir(format!("{dir}/volumes")).await.expect("lists them");
+        assert!(entries.all(|entry| !entry.file_name().to_string_lossy().ends_with(".new")));
     }
 }
 

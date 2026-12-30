@@ -44,9 +44,8 @@ const ROUND: Duration = Duration::from_secs(39);
 /// What a node does in a round: it claims itself and three shelves, and lists its claims,
 /// three times. It reports all four, measures the shelves once, and reads their states.
 const META_OPS: u64 = 22;
-/// Those of [`lists`]: it measures three shelves and looks into their trash once, and
-/// looks for disks three times.
-const LISTS: u64 = 9;
+/// Those of [`lists`]: it looks for disks three times.
+const LISTS: u64 = 3;
 const EIO: i32 = 5;
 
 fn options() -> NodeOptions {

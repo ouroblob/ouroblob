@@ -66,7 +66,7 @@ impl Replica for ReplicaService {
         request: Request<VolumeListRequest>,
     ) -> Result<Response<Self::VolumeListStream>, Status> {
         let shelf = self.slot.local().shelf(ShelfId::new(request.into_inner().shelf))?;
-        let ids = shelf.volume_ids().await.map_err(|error| status(&error))?;
+        let ids = shelf.volume_ids();
         let volumes = stream::iter(ids).map(move |id| look_at(shelf.clone(), id)).buffered(VOLUMES);
         Ok(Response::new(volumes.filter_map(|volume| ready(volume.map(Ok))).boxed_local()))
     }

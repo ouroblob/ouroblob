@@ -232,22 +232,6 @@ impl Directory {
         [written.await, self.remove(name).await]
     }
 
-    /// Puts all of its file system on disk, also what other processes have written.
-    #[cfg(not(compio_sim))]
-    pub(crate) async fn sync_file_system(&self, _files: &[String]) -> io::Result<()> {
-        let fd = self.descriptor()?;
-        blocking::run(move || Ok(rustix::fs::syncfs(&fd)?)).await
-    }
-
-    /// Puts these files in it on disk: a simulated disk can't do that for all it has.
-    #[cfg(compio_sim)]
-    pub(crate) async fn sync_file_system(&self, files: &[String]) -> io::Result<()> {
-        for name in files {
-            self.dir()?.open_file(name).await?.sync_all().await?;
-        }
-        Ok(())
-    }
-
     /// Makes the names in it durable.
     pub(crate) async fn sync(&self) -> Result<(), Error> {
         let synced = async {

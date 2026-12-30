@@ -1113,19 +1113,6 @@ async fn test_a_shelf_that_cant_create_files_gets_no_volumes_until_it_can() {
 }
 
 #[compio_sim::test]
-async fn test_a_shelf_that_cant_be_measured_gets_no_volumes_until_it_can_be() {
-    let process = run(&MemoryStore::new(), &[1]).await;
-    let before = measured(&process, 0);
-    simulated_disk().fail_at(1, EIO, OpFilter::any().under("/ouroblob/disk1").kinds([DiskOp::ReadDir]));
-    sleep(MEASURED).await;
-    assert_eq!(measured(&process, 0), ShelfStats { status: ShelfStatus::Failing, ..before });
-    assert_no_shelf(&process.ctl, Disk::Ssd);
-    sleep(MEASURED).await;
-    assert_eq!(measured(&process, 0), before);
-    process.ctl.reserve(Disk::Ssd).expect("works again");
-}
-
-#[compio_sim::test]
 async fn test_a_slow_disk_holds_up_neither_the_others_nor_the_claims() {
     let store = MemoryStore::new();
     plug(1).await;

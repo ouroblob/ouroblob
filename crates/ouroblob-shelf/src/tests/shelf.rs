@@ -168,13 +168,13 @@ async fn test_a_missing_directory_that_should_have_a_shelf_is_refused() {
 #[compio::test]
 async fn test_open_finishes_a_creation_that_was_cut_off() {
     // What there is after each step
-    let steps = [LOCK, VOLUMES, TRASH, NEW_META];
+    let steps = [LOCK, VOLUMES, TRASH, INDEX, NEW_META];
     for done in 0..=steps.len() {
         let temp = temp_dir();
         for step in &steps[..done] {
             let path = temp.path().join(step);
             match *step {
-                VOLUMES | TRASH => fs::create_dir(path).expect("creates it"),
+                VOLUMES | TRASH | INDEX => fs::create_dir(path).expect("creates it"),
                 _ => fs::write(path, "cut off").expect("writes it"),
             }
         }
@@ -200,34 +200,49 @@ async fn test_open_works_through_a_link() {
 #[compio::test]
 async fn test_other_names_are_ignored_and_unfinished_volumes_removed() {
     let temp = temp_dir();
-    drop(Shelf::open(temp.path(), OPTIONS).await.expect("creates it"));
-    let others =
-        ["notes.txt", "x.vol", ".vol", "007.vol", "+8.vol", "-9.vol", "10.vol.bak", "11", "x.vol.new"];
-    let write = |name: String| fs::write(temp.path().join(name), "mine").expect("writes it");
-    for sub in [VOLUMES, TRASH] {
-        others.iter().for_each(|name| write(format!("{sub}/{name}")));
-    }
-    write("volumes/12.vol.new".into());
+    let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
+    closed_volume(&shelf).await;
+    drop(shelf);
+    let write = |name: &str| fs::write(temp.path().join(name), "mine").expect("writes it");
+    let others = ["volumes/notes.txt", "volumes/007.vol", "trash/x.vol", "trash/11"];
+    others.into_iter().for_each(write);
+    // The next one, and the last one that could have been created
+    let unfinished = ["volumes/2.vol.new", "volumes/16.vol.new"];
+    unfinished.into_iter().for_each(write);
 
     let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("opens it");
-    assert_eq!(shelf.stats().await.expect("has some").volumes, 0);
-    assert!(!temp.path().join("volumes/12.vol.new").exists());
-    assert_eq!(shelf.volume_create().await.expect("creates one").id().get(), 1);
-    for sub in [VOLUMES, TRASH] {
-        for name in others {
-            assert!(temp.path().join(sub).join(name).exists(), "{sub}/{name} stays");
+    assert_eq!(shelf.stats().await.expect("has some").volumes, 1);
+    assert!(unfinished.iter().all(|name| !temp.path().join(name).exists()));
+    assert_eq!(shelf.volume_create().await.expect("creates one").id().get(), 2);
+    assert!(others.iter().all(|name| temp.path().join(name).exists()), "the others stay");
+}
+
+#[compio::test]
+async fn test_all_volumes_are_found_again_after_any_number_of_them() {
+    let temp = temp_dir();
+    for count in 0..40 {
+        let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("opens it");
+        let ids: Vec<_> = shelf.volume_ids().iter().map(|id| id.get()).collect();
+        assert_eq!(ids, (1..=count).filter(|number| number % 3 != 0).collect::<Vec<_>>());
+        let id = closed_volume(&shelf).await;
+        assert_eq!(id.get(), count + 1);
+        if id.get() % 3 == 0 {
+            shelf.volume_delete(id).await.expect("deletes it");
         }
     }
 }
 
 #[compio::test]
-async fn test_a_volume_number_that_leaves_no_next_one_is_refused() {
+async fn test_open_refuses_a_shelf_whose_list_of_volumes_is_missing_or_damaged() {
     let temp = temp_dir();
     drop(Shelf::open(temp.path(), OPTIONS).await.expect("creates it"));
-    let path = temp.path().join(TRASH).join(volume_name(VolumeId::new(u64::MAX)));
-    fs::write(&path, "").expect("writes it");
-    let error = Shelf::open(temp.path(), OPTIONS).await.expect_err("too high");
-    assert!(matches!(error, Error::Invalid { .. }), "{error}");
+    let list = temp.path().join("index/volumes.list");
+    fs::write(&list, "damaged").expect("writes it");
+    for reason in ["wrong length", "it is missing"] {
+        let error = Shelf::open(temp.path(), OPTIONS).await.expect_err("nobody knows its volumes");
+        assert!(matches!(error, Error::Invalid { reason: found, .. } if found == reason), "{error}");
+        let _ = fs::remove_file(&list);
+    }
 }
 
 #[compio::test]
@@ -596,7 +611,7 @@ async fn test_a_volume_tells_whether_it_is_in_use_and_when_it_was_closed() {
     let closed = closed_volume(&shelf).await;
     let open = shelf.volume_create().await.expect("creates one");
     let id = open.id();
-    assert_eq!(shelf.volume_ids().await.expect("lists them"), [closed, id]);
+    assert_eq!(shelf.volume_ids(), [closed, id]);
     let info = async |shelf: &Shelf, id| shelf.volume_info(id).await.expect("is there");
     let first = info(&shelf, closed).await;
     assert_eq!((first.closed, first.in_use, first.kind), (true, false, VolumeKind::Data));

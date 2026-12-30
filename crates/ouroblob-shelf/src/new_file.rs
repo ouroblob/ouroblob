@@ -27,7 +27,7 @@ pub(crate) struct NewFile {
 
 impl NewFile {
     pub(crate) async fn create(shelf: Shelf, lock: Arc<Lock>) -> Result<Self, Error> {
-        let id = shelf.next_id();
+        let id = shelf.next_id().await?;
         let name = volume_name(id) + NEW;
         let mut options = OpenOptions::new();
         // Whoever can't open it past the cache may have created it all the same. Nobody
@@ -60,7 +60,9 @@ impl NewFile {
         let new_name = name.clone() + NEW;
         // Not a rename, which would replace a volume that is there
         volumes.hard_link(&new_name, &name).await?;
+        self.shelf.names().created(self.id);
         volumes.remove_file(&new_name).await?;
+        self.shelf.names().finished(self.id);
         self.is_done = true;
         volumes.sync().await
     }
@@ -71,9 +73,13 @@ impl Drop for NewFile {
         if self.is_done {
             return;
         }
-        let (shelf, name) = (self.shelf.clone(), volume_name(self.id) + NEW);
+        let (shelf, id) = (self.shelf.clone(), self.id);
         // If this fails, or there is no runtime any more, the next open of the shelf does it
-        let remove = async move { shelf.volumes().remove_file(&name).await };
+        let remove = async move {
+            if shelf.volumes().remove_file(&(volume_name(id) + NEW)).await.is_ok() {
+                shelf.names().finished(id);
+            }
+        };
         let _ = Runtime::try_with_current(|runtime| runtime.spawn(remove).detach());
     }
 }

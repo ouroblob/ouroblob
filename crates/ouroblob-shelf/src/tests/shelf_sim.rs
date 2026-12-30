@@ -140,7 +140,7 @@ async fn test_a_shelf_opens_after_a_power_cut_during_stats() {
         let _ = shelf.stats().await;
         if !disk.is_crashed() {
             disk.stop_failing();
-            assert!(n > 5, "only {n} operations");
+            assert!(n > 4, "only {n} operations");
             break;
         }
         disk.restart();
@@ -211,7 +211,7 @@ async fn test_what_a_crashed_process_has_left_is_on_disk_once_the_shelf_is_open(
         drop((volume, shelf));
 
         if fails {
-            let volumes = OpFilter::any().under(format!("{dir}/volumes/1.vol")).kinds([DiskOp::Sync]);
+            let volumes = OpFilter::any().under(format!("{dir}/volumes/1.vol")).kinds([DiskOp::DataSync]);
             disk.fail_at(1, EIO, volumes);
         }
         let shelf = Shelf::open(&dir, OPTIONS).await.expect("opens it");
