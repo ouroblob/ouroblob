@@ -27,3 +27,7 @@ pub(crate) fn node_pick(nodes: &[Node], used: &[NodeId], preferred: Option<NodeI
     };
     usable.min_by_key(rank).map(|node| node.id)
 }
+
+#[cfg(test)]
+#[path = "tests/placement.rs"]
+mod tests;
