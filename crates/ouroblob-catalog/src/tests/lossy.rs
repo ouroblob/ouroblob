@@ -35,6 +35,8 @@ pub(crate) enum Lost {
     Away,
     /// As a record that isn't as expected, since the client has sent it again.
     Repeated,
+    /// Nothing is lost: the other process is just faster, also with a delete.
+    Overtaken,
 }
 
 /// What another process does before the writer goes on.
@@ -74,6 +76,15 @@ impl<S> Lossy<S> {
         *self.stale.borrow_mut() = Some(stale);
     }
 
+    /// Lets the other process go first, if it is to overtake this change.
+    async fn overtake(&self, key: &str) {
+        let is_next = |(prefix, lost, _): &mut Next| *lost == Lost::Overtaken && key.starts_with(*prefix);
+        let next = self.next.borrow_mut().take_if(is_next);
+        if let Some((_, _, meanwhile)) = next {
+            meanwhile.await;
+        }
+    }
+
     /// Returns whether the answer is still to be lost.
     pub(crate) fn is_waiting(&self) -> bool {
         self.next.borrow().is_some()
@@ -106,6 +117,7 @@ impl<S: Records> Records for Lossy<S> {
         value: Vec<u8>,
         expected: Option<RecordVersion>,
     ) -> Result<Option<RecordVersion>, MetaError> {
+        self.overtake(key).await;
         let result = self.store.record_put(key, value, expected).await;
         let next = self.next.borrow_mut().take_if(|(prefix, ..)| key.starts_with(*prefix));
         let Some((_, lost, meanwhile)) = next else { return result };
@@ -118,10 +130,12 @@ impl<S: Records> Records for Lossy<S> {
                 Err(away())
             }
             Lost::Repeated => Ok(None),
+            Lost::Overtaken => unreachable!("it was before the write"),
         }
     }
 
     async fn record_delete(&self, key: &str, expected: RecordVersion) -> Result<bool, MetaError> {
+        self.overtake(key).await;
         self.store.record_delete(key, expected).await
     }
 
