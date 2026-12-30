@@ -1,33 +1,48 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
+use std::rc::Rc;
 
 use bytes::Bytes;
 use grpc_compio::Status;
+use lru::LruCache;
 use ouroblob_shelf::Error;
 use ouroblob_shelf::Shelf;
+use ouroblob_shelf::Volume;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
+use ouroblob_types::VolumeId;
+
+/// The volumes that stay open: those that were read last.
+const OPEN_VOLUMES: NonZeroUsize = NonZeroUsize::new(64).expect("it isn't zero");
 
 /// Reads the chunks of all shelves of the node, for the calls on one slot.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct SlotReader {
     shelves: RefCell<HashMap<ShelfId, Shelf>>,
+    volumes: RefCell<LruCache<(ShelfId, VolumeId), Rc<Volume>>>,
 }
 
 impl SlotReader {
+    pub(crate) fn new() -> Self {
+        Self { shelves: RefCell::default(), volumes: LruCache::new(OPEN_VOLUMES).into() }
+    }
+
     /// Uses these shelves from now on, and lets go of all others.
     pub(crate) fn set_shelves(&self, shelves: Vec<Shelf>) {
-        self.shelves.replace(shelves.into_iter().map(|shelf| (shelf.info().id, shelf)).collect());
+        let shelves: HashMap<_, _> = shelves.into_iter().map(|shelf| (shelf.info().id, shelf)).collect();
+        let mut volumes = self.volumes.borrow_mut();
+        let gone = volumes.iter().map(|(key, _)| *key).filter(|(shelf, _)| !shelves.contains_key(shelf));
+        for key in gone.collect::<Vec<_>>() {
+            volumes.pop(&key);
+        }
+        self.shelves.replace(shelves);
     }
 
     /// Reads `length` bytes of a chunk from `start` on, or all up to its end if that is
     /// 0.
     pub(crate) async fn read(&self, offset: Offset, start: u64, length: u64) -> Result<Bytes, Status> {
-        let shelf = self.shelves.borrow().get(&offset.shelf).cloned();
-        let shelf = shelf.ok_or_else(|| {
-            Status::failed_precondition(format!("shelf {} is not on this node", offset.shelf))
-        })?;
-        let volume = shelf.volume_open(offset.volume).await.map_err(|error| read_status(&error))?;
+        let volume = self.volume(offset).await?;
         let outside = || Status::out_of_range("the range is not in the chunk");
         if length > 0 {
             let end = start.checked_add(length).ok_or_else(outside)?;
@@ -37,6 +52,23 @@ impl SlotReader {
         let mut data = volume.read(offset).await.map_err(|error| read_status(&error))?;
         let start = usize::try_from(start).ok().filter(|start| *start <= data.len()).ok_or_else(outside)?;
         Ok(data.split_off(start))
+    }
+
+    async fn volume(&self, offset: Offset) -> Result<Rc<Volume>, Status> {
+        let Offset { shelf: id, volume, .. } = offset;
+        if let Some(open) = self.volumes.borrow_mut().get(&(id, volume)) {
+            return Ok(open.clone());
+        }
+        let shelf = self.shelves.borrow().get(&id).cloned();
+        let shelf =
+            shelf.ok_or_else(|| Status::failed_precondition(format!("shelf {id} is not on this node")))?;
+        let open = shelf.volume_open(volume).await.map_err(|error| read_status(&error))?;
+        let open = Rc::new(open);
+        // The node may have let go of the shelf in the meantime
+        if self.shelves.borrow().contains_key(&id) {
+            self.volumes.borrow_mut().put((id, volume), open.clone());
+        }
+        Ok(open)
     }
 }
 

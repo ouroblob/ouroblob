@@ -2316,6 +2316,7 @@ dependencies = [
  "crc32c",
  "futures-util",
  "grpc-compio",
+ "lru",
  "ouroblob-meta",
  "ouroblob-node",
  "ouroblob-proto",

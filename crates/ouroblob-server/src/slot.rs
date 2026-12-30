@@ -5,9 +5,15 @@ use ouroblob_shelf::Shelf;
 use crate::slot_reader::SlotReader;
 
 /// What the calls on a slot share.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct DataSlot {
     pub(crate) reader: SlotReader,
+}
+
+impl DataSlot {
+    pub(crate) fn new() -> Self {
+        Self { reader: SlotReader::new() }
+    }
 }
 
 impl Mailbox for DataSlot {

@@ -42,7 +42,7 @@ impl Server {
     /// When the address can't be used, or a thread can't be started.
     pub async fn start(options: ServerOptions) -> Result<Self, Error> {
         let slots = Slots::new("data", options.slots.get())
-            .mailbox(|_| DataSlot::default())
+            .mailbox(|_| DataSlot::new())
             .add_server(move |slot| {
                 let service = OuroblobServer::new(Service::new(slot)).max_decoding_message_size(MAX_MESSAGE);
                 grpc_compio::server::Server::builder()
