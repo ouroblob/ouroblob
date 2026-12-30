@@ -68,6 +68,21 @@ impl Log {
                 Err(error) => assert!(!synced && !all, "lost: {error}"),
             }
         }
+        self.check_walk(volume, all).await;
+    }
+
+    /// Going through the volume finds the same chunks. There may be more, whose write
+    /// did not return.
+    async fn check_walk(&self, volume: &Volume, all: bool) {
+        let mut written = self.chunks.borrow().clone();
+        let mut chunks = volume.chunks_with_data().await;
+        while let Some(next) = chunks.next().await {
+            let Ok(chunk) = next else { continue };
+            if let Some(index) = written.iter().position(|written| written.offset == chunk.offset) {
+                assert_eq!(chunk.data, Some(written.swap_remove(index).data), "wrong data");
+            }
+        }
+        assert!(written.iter().all(|chunk| !chunk.synced && !all), "a chunk isn't found");
     }
 }
 

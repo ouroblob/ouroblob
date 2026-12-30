@@ -237,3 +237,7 @@ fn size(header: &ChunkHeader) -> u64 {
 #[cfg(all(test, not(compio_sim)))]
 #[path = "tests/volume_chunks.rs"]
 mod tests;
+
+#[cfg(all(test, compio_sim))]
+#[path = "tests/volume_chunks_sim.rs"]
+mod sim_tests;
