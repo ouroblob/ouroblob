@@ -26,7 +26,6 @@ use crate::gateway;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
 use crate::gateway::check_name;
-use crate::gateway::method_not_allowed;
 use crate::payload::Payload;
 use crate::xml;
 use crate::xml::CreateBucketConfiguration;
@@ -50,18 +49,15 @@ pub(crate) fn owner(xml: &mut Xml) {
 }
 
 impl<S: Store> Gateway<S> {
-    /// Answers a request that is about no bucket.
-    pub(crate) async fn service_call(&self, call: Call<'_>) -> Result<Answer, S3Error> {
-        if call.method != Method::GET {
-            return Err(method_not_allowed());
-        }
-        let limit = match call.query.get("max-buckets").map(str::parse::<usize>) {
+    /// Lists the buckets.
+    pub(crate) async fn list_buckets(&self, query: &Query) -> Result<Answer, S3Error> {
+        let limit = match query.get("max-buckets").map(str::parse::<usize>) {
             None => usize::MAX,
             Some(Ok(limit)) if limit > 0 => limit,
             Some(_) => return Err(S3Error::invalid_argument("max-buckets must be a positive number.")),
         };
-        let prefix = call.query.get("prefix").unwrap_or_default();
-        let after = call.query.get("continuation-token").unwrap_or_default();
+        let prefix = query.get("prefix").unwrap_or_default();
+        let after = query.get("continuation-token").unwrap_or_default();
         let mut buckets = self.store.bucket_list().await?;
         buckets.retain(|bucket| bucket.name.starts_with(prefix) && bucket.name.as_str() > after);
         let has_more = buckets.len() > limit;
@@ -82,44 +78,17 @@ impl<S: Store> Gateway<S> {
         })))
     }
 
-    /// Answers a request that is about a bucket.
-    pub(crate) async fn bucket_call(&self, bucket: &str, call: Call<'_>) -> Result<Answer, S3Error> {
-        if let Some(setting) = find_setting(call.query) {
-            self.store.bucket_get(bucket).await?;
-            return answer_setting(setting, &call);
-        }
-        match *call.method {
-            Method::GET if call.query.has("uploads") => self.list_uploads(bucket, call.query).await,
-            Method::GET if call.query.has("versions") => self.list_versions(bucket, call.query).await,
-            Method::GET => self.list_objects(bucket, call.query).await,
-            Method::POST if call.query.has("delete") => self.delete_objects(bucket, call.payload).await,
-            Method::PUT => self.create_bucket(bucket, call).await,
-            Method::HEAD => {
-                self.store.bucket_get(bucket).await?;
-                let mut answer = answer::empty(StatusCode::OK);
-                if let Ok(region) = HeaderValue::try_from(call.region) {
-                    answer.headers_mut().insert("x-amz-bucket-region", region);
-                }
-                Ok(answer)
-            }
-            Method::DELETE => {
-                gateway::check_query(call.query)?;
-                self.delete_bucket(bucket).await?;
-                Ok(answer::empty(StatusCode::NO_CONTENT))
-            }
-            _ => Err(method_not_allowed()),
-        }
-    }
-
     /// Deletes a bucket without objects. As in S3, uploads that aren't complete go away with
     /// it.
-    async fn delete_bucket(&self, bucket: &str) -> Result<(), StoreError> {
-        let deleted = self.store.bucket_delete(bucket).await;
-        if !matches!(deleted, Err(StoreError::BucketNotEmpty)) {
-            return deleted;
+    pub(crate) async fn delete_bucket(&self, bucket: &str, query: &Query) -> Result<Answer, S3Error> {
+        gateway::check_query(query)?;
+        match self.store.bucket_delete(bucket).await {
+            Ok(()) => return Ok(answer::empty(StatusCode::NO_CONTENT)),
+            Err(StoreError::BucketNotEmpty) => {}
+            Err(error) => return Err(error.into()),
         }
         if !self.store.object_list(bucket, "", None, None, 1).await?.objects.is_empty() {
-            return deleted;
+            return Err(StoreError::BucketNotEmpty.into());
         }
         loop {
             let list = self.store.upload_list(bucket, "", None, UPLOADS_AT_ONCE).await?;
@@ -128,16 +97,18 @@ impl<S: Store> Gateway<S> {
                 match self.store.upload_abort(&upload).await {
                     // Another one was faster
                     Ok(()) | Err(StoreError::NoUpload) => {}
-                    Err(error) => return Err(error),
+                    Err(error) => return Err(error.into()),
                 }
             }
             if !list.more {
-                return self.store.bucket_delete(bucket).await;
+                self.store.bucket_delete(bucket).await?;
+                return Ok(answer::empty(StatusCode::NO_CONTENT));
             }
         }
     }
 
-    async fn create_bucket(&self, bucket: &str, call: Call<'_>) -> Result<Answer, S3Error> {
+    /// Creates a bucket.
+    pub(crate) async fn create_bucket(&self, bucket: &str, call: Call<'_>) -> Result<Answer, S3Error> {
         gateway::check_query(call.query)?;
         gateway::check_headers(call.headers)?;
         if call.payload.size() > 0 {
@@ -157,7 +128,7 @@ impl<S: Store> Gateway<S> {
 }
 
 /// The query parameters that ask for something of a bucket that it can't have.
-const SETTINGS: [&str; 22] = [
+pub(crate) const SETTINGS: [&str; 22] = [
     "accelerate",
     "acl",
     "analytics",
@@ -181,11 +152,6 @@ const SETTINGS: [&str; 22] = [
     "versioning",
     "website",
 ];
-
-/// Returns the setting that a request is about, if it is about one.
-pub(crate) fn find_setting(query: &Query) -> Option<&'static str> {
-    SETTINGS.into_iter().find(|setting| query.has(setting))
-}
 
 /// Answers a request about a setting of a bucket that is there: what S3 says of one
 /// that nobody has configured.

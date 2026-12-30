@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use hyper::HeaderMap;
-use hyper::Method;
 use hyper::StatusCode;
 use hyper::header::ACCEPT_RANGES;
 use hyper::header::CONTENT_TYPE;
@@ -39,8 +38,6 @@ use crate::gateway;
 use crate::gateway::Address;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
-use crate::gateway::method_not_allowed;
-use crate::object_read;
 use crate::object_read::parse_range;
 use crate::payload::Digests;
 use crate::payload::Payload;
@@ -50,45 +47,12 @@ use crate::xml::Xml;
 pub(crate) const MAX_PUT: u64 = 5 << 30;
 
 impl<S: Store> Gateway<S> {
-    /// Answers a request that is about an object.
-    pub(crate) async fn object_call(
+    pub(crate) async fn put_object(
         &self,
         bucket: &str,
         name: &str,
         call: Call<'_>,
     ) -> Result<Answer, S3Error> {
-        if let Some(id) = call.query.get("uploadId") {
-            let upload = Upload { bucket: bucket.to_owned(), name: name.to_owned(), id: id.to_owned() };
-            return self.upload_call(&upload, call).await;
-        }
-        if *call.method == Method::POST && call.query.has("uploads") {
-            return self.create_upload(bucket, name, &call).await;
-        }
-        if *call.method == Method::GET
-            && let Some(setting) = object_read::find_object_setting(call.query)
-        {
-            return self.get_object_setting(bucket, name, setting, &call).await;
-        }
-        if [Method::GET, Method::HEAD].contains(call.method) {
-            return self.get_object(bucket, name, &call).await;
-        }
-        if *call.method == Method::PUT && call.query.has("acl") {
-            gateway::check_version(call.query)?;
-            self.store.object_head(bucket, name).await?;
-            return gateway::put_access_control(call.headers);
-        }
-        gateway::check_query(call.query)?;
-        match *call.method {
-            Method::PUT if call.headers.contains_key(COPY_SOURCE) => {
-                self.copy_object(bucket, name, &call).await
-            }
-            Method::PUT => self.put_object(bucket, name, call).await,
-            Method::DELETE => self.delete_object(bucket, name, &call).await,
-            _ => Err(method_not_allowed()),
-        }
-    }
-
-    async fn put_object(&self, bucket: &str, name: &str, call: Call<'_>) -> Result<Answer, S3Error> {
         gateway::check_headers(call.headers)?;
         let mut options = writer_options(call.headers)?;
         options.condition = write_condition(call.headers)?;
@@ -101,7 +65,12 @@ impl<S: Store> Gateway<S> {
         Ok(answer)
     }
 
-    async fn delete_object(&self, bucket: &str, name: &str, call: &Call<'_>) -> Result<Answer, S3Error> {
+    pub(crate) async fn delete_object(
+        &self,
+        bucket: &str,
+        name: &str,
+        call: &Call<'_>,
+    ) -> Result<Answer, S3Error> {
         let unknown = ["x-amz-if-match-last-modified-time", "x-amz-if-match-size"];
         if unknown.iter().any(|condition| call.headers.contains_key(*condition)) {
             return Err(S3Error::not_implemented("This condition of a delete"));

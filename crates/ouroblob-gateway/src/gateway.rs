@@ -13,14 +13,18 @@ use hyper::header::HeaderValue;
 use uuid::Uuid;
 
 use crate::Store;
+use crate::Upload;
 use crate::answer;
 use crate::answer::Answer;
 use crate::answer::Code;
 use crate::answer::S3Error;
 use crate::auth;
 use crate::auth::Keys;
+use crate::buckets;
 use crate::encoding::Query;
 use crate::encoding::decode_path;
+use crate::object_read;
+use crate::object_write::COPY_SOURCE;
 use crate::payload::Payload;
 use crate::payload::RequestBody;
 
@@ -93,10 +97,79 @@ impl<S: Store> Gateway<S> {
                 request_id: &request_id,
                 payload,
             };
-            match address {
-                Address::Service => self.service_call(call).await,
-                Address::Bucket(bucket) => self.bucket_call(bucket, call).await,
-                Address::Object(bucket, name) => self.object_call(bucket, name, call).await,
+            let not_allowed =
+                || S3Error::new(Code::MethodNotAllowed, "This method is not allowed for this resource.");
+            let (bucket, name) = match address {
+                Address::Service if method == Method::GET => return self.list_buckets(&query).await,
+                Address::Service => return Err(not_allowed()),
+                Address::Bucket(bucket) => {
+                    if let Some(setting) = buckets::SETTINGS.into_iter().find(|setting| query.has(setting)) {
+                        self.store.bucket_get(bucket).await?;
+                        return buckets::answer_setting(setting, &call);
+                    }
+                    return match *method {
+                        Method::GET if query.has("uploads") => self.list_uploads(bucket, &query).await,
+                        Method::GET if query.has("versions") => self.list_versions(bucket, &query).await,
+                        Method::GET => self.list_objects(bucket, &query).await,
+                        Method::POST if query.has("delete") => {
+                            self.delete_objects(bucket, call.payload).await
+                        }
+                        Method::PUT => self.create_bucket(bucket, call).await,
+                        Method::HEAD => {
+                            self.store.bucket_get(bucket).await?;
+                            let mut answer = answer::empty(StatusCode::OK);
+                            if let Ok(region) = HeaderValue::try_from(region) {
+                                answer.headers_mut().insert("x-amz-bucket-region", region);
+                            }
+                            Ok(answer)
+                        }
+                        Method::DELETE => self.delete_bucket(bucket, &query).await,
+                        _ => Err(not_allowed()),
+                    };
+                }
+                Address::Object(bucket, name) => (bucket, name),
+            };
+
+            // An upload of the object
+            if let Some(id) = query.get("uploadId") {
+                let upload = Upload { bucket: bucket.to_owned(), name: name.to_owned(), id: id.to_owned() };
+                return match *method {
+                    Method::GET => self.list_parts(&upload, &query).await,
+                    Method::PUT => self.upload_part(&upload, call).await,
+                    Method::POST => self.complete_upload(&upload, call).await,
+                    Method::DELETE => {
+                        self.store.upload_abort(&upload).await?;
+                        Ok(answer::empty(StatusCode::NO_CONTENT))
+                    }
+                    _ => Err(not_allowed()),
+                };
+            }
+            if method == Method::POST && query.has("uploads") {
+                return self.create_upload(bucket, name, &call).await;
+            }
+
+            // The object itself
+            if method == Method::GET
+                && let Some(setting) = object_read::SETTINGS.into_iter().find(|setting| query.has(setting))
+            {
+                return self.get_object_setting(bucket, name, setting, &call).await;
+            }
+            if [Method::GET, Method::HEAD].contains(method) {
+                return self.get_object(bucket, name, &call).await;
+            }
+            if method == Method::PUT && query.has("acl") {
+                check_version(&query)?;
+                self.store.object_head(bucket, name).await?;
+                return put_access_control(&headers);
+            }
+            check_query(&query)?;
+            match *method {
+                Method::PUT if headers.contains_key(COPY_SOURCE) => {
+                    self.copy_object(bucket, name, &call).await
+                }
+                Method::PUT => self.put_object(bucket, name, call).await,
+                Method::DELETE => self.delete_object(bucket, name, &call).await,
+                _ => Err(not_allowed()),
             }
         }
         .await;
@@ -118,10 +191,6 @@ impl<S: Store> Gateway<S> {
         answer.headers_mut().insert("x-amz-request-id", request_id);
         answer
     }
-}
-
-pub(crate) fn method_not_allowed() -> S3Error {
-    S3Error::new(Code::MethodNotAllowed, "This method is not allowed for this resource.")
 }
 
 /// The most bytes that the name of an object has.

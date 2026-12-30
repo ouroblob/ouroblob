@@ -1,5 +1,4 @@
 use hyper::HeaderMap;
-use hyper::Method;
 use hyper::StatusCode;
 use hyper::header::HOST;
 use hyper::header::HeaderValue;
@@ -28,7 +27,6 @@ use crate::encoding::unhex;
 use crate::gateway;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
-use crate::gateway::method_not_allowed;
 use crate::object_write;
 use crate::object_write::COPY_SOURCE;
 use crate::object_write::check_size;
@@ -72,22 +70,8 @@ impl<S: Store> Gateway<S> {
         Ok(answer)
     }
 
-    /// Answers a request that is about an upload.
-    pub(crate) async fn upload_call(&self, upload: &Upload, call: Call<'_>) -> Result<Answer, S3Error> {
-        match *call.method {
-            Method::GET => self.list_parts(upload, call.query).await,
-            Method::PUT => self.upload_part(upload, call).await,
-            Method::POST => self.complete_upload(upload, call).await,
-            Method::DELETE => {
-                self.store.upload_abort(upload).await?;
-                Ok(answer::empty(StatusCode::NO_CONTENT))
-            }
-            _ => Err(method_not_allowed()),
-        }
-    }
-
     /// Lists the parts of an upload.
-    async fn list_parts(&self, upload: &Upload, query: &Query) -> Result<Answer, S3Error> {
+    pub(crate) async fn list_parts(&self, upload: &Upload, query: &Query) -> Result<Answer, S3Error> {
         let limit = parse_limit(query, "max-parts")?;
         let marker = query.get("part-number-marker").unwrap_or("0");
         let wrong = |_| S3Error::invalid_argument("The part-number-marker must be a number.");
@@ -123,7 +107,7 @@ impl<S: Store> Gateway<S> {
         })))
     }
 
-    async fn upload_part(&self, upload: &Upload, call: Call<'_>) -> Result<Answer, S3Error> {
+    pub(crate) async fn upload_part(&self, upload: &Upload, call: Call<'_>) -> Result<Answer, S3Error> {
         gateway::check_headers(call.headers)?;
         let number = call.query.get("partNumber").and_then(|number| number.parse().ok());
         let wrong = || S3Error::invalid_argument("The partNumber must be from 1 to 10000.");
@@ -140,7 +124,7 @@ impl<S: Store> Gateway<S> {
         Ok(answer)
     }
 
-    async fn complete_upload(&self, upload: &Upload, call: Call<'_>) -> Result<Answer, S3Error> {
+    pub(crate) async fn complete_upload(&self, upload: &Upload, call: Call<'_>) -> Result<Answer, S3Error> {
         // The checksum in the headers is that of the object
         let CompleteMultipartUpload { parts: completed } = xml::read(call.payload.without_checksum()).await?;
         let trim = |part: &CompletedPart| PartId {

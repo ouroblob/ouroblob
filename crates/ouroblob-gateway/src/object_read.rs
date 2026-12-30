@@ -22,7 +22,6 @@ use crate::buckets::access_control;
 use crate::checksum::Sum;
 use crate::conditions;
 use crate::conditions::Verdict;
-use crate::encoding::Query;
 use crate::gateway;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
@@ -201,16 +200,11 @@ fn write_part(object: &Object, part: &ObjectPart, call: &Call<'_>, headers: &mut
 }
 
 /// The query parameters that ask for something of an object, but not for its data.
-const SETTINGS: [&str; 8] =
+pub(crate) const SETTINGS: [&str; 8] =
     ["acl", "attributes", "legal-hold", "restore", "retention", "select", "tagging", "torrent"];
 
 /// The most parts of an object in one answer.
 const MAX_PARTS: u32 = 1000;
-
-/// Returns the setting that a request is about, if it is about one.
-pub(crate) fn find_object_setting(query: &Query) -> Option<&'static str> {
-    SETTINGS.into_iter().find(|setting| query.has(setting))
-}
 
 impl<S: Store> Gateway<S> {
     /// Says what is known about an object, or what S3 says of one that has no such setting.
