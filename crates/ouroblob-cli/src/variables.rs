@@ -1,27 +1,30 @@
-/// Puts the variables of the environment into the text of a config file: `${NAME}` is
-/// the value of `NAME`. In a string in double quotes, any value is taken as it is. The
-/// error is the name of one that is missing, or has no end.
-pub(crate) fn fill(text: &str, find: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+/// Puts values from elsewhere into the text of a config file: `${NAME}` is that of the
+/// variable `NAME` of the environment, and `${file:/path}` what is in that file. In a string
+/// in double quotes, any value is taken as it is. The error is what stands between the
+/// brackets when `find` doesn't know it, or when it has no end.
+pub(crate) async fn fill(text: &str, find: impl AsyncFn(&str) -> Option<String>) -> Result<String, String> {
     let mut filled = String::new();
     let mut rest = text;
     while let Some((before, after)) = rest.split_once("${") {
-        let end = after.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(after.len());
-        let (name, after) = after.split_at(end);
-        let (value, after) = find(name).zip(after.strip_prefix('}')).ok_or(name)?;
+        let is_file = after.starts_with("file:");
+        let is_end = |c: char| {
+            if is_file { c == '}' || c.is_control() } else { !c.is_ascii_alphanumeric() && c != '_' }
+        };
+        let (name, after) = after.split_at(after.find(is_end).unwrap_or(after.len()));
+        let after = after.strip_prefix('}').ok_or(name)?;
+        let value = find(name).await.ok_or(name)?;
         filled += before;
-        value.chars().for_each(|c| push(&mut filled, c));
+        // As it has to be in a string in double quotes
+        for c in value.chars() {
+            match c {
+                '"' | '\\' => filled.extend(['\\', c]),
+                c if c.is_control() => filled += &format!("\\u{:04X}", u32::from(c)),
+                c => filled.push(c),
+            }
+        }
         rest = after;
     }
     Ok(filled + rest)
-}
-
-/// Adds a character as it has to be in a string in double quotes.
-fn push(text: &mut String, c: char) {
-    match c {
-        '"' | '\\' => text.extend(['\\', c]),
-        c if c.is_control() => *text += &format!("\\u{:04X}", u32::from(c)),
-        c => text.push(c),
-    }
 }
 
 #[cfg(test)]

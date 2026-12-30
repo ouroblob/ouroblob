@@ -1,5 +1,7 @@
 use std::fs;
 
+use compio::runtime::Runtime;
+
 use super::*;
 
 const SMALLEST: &str = "id = 1\noxia.address = \"oxia:6648\"\n";
@@ -10,7 +12,7 @@ fn read(text: &str) -> Result<Config, String> {
     let temp = tempfile::tempdir().expect("a temporary directory");
     let path = temp.path().join("node.toml");
     fs::write(&path, text).expect("writes it");
-    Config::read(&path).map_err(|error| {
+    Runtime::new().expect("starts").block_on(Config::read(&path)).map_err(|error| {
         let error = error.to_string();
         assert!(error.contains(&path.display().to_string()), "{error}");
         error
@@ -211,7 +213,11 @@ fn test_other_nodes_are_served_only_with_a_secret() {
 
 #[test]
 fn test_a_missing_file_is_an_error() {
-    let error = Config::read(Path::new("/missing/node.toml")).expect_err("it is missing").to_string();
+    let error = Runtime::new()
+        .expect("starts")
+        .block_on(Config::read(Path::new("/missing/node.toml")))
+        .expect_err("it is missing")
+        .to_string();
     assert!(error.contains("/missing/node.toml"), "{error}");
 }
 
@@ -222,4 +228,16 @@ fn test_variables_of_the_environment() {
     assert_eq!(config.node().zone, "ouroblob-cli");
     let error = read(&format!("{SMALLEST}zone = \"${{MISSING_ZONE}}\"")).expect_err("it is missing");
     assert!(error.contains("`${MISSING_ZONE}` must name a variable"), "{error}");
+}
+
+#[test]
+fn test_a_file_with_a_secret() {
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let path = temp.path().join("secret");
+    let text = format!("{SMALLEST}cluster.secret = \"${{file:{}}}\"", path.display());
+    let error = read(&text).expect_err("it is missing");
+    assert!(error.contains("or a file"), "{error}");
+    fs::write(&path, format!("{}\n", "s".repeat(32))).expect("writes it");
+    let secrets = read(&text).expect("reads it").trust().secrets();
+    assert_eq!(secrets.secret, Some("s".repeat(32)));
 }

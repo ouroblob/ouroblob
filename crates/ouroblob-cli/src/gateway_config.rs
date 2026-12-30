@@ -62,11 +62,12 @@ impl std::fmt::Debug for Key {
 }
 
 impl GatewayConfig {
-    pub(crate) fn read(path: &Path) -> Result<Self, Error> {
+    pub(crate) async fn read(path: &Path) -> Result<Self, Error> {
         config_file::read(path, |config: &Self| {
             config.cluster.check()?;
             config.gateway.check()
         })
+        .await
     }
 
     /// How it knows the other parts of the cluster.

@@ -16,8 +16,8 @@ pub(crate) enum Error {
     /// The config file has something else in it than it should.
     #[error("wrong config in {}: {reason}", path.display())]
     Config { path: PathBuf, reason: String },
-    /// The config file names a variable that the environment doesn't have.
-    #[error("wrong config in {}: `${{{name}}}` must name a variable of the environment", path.display())]
+    /// The config file names a variable that the environment doesn't have, or a file that can't be read.
+    #[error("wrong config in {}: `${{{name}}}` must name a variable of the environment, or a file as in `${{file:/path}}`", path.display())]
     Variable { path: PathBuf, name: String },
     /// `RUST_LOG` makes no sense.
     #[error("wrong RUST_LOG: {0}")]

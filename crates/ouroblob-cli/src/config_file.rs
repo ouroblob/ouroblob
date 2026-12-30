@@ -1,6 +1,6 @@
 use std::env;
 use std::fmt;
-use std::fs;
+use std::io;
 use std::net::Ipv6Addr;
 use std::net::SocketAddr;
 use std::num::NonZeroU16;
@@ -17,16 +17,26 @@ use serde::de::Error as _;
 use crate::error::Error;
 use crate::variables;
 
-/// Reads a config file. `${NAME}` in it is a variable of the environment. `check` says
-/// what is wrong with a config that has the right form.
-#[allow(clippy::disallowed_methods, reason = "the runtime starts after this")]
-pub(crate) fn read<T: DeserializeOwned>(
+/// Reads a config file. `${NAME}` in it is a variable of the environment, and
+/// `${file:/path}` the content of a file. `check` says what is wrong with a config that has the
+/// right form.
+pub(crate) async fn read<T: DeserializeOwned>(
     path: &Path,
     check: impl FnOnce(&T) -> Result<(), &'static str>,
 ) -> Result<T, Error> {
-    let text =
-        fs::read_to_string(path).map_err(|source| Error::ReadConfig { path: path.to_path_buf(), source })?;
-    let text = variables::fill(&text, |name| env::var(name).ok())
+    let text = compio::fs::read(path).await;
+    let text = text.and_then(|text| String::from_utf8(text).map_err(io::Error::other));
+    let text = text.map_err(|source| Error::ReadConfig { path: path.to_path_buf(), source })?;
+    let find = async |name: &str| match name.strip_prefix("file:") {
+        Some(path) => {
+            let text = String::from_utf8(compio::fs::read(path).await.ok()?).ok()?;
+            // Most editors end a file with a new line
+            Some(text.strip_suffix('\n').unwrap_or(&text).to_owned())
+        }
+        None => env::var(name).ok(),
+    };
+    let text = variables::fill(&text, find)
+        .await
         .map_err(|name| Error::Variable { path: path.to_path_buf(), name })?;
     toml::from_str(&text)
         .and_then(|config| match check(&config) {

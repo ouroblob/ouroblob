@@ -1,5 +1,7 @@
 use std::fs;
 
+use compio::runtime::Runtime;
+
 use super::*;
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -8,7 +10,7 @@ fn read(text: &str) -> Result<CompactorConfig, String> {
     let temp = tempfile::tempdir().expect("a temporary directory");
     let path = temp.path().join("compactor.toml");
     fs::write(&path, format!("oxia.address = \"oxia:6648\"\n{text}")).expect("writes it");
-    CompactorConfig::read(&path).map_err(|error| error.to_string())
+    Runtime::new().expect("starts").block_on(CompactorConfig::read(&path)).map_err(|error| error.to_string())
 }
 
 #[test]

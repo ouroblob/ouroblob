@@ -16,7 +16,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-compio = { workspace = true, features = ["net", "signal", "time"] }
+compio = { workspace = true, features = ["fs", "net", "signal", "time"] }
 futures-util.workspace = true
 ouroblob-catalog.workspace = true
 ouroblob-compactor.workspace = true
