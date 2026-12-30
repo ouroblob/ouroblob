@@ -73,7 +73,7 @@ async fn test_what_a_node_loses_with_its_power_is_copied_again() {
     let mut abandoned = 0;
     for (shelf, _) in meta.shelf_list().await.expect("the store works") {
         let volumes = nodes.volume_list(shelf).await.expect("the node works");
-        abandoned += volumes.iter().filter(|volume| volume.is_abandoned).count();
+        abandoned += volumes.volumes.iter().filter(|volume| volume.is_abandoned).count();
     }
     assert!(abandoned > 0);
     assert!(missing(&nodes, &all_chunks(&scene).await).await > 0, "nothing was lost");
@@ -121,7 +121,7 @@ async fn unreadable() {
     let unreadable = async |nodes: &GrpcNodes<MemoryMeta>| {
         let mut unreadable = Vec::new();
         for shelf in &shelves {
-            let volumes = nodes.volume_list(*shelf).await.expect("the node works").into_iter();
+            let volumes = nodes.volume_list(*shelf).await.expect("the node works").volumes.into_iter();
             unreadable.extend(volumes.filter(|volume| volume.is_abandoned && volume.closed_ms.is_none()));
         }
         unreadable
