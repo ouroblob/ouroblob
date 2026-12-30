@@ -29,6 +29,7 @@ sha2.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tracing.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 compio = { workspace = true, features = ["macros"] }

@@ -1,31 +1,115 @@
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use hyper::HeaderMap;
 use hyper::Method;
 use hyper::Request;
-use hyper::Response;
-use hyper::StatusCode;
 use hyper::body::Incoming;
+use hyper::header::EXPECT;
+use hyper::header::HOST;
+use hyper::header::HeaderValue;
+use hyper::http::request::Parts;
+use uuid::Uuid;
 
+use crate::ServerOptions;
 use crate::Store;
-use crate::body::Body;
+use crate::address::Address;
+use crate::address::bucket_of_host;
+use crate::answer;
+use crate::answer::Answer;
+use crate::auth::Keys;
+use crate::encoding::Query;
+use crate::encoding::decode_path;
+use crate::payload::Payload;
+use crate::request_body::RequestBody;
+use crate::s3_error::Code;
+use crate::s3_error::S3Error;
 
 /// Where anyone can ask if the server runs. No bucket can have this name.
 const HEALTHY: &str = "/-/healthy";
 
+/// What all threads need to know to understand a request.
+pub(crate) struct Settings {
+    keys: Keys,
+    domain: Option<String>,
+}
+
+impl Settings {
+    pub(crate) fn new(options: &ServerOptions) -> Self {
+        Self { keys: Keys::new(options.keys.clone()), domain: options.domain.clone() }
+    }
+}
+
 /// Answers the requests of one thread.
 pub(crate) struct Gateway<S> {
-    _store: S,
+    store: S,
+    settings: Arc<Settings>,
+}
+
+/// A request whose signature is right.
+pub(crate) struct Call<'a> {
+    pub(crate) method: &'a Method,
+    pub(crate) query: &'a Query,
+    pub(crate) headers: &'a HeaderMap,
+    /// The region that the client believes to talk to.
+    pub(crate) region: &'a str,
+    pub(crate) payload: Payload<'a>,
 }
 
 impl<S: Store> Gateway<S> {
-    pub(crate) fn new(store: S) -> Self {
-        Self { _store: store }
+    pub(crate) fn new(store: S, settings: Arc<Settings>) -> Self {
+        Self { store, settings }
     }
 
-    pub(crate) async fn answer(&self, request: Request<Incoming>) -> Response<Body> {
-        if request.uri().path() == HEALTHY && request.method() == Method::GET {
-            return Response::new("ok\n".to_owned().into());
+    /// Answers a request, whatever it is.
+    pub(crate) async fn answer(&self, request: Request<Incoming>) -> Answer {
+        let (head, body) = request.into_parts();
+        let path = head.uri.path();
+        let host = head.headers.get(HOST).and_then(|host| host.to_str().ok()).unwrap_or_default();
+        let domain = self.settings.domain.as_deref();
+        if path == HEALTHY && head.method == Method::GET && bucket_of_host(host, domain).is_none() {
+            return Answer::new("ok\n".to_owned().into());
         }
-        let mut response = Response::new(Body::default());
-        *response.status_mut() = StatusCode::NOT_IMPLEMENTED;
-        response
+        let request_id = Uuid::new_v4().simple().to_string()[..16].to_ascii_uppercase();
+        let mut body = RequestBody::new(body, head.headers.contains_key(EXPECT));
+        let mut answer = match self.check(&head, host, &mut body).await {
+            Ok(answer) => answer,
+            Err(error) => {
+                body.drain().await;
+                if error.code.status().is_server_error() {
+                    tracing::warn!(request_id, %error, "a request failed");
+                } else {
+                    tracing::debug!(request_id, %error, "a request failed");
+                }
+                answer::error(&error, path, &request_id)
+            }
+        };
+        let request_id = HeaderValue::try_from(request_id).expect("it has only hex digits");
+        answer.headers_mut().insert("x-amz-request-id", request_id);
+        answer
     }
+
+    /// Finds out who sends the request, and what it is about.
+    async fn check(&self, head: &Parts, host: &str, body: &mut RequestBody) -> Result<Answer, S3Error> {
+        let wrong_uri = || S3Error::new(Code::InvalidURI, "The URI can't be read.");
+        let path = decode_path(head.uri.path()).ok_or_else(wrong_uri)?;
+        let query = Query::parse(head.uri.query().unwrap_or_default()).ok_or_else(wrong_uri)?;
+        let (method, headers) = (&head.method, &head.headers);
+        let access = self.settings.keys.check(method, &path, &query, headers, SystemTime::now())?;
+        let address = Address::find(host, &path, self.settings.domain.as_deref())?;
+        let payload = Payload::new(body, headers, access.content)?;
+        self.route(address, Call { method, query: &query, headers, region: &access.region, payload }).await
+    }
+
+    async fn route(&self, address: Address<'_>, call: Call<'_>) -> Result<Answer, S3Error> {
+        let _ = (&self.store, call.region, &call.payload);
+        match address {
+            Address::Service => Err(method_not_allowed()),
+            Address::Bucket(_) | Address::Object(..) => Err(S3Error::not_implemented("This request")),
+        }
+    }
+}
+
+pub(crate) fn method_not_allowed() -> S3Error {
+    S3Error::new(Code::MethodNotAllowed, "This method is not allowed for this resource.")
 }

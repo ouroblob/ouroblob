@@ -14,6 +14,7 @@ use crate::ServerOptions;
 use crate::Store;
 use crate::StoreError;
 use crate::gateway::Gateway;
+use crate::gateway::Settings;
 use crate::worker;
 use crate::worker::Connections;
 use crate::worker::Stop;
@@ -46,14 +47,15 @@ impl Server {
         let (stop_sender, stop) = oneshot::channel();
         let stop = stop.shared();
         let open = Arc::new(open);
+        let settings = Arc::new(Settings::new(&options));
         let mut server = Self { address: options.address, _stop: stop_sender, ended: Vec::new() };
         for index in 0..threads.map_or(1, NonZeroUsize::get) {
             let (ready_sender, ready) = oneshot::channel();
             let (ended_sender, ended) = oneshot::channel();
-            let (address, open, connections, stop) =
-                (server.address, open.clone(), connections.clone(), stop.clone());
+            let (address, open, settings) = (server.address, open.clone(), settings.clone());
+            let (connections, stop) = (connections.clone(), stop.clone());
             let work = move || {
-                run_thread(address, &*open, connections, stop, ready_sender);
+                run_thread(address, &*open, settings, connections, stop, ready_sender);
                 drop(ended_sender);
             };
             thread::Builder::new().name(format!("gateway-{index}")).spawn(work).map_err(Error::Thread)?;
@@ -83,6 +85,7 @@ impl Server {
 fn run_thread<S: Store>(
     address: SocketAddr,
     open: &impl AsyncFn() -> Result<S, StoreError>,
+    settings: Arc<Settings>,
     connections: Connections,
     stop: Stop,
     ready: oneshot::Sender<Result<SocketAddr, Error>>,
@@ -102,7 +105,7 @@ fn run_thread<S: Store>(
         match start.await {
             Ok((listener, address, store)) => {
                 if ready.send(Ok(address)).is_ok() {
-                    worker::run(listener, Gateway::new(store), connections, stop).await;
+                    worker::run(listener, Gateway::new(store, settings), connections, stop).await;
                 }
             }
             Err(error) => drop(ready.send(Err(error))),

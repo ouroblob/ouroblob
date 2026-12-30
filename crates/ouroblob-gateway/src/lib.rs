@@ -1,9 +1,7 @@
 //! The S3 interface of ouroblob: an HTTP server, on top of any [`Store`].
-#[allow(dead_code, reason = "what uses it is still to come")]
 mod address;
 #[allow(dead_code, reason = "what uses it is still to come")]
 mod answer;
-#[allow(dead_code, reason = "what uses it is still to come")]
 mod auth;
 mod body;
 #[allow(dead_code, reason = "what uses it is still to come")]
@@ -14,21 +12,19 @@ mod chunks;
 mod clock;
 #[allow(dead_code, reason = "what uses it is still to come")]
 mod content;
-#[allow(dead_code, reason = "what uses it is still to come")]
 mod encoding;
 mod error;
+#[allow(dead_code, reason = "what uses it is still to come")]
 mod gateway;
 mod memory;
 mod object;
 mod options;
 #[allow(dead_code, reason = "what uses it is still to come")]
 mod payload;
-#[allow(dead_code, reason = "what uses it is still to come")]
 mod request_body;
 #[allow(dead_code, reason = "what uses it is still to come")]
 mod s3_error;
 mod server;
-#[allow(dead_code, reason = "what uses it is still to come")]
 mod signature;
 mod store;
 mod stream;
