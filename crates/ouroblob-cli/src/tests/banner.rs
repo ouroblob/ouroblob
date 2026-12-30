@@ -15,7 +15,7 @@ fn node(zone: &str) -> NodeOptions {
 
 /// What is to the right of the logo in each line, which must be the logo itself.
 fn right_of_logo(node: &NodeOptions) -> Vec<String> {
-    let banner = banner(&OxiaOptions::new("oxia:6648"), node, false);
+    let banner = banner(&node_facts(&OxiaOptions::new("oxia:6648"), node), false);
     assert_eq!(banner.lines().count(), LOGO.lines().count());
     let lines = banner.lines().zip(LOGO.lines());
     lines.map(|(line, logo)| line.strip_prefix(logo).expect("the logo").to_owned()).collect()
@@ -47,7 +47,7 @@ fn test_an_empty_zone_is_left_out() {
 
 #[test]
 fn test_only_the_logo_is_blue() {
-    let banner = banner(&OxiaOptions::new("oxia:6648"), &node("a"), true);
+    let banner = banner(&node_facts(&OxiaOptions::new("oxia:6648"), &node("a")), true);
     for (line, logo) in banner.lines().zip(LOGO.lines()) {
         let rest = line.strip_prefix(&format!("\x1b[38;2;11;116;245m{logo}\x1b[0m")).expect("a blue logo");
         assert!(!rest.contains('\x1b'), "{rest:?}");

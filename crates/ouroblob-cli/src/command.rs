@@ -46,7 +46,7 @@ impl Command {
                 let config = Config::read(&config)?;
                 logs::init()?;
                 files::raise_limit();
-                banner::show(&config.oxia(), &config.node());
+                banner::show(&banner::node_facts(&config.oxia(), &config.node()));
                 node::run(&config)
             }
         }

@@ -12,19 +12,21 @@ const LOGO: &str = include_str!("logo.txt");
 const BLUE: &str = "\x1b[38;2;11;116;245m";
 const RESET: &str = "\x1b[0m";
 
-/// Shows the logo and what the node is, if somebody looks at stderr.
-pub(crate) fn show(oxia: &OxiaOptions, node: &NodeOptions) {
+/// The names and values of what there is to tell.
+pub(crate) type Facts = Vec<(&'static str, String)>;
+
+/// Shows the logo and the facts, if somebody looks at stderr.
+pub(crate) fn show(facts: &Facts) {
     if io::stderr().is_terminal() {
         let color = env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
-        // The node works without it
-        let _ = io::stderr().write_all(banner(oxia, node, color).as_bytes());
+        // The program works without it
+        let _ = io::stderr().write_all(banner(facts, color).as_bytes());
     }
 }
 
 /// Puts the facts to the right of the logo, in the middle.
-fn banner(oxia: &OxiaOptions, node: &NodeOptions, color: bool) -> String {
+fn banner(facts: &Facts, color: bool) -> String {
     let logo = LOGO.lines().collect::<Vec<_>>();
-    let facts = facts(oxia, node);
     let above = (logo.len() - facts.len()) / 2;
     let (start, end) = if color { (BLUE, RESET) } else { ("", "") };
     let mut banner = String::new();
@@ -36,8 +38,8 @@ fn banner(oxia: &OxiaOptions, node: &NodeOptions, color: bool) -> String {
     banner
 }
 
-/// The names and values of what there is to tell.
-fn facts(oxia: &OxiaOptions, node: &NodeOptions) -> Vec<(&'static str, String)> {
+/// Returns what a node is.
+pub(crate) fn node_facts(oxia: &OxiaOptions, node: &NodeOptions) -> Facts {
     let mut facts = vec![("Node", node.id.to_string())];
     if !node.zone.is_empty() {
         facts.push(("Zone", node.zone.clone()));
