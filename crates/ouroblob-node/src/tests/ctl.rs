@@ -3,6 +3,7 @@ use std::sync::Mutex;
 
 use compio::runtime::JoinHandle;
 use compio::time::sleep;
+use compio_sim::fs::CrashPoint;
 use compio_sim::fs::DiskOp;
 use compio_sim::fs::OpFilter;
 use ouroblob_meta::DiskStats;
@@ -102,8 +103,12 @@ fn options() -> NodeOptions {
 
 /// Starts a process. It ends with its session.
 async fn start(store: &MemoryStore) -> (MemoryMeta, Ctl<MemoryMeta>) {
+    start_with(store, options()).await
+}
+
+async fn start_with(store: &MemoryStore, options: NodeOptions) -> (MemoryMeta, Ctl<MemoryMeta>) {
     let meta = store.connect();
-    let ctl = Ctl::start(meta.clone(), options()).await.expect("starts");
+    let ctl = Ctl::start(meta.clone(), options).await.expect("starts");
     (meta, ctl)
 }
 
@@ -461,7 +466,11 @@ async fn run(store: &MemoryStore, disks: &[u32]) -> Process {
 
 /// Like [`run`], but some disks may be missing.
 async fn run_as_it_is(store: &MemoryStore) -> Process {
-    let (meta, ctl) = start(store).await;
+    run_with(store, options()).await
+}
+
+async fn run_with(store: &MemoryStore, options: NodeOptions) -> Process {
+    let (meta, ctl) = start_with(store, options).await;
     let ctl = Rc::new(ctl);
     let task = compio::runtime::spawn({
         let ctl = ctl.clone();
@@ -627,8 +636,7 @@ async fn test_a_directory_may_be_unmounted_if_the_options_say_so() {
         plug_disk(1, 7, kind).await;
         wipe(1).await;
         plug_disk(2, 7, kind).await;
-        let options = NodeOptions { allow_unmounted: true, ..options() };
-        let ctl = Ctl::start(MemoryStore::new().connect(), options).await.expect("starts");
+        let (_, ctl) = start_with(&MemoryStore::new(), unmounted()).await;
         // Also if they share a file system
         assert_eq!(ids(&ctl), [1, 2]);
         assert_eq!(ctl.problems().len(), 0);
@@ -637,6 +645,87 @@ async fn test_a_directory_may_be_unmounted_if_the_options_say_so() {
             unplug(number).await;
             compio::fs::rename("/unplugged", format!("/old-{kind}-{number}")).await.expect("moves it");
         }
+    }
+}
+
+fn unmounted() -> NodeOptions {
+    NodeOptions { allow_unmounted: true, ..options() }
+}
+
+/// Makes directories of one file system, where nothing is mounted.
+async fn share(numbers: &[u32]) {
+    for number in numbers {
+        create_directory(*number).await;
+        let told = dir(*number).with_extension("uuid");
+        compio::fs::write(told, "none ssd false").await.0.expect("writes it");
+    }
+}
+
+#[compio_sim::test]
+async fn test_unmounted_directories_are_known_wherever_they_are() {
+    let store = MemoryStore::new();
+    share(&[1, 2]).await;
+    let process = run_with(&store, unmounted()).await;
+    assert_eq!(ids(&process.ctl), [1, 2]);
+    stop(process).await.expect("stops");
+    for (from, to) in [(1, 4), (2, 1), (4, 2)] {
+        compio::fs::rename(dir(from), dir(to)).await.expect("moves it");
+    }
+    // One is a copy of another
+    share(&[3]).await;
+    let uuid = compio::fs::read(dir(1).join("shelf.uuid")).await.expect("has one");
+    compio::fs::write(dir(3).join("shelf.uuid"), uuid).await.0.expect("writes it");
+    let process = run_with(&store, unmounted()).await;
+    assert_eq!(ids(&process.ctl), [2, 1]);
+    let (path, error) = only_problem(&process.ctl);
+    assert!(path == dir(3) && matches!(*error, Error::SameDisk { .. }), "{error}");
+}
+
+#[compio_sim::test]
+async fn test_an_unmounted_shelf_is_let_go_when_another_takes_its_path() {
+    let store = MemoryStore::new();
+    share(&[1, 2]).await;
+    let process = run_with(&store, unmounted()).await;
+    wipe(1).await;
+    sleep(MEASURED).await;
+    assert_eq!(ids(&process.ctl), [2]);
+    let error = only_problem(&process.ctl).1;
+    assert!(matches!(*error, Error::OtherDisk { shelf, .. } if shelf.get() == 1), "{error}");
+    assert!(is_empty(1).await, "the other one was used");
+    // It is a new one, and nobody says that it may not be used
+    sleep(SOON).await;
+    assert_eq!(ids(&process.ctl), [3, 2]);
+}
+
+#[compio_sim::test]
+async fn test_a_power_cut_gives_no_unmounted_directory_two_ids() {
+    let disk = simulated_disk();
+    // Each seed tries others
+    for n in (1 + compio_sim::rand::below(8)..).step_by(8) {
+        let store = MemoryStore::new();
+        share(&[1, 2]).await;
+        // Only the directory of the node is there for good, and what was moved away
+        let root = compio::fs::File::open("/").await.expect("opens it");
+        root.sync_all().await.expect("syncs it");
+        disk.crash_at(n, CrashPoint::After, OpFilter::any().under("/ouroblob"));
+        let (meta, ctl) = start_with(&store, unmounted()).await;
+        let crashed = disk.is_crashed();
+        drop(ctl);
+        meta.end_session();
+        disk.stop_failing();
+        disk.restart();
+        share(&[1, 2]).await;
+        let (_, ctl) = start_with(&store, unmounted()).await;
+        assert_eq!(ctl.problems().len(), 0, "{:?}", ctl.problems());
+        let mut ids = ids(&ctl);
+        ids.sort_unstable();
+        assert_eq!(ids, [1, 2], "after operation {n}");
+        if !crashed {
+            assert!(n > 50, "only {n} operations");
+            break;
+        }
+        drop(ctl);
+        compio::fs::rename("/ouroblob", format!("/old-{n}")).await.expect("moves it");
     }
 }
 
