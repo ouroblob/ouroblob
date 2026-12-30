@@ -8,4 +8,6 @@ pub struct ServerOptions {
     pub listen: SocketAddr,
     /// The number of data slots, each of which has a thread to itself.
     pub slots: NonZeroUsize,
+    /// Where it listens for other nodes, if it does.
+    pub internal_listen: Option<SocketAddr>,
 }

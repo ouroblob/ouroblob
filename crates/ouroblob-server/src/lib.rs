@@ -1,9 +1,13 @@
 //! The service of a node: its clients write chunks to its shelves, and read them.
+//! At an address of its own, it moves whole volumes for other nodes.
 
 mod closer;
 mod error;
 mod open_volume;
 mod options;
+mod replica_service;
+mod replica_slot;
+mod replica_slots;
 mod server;
 mod service;
 mod slot;

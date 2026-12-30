@@ -19,6 +19,8 @@ use ouroblob_types::Disk;
 
 use crate::Error;
 use crate::ServerOptions;
+use crate::replica_slot::ReplicaSlot;
+use crate::replica_slots::ReplicaSlots;
 use crate::service::Service;
 use crate::slot::DataSlot;
 use crate::slot_writer::VolumeRequest;
@@ -38,6 +40,8 @@ pub struct Server {
     requests: UnboundedReceiver<VolumeRequest>,
     count: u32,
     address: SocketAddr,
+    /// None if it doesn't serve other nodes.
+    replicas: Option<ReplicaSlots>,
 }
 
 impl Server {
@@ -60,9 +64,13 @@ impl Server {
             })
             .serve();
         slots.ready().await?;
+        let replicas = match options.internal_listen {
+            Some(listen) => Some(ReplicaSlots::start(listen, KEEPALIVE).await?),
+            None => None,
+        };
         let address = *slots.local_addrs().first().expect("it has a server");
         let count = u32::try_from(options.slots.get()).expect("there can't be so many threads");
-        Ok(Self { slots, requests, count, address })
+        Ok(Self { slots, requests, count, address, replicas })
     }
 
     /// Returns where it listens.
@@ -87,13 +95,17 @@ impl Server {
     /// When a slot has failed.
     pub async fn stop<M: Meta>(mut self, ctl: &Ctl<M>) -> Result<(), Error> {
         self.slots.shutdown_with_grace(GRACE);
+        if let Some(replicas) = &self.replicas {
+            replicas.handle.shutdown_with_grace(GRACE);
+        }
         self.until_ended(ctl).await
     }
 
     /// Tells the slots which shelves there are and gives them volumes, until they have
     /// ended.
     async fn until_ended<M: Meta>(&mut self, ctl: &Ctl<M>) -> Result<(), Error> {
-        let boxes: Vec<_> = (0..self.count).map(|slot| self.slots.mailbox(slot)).collect();
+        let data = (0..self.count).map(|slot| self.slots.mailbox(slot));
+        let boxes: Vec<_> = data.chain(self.replicas.as_ref().map(ReplicaSlots::mailbox)).collect();
         let tell = async {
             loop {
                 let shelves = ctl.shelves();
@@ -107,9 +119,30 @@ impl Server {
             // Nobody may need it any more
             let _ = request.send(reservation);
         });
-        match select(&mut self.slots, pin!(join(tell, answer))).await {
-            Either::Left((ended, _)) => Ok(ended?),
+        let replicas = self.replicas.as_mut().map(|replicas| &mut replicas.handle);
+        let ended = pin!(both_ended(&mut self.slots, replicas));
+        match select(ended, pin!(join(tell, answer))).await {
+            Either::Left((ended, _)) => ended,
             Either::Right(((never, ()), _)) => never,
         }
     }
+}
+
+/// Waits until all slots have ended. If those of one service end, so do the others.
+async fn both_ended(
+    data: &mut SlotsHandle<DataSlot>,
+    replicas: Option<&mut SlotsHandle<ReplicaSlot>>,
+) -> Result<(), Error> {
+    let Some(replicas) = replicas else { return Ok(data.await?) };
+    let (first, second) = match select(data, replicas).await {
+        Either::Left((ended, replicas)) => {
+            replicas.shutdown_with_grace(GRACE);
+            (ended, replicas.await)
+        }
+        Either::Right((ended, data)) => {
+            data.shutdown_with_grace(GRACE);
+            (ended, data.await)
+        }
+    };
+    Ok(first.and(second)?)
 }

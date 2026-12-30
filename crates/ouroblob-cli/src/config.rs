@@ -103,7 +103,7 @@ impl Config {
     pub(crate) fn server(&self) -> Option<ServerOptions> {
         let Listener { listen, slots, .. } = self.server.as_ref()?;
         let cores = || thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
-        Some(ServerOptions { listen: *listen, slots: slots.unwrap_or_else(cores) })
+        Some(ServerOptions { listen: *listen, slots: slots.unwrap_or_else(cores), internal_listen: None })
     }
 }
 
