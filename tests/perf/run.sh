@@ -33,6 +33,17 @@ clean_up() {
     stop_server
     rm -rf "$work"
 }
+# If this is killed, nothing else would remove the container
+setsid sh -c '
+    while kill -0 "$1" 2> /dev/null; do sleep 1; done
+    [ -d "$2" ] || exit 0
+    pkill -f "$2/data/" || true
+    docker rm --force --volumes "ouroblob-perf-server-$1" $(docker ps --quiet --filter "volume=$2") > /dev/null 2>&1
+    rm -rf "$2"
+' sh "$$" "$work" < /dev/null > /dev/null 2>&1 &
+# Not a job, as those end with each server
+disown
+
 trap clean_up EXIT
 trap 'exit 1' INT TERM
 
