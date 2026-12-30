@@ -7,6 +7,7 @@
 #[cfg(not(compio_sim))]
 mod blocking;
 mod chunk;
+mod chunk_pieces;
 mod clock;
 mod data_writer;
 mod direct;
@@ -35,6 +36,7 @@ mod volume_parser;
 mod volume_reader;
 mod volume_writer;
 
+pub use chunk_pieces::ChunkPieces;
 pub use data_writer::DataWriter;
 pub use error::Error;
 #[cfg(not(compio_sim))]
