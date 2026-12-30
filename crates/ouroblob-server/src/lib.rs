@@ -6,6 +6,7 @@ mod server;
 mod service;
 mod slot;
 mod slot_reader;
+mod slot_writer;
 
 pub use error::Error;
 pub use options::ServerOptions;

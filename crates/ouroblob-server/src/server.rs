@@ -2,7 +2,11 @@ use std::net::SocketAddr;
 use std::pin::pin;
 use std::time::Duration;
 
+use futures_channel::mpsc;
+use futures_channel::mpsc::UnboundedReceiver;
+use futures_util::StreamExt;
 use futures_util::future::Either;
+use futures_util::future::join;
 use futures_util::future::join_all;
 use futures_util::future::select;
 use grpc_compio::server::Slots;
@@ -11,11 +15,13 @@ use ouroblob_meta::Meta;
 use ouroblob_node::Ctl;
 use ouroblob_proto::MAX_MESSAGE;
 use ouroblob_proto::ouroblob_server::OuroblobServer;
+use ouroblob_types::Disk;
 
 use crate::Error;
 use crate::ServerOptions;
 use crate::service::Service;
 use crate::slot::DataSlot;
+use crate::slot_writer::VolumeRequest;
 
 /// How long the calls have to end when the node stops, and then the volumes to be
 /// closed.
@@ -29,6 +35,7 @@ const KEEPALIVE: Duration = Duration::from_secs(60);
 #[must_use = "it stops when it is dropped"]
 pub struct Server {
     slots: SlotsHandle<DataSlot>,
+    requests: UnboundedReceiver<VolumeRequest>,
     count: u32,
     address: SocketAddr,
 }
@@ -41,8 +48,9 @@ impl Server {
     ///
     /// When the address can't be used, or a thread can't be started.
     pub async fn start(options: ServerOptions) -> Result<Self, Error> {
+        let (node, requests) = mpsc::unbounded();
         let slots = Slots::new("data", options.slots.get())
-            .mailbox(|_| DataSlot::new())
+            .mailbox(move |_| DataSlot::new(node.clone()))
             .add_server(move |slot| {
                 let service = OuroblobServer::new(Service::new(slot)).max_decoding_message_size(MAX_MESSAGE);
                 grpc_compio::server::Server::builder()
@@ -54,7 +62,7 @@ impl Server {
         slots.ready().await?;
         let address = *slots.local_addrs().first().expect("it has a server");
         let count = u32::try_from(options.slots.get()).expect("there can't be so many threads");
-        Ok(Self { slots, count, address })
+        Ok(Self { slots, requests, count, address })
     }
 
     /// Returns where it listens.
@@ -82,7 +90,8 @@ impl Server {
         self.until_ended(ctl).await
     }
 
-    /// Tells the slots which shelves there are, until they have ended.
+    /// Tells the slots which shelves there are and gives them volumes, until they have
+    /// ended.
     async fn until_ended<M: Meta>(&mut self, ctl: &Ctl<M>) -> Result<(), Error> {
         let boxes: Vec<_> = (0..self.count).map(|slot| self.slots.mailbox(slot)).collect();
         let tell = async {
@@ -93,9 +102,14 @@ impl Server {
                 ctl.shelves_changed().await;
             }
         };
-        match select(&mut self.slots, pin!(tell)).await {
+        let answer = self.requests.by_ref().for_each(async |request: VolumeRequest| {
+            let reservation = ctl.reserve(Disk::Ssd).or_else(|_| ctl.reserve(Disk::Hdd));
+            // Nobody may need it any more
+            let _ = request.send(reservation);
+        });
+        match select(&mut self.slots, pin!(join(tell, answer))).await {
             Either::Left((ended, _)) => Ok(ended?),
-            Either::Right((never, _)) => never,
+            Either::Right(((never, ()), _)) => never,
         }
     }
 }

@@ -14,7 +14,8 @@ workspace = true
 [dependencies]
 bytes.workspace = true
 crc32c.workspace = true
-futures-util.workspace = true
+futures-channel.workspace = true
+futures-util = { workspace = true, features = ["std"] }
 grpc-compio.workspace = true
 lru.workspace = true
 ouroblob-meta.workspace = true
@@ -24,8 +25,13 @@ ouroblob-shelf.workspace = true
 ouroblob-types.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(not(compio_sim))'.dependencies]
+compio.workspace = true
+
+[target.'cfg(compio_sim)'.dependencies]
+compio-dst.workspace = true
+
 [dev-dependencies]
-futures-channel.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(not(compio_sim))'.dev-dependencies]

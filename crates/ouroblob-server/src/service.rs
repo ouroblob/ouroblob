@@ -2,7 +2,6 @@ use std::iter;
 
 use bytes::Bytes;
 use futures_util::stream;
-use futures_util::stream::Empty;
 use futures_util::stream::LocalBoxStream;
 use futures_util::stream::StreamExt;
 use grpc_compio::Request;
@@ -23,6 +22,9 @@ use crate::slot::DataSlot;
 
 /// The most data that a message has when a chunk is read.
 const PIECE: usize = 1 << 20;
+/// How many chunks of a stream are written at the same time. The next ones wait at the
+/// client.
+const CHUNKS: usize = 8;
 
 /// What a slot does for the clients that are connected to it.
 #[derive(Debug)]
@@ -37,13 +39,22 @@ impl Service {
 }
 
 impl Ouroblob for Service {
-    type WriteStream = Empty<Result<WriteAck, Status>>;
+    type WriteStream = LocalBoxStream<'static, Result<WriteAck, Status>>;
 
     async fn write(
         &self,
-        _request: Request<Streaming<WriteRequest>>,
+        request: Request<Streaming<WriteRequest>>,
     ) -> Result<Response<Self::WriteStream>, Status> {
-        Err(Status::unimplemented("this node can't write yet"))
+        let writer = self.slot.local().writer.clone();
+        let acks = request.into_inner().map(move |chunk| {
+            let writer = writer.clone();
+            async move {
+                let Offset { shelf, volume, position } = writer.write(chunk?).await?;
+                let offset = ouroblob_proto::Offset { shelf: shelf.get(), volume: volume.get(), position };
+                Ok(WriteAck { offset: Some(offset) })
+            }
+        });
+        Ok(Response::new(acks.buffered(CHUNKS).boxed_local()))
     }
 
     type ReadStream = LocalBoxStream<'static, Result<ReadResponse, Status>>;
