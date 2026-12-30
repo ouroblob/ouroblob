@@ -35,6 +35,16 @@ pub(crate) enum Placed {
     Overtaken,
 }
 
+impl ObjectRecord {
+    /// Returns the upload that the object was made from, if there is one.
+    pub(crate) fn upload(&self) -> Option<Uuid> {
+        match &self.contents {
+            Contents::Chunks(_) => None,
+            Contents::Parts { upload, .. } => Some(*upload),
+        }
+    }
+}
+
 impl<S: Meta + Records> RecordCatalog<S> {
     pub(crate) async fn object_commit(
         &self,
@@ -56,7 +66,10 @@ impl<S: Meta + Records> RecordCatalog<S> {
             contents: Contents::Chunks(object.chunks),
         };
         match self.object_place(bucket, &key, &object, condition).await? {
-            Placed::There(_, Some(replaced)) => Ok(Some(replaced.object)),
+            Placed::There(_, Some(replaced)) => {
+                self.object_clean(&key, &replaced.object).await;
+                Ok(Some(replaced.object))
+            }
             _ => Ok(None),
         }
     }
@@ -84,6 +97,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
             match &current {
                 // Our own delete may have done it, and its reply was lost
                 None => {
+                    self.object_clean(&key, &found.object).await;
                     return Ok(Some(found.object));
                 }
                 // Only its chunks have moved
@@ -146,6 +160,14 @@ impl<S: Meta + Records> RecordCatalog<S> {
         let found =
             |stored: StoredRecord| Ok(FoundObject { object: decode_object(key, &stored.value)?, stored });
         stored.map(found).transpose()
+    }
+
+    /// Deletes the parts of an object that is gone.
+    pub(crate) async fn object_clean(&self, key: &str, gone: &ObjectRecord) {
+        if let Some(upload) = gone.upload() {
+            // The object is gone all the same, and `part_clean` finds what is left
+            _ = self.upload_clean(key, upload).await;
+        }
     }
 }
 

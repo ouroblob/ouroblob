@@ -4,14 +4,17 @@
 //! its number, its record has both, and the object keeps the one that it was made
 //! from.
 
+use futures_util::future::join_all;
 use ouroblob_meta::Meta;
 use ouroblob_meta::Records;
 use ouroblob_meta::StoredRecord;
 use ouroblob_meta::now_ms;
 use ouroblob_types::Uuid;
 
+use crate::Contents;
 use crate::Error;
 use crate::NewPart;
+use crate::ObjectRecord;
 use crate::PartRecord;
 use crate::PartRef;
 use crate::Read;
@@ -26,6 +29,20 @@ impl Part {
     /// Returns the version that an object refers to.
     pub(crate) fn sealed(&self, etag: &str) -> Option<&PartVersion> {
         self.versions.iter().find(|version| version.sealed && version.record.part.etag == etag)
+    }
+}
+
+impl ObjectRecord {
+    /// Returns the etag with which the object refers to a part of the upload, if it
+    /// does.
+    pub(crate) fn part_etag(&self, of: Uuid, number: u32) -> Option<&str> {
+        match &self.contents {
+            Contents::Parts { upload, parts } if *upload == of => {
+                let index = parts.binary_search_by_key(&number, |part| part.number).ok()?;
+                Some(&parts[index].etag)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -112,6 +129,36 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 return Ok(sealed);
             }
         }
+    }
+
+    /// Deletes an upload, and its parts without those that the object refers to.
+    pub(crate) async fn upload_clean(&self, object: &str, upload: Uuid) -> Result<(), Error> {
+        self.record_remove(&key::upload(object, upload)).await?;
+        // Only after that: an object that comes later is taken back
+        let object = self.object_find(object).await?.map(|found| found.object);
+        let mut pages = self.pages(&key::parts(upload));
+        while let Some(page) = pages.next().await? {
+            for trimmed in join_all(page.iter().map(|stored| self.part_trim(stored, object.as_ref()))).await {
+                trimmed?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes what a part of an upload that is over has, without what the object
+    /// refers to. Returns whether there was anything to delete.
+    async fn part_trim(&self, stored: &StoredRecord, object: Option<&ObjectRecord>) -> Result<bool, Error> {
+        let Some((upload, number)) = key::parse_part(&stored.key) else { return Ok(false) };
+        let mut part = decode_part(&stored.key, &stored.value)?;
+        let etag = object.and_then(|object| object.part_etag(upload, number));
+        let Some(kept) = etag.and_then(|etag| part.sealed(etag)).cloned() else {
+            return Ok(self.store.record_delete(&stored.key, stored.version).await?);
+        };
+        if part.versions.len() == 1 {
+            return Ok(false);
+        }
+        part.versions = vec![kept];
+        Ok(self.store.record_put(&stored.key, encode_part(&part), Some(stored.version)).await?.is_some())
     }
 
     pub(crate) async fn part_find(&self, key: &str) -> Result<Option<(Part, StoredRecord)>, Error> {

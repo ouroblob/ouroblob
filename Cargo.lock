@@ -2251,6 +2251,7 @@ name = "ouroblob-catalog"
 version = "0.0.1"
 dependencies = [
  "bytes",
+ "futures-util",
  "ouroblob-meta",
  "ouroblob-types",
  "prost 0.14.6",

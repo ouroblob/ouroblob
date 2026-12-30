@@ -76,6 +76,27 @@ impl<S: Meta + Records> RecordCatalog<S> {
         Ok(uploads)
     }
 
+    /// Returns whether the object with this key was made from this upload.
+    async fn object_is_from(&self, key: &str, upload: Uuid) -> Result<bool, Error> {
+        let found = self.object_find(key).await?;
+        Ok(found.is_some_and(|found| found.object.upload() == Some(upload)))
+    }
+
+    pub(crate) async fn upload_abort(&self, bucket: &str, name: &str, upload: Uuid) -> Result<(), Error> {
+        let object = key::object(bucket, name)?;
+        let (_, stored) = self.upload_find_open(&object, upload).await?;
+        if !self.store.record_delete(&stored.key, stored.version).await? {
+            // Somebody completes, has completed or has aborted it, or it was our own
+            // delete and its reply was lost. The last two are the same.
+            if self.upload_find(&object, upload).await?.is_some()
+                || self.object_is_from(&object, upload).await?
+            {
+                return Err(Error::NoSuchUpload { upload });
+            }
+        }
+        self.upload_clean(&object, upload).await
+    }
+
     /// Returns an upload that is there, and that nobody completes.
     pub(crate) async fn upload_find_open(
         &self,
