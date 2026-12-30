@@ -2366,11 +2366,14 @@ dependencies = [
  "futures-rustls",
  "futures-util",
  "hyper",
+ "ouroblob-shelf",
  "ouroblob-signature",
  "ouroblob-test-bucket",
+ "ouroblob-types",
  "quick-xml",
  "serde",
  "sha2",
+ "tempfile",
  "thiserror 2.0.27",
 ]
 

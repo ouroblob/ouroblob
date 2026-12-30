@@ -2,12 +2,14 @@
 //!
 //! [`Bucket`] is a small client of S3, with only what an archive needs.
 
+mod archive;
 mod bucket;
 mod connection;
 mod error;
 mod list;
 mod upload;
 
+pub use archive::Archive;
 pub use bucket::Bucket;
 pub use bucket::BucketOptions;
 pub use error::Error;
