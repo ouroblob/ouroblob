@@ -70,22 +70,20 @@ impl Lock {
     #[cfg(not(compio_sim))]
     pub(crate) async fn take(dir: &Directory) -> Result<Self, Error> {
         use std::fs::TryLockError;
+        use std::os::fd::AsFd;
 
-        use rustix::fs::Mode;
-        use rustix::fs::OFlags;
+        use compio::fs::OpenOptions;
 
-        let path = dir.path_of(LOCK);
-        let fd = dir.descriptor().map_err(Error::io(&path))?;
-        // A disk that hangs must not hold up the thread
-        let locked = crate::blocking::run(move || {
-            let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::CLOEXEC;
-            let file = rustix::fs::openat(fd, LOCK, flags, Mode::from_raw_mode(0o666));
-            let file = std::fs::File::from(file.map_err(|error| TryLockError::Error(error.into()))?);
+        let file = dir.open_file(LOCK, OpenOptions::new().write(true).create(true)).await?;
+        let locked = || {
+            // The same open file, which stays locked until this one is closed
+            let file = std::fs::File::from(file.as_fd().try_clone_to_owned().map_err(TryLockError::Error)?);
+            // The kernel keeps locks in memory, and this one doesn't wait for another process
             file.try_lock().map(|()| Self { file, written: Mutex::default() })
-        });
-        locked.await.map_err(|error: TryLockError| match error {
+        };
+        locked().map_err(|error: TryLockError| match error {
             TryLockError::WouldBlock => Error::Locked { dir: dir.path().into() },
-            TryLockError::Error(error) => Error::io(path)(error),
+            TryLockError::Error(error) => Error::io(dir.path_of(LOCK))(error),
         })
     }
 
