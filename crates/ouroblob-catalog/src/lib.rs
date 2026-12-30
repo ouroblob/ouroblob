@@ -16,6 +16,7 @@ mod record;
 mod record_catalog;
 mod record_groups;
 mod upload;
+mod walk;
 
 pub use catalog::Catalog;
 pub use catalog::Condition;

@@ -292,6 +292,30 @@ pub trait Catalog: Groups {
     /// When the store fails.
     async fn part_clean(&self, min_age: Duration) -> Result<usize, Error>;
 
+    /// Deletes an object that was made of parts of which none is there any more, if it is
+    /// older than `min_age`, and returns whether it was one. A process that stops while two
+    /// complete the same upload can leave it. Nobody was told that it exists, and it
+    /// can't be read.
+    ///
+    /// # Errors
+    ///
+    /// When a name is not allowed, or the store fails.
+    async fn object_drop_empty(&self, bucket: &str, name: &str, min_age: Duration) -> Result<bool, Error>;
+
+    /// Returns the chunks of up to `limit` parts, after the part `start_after`, with the
+    /// upload and the number of each. These are all parts there are, whoever has them, also
+    /// while an upload is completed, and with those that an object refers to although
+    /// there is a newer one.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    async fn part_chunks(
+        &self,
+        start_after: Option<(Uuid, u32)>,
+        limit: usize,
+    ) -> Result<Vec<(Uuid, u32, Vec<Chunk>)>, Error>;
+
     /// Tells whether an object or upload has a chunk with a copy at `offset`. An
     /// error doesn't mean that none has.
     ///

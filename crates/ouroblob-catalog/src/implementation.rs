@@ -165,6 +165,18 @@ impl<S: Meta + Records> Catalog for RecordCatalog<S> {
         self.part_clean(min_age).await
     }
 
+    async fn object_drop_empty(&self, bucket: &str, name: &str, min_age: Duration) -> Result<bool, Error> {
+        self.object_drop_empty(bucket, name, min_age).await
+    }
+
+    async fn part_chunks(
+        &self,
+        start_after: Option<(Uuid, u32)>,
+        limit: usize,
+    ) -> Result<Vec<(Uuid, u32, Vec<Chunk>)>, Error> {
+        self.part_chunks(start_after, limit).await
+    }
+
     async fn chunk_is_used(&self, owner: &ChunkOwner, offset: Offset) -> Result<bool, Error> {
         Ok(self.chunk_find(owner, offset).await?.is_some())
     }
