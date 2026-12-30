@@ -33,6 +33,7 @@ pub struct MemoryStore {
 struct State {
     records: BTreeMap<String, Record>,
     sessions: u64,
+    away: bool,
 }
 
 #[derive(Debug)]
@@ -53,6 +54,16 @@ impl MemoryStore {
         let mut state = self.lock();
         state.sessions += 1;
         MemoryMeta { store: self.clone(), session: state.sessions }
+    }
+
+    /// Makes every operation fail, or work again, as when the store can't be
+    /// reached for a while. Claims stay.
+    pub fn set_away(&self, away: bool) {
+        self.lock().away = away;
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        if self.lock().away { Err(Error::Store("the store is away".into())) } else { Ok(()) }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -118,6 +129,7 @@ impl MemoryMeta {
 
 impl Meta for MemoryMeta {
     async fn register_shelf(&self, shelf: NewShelf) -> Result<ShelfRecord, Error> {
+        self.store.check()?;
         let mut state = self.store.lock();
         let key = key::shelf(shelf.uuid);
         if let Some(value) = state.value(&key) {
@@ -131,12 +143,14 @@ impl Meta for MemoryMeta {
     }
 
     async fn find_shelf(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error> {
+        self.store.check()?;
         let state = self.store.lock();
         let key = key::shelf(uuid);
         state.value(&key).map(|value| encoding::decode_shelf(&key, uuid, value)).transpose()
     }
 
     async fn set_shelf_state(&self, uuid: Uuid, state: ShelfState) -> Result<(), Error> {
+        self.store.check()?;
         let mut store = self.store.lock();
         let key = key::shelf(uuid);
         let value = store.value(&key).ok_or(Error::UnknownShelf { uuid })?;
@@ -146,6 +160,7 @@ impl Meta for MemoryMeta {
     }
 
     async fn claim_shelf(&self, shelf: ShelfId, node: NodeId) -> Result<(), Error> {
+        self.store.check()?;
         let key = key::shelf_online(shelf);
         match self.claim(key.clone(), encoding::encode_shelf_online(node)) {
             Ok(()) => Ok(()),
@@ -157,23 +172,28 @@ impl Meta for MemoryMeta {
     }
 
     async fn claim_node(&self, node: NodeId, record: NodeRecord) -> Result<(), Error> {
+        self.store.check()?;
         self.claim(key::node_online(node), encoding::encode_node(record))
             .map_err(|_| Error::NodeClaimed { node })
     }
 
     async fn report_shelf(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error> {
+        self.store.check()?;
         self.report(key::shelf_online(shelf), encoding::encode_shelf_stats(stats))
     }
 
     async fn report_node(&self, node: NodeId, stats: NodeStats) -> Result<(), Error> {
+        self.store.check()?;
         self.report(key::node_online(node), encoding::encode_node_stats(stats))
     }
 
     async fn setting<T: SettingValue>(&self, setting: Setting<T>) -> Result<T, Error> {
+        self.store.check()?;
         setting.decode(self.store.lock().value(&setting.key()))
     }
 
     async fn init(&self) -> Result<(), Error> {
+        self.store.check()?;
         let mut state = self.store.lock();
         let setting = AUTO_REGISTER_SHELVES;
         if state.value(&setting.key()).is_none() {
@@ -183,6 +203,7 @@ impl Meta for MemoryMeta {
     }
 
     async fn set_setting<T: SettingValue>(&self, setting: Setting<T>, value: T) -> Result<(), Error> {
+        self.store.check()?;
         self.store.lock().put(setting.key(), value.to_string().into_bytes(), None);
         Ok(())
     }
