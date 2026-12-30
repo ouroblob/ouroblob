@@ -5,13 +5,23 @@ description: Run a small ouroblob cluster on one machine and store a first objec
 
 # Getting started
 
-You need [Rust](https://rustup.rs), and Docker for [Oxia](https://github.com/oxia-db/oxia), which keeps the state of the cluster.
+You need Docker for [Oxia](https://github.com/oxia-db/oxia), which keeps the state of the cluster.
 
 ## 1. Oxia and the program
 
 ```sh
 docker run -d --name oxia -p 6648:6648 oxia/oxia:0.18.0 oxia standalone
+curl -L https://github.com/ouroblob/ouroblob/releases/latest/download/ouroblob-linux-$(uname -m).tar.gz | tar xz
+export PATH=$PWD/ouroblob-linux-$(uname -m):$PATH
+```
+
+The program runs on Linux with glibc 2.34 or later, such as Ubuntu 22.04, Debian 12 or RHEL 9. The [release](https://github.com/ouroblob/ouroblob/releases/latest) also has its `SHA256SUMS`.
+
+To build it from the source instead, you need [Rust](https://rustup.rs):
+
+```sh
 cargo build --release -p ouroblob-cli
+export PATH=$PWD/target/release:$PATH
 ```
 
 ## 2. Three nodes
@@ -28,7 +38,7 @@ allow_unmounted = true                # only to try it: a disk must be mounted t
 server.listen = "127.0.0.1:700$id"
 oxia = { address = "localhost:6648", namespace = "default" }
 EOF
-target/release/ouroblob node node$id.toml &
+ouroblob node node$id.toml &
 done
 ```
 
@@ -45,7 +55,7 @@ listen = "127.0.0.1:9000"
 access_key = "me"
 secret_key = "secret"
 EOF
-target/release/ouroblob gateway gateway.toml &
+ouroblob gateway gateway.toml &
 ```
 
 ## 4. An object
@@ -53,7 +63,7 @@ target/release/ouroblob gateway gateway.toml &
 ```sh
 export AWS_ENDPOINT_URL=http://127.0.0.1:9000 AWS_ACCESS_KEY_ID=me AWS_SECRET_ACCESS_KEY=secret
 aws s3 mb s3://bucket
-aws s3 cp README.md s3://bucket
+aws s3 cp node1.toml s3://bucket
 ```
 
 ## Start over
