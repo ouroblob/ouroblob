@@ -165,8 +165,8 @@ impl<S: Meta + Records> Catalog for RecordCatalog<S> {
         self.part_clean(min_age).await
     }
 
-    async fn bucket_clean(&self) -> Result<usize, Error> {
-        self.bucket_clean().await
+    async fn bucket_clean(&self, min_age: Duration) -> Result<usize, Error> {
+        self.bucket_clean(min_age).await
     }
 
     async fn object_drop_empty(&self, bucket: &str, name: &str, min_age: Duration) -> Result<bool, Error> {

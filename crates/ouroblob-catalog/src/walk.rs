@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use ouroblob_meta::Meta;
 use ouroblob_meta::Records;
+use ouroblob_meta::StoredRecord;
 use ouroblob_meta::now_ms;
 use ouroblob_types::Uuid;
 
@@ -15,24 +16,39 @@ use crate::Read;
 use crate::RecordCatalog;
 use crate::encoding::decode_object;
 use crate::encoding::decode_part;
+use crate::encoding::decode_upload;
 use crate::encoding::invalid;
 use crate::key;
 
+/// Returns whether something was written at least `min_age` ago. What has a time in the
+/// future was not.
+pub(crate) fn is_older(written_ms: u64, min_age: Duration) -> bool {
+    let min_age = u64::try_from(min_age.as_millis()).unwrap_or(u64::MAX);
+    now_ms().checked_sub(written_ms).is_some_and(|age| age >= min_age)
+}
+
+/// Returns when an object or upload was written last.
+fn written_ms(all: &str, stored: &StoredRecord) -> Result<u64, Error> {
+    if all == key::OBJECTS {
+        return Ok(decode_object(&stored.key, &stored.value)?.created_ms);
+    }
+    let upload = decode_upload(&stored.key, &stored.value)?;
+    let completing_ms = upload.completing.map_or(0, |completing| completing.since_ms);
+    Ok(upload.record.created_ms.max(completing_ms).max(upload.aborted_ms.unwrap_or_default()))
+}
+
 impl<S: Meta + Records> RecordCatalog<S> {
-    pub(crate) async fn bucket_clean(&self) -> Result<usize, Error> {
-        let mut buckets = self.bucket_ids().await?;
+    pub(crate) async fn bucket_clean(&self, min_age: Duration) -> Result<usize, Error> {
+        // Only to leave out what is there. Nothing is deleted because it isn't in here
+        let known = self.bucket_ids().await?;
         let mut deleted = 0;
         for all in [key::UPLOADS, key::OBJECTS] {
             let (mut start, end) = (all.to_owned(), key::after(all));
             while let Some(first) = self.store.record_scan(&start, &end, 1).await?.pop() {
                 let bucket =
                     key::bucket_of(all, &first.key).ok_or_else(|| invalid(&first.key, "it has no bucket"))?;
-                if !buckets.contains(&bucket) {
-                    // Only now: a bucket is there before anything in it, and no id comes back
-                    buckets = self.bucket_ids().await?;
-                }
-                if !buckets.contains(&bucket) {
-                    deleted += self.uploads_delete(bucket).await? + self.objects_delete(bucket).await?;
+                if !known.contains(&bucket) {
+                    deleted += self.leftovers_delete(all, bucket, min_age).await?;
                 }
                 start = key::after(&format!("{all}{bucket}:"));
             }
@@ -44,33 +60,40 @@ impl<S: Meta + Records> RecordCatalog<S> {
         Ok(self.bucket_list().await?.into_iter().map(|(_, bucket)| bucket.id).collect())
     }
 
-    /// Deletes all uploads of a bucket that is gone, with their parts.
-    async fn uploads_delete(&self, bucket: Uuid) -> Result<usize, Error> {
+    /// Deletes the old objects or uploads under the id of a bucket, if it is gone, with
+    /// their parts. `all` is what the keys of either start with.
+    async fn leftovers_delete(&self, all: &str, bucket: Uuid, min_age: Duration) -> Result<usize, Error> {
         let mut deleted = 0;
-        let mut pages = self.pages(&key::uploads(bucket));
-        while let Some(page) = pages.next().await? {
+        let mut pages = self.pages(&format!("{all}{bucket}:"));
+        while let Some(mut page) = pages.next().await? {
+            for index in (0..page.len()).rev() {
+                if !is_older(written_ms(all, &page[index])?, min_age) {
+                    page.swap_remove(index);
+                }
+            }
+            // Only after reading them: a bucket is there before anything in it, and no id
+            // comes back
+            if !page.is_empty() && self.bucket_ids().await?.contains(&bucket) {
+                break;
+            }
             for stored in page {
-                let (name, upload) = key::parse_upload(bucket, &stored.key)
-                    .ok_or_else(|| invalid(&stored.key, "it is not the key of an upload"))?;
-                self.upload_clean(&key::object(bucket, &name)?, upload).await?;
-                deleted += 1;
+                deleted += usize::from(self.leftover_delete(all, bucket, stored).await?);
             }
         }
         Ok(deleted)
     }
 
-    /// Deletes all objects of a bucket that is gone, with their parts.
-    async fn objects_delete(&self, bucket: Uuid) -> Result<usize, Error> {
-        let mut deleted = 0;
-        let mut pages = self.pages(&key::objects(bucket));
-        while let Some(page) = pages.next().await? {
-            for stored in page {
-                let object = decode_object(&stored.key, &stored.value)?;
-                if self.store.record_delete(&stored.key, stored.version).await? {
-                    self.object_clean(&stored.key, &object).await;
-                    deleted += 1;
-                }
-            }
+    async fn leftover_delete(&self, all: &str, bucket: Uuid, stored: StoredRecord) -> Result<bool, Error> {
+        if all == key::UPLOADS {
+            let (name, upload) = key::parse_upload(bucket, &stored.key)
+                .ok_or_else(|| invalid(&stored.key, "it is not the key of an upload"))?;
+            self.upload_clean(&key::object(bucket, &name)?, upload).await?;
+            return Ok(true);
+        }
+        let object = decode_object(&stored.key, &stored.value)?;
+        let deleted = self.store.record_delete(&stored.key, stored.version).await?;
+        if deleted {
+            self.object_clean(&stored.key, &object).await;
         }
         Ok(deleted)
     }

@@ -27,6 +27,7 @@ use crate::encoding::PartVersion;
 use crate::encoding::decode_part;
 use crate::encoding::encode_part;
 use crate::key;
+use crate::walk::is_older;
 
 impl Part {
     /// Returns the version that an object refers to.
@@ -127,8 +128,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
     }
 
     pub(crate) async fn part_clean(&self, min_age: Duration) -> Result<usize, Error> {
-        let min_age = u64::try_from(min_age.as_millis()).unwrap_or(u64::MAX);
-        let is_old = |created_ms: u64| created_ms <= now_ms().saturating_sub(min_age);
+        let is_old = |since_ms| is_older(since_ms, min_age);
         let mut pages = self.pages(key::PARTS);
         let mut deleted = 0;
         // Parts of the same upload come one after the other

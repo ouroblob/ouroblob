@@ -294,14 +294,19 @@ pub trait Catalog: Groups {
     /// When the store fails.
     async fn part_clean(&self, min_age: Duration) -> Result<usize, Error>;
 
-    /// Deletes all objects and uploads of buckets that are gone, and returns how many. A
+    /// Deletes the objects and uploads of buckets that are gone, if they were written at
+    /// least `min_age` ago, and returns how many. A
     /// process that stops while it writes something, just when the bucket is deleted, leaves
     /// them. Nobody was told that they exist, and nobody can find them.
+    ///
+    /// If an Oxia server that was replaced still answers, a new bucket can be missing in
+    /// what it says. Nothing is lost then, as long as that takes less than `min_age`: a day
+    /// is a good choice.
     ///
     /// # Errors
     ///
     /// When the store fails or has a damaged record.
-    async fn bucket_clean(&self) -> Result<usize, Error>;
+    async fn bucket_clean(&self, min_age: Duration) -> Result<usize, Error>;
 
     /// Deletes an object that was made of parts of which none is there any more, if it is
     /// older than `min_age`, and returns whether it was one. A process that stops while two

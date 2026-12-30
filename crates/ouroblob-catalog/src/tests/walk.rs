@@ -83,7 +83,7 @@ async fn test_what_a_process_left_of_a_deleted_bucket_is_never_seen_and_goes() {
     object_of_parts(&catalog).await;
     let upload = catalog.upload_create(BUCKET, "b", NewUpload::default()).await.expect("starts it");
     catalog.part_commit(BUCKET, "b", upload, 1, NewPart::default()).await.expect("writes it");
-    assert_eq!(catalog.bucket_clean().await.expect("works"), 0);
+    assert_eq!(catalog.bucket_clean(Duration::ZERO).await.expect("works"), 0);
     // As if all of it had been written just when the bucket was deleted
     catalog.record_remove(&key::bucket(BUCKET).expect("a good name")).await.expect("works");
     let now = object_of_parts(&catalog).await;
@@ -91,9 +91,9 @@ async fn test_what_a_process_left_of_a_deleted_bucket_is_never_seen_and_goes() {
     let objects = async || catalog.object_list(BUCKET, "", "", "", 10).await.expect("works").objects;
     assert_eq!(objects().await.len(), 1);
     assert!(catalog.upload_list(BUCKET, "", None, 10).await.expect("works").is_empty());
-    assert_eq!(catalog.bucket_clean().await.expect("works"), 2);
+    assert_eq!(catalog.bucket_clean(Duration::ZERO).await.expect("works"), 2);
     assert_eq!(objects().await.len(), 1);
     let parts = catalog.part_chunks(None, 10).await.expect("works");
     assert_eq!(parts.iter().map(|(upload, ..)| *upload).collect::<Vec<_>>(), [now; 2]);
-    assert_eq!(catalog.bucket_clean().await.expect("works"), 0);
+    assert_eq!(catalog.bucket_clean(Duration::ZERO).await.expect("works"), 0);
 }
