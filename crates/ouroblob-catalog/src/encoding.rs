@@ -120,6 +120,8 @@ struct StoredPartVersion {
     chunks: Vec<StoredChunk>,
     #[prost(bool, tag = "5")]
     sealed: bool,
+    #[prost(string, optional, tag = "6")]
+    checksum: Option<String>,
 }
 
 /// All that the record of a bucket has.
@@ -295,6 +297,7 @@ pub(crate) fn encode_part(part: &Part) -> Vec<u8> {
         etag: record.part.etag.clone(),
         chunks: from_chunks(&record.part.chunks),
         sealed: *sealed,
+        checksum: record.part.checksum.clone(),
     };
     let versions = part.versions.iter().map(version).collect();
     StoredPart { object: part.object.clone(), versions }.encode_to_vec()
@@ -305,7 +308,12 @@ pub(crate) fn decode_part(key: &str, value: &[u8]) -> Result<Part, Error> {
     let version = |version: StoredPartVersion| PartVersion {
         record: PartRecord {
             created_ms: version.created_ms,
-            part: NewPart { size: version.size, etag: version.etag, chunks: to_chunks(version.chunks) },
+            part: NewPart {
+                size: version.size,
+                etag: version.etag,
+                checksum: version.checksum,
+                chunks: to_chunks(version.chunks),
+            },
         },
         sealed: version.sealed,
     };
