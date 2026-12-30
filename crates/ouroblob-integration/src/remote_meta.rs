@@ -86,24 +86,24 @@ impl Meta for RemoteMeta {
         self.ask(self.meta.shelf_claim(shelf, node)).await
     }
 
-    async fn claim_node(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error> {
-        self.ask(self.meta.claim_node(node, record)).await
+    async fn node_claim(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error> {
+        self.ask(self.meta.node_claim(node, record)).await
     }
 
     async fn shelf_report(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error> {
         self.ask(self.meta.shelf_report(shelf, stats)).await
     }
 
-    async fn report_node(&self, node: NodeId, stats: NodeStats) -> Result<(), Error> {
-        self.ask(self.meta.report_node(node, stats)).await
+    async fn node_report(&self, node: NodeId, stats: NodeStats) -> Result<(), Error> {
+        self.ask(self.meta.node_report(node, stats)).await
     }
 
-    async fn config<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error> {
-        self.ask(self.meta.config(key)).await
+    async fn config_get<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error> {
+        self.ask(self.meta.config_get(key)).await
     }
 
-    async fn set_config<T: ConfigValue>(&self, key: ConfigKey<T>, value: T) -> Result<(), Error> {
-        self.ask(self.meta.set_config(key, value)).await
+    async fn config_set<T: ConfigValue>(&self, key: ConfigKey<T>, value: T) -> Result<(), Error> {
+        self.ask(self.meta.config_set(key, value)).await
     }
 
     async fn close(&self) -> Result<(), Error> {

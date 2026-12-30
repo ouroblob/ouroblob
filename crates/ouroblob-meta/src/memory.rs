@@ -209,7 +209,7 @@ impl Meta for MemoryMeta {
         }
     }
 
-    async fn claim_node(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error> {
+    async fn node_claim(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error> {
         self.store.check()?;
         self.claim(key::node_online(node), encoding::encode_node(record))
             .map_err(|_| Error::NodeClaimed { node })
@@ -220,17 +220,17 @@ impl Meta for MemoryMeta {
         self.report(key::shelf_online(shelf), encoding::encode_shelf_stats(stats))
     }
 
-    async fn report_node(&self, node: NodeId, stats: NodeStats) -> Result<(), Error> {
+    async fn node_report(&self, node: NodeId, stats: NodeStats) -> Result<(), Error> {
         self.store.check()?;
         self.report(key::node_online(node), encoding::encode_node_stats(stats))
     }
 
-    async fn config<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error> {
+    async fn config_get<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error> {
         self.store.check()?;
         key.decode(self.store.lock().value(&key.key()))
     }
 
-    async fn set_config<T: ConfigValue>(&self, key: ConfigKey<T>, value: T) -> Result<(), Error> {
+    async fn config_set<T: ConfigValue>(&self, key: ConfigKey<T>, value: T) -> Result<(), Error> {
         self.store.check()?;
         self.store.lock().put(key.key(), value.to_string().into_bytes(), None);
         Ok(())

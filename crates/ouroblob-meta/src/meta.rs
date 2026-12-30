@@ -68,7 +68,7 @@ pub trait Meta {
     /// # Errors
     ///
     /// When another process has claimed the id, or the store fails.
-    async fn claim_node(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error>;
+    async fn node_claim(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error>;
 
     /// Says how a shelf is doing that this process has claimed. It goes away
     /// with the claim.
@@ -84,21 +84,21 @@ pub trait Meta {
     /// # Errors
     ///
     /// When this process doesn't have the node (any more), or the store fails.
-    async fn report_node(&self, node: NodeId, stats: NodeStats) -> Result<(), Error>;
+    async fn node_report(&self, node: NodeId, stats: NodeStats) -> Result<(), Error>;
 
     /// Returns a config of the cluster, or its default if nobody has set it.
     ///
     /// # Errors
     ///
     /// When the store fails, or the value has the wrong form.
-    async fn config<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error>;
+    async fn config_get<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error>;
 
     /// Changes a config for the whole cluster.
     ///
     /// # Errors
     ///
     /// When the store fails.
-    async fn set_config<T: ConfigValue>(&self, key: ConfigKey<T>, value: T) -> Result<(), Error>;
+    async fn config_set<T: ConfigValue>(&self, key: ConfigKey<T>, value: T) -> Result<(), Error>;
 
     /// Gives up everything that this process has claimed. It is the last thing
     /// that a process does.

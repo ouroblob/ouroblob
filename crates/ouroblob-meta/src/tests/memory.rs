@@ -51,11 +51,11 @@ meta_tests! {
 async fn test_a_process_that_lost_its_session_must_claim_again() {
     let owner = MemoryStore::new().connect();
     let node = NodeId::new(1);
-    owner.claim_node(node, NodeRecord::default()).await.expect("claims it");
+    owner.node_claim(node, NodeRecord::default()).await.expect("claims it");
     owner.end_session();
-    let result = owner.report_node(node, NodeStats::default()).await;
+    let result = owner.node_report(node, NodeStats::default()).await;
     assert!(matches!(result, Err(Error::NotClaimed { .. })), "{result:?}");
-    let claim = owner.claim_node(node, NodeRecord::default()).await.expect("claims it again");
+    let claim = owner.node_claim(node, NodeRecord::default()).await.expect("claims it again");
     assert_eq!(claim, Claim::New);
-    owner.report_node(node, NodeStats::default()).await.expect("has it again");
+    owner.node_report(node, NodeStats::default()).await.expect("has it again");
 }

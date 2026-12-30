@@ -295,7 +295,7 @@ impl Meta for OxiaMeta {
         }
     }
 
-    async fn claim_node(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error> {
+    async fn node_claim(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error> {
         let claim = self.claim(&key::node_online(node), encoding::encode_node(record)).await?;
         claim.map_err(|_| Error::NodeClaimed { node })
     }
@@ -304,16 +304,16 @@ impl Meta for OxiaMeta {
         self.report(key::shelf_online(shelf), encoding::encode_shelf_stats(stats)).await
     }
 
-    async fn report_node(&self, node: NodeId, stats: NodeStats) -> Result<(), Error> {
+    async fn node_report(&self, node: NodeId, stats: NodeStats) -> Result<(), Error> {
         self.report(key::node_online(node), encoding::encode_node_stats(stats)).await
     }
 
-    async fn config<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error> {
+    async fn config_get<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error> {
         let found = self.get(&key.key()).await?;
         key.decode(found.as_ref().map(value))
     }
 
-    async fn set_config<T: ConfigValue>(&self, key: ConfigKey<T>, value: T) -> Result<(), Error> {
+    async fn config_set<T: ConfigValue>(&self, key: ConfigKey<T>, value: T) -> Result<(), Error> {
         self.client.put(key.key(), value.to_string()).await.map_err(store)?;
         Ok(())
     }

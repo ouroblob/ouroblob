@@ -129,7 +129,7 @@ impl Scene {
         self.end_session(node);
         let twin = self.store.connect();
         self.store.set_away(false);
-        ouroblob_meta::Meta::claim_node(&twin, NODE, Default::default()).await.expect("is free");
+        ouroblob_meta::Meta::node_claim(&twin, NODE, Default::default()).await.expect("is free");
         self.store.set_away(self.away.get());
         self.twin.replace(Some(twin));
     }

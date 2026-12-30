@@ -115,17 +115,17 @@ async fn test_a_process_whose_session_expired_must_claim_again() {
     let owner = connect_with_short_session().await;
     let node = NodeId::new(cluster.unique());
     let shelf = ShelfId::new(cluster.unique());
-    owner.claim_node(node, NodeRecord::default()).await.expect("claims it");
+    owner.node_claim(node, NodeRecord::default()).await.expect("claims it");
     owner.shelf_claim(shelf, node).await.expect("claims it");
     outlive_short_sessions(&cluster, node).await;
 
-    let result = owner.report_node(node, NodeStats::default()).await;
+    let result = owner.node_report(node, NodeStats::default()).await;
     assert!(matches!(result, Err(Error::NotClaimed { .. })), "{result:?}");
     assert_eq!(cluster.node(node).await, None);
-    let claim = owner.claim_node(node, NodeRecord::default()).await.expect("claims it again");
+    let claim = owner.node_claim(node, NodeRecord::default()).await.expect("claims it again");
     assert_eq!(claim, Claim::New);
     assert_eq!(owner.shelf_claim(shelf, node).await.expect("claims it again"), Claim::New);
-    owner.report_node(node, NodeStats::default()).await.expect("has it again");
+    owner.node_report(node, NodeStats::default()).await.expect("has it again");
 }
 
 #[compio::test]
@@ -133,14 +133,14 @@ async fn test_a_process_whose_session_expired_leaves_the_new_owner_alone() {
     let cluster = OxiaCluster::connect().await;
     let (old, new) = (connect_with_short_session().await, cluster.join().await);
     let node = NodeId::new(cluster.unique());
-    old.claim_node(node, NodeRecord::default()).await.expect("claims it");
+    old.node_claim(node, NodeRecord::default()).await.expect("claims it");
     outlive_short_sessions(&cluster, node).await;
 
     let record = NodeRecord { version: "new".into(), ..NodeRecord::default() };
-    new.claim_node(node, record.clone()).await.expect("the node is free");
-    let result = old.report_node(node, NodeStats::default()).await;
+    new.node_claim(node, record.clone()).await.expect("the node is free");
+    let result = old.node_report(node, NodeStats::default()).await;
     assert!(matches!(result, Err(Error::NotClaimed { .. })), "{result:?}");
-    let result = old.claim_node(node, NodeRecord::default()).await;
+    let result = old.node_claim(node, NodeRecord::default()).await;
     assert!(matches!(result, Err(Error::NodeClaimed { .. })), "{result:?}");
     assert_eq!(cluster.node(node).await, Some(record));
 }
@@ -171,9 +171,9 @@ async fn test_stats_have_the_session_of_their_claim() {
     // So many that they are on all shards
     for _ in 0..20 {
         let (node, shelf) = (NodeId::new(cluster.unique()), ShelfId::new(cluster.unique()));
-        owner.claim_node(node, NodeRecord::default()).await.expect("claims it");
+        owner.node_claim(node, NodeRecord::default()).await.expect("claims it");
         owner.shelf_claim(shelf, node).await.expect("claims it");
-        owner.report_node(node, NodeStats::default()).await.expect("has it");
+        owner.node_report(node, NodeStats::default()).await.expect("has it");
         let stats =
             ShelfStats { status: crate::ShelfStatus::Online, total_bytes: 2, free_bytes: 1, volumes: 0 };
         owner.shelf_report(shelf, stats).await.expect("has it");
@@ -192,13 +192,13 @@ async fn test_a_process_that_lost_claims_closes_and_leaves_the_new_owner_alone()
     let (old, new) = (connect_with_short_session().await, cluster.join().await);
     let (taken, free) = (NodeId::new(cluster.unique()), NodeId::new(cluster.unique()));
     for node in [taken, free] {
-        old.claim_node(node, NodeRecord::default()).await.expect("claims it");
-        old.report_node(node, NodeStats::default()).await.expect("has it");
+        old.node_claim(node, NodeRecord::default()).await.expect("claims it");
+        old.node_report(node, NodeStats::default()).await.expect("has it");
     }
     outlive_short_sessions(&cluster, taken).await;
     let record = NodeRecord { version: "new".into(), ..NodeRecord::default() };
-    new.claim_node(taken, record.clone()).await.expect("the node is free");
-    new.report_node(taken, NodeStats::default()).await.expect("has it");
+    new.node_claim(taken, record.clone()).await.expect("the node is free");
+    new.node_report(taken, NodeStats::default()).await.expect("has it");
 
     old.close().await.expect("closes");
     assert_eq!(cluster.node(taken).await, Some(record));
@@ -270,8 +270,8 @@ async fn test_deleted_claims_are_gone_even_if_the_session_stays() {
     let proxy = Proxy::start();
     let owner = proxy.join().await;
     let node = NodeId::new(cluster.unique());
-    owner.claim_node(node, NodeRecord::default()).await.expect("claims it");
-    owner.report_node(node, NodeStats::default()).await.expect("has it");
+    owner.node_claim(node, NodeRecord::default()).await.expect("claims it");
+    owner.node_report(node, NodeStats::default()).await.expect("has it");
     // A record of the same session that isn't deleted
     let claim = key::node_online(node);
     let left = format!("{claim}:left");
@@ -291,7 +291,7 @@ async fn test_closing_fails_if_the_claims_stay() {
     let proxy = Proxy::start();
     let owner = proxy.join().await;
     let node = NodeId::new(cluster.unique());
-    owner.claim_node(node, NodeRecord::default()).await.expect("claims it");
+    owner.node_claim(node, NodeRecord::default()).await.expect("claims it");
     proxy.cut();
     let error = owner.close().await.expect_err("can't reach it");
     assert!(matches!(error, Error::Unreachable(_)), "{error}");

@@ -136,7 +136,7 @@ impl<M: Meta> Ctl<M> {
         let (slots, given_up, failed) = (RefCell::default(), RefCell::default(), RefCell::default());
         let (reported, found_nothing, away) = (Cell::default(), RefCell::default(), Cell::default());
         let ctl = Self { meta, options, started_ms, slots, given_up, failed, reported, found_nothing, away };
-        ctl.meta.claim_node(ctl.options.id, ctl.record()).await?;
+        ctl.meta.node_claim(ctl.options.id, ctl.record()).await?;
         for dir in ctl.search().await {
             ctl.open_in_time(&dir).await;
         }
@@ -446,7 +446,7 @@ impl<M: Meta> Ctl<M> {
             return;
         }
         self.reported.set(Some(stats));
-        if let Err(error) = self.meta.report_node(self.options.id, stats).await {
+        if let Err(error) = self.meta.node_report(self.options.id, stats).await {
             tracing::debug!(%error, "can't report the node");
             self.reported.set(None);
         }
@@ -474,7 +474,7 @@ impl<M: Meta> Ctl<M> {
     ///
     /// One that can't be claimed doesn't stop the others. Returns the first error.
     async fn claim_again(&self) -> Result<(), ouroblob_meta::Error> {
-        let node = match self.meta.claim_node(self.options.id, self.record()).await {
+        let node = match self.meta.node_claim(self.options.id, self.record()).await {
             Ok(Claim::New) => {
                 tracing::warn!("claimed the node again");
                 self.reported.set(None);
@@ -679,7 +679,7 @@ impl<M: Meta> Ctl<M> {
     async fn register(&self, dir: &Path, found: Found) -> Result<ShelfRecord, Error> {
         let disk = disk_kind(dir).await?;
         self.note_kind(dir, disk);
-        if !self.meta.config(AUTO_REGISTER_SHELVES).await? {
+        if !self.meta.config_get(AUTO_REGISTER_SHELVES).await? {
             return Err(Error::NotRegistered { dir: dir.into(), uuid: found.uuid });
         }
         let shelf = NewShelf {

@@ -234,7 +234,7 @@ async fn test_an_unknown_disk_is_left_alone_if_the_cluster_says_so() {
     let store = MemoryStore::new();
     plug(1).await;
     let meta = store.connect();
-    meta.set_config(AUTO_REGISTER_SHELVES, false).await.expect("sets it");
+    meta.config_set(AUTO_REGISTER_SHELVES, false).await.expect("sets it");
     let error = refused(&store).await;
     assert!(matches!(*error, Error::NotRegistered { uuid, .. } if uuid == Uuid::from_u128(1)), "{error}");
     assert_eq!(meta.shelf_find(Uuid::from_u128(1)).await.expect("reads it"), None);
@@ -472,7 +472,7 @@ async fn test_a_node_stops_if_another_process_has_taken_its_id() {
     let store = MemoryStore::new();
     let process = run(&store, &[1]).await;
     process.meta.end_session();
-    store.connect().claim_node(NODE, NodeRecord::default()).await.expect("is free");
+    store.connect().node_claim(NODE, NodeRecord::default()).await.expect("is free");
     let error = process.task.await.expect("doesn't panic");
     assert!(matches!(error, Error::Meta(ouroblob_meta::Error::NodeClaimed { node: NODE })), "{error}");
 }
@@ -836,11 +836,11 @@ async fn test_a_new_disk_that_hangs_holds_up_no_other_new_one() {
 #[compio_sim::test]
 async fn test_an_unknown_disk_is_used_as_soon_as_the_cluster_allows_it() {
     let store = MemoryStore::new();
-    store.connect().set_config(AUTO_REGISTER_SHELVES, false).await.expect("sets it");
+    store.connect().config_set(AUTO_REGISTER_SHELVES, false).await.expect("sets it");
     let process = run(&store, &[1]).await;
     sleep(SOON).await;
     assert_eq!(ids(&process.ctl), [0; 0]);
-    store.connect().set_config(AUTO_REGISTER_SHELVES, true).await.expect("sets it");
+    store.connect().config_set(AUTO_REGISTER_SHELVES, true).await.expect("sets it");
     sleep(SOON).await;
     assert_eq!(ids(&process.ctl), [1]);
 }
