@@ -28,6 +28,7 @@ mod read_plan;
 mod uploads;
 
 pub use buffer_budget::BufferBudget;
+pub use buffer_budget::memory;
 pub use client::Client;
 #[cfg(not(compio_sim))]
 pub use connect::ClientOptions;

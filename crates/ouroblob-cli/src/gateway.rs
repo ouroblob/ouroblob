@@ -7,10 +7,12 @@ use ouroblob_catalog::OxiaCatalog;
 use ouroblob_gateway::Server;
 use ouroblob_gateway::ServerOptions;
 use ouroblob_gateway::StoreError;
+use ouroblob_meta::MetaCache;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
 use ouroblob_sdk::BufferBudget;
 use ouroblob_sdk::Client;
+use ouroblob_sdk::memory;
 
 use crate::error::Error;
 use crate::gateway_config::GatewayConfig;
@@ -18,20 +20,32 @@ use crate::stop::stop_signal;
 use crate::wait::unless_stopped;
 use crate::wait::until_possible;
 
+/// The most memory for records that all threads together remember. It is a part of the
+/// memory of the machine if that is less.
+const MAX_CACHE: u64 = 1 << 30;
+
 /// Runs a gateway until a signal stops it. An error is why it can't start.
 pub(crate) fn run(config: &GatewayConfig) -> Result<(), Error> {
     let runtime = Runtime::new().map_err(Error::Runtime)?;
-    runtime.block_on(run_gateway(config.oxia(), config.zone().to_owned(), config.buffers(), config.server()))
+    let cache = MetaCache::new((memory() / 20).min(MAX_CACHE));
+    runtime.block_on(run_gateway(
+        config.oxia(),
+        cache,
+        config.zone().to_owned(),
+        config.buffers(),
+        config.server(),
+    ))
 }
 
 async fn run_gateway(
     oxia: OxiaOptions,
+    cache: MetaCache,
     zone: String,
     buffers: BufferBudget,
     options: ServerOptions,
 ) -> Result<(), Error> {
     let mut stop = pin!(stop_signal());
-    let open = async move || Ok(open_store(&oxia, &zone).await?.with_buffers(buffers.clone()));
+    let open = async move || Ok(open_store(&oxia, &cache, &zone).await?.with_buffers(buffers.clone()));
     let start = async { Ok(Server::start(options, open).await?) };
     let Some(server) = unless_stopped(stop.as_mut(), start).await? else { return Ok(()) };
     tracing::info!(address = %server.address(), "the gateway runs");
@@ -41,9 +55,14 @@ async fn run_gateway(
 }
 
 /// Connects to the cluster, and waits for it if it is away.
-async fn open_store(oxia: &OxiaOptions, zone: &str) -> Result<Client<OxiaCatalog, OxiaMeta>, StoreError> {
+async fn open_store(
+    oxia: &OxiaOptions,
+    cache: &MetaCache,
+    zone: &str,
+) -> Result<Client<OxiaCatalog, OxiaMeta>, StoreError> {
     // It claims nothing, so it never has to wait for another process
-    let connect = until_possible(Duration::ZERO, async || Ok(OxiaMeta::connect(oxia.clone()).await?));
+    let connect = async || Ok(OxiaMeta::connect_with(oxia.clone(), cache.clone()).await?);
+    let connect = until_possible(Duration::ZERO, connect);
     let meta = connect.await.map_err(|error| StoreError::Other(error.into()))?;
     Ok(Client::new(OxiaCatalog::new(meta.clone()), meta, zone))
 }

@@ -97,7 +97,7 @@ impl Drop for Buffers {
 /// container with a limit.
 #[cfg(not(compio_sim))]
 #[allow(clippy::disallowed_methods, reason = "the kernel has the limit in memory")]
-fn memory() -> u64 {
+pub fn memory() -> u64 {
     let info = rustix::system::sysinfo();
     let total = u64::from(info.mem_unit) * info.totalram as u64;
     // Where a container sees its own limit
@@ -108,7 +108,7 @@ fn memory() -> u64 {
 
 /// The same in every simulation.
 #[cfg(compio_sim)]
-fn memory() -> u64 {
+pub fn memory() -> u64 {
     4 << 30
 }
 
