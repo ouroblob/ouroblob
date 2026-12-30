@@ -989,6 +989,7 @@ dependencies = [
  "oxia-client",
  "prost",
  "thiserror 2.0.27",
+ "uuid",
 ]
 
 [[package]]
