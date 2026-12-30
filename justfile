@@ -39,6 +39,11 @@ aws-test:
 consistency seconds="600":
     OUROBLOB_CONSISTENCY_SECONDS={{seconds}} cargo test -p ouroblob-cli --test consistency -- --ignored --nocapture
 
+# Give random input to all that parses what others have written, each test for so many seconds.
+random seconds="60" seed="0":
+    OUROBLOB_RANDOM_SECONDS={{seconds}} OUROBLOB_RANDOM_SEED={{seed}} \
+        cargo test -p ouroblob-catalog -p ouroblob-gateway -p ouroblob-meta -p ouroblob-server -p ouroblob-shelf random::
+
 # Run the S3 tests of Ceph against a cluster with a gateway. Needs Docker.
 [positional-arguments]
 s3-tests *args:

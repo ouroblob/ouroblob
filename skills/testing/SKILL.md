@@ -12,6 +12,8 @@ You need [Rust](https://rustup.rs), [`just`](https://github.com/casey/just), and
 | `just check` | What every change must pass: format, lints, tests, simulated tests, docs and the Helm chart |
 | `just check 32` | The same with more seeds, as in CI |
 | `just aws-test` | Everything that the AWS command line does in the tests |
+| `just consistency 600` | Clients of three gateways for 600 seconds, while nodes and gateways are killed and the network fails. All that they are told must be true |
+| `just random 60` | Random input for all parsers, 60 seconds for each test |
 | `just s3-tests` | The [S3 tests of Ceph](https://github.com/ceph/s3-tests), with three nodes. [expected.txt](../../tests/s3/expected.txt) says which don't pass, and why |
 | `just perf` | Measures a cluster with `warp`. [RESULTS.md](../../tests/perf/RESULTS.md) has the last numbers |
 
@@ -47,3 +49,31 @@ This removes everything, also the volumes. Do it before the next one too:
 ```sh
 k delete statefulset,deployment,job,pod,service,configmap,secret,pdb,networkpolicy,pvc -l app.kubernetes.io/part-of=ouroblob-perf
 ```
+
+## Consistency
+
+The clients write, read, list and delete the same few objects, with and without conditions and in parts. For each object, there must be an order of all requests in which every answer is right: nothing confirmed is lost, nothing deleted comes back, a read returns one whole version, and of several writes with the same condition only one succeeds. Through one gateway, nothing older than what it has said before is ever read. Through another one, reads may be late by `OUROBLOB_CONSISTENCY_STALENESS_MS`, 0 by default. If the answers can't be true, the test prints all requests for the object.
+
+`ouroblob-consistency` does the same with a cluster that runs already, while somebody else kills its parts. The environment tells it all:
+
+| Variable | |
+|---|---|
+| `OUROBLOB_ENDPOINTS` | The addresses of the gateways, with commas. Each must be one gateway, or a name that has the addresses of all, such as that of a headless service, but not a load balancer |
+| `OUROBLOB_GATEWAYS` | How many gateways there are, if that isn't the number of endpoints |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | The keys |
+| `OUROBLOB_CONSISTENCY_SECONDS` | How long to go on: 600 |
+| `OUROBLOB_CONSISTENCY_CLIENTS`, `_OBJECTS` | How many clients share how many objects: 12 and 6 |
+| `OUROBLOB_CONSISTENCY_PATIENCE` | For how many seconds something may be away after a round: 600 |
+
+## For long, in a cluster
+
+`just tests-image TAG` builds an image with these tests. `tests/cluster/job.sh` prints a job whose pods share the work, and each ends with a line `result: ok` or `result: FAILED`:
+
+```sh
+tests/cluster/job.sh sim IMAGE 10 SEEDS=5000 | kubectl apply -f -
+tests/cluster/job.sh random IMAGE 4 SECONDS_EACH=3600 | kubectl apply -f -
+tests/cluster/job.sh consistency IMAGE 1 RELEASE=ouroblob GATEWAYS=3 OUROBLOB_CONSISTENCY_SECONDS=3600 | kubectl apply -f -
+kubectl logs -l app=ouroblob-test-sim --tail 1 --prefix
+```
+
+A seed that fails runs again as above, and random input with `OUROBLOB_RANDOM_SEED`.
