@@ -1,4 +1,6 @@
 use std::cell::Cell;
+use std::time::Duration;
+use std::time::Instant;
 
 use futures_channel::mpsc::UnboundedSender;
 use ouroblob_proto::WriteRequest;
@@ -11,6 +13,9 @@ use ouroblob_types::ShelfId;
 const FULL: u64 = 256 << 20;
 /// Leaves room for the chunks that come while the next volume is opened.
 const NEARLY_FULL: u64 = 192 << 20;
+/// How long a volume takes chunks once it has some. Only a closed volume can be
+/// compacted.
+const MAX_AGE: Duration = Duration::from_secs(60 * 60);
 
 /// A volume that takes the chunks of a slot. It is closed once nobody uses it any more.
 #[derive(Debug)]
@@ -22,11 +27,17 @@ pub(crate) struct OpenVolume {
     closer: UnboundedSender<Volume>,
     /// The bytes of the chunks that are not on disk yet.
     waiting: Cell<u64>,
+    /// Its length without any chunk.
+    empty_len: u64,
+    /// When it was first seen with chunks.
+    has_chunks_since: Cell<Option<Instant>>,
 }
 
 impl OpenVolume {
     pub(crate) fn new(shelf: ShelfId, volume: Volume, closer: UnboundedSender<Volume>) -> Self {
-        Self { shelf, volume: Some(volume), closer, waiting: Cell::default() }
+        let empty_len = volume.len();
+        let (waiting, has_chunks_since) = (Cell::default(), Cell::default());
+        Self { shelf, volume: Some(volume), closer, waiting, empty_len, has_chunks_since }
     }
 
     /// Returns the shelf that has it.
@@ -46,6 +57,17 @@ impl OpenVolume {
     /// Whether it is time to open the next one.
     pub(crate) fn is_nearly_full(&self) -> bool {
         self.volume().len() >= NEARLY_FULL
+    }
+
+    /// Looks whether it has had chunks for so long that it should be closed. Looking from
+    /// time to time also counts those whose writers have given up.
+    pub(crate) fn is_old(&self) -> bool {
+        if self.volume().len() == self.empty_len {
+            return false;
+        }
+        let since = self.has_chunks_since.get().unwrap_or_else(Instant::now);
+        self.has_chunks_since.set(Some(since));
+        since.elapsed() >= MAX_AGE
     }
 
     /// Writes a chunk. It is on disk when this returns. Those that are written at the same

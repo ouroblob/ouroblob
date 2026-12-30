@@ -55,7 +55,11 @@ impl Server {
     pub async fn start(options: ServerOptions) -> Result<Self, Error> {
         let (node, requests) = mpsc::unbounded();
         let slots = Slots::new("data", options.slots.get())
-            .mailbox(move |_| DataSlot::new(node.clone()))
+            .mailbox(move |slot| {
+                let data = DataSlot::new(node.clone());
+                slot.spawn(data.writer.clone().close_old());
+                data
+            })
             .add_server(move |slot| {
                 let service = OuroblobServer::new(Service::new(slot)).max_decoding_message_size(MAX_MESSAGE);
                 grpc_compio::server::Server::builder()

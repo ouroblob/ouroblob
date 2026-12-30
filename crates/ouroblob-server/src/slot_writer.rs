@@ -1,6 +1,8 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::convert::Infallible;
 use std::rc::Rc;
+use std::time::Duration;
 
 use futures_channel::mpsc::UnboundedSender;
 use futures_channel::oneshot;
@@ -23,6 +25,8 @@ pub(crate) type VolumeRequest = oneshot::Sender<Result<Reservation, ouroblob_nod
 
 /// How many volumes may fail a chunk before its client is told.
 const ATTEMPTS: u32 = 2;
+/// How often to look whether the volume is old.
+const LOOK_EVERY: Duration = Duration::from_secs(60);
 
 /// Writes the chunks of all streams of a slot to one volume, and gets the next one
 /// before it is full.
@@ -62,6 +66,15 @@ impl SlotWriter {
         gone.extend(self.shelves.replace(shelves.clone()));
         gone.retain(|shelf| !shelves.contains(shelf));
         self.volume.borrow_mut().take_if(|volume| gone.contains(&volume.shelf()));
+    }
+
+    /// Closes the volume when it is old, also if no more chunks come. Those that are being
+    /// written to it still finish, and later ones get the next volume. Never ends.
+    pub(crate) async fn close_old(self: Rc<Self>) -> Result<(), Infallible> {
+        loop {
+            compio::time::sleep(LOOK_EVERY).await;
+            self.volume.borrow_mut().take_if(|volume| volume.is_old());
+        }
     }
 
     /// Closes all volumes, once nobody writes any more.
