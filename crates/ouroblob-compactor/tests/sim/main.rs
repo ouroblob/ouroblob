@@ -4,6 +4,7 @@
 
 mod bad_disk;
 mod bad_node;
+mod bad_store;
 mod check;
 mod client;
 mod free;
