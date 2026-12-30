@@ -2,8 +2,12 @@
 
 #[cfg(compio_sim)]
 mod node;
+#[cfg(compio_sim)]
+mod synced;
 
 #[cfg(compio_sim)]
 pub use node::node_options;
 #[cfg(compio_sim)]
 pub use node::plug;
+#[cfg(compio_sim)]
+pub use synced::Synced;

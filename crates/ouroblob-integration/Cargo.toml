@@ -12,17 +12,17 @@ repository.workspace = true
 workspace = true
 
 [target.'cfg(compio_sim)'.dependencies]
-compio-dst.workspace = true
+bytes.workspace = true
+compio-dst = { workspace = true, features = ["time"] }
+compio-sim.workspace = true
+crc32c.workspace = true
+ouroblob-meta.workspace = true
 ouroblob-node.workspace = true
+ouroblob-shelf.workspace = true
 ouroblob-types.workspace = true
 
 [dev-dependencies]
-bytes.workspace = true
-crc32c.workspace = true
 futures-util.workspace = true
-ouroblob-meta.workspace = true
-ouroblob-shelf.workspace = true
 
 [target.'cfg(compio_sim)'.dev-dependencies]
-compio-dst = { workspace = true, features = ["macros", "time"] }
-compio-sim.workspace = true
+compio-dst = { workspace = true, features = ["macros"] }
