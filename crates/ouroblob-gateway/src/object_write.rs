@@ -1,14 +1,9 @@
 use std::collections::BTreeMap;
-use std::time::SystemTime;
 
 use hyper::HeaderMap;
 use hyper::StatusCode;
-use hyper::header::ACCEPT_RANGES;
-use hyper::header::CONTENT_TYPE;
 use hyper::header::ETAG;
-use hyper::header::HeaderName;
 use hyper::header::HeaderValue;
-use hyper::header::LAST_MODIFIED;
 use md5::Digest;
 use md5::Md5;
 
@@ -30,7 +25,6 @@ use crate::checksum::Checksum;
 use crate::checksum::Sum;
 use crate::conditions;
 use crate::conditions::Verdict;
-use crate::encoding::Query;
 use crate::encoding::decode_path;
 use crate::encoding::hex;
 use crate::encoding::iso8601;
@@ -280,7 +274,7 @@ fn first_text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 /// The headers that are stored with an object.
-const KEPT: [&str; 6] = [
+pub(crate) const KEPT: [&str; 6] = [
     "cache-control",
     "content-disposition",
     "content-encoding",
@@ -288,11 +282,9 @@ const KEPT: [&str; 6] = [
     "content-type",
     "expires",
 ];
-const METADATA_PREFIX: &str = "x-amz-meta-";
+pub(crate) const METADATA_PREFIX: &str = "x-amz-meta-";
 /// The most bytes that all names and values of the metadata have together.
 const MAX_METADATA: usize = 2048;
-/// The type of an object whose writer gave none.
-const DEFAULT_TYPE: &str = "binary/octet-stream";
 
 /// Reads what to store with an object, without the condition.
 pub(crate) fn writer_options(headers: &HeaderMap) -> Result<WriterOptions, S3Error> {
@@ -343,46 +335,10 @@ fn text(headers: &HeaderMap, name: &str) -> Result<Option<String>, S3Error> {
     Ok((!values.is_empty()).then(|| values.join(",")))
 }
 
-/// Tells about an object. The query can replace some headers.
-pub(crate) fn write(object: &Object, query: &Query, headers: &mut HeaderMap) -> Result<(), S3Error> {
-    headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    write_version(object, headers);
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static(DEFAULT_TYPE));
-    for (name, value) in &object.headers {
-        insert(headers, name, value)?;
-    }
-    for (name, value) in &object.metadata {
-        insert(headers, &format!("{METADATA_PREFIX}{name}"), value)?;
-    }
-    for name in KEPT {
-        if let Some(value) = query.get(&format!("response-{name}")) {
-            insert(headers, name, value)?;
-        }
-    }
-    Ok(())
-}
-
-/// Tells which version of an object it is.
-pub(crate) fn write_version(object: &Object, headers: &mut HeaderMap) {
-    write_etag(&object.etag, headers);
-    headers.insert(LAST_MODIFIED, http_date(object.modified));
-}
-
 pub(crate) fn write_etag(etag: &str, headers: &mut HeaderMap) {
     if let Ok(etag) = HeaderValue::try_from(format!("\"{etag}\"")) {
         headers.insert(ETAG, etag);
     }
-}
-
-pub(crate) fn http_date(time: SystemTime) -> HeaderValue {
-    HeaderValue::try_from(httpdate::fmt_http_date(time)).expect("a date has only plain characters")
-}
-
-fn insert(headers: &mut HeaderMap, name: &str, value: &str) -> Result<(), S3Error> {
-    let wrong = || S3Error::invalid_argument(format!("The value of {name} can't be a header."));
-    let name = HeaderName::try_from(name).map_err(|_| wrong())?;
-    headers.insert(name, HeaderValue::from_bytes(value.as_bytes()).map_err(|_| wrong())?);
-    Ok(())
 }
 
 #[cfg(test)]

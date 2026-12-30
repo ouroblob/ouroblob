@@ -1,8 +1,13 @@
+use std::time::SystemTime;
+
 use hyper::HeaderMap;
 use hyper::Method;
 use hyper::StatusCode;
+use hyper::header::ACCEPT_RANGES;
 use hyper::header::CONTENT_LENGTH;
 use hyper::header::CONTENT_RANGE;
+use hyper::header::CONTENT_TYPE;
+use hyper::header::HeaderName;
 use hyper::header::HeaderValue;
 use hyper::header::LAST_MODIFIED;
 use hyper::header::RANGE;
@@ -25,8 +30,13 @@ use crate::conditions::Verdict;
 use crate::gateway;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
-use crate::object_write;
+use crate::object_write::KEPT;
+use crate::object_write::METADATA_PREFIX;
+use crate::object_write::write_etag;
 use crate::xml::Xml;
+
+/// The type of an object whose writer gave none.
+const DEFAULT_TYPE: &str = "binary/octet-stream";
 
 impl<S: Store> Gateway<S> {
     /// Answers with an object or a range of it, or for HEAD only with what is known
@@ -75,13 +85,34 @@ pub(crate) fn describe(
         Verdict::Failed => return Err(StoreError::ConditionFailed.into()),
         Verdict::NotModified => {
             let mut answer = answer::empty(StatusCode::NOT_MODIFIED);
-            object_write::write_version(object, answer.headers_mut());
+            write_version(object, answer.headers_mut());
             return Ok((answer, None));
         }
         Verdict::Read => {}
     }
     let mut answer = answer::empty(StatusCode::OK);
-    object_write::write(object, call.query, answer.headers_mut())?;
+    // What was stored with it. The query can replace some headers
+    let headers = answer.headers_mut();
+    headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    write_version(object, headers);
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(DEFAULT_TYPE));
+    let mut insert = |name: &str, value: &str| {
+        let wrong = || S3Error::invalid_argument(format!("The value of {name} can't be a header."));
+        let name = HeaderName::try_from(name).map_err(|_| wrong())?;
+        headers.insert(name, HeaderValue::from_bytes(value.as_bytes()).map_err(|_| wrong())?);
+        Ok::<_, S3Error>(())
+    };
+    for (name, value) in &object.headers {
+        insert(name, value)?;
+    }
+    for (name, value) in &object.metadata {
+        insert(&format!("{METADATA_PREFIX}{name}"), value)?;
+    }
+    for name in KEPT {
+        if let Some(value) = call.query.get(&format!("response-{name}")) {
+            insert(name, value)?;
+        }
+    }
     let mut size = object.size;
     if let Some(range) = range {
         let range = range.resolve(object.size).ok_or(StoreError::OutsideRange)?;
@@ -100,6 +131,16 @@ pub(crate) fn describe(
     }
     answer.headers_mut().insert(CONTENT_LENGTH, size.into());
     Ok((answer, Some(size)))
+}
+
+/// Tells which version of an object it is.
+pub(crate) fn write_version(object: &Object, headers: &mut HeaderMap) {
+    write_etag(&object.etag, headers);
+    headers.insert(LAST_MODIFIED, http_date(object.modified));
+}
+
+pub(crate) fn http_date(time: SystemTime) -> HeaderValue {
+    HeaderValue::try_from(httpdate::fmt_http_date(time)).expect("a date has only plain characters")
 }
 
 pub(crate) fn wants_checksum(call: &Call<'_>) -> bool {
@@ -244,7 +285,7 @@ impl<S: Store> Gateway<S> {
                         xml.text("ObjectSize", object.size);
                     }
                 }));
-                answer.headers_mut().insert(LAST_MODIFIED, object_write::http_date(object.modified));
+                answer.headers_mut().insert(LAST_MODIFIED, http_date(object.modified));
                 Ok(answer)
             }
             "legal-hold" | "retention" => {
