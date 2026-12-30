@@ -58,7 +58,7 @@ impl Scheme {
     /// data volume j is (k + j) / (v + j) in GF(2^8), where + is XOR of the numbers. That
     /// is a Cauchy matrix whose columns are scaled so that its first row has only ones:
     /// the first volume with parity is the XOR of the data.
-    pub(crate) fn factors(self, volume: usize) -> Vec<u8> {
+    fn factors(self, volume: usize) -> Vec<u8> {
         let number = |index: usize| u8::try_from(index).expect("a group has at most 32 volumes");
         let (first_parity, volume) = (number(self.data), number(volume));
         let factor = |data| {
@@ -76,7 +76,7 @@ const POLYNOMIAL: u8 = 0x1D;
 
 /// Multiplies in the field GF(2^8) with the polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11D).
 /// Adding is XOR.
-pub(crate) fn multiply(mut a: u8, mut b: u8) -> u8 {
+fn multiply(mut a: u8, mut b: u8) -> u8 {
     let mut product = 0;
     while b != 0 {
         if b & 1 != 0 {
@@ -93,7 +93,7 @@ pub(crate) fn multiply(mut a: u8, mut b: u8) -> u8 {
 }
 
 /// Divides by `b`, which must not be zero.
-pub(crate) fn divide(a: u8, b: u8) -> u8 {
+fn divide(a: u8, b: u8) -> u8 {
     // b^255 is 1 for all but zero
     (0..254).fold(a, |quotient, _| multiply(quotient, b))
 }
@@ -191,11 +191,11 @@ const ZEROS: &[u8] = &[0; TILE];
 
 /// Adds up pieces, each multiplied by a factor, for several results at once.
 #[derive(Debug)]
-pub(crate) struct Mixer(Coder);
+struct Mixer(Coder);
 
 impl Mixer {
     /// Each result has a row with a factor for each piece.
-    pub(crate) fn new(rows: &[Vec<u8>]) -> Self {
+    fn new(rows: &[Vec<u8>]) -> Self {
         let pieces = rows[0].len();
         // The coder wants a row for each piece, too
         let same = (0..pieces * pieces).map(|index| u8::from(index % (pieces + 1) == 0));
@@ -206,7 +206,7 @@ impl Mixer {
 
     /// Returns the results, of `len` bytes each. Shorter pieces count as filled up with
     /// zeros. None may be longer.
-    pub(crate) fn mix(&self, pieces: &[&[u8]], len: usize) -> Vec<Vec<u8>> {
+    fn mix(&self, pieces: &[&[u8]], len: usize) -> Vec<Vec<u8>> {
         assert!(
             pieces.len() == self.0.k() && pieces.iter().all(|piece| piece.len() <= len),
             "checked before"
@@ -214,7 +214,15 @@ impl Mixer {
         let mut results = vec![vec![0; len]; self.0.p()];
         for start in (0..len).step_by(TILE) {
             let end = len.min(start + TILE);
-            let filled: Vec<_> = pieces.iter().map(|piece| fill(piece, start, end)).collect();
+            // A piece that ends in the middle of a tile gets one of its own
+            let fill = |piece: &&[u8]| {
+                (piece.len() > start && piece.len() < end).then(|| {
+                    let mut tile = piece[start..].to_vec();
+                    tile.resize(end - start, 0);
+                    tile
+                })
+            };
+            let filled: Vec<_> = pieces.iter().map(fill).collect();
             let tiles: Vec<_> = pieces
                 .iter()
                 .zip(&filled)
@@ -228,16 +236,6 @@ impl Mixer {
         }
         results
     }
-}
-
-/// Returns a tile of its own if the piece ends in the middle of it.
-fn fill(piece: &[u8], start: usize, end: usize) -> Option<Vec<u8>> {
-    if piece.len() <= start || piece.len() >= end {
-        return None;
-    }
-    let mut tile = piece[start..].to_vec();
-    tile.resize(end - start, 0);
-    Some(tile)
 }
 
 #[cfg(test)]
