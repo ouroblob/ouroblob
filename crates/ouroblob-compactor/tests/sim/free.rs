@@ -1,0 +1,137 @@
+//! Space is freed, and nothing is lost by it.
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use compio::runtime::spawn;
+use compio::time::sleep;
+use compio_sim::rand::below;
+use compio_sim::rand::chance;
+use futures_util::future::join_all;
+use ouroblob_catalog::MemoryCatalog;
+use ouroblob_compactor::Compactor;
+use ouroblob_compactor::VolumeKey;
+
+use crate::scene::SECOND;
+use crate::scene::Scene;
+use crate::scene::options;
+
+/// The volumes that the nodes have.
+async fn volumes(scene: &Scene) -> BTreeSet<VolumeKey> {
+    let mut volumes = BTreeSet::new();
+    for node in scene.nodes() {
+        volumes.extend(node.volumes().await.expect("it runs").into_iter().map(|volume| volume.key));
+    }
+    volumes
+}
+
+#[compio_sim::test]
+async fn test_the_space_of_deleted_objects_is_freed_and_nothing_else() {
+    let scene = Scene::new(4).await;
+    for index in 0..12 {
+        scene.put(&format!("{index}"), Duration::ZERO).await;
+    }
+    for node in scene.nodes() {
+        node.close().await;
+    }
+    let before = volumes(&scene).await;
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    for index in 0..11 {
+        scene.delete(&format!("{index}")).await;
+    }
+    // Too young
+    let numbers = compactor.round().await.expect("works");
+    assert_eq!((numbers.volumes_read, numbers.volumes_freed), (0, 0), "{numbers}");
+    sleep(61 * SECOND).await;
+    compactor.round().await.expect("works");
+    let numbers = compactor.round().await.expect("works");
+    assert_eq!((numbers.volumes_read, numbers.volumes_freed), (0, 0), "{numbers}");
+    sleep(21 * SECOND).await;
+    let numbers = compactor.round().await.expect("works");
+    let used: BTreeSet<_> = scene.check(3).await.into_iter().map(VolumeKey::from).collect();
+    let left = volumes(&scene).await;
+    assert_eq!(numbers.volumes_freed as usize, before.difference(&left).count(), "{numbers}");
+    assert!(before.intersection(&left).all(|volume| used.contains(volume)), "{left:?}");
+    assert!(numbers.volumes_freed > 5, "{numbers}");
+}
+
+#[compio_sim::test]
+async fn test_nothing_is_freed_while_the_catalog_fails() {
+    let scene = Scene::new(4).await;
+    for index in 0..4 {
+        scene.put(&format!("{index}"), Duration::ZERO).await;
+    }
+    for node in scene.nodes() {
+        node.close().await;
+    }
+    // Only the catalog can't be reached
+    let store = scene.store.connect();
+    store.set_away(true);
+    let catalog = MemoryCatalog::new(store.clone());
+    let compactor = Compactor::new(catalog, scene.store.connect(), scene.client.nodes.clone(), options());
+    for _ in 0..30 {
+        sleep(5 * SECOND).await;
+        let numbers = compactor.round().await.expect("the nodes are found");
+        assert_eq!((numbers.volumes_freed, numbers.bytes_moved), (0, 0), "{numbers}");
+    }
+    store.set_away(false);
+    compactor.round().await.expect("works");
+    scene.check(3).await;
+}
+
+/// Kills and starts nodes, one at a time.
+async fn trouble(scene: &Scene) {
+    loop {
+        sleep(SECOND * below(60) as u32).await;
+        let node = &scene.nodes()[below(scene.nodes().len() as u64) as usize];
+        node.kill();
+        sleep(SECOND * below(15) as u32).await;
+        // The store notices it later, or not before it is back
+        node.end_session();
+        if chance(0.3) {
+            sleep(SECOND * below(60) as u32).await;
+        }
+        node.start().await;
+    }
+}
+
+#[compio_sim::test]
+async fn test_nothing_is_lost_whatever_happens() {
+    let scene = Scene::new(5).await;
+    let compactors = scene.spawn_compactors(options(), 0.02);
+    let names: Vec<_> = (0..6).map(|index| format!("object{index}")).collect();
+    let readers: Vec<_> = names
+        .iter()
+        .map(|name| {
+            let (scene, name) = (scene.clone(), name.clone());
+            spawn(async move { scene.read(&name).await })
+        })
+        .collect();
+    let node_trouble = {
+        let scene = scene.clone();
+        spawn(async move { trouble(&scene).await })
+    };
+    join_all(names.iter().map(|name| scene.write(name, 15))).await;
+    drop(readers);
+    drop(node_trouble);
+    drop(compactors);
+    for node in scene.nodes() {
+        node.kill();
+        node.start().await;
+    }
+
+    scene.abort_uploads().await;
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    for _ in 0..60 {
+        sleep(5 * SECOND).await;
+        compactor.round().await.expect("works");
+    }
+    let used: BTreeSet<_> = scene.check(3).await.into_iter().map(VolumeKey::from).collect();
+    for node in scene.nodes() {
+        node.close().await;
+    }
+    let left = volumes(&scene).await;
+    assert!(left.is_superset(&used));
+    // The last volume of each node was too young, or was still open
+    assert!(left.len() <= used.len() + scene.nodes().len(), "{left:?} are left, but {used:?} are used");
+}
