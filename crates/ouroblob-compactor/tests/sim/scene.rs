@@ -120,7 +120,7 @@ impl Scene {
                         session.set_away(false);
                     }
                 };
-                let work = async { drop(select(pin!(compactor.run()), pin!(trouble)).await) };
+                let work = async { _ = select(pin!(compactor.run()), pin!(trouble)).await };
                 let _ = compio::time::timeout(life, work).await;
                 sleep(SECOND * below(5) as u32).await;
                 session.end_session();

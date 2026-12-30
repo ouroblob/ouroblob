@@ -11,7 +11,6 @@ use ouroblob_types::ShelfId;
 
 use crate::group::rounds;
 use crate::node::FLUSH;
-use crate::scene::SECOND;
 use crate::scene::Scene;
 use crate::scene::options;
 
