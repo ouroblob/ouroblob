@@ -1,7 +1,6 @@
 //! The compactor of ouroblob: it frees the space of deleted objects, and makes the
 //! copies that are missing.
 
-mod again;
 mod check;
 mod cluster_view;
 mod compactor;
@@ -19,12 +18,9 @@ mod listed;
 mod look;
 mod mend;
 mod nodes;
-mod numbers;
-mod options;
 mod pause;
 mod placement;
 mod presence;
-mod rate;
 mod repair;
 mod rescue;
 mod restoration;
@@ -37,6 +33,8 @@ mod walk;
 mod watched;
 
 pub use compactor::Compactor;
+pub use compactor::CompactorOptions;
+pub use compactor::Numbers;
 pub use error::Error;
 pub use grpc_nodes::GrpcNodes;
 pub use grpc_nodes::GrpcWriter;
@@ -46,5 +44,3 @@ pub use nodes::VolumeInfo;
 pub use nodes::VolumeKey;
 pub use nodes::VolumeKind;
 pub use nodes::VolumeWriter;
-pub use numbers::Numbers;
-pub use options::CompactorOptions;

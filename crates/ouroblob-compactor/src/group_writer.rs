@@ -20,7 +20,7 @@ use crate::Nodes;
 use crate::VolumeKey;
 use crate::VolumeKind;
 use crate::VolumeWriter;
-use crate::rate::Rate;
+use crate::compactor::Rate;
 use crate::restored::PIECE;
 use crate::volume_chunks::OVERHEAD;
 
