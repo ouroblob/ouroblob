@@ -1,10 +1,13 @@
 use std::cell::RefCell;
+use std::time::Duration;
 
 use compio_sim::fs::CrashPoint;
 use compio_sim::fs::Disk;
+use compio_sim::fs::DiskFaults;
 use compio_sim::fs::DiskOp;
 use compio_sim::fs::OpFilter;
 use compio_sim::rand::below;
+use futures_util::future;
 
 use super::*;
 use crate::directory;
@@ -13,6 +16,7 @@ use crate::format::PAGE;
 const SHELF: ShelfId = ShelfId::new(1);
 const UUID: Uuid = Uuid::from_u128(7);
 const ID: VolumeId = VolumeId::new(3);
+const EIO: i32 = 5;
 
 /// A chunk whose write returned.
 #[derive(Clone)]
@@ -119,6 +123,16 @@ async fn work(path: &str, log: &Rc<Log>) -> Result<(), Error> {
     Ok(())
 }
 
+/// Drops the future if it takes longer. Unlike the timeout of compio, it doesn't
+/// pick at random which of the two it looks at first, so runs can be repeated.
+async fn give_up_after<T>(patience: Duration, future: impl Future<Output = T>) -> Option<T> {
+    let sleep = std::pin::pin!(compio::time::sleep(patience));
+    match future::select(std::pin::pin!(future), sleep).await {
+        future::Either::Left((output, _)) => Some(output),
+        future::Either::Right(_) => None,
+    }
+}
+
 /// Every write is of whole pages, right after the one before.
 fn assert_no_page_is_written_twice(disk: Disk, path: &str) {
     let mut end = 0;
@@ -184,4 +198,64 @@ async fn test_a_power_cut_loses_no_synced_chunk() {
         }
     }
     assert!(cuts >= ops, "only {cuts} cuts");
+}
+
+#[compio_sim::test]
+async fn test_after_a_failed_operation_nothing_more_is_written_or_synced() {
+    let disk = Disk::current();
+    let ops = count_ops(disk, "/counted").await;
+    for n in 1..=ops {
+        let path = format!("/{n}");
+        let log = Rc::default();
+        disk.fail_at(n, EIO, OpFilter::any().under(&path));
+        let result = work(&path, &log).await;
+        disk.stop_failing();
+        assert_no_page_is_written_twice(disk, &path);
+        let failed = disk.trace(&path).iter().any(|entry| entry.result == Some(Err(EIO)));
+        assert_eq!(result.is_err(), failed);
+
+        disk.power_loss();
+        if let Ok(volume) = open(&path).await {
+            log.check(&volume, false).await;
+        } else {
+            assert!(log.chunks.borrow().is_empty());
+        }
+    }
+}
+
+#[compio_sim::test]
+async fn test_a_failed_sync_is_not_forgotten() {
+    let disk = Disk::current();
+    let log = Rc::new(Log::default());
+    disk.set_faults(DiskFaults::new().fsync_failure(0.2));
+    for n in 0..20 {
+        let path = format!("/{n}");
+        // Drops what isn't on disk, and the next sync would succeed
+        let _ = work(&path, &log).await;
+        disk.power_loss();
+        if let Ok(volume) = open(&path).await {
+            log.check(&volume, false).await;
+        }
+        log.chunks.borrow_mut().clear();
+    }
+}
+
+#[compio_sim::test]
+async fn test_the_error_of_a_cancelled_sync_is_not_forgotten() {
+    let disk = Disk::current();
+    let volume = create("/3.vol").await.expect("creates it");
+    let log = Log::default();
+    log.write(&volume, 100).await.expect("writes it");
+    let syncs = OpFilter::any().kinds([DiskOp::DataSync]);
+    let before = disk.ops(&syncs);
+    disk.set_faults(DiskFaults::new().fsync_failure(1.0).slow(1.0, Duration::from_millis(1)));
+    let cancelled = give_up_after(Duration::from_nanos(1), volume.sync()).await;
+    assert!(cancelled.is_none(), "it is not done yet");
+    assert_eq!(disk.ops(&syncs) - before, 1, "it has started");
+
+    let error = volume.sync().await.expect_err("the chunk is lost");
+    assert!(matches!(error, Error::NotWritable { .. }), "{error}");
+    let error = volume.close().await.expect_err("the chunk is lost");
+    assert!(matches!(error, Error::NotWritable { .. }), "{error}");
+    assert!(!Volume::inspect(Path::new("/3.vol"), UUID, ID).await.expect("inspects it").1);
 }
