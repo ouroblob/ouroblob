@@ -5,6 +5,10 @@ mod content;
 #[cfg(compio_sim)]
 mod faulty_meta;
 #[cfg(compio_sim)]
+mod gateways;
+#[cfg(compio_sim)]
+mod lossy_store;
+#[cfg(compio_sim)]
 mod node;
 #[cfg(compio_sim)]
 mod node_process;
@@ -33,6 +37,12 @@ mod synced;
 pub use content::Content;
 #[cfg(compio_sim)]
 pub use faulty_meta::FaultyMeta;
+#[cfg(compio_sim)]
+pub use gateways::GatewayClients;
+#[cfg(compio_sim)]
+pub use gateways::GatewayProcess;
+#[cfg(compio_sim)]
+pub use lossy_store::LossyStore;
 #[cfg(compio_sim)]
 pub use node::node_options;
 #[cfg(compio_sim)]
