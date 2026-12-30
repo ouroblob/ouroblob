@@ -33,6 +33,10 @@ impl Fixture {
         Volume::open(self.path.clone(), SHELF, UUID, ID).await.expect("opens it")
     }
 
+    async fn inspect(&self) -> (u64, bool) {
+        Volume::inspect(&self.path, UUID, ID).await.expect("inspects it")
+    }
+
     fn bytes(&self) -> Vec<u8> {
         fs::read(&self.path).expect("reads it")
     }
@@ -357,6 +361,14 @@ async fn test_a_far_range_of_a_damaged_chunk() {
 }
 
 #[compio::test]
+async fn test_errors_name_the_file_as_it_is_called_in_the_end() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let header = VolumeHeader { shelf: UUID, id: ID, created_ms: 1 };
+    let volume = Volume::create(dir.path().join("3.vol.new"), SHELF, header).await.expect("creates it");
+    assert_eq!(volume.path, dir.path().join("3.vol"));
+}
+
+#[compio::test]
 async fn test_a_misplaced_chunk_is_not_returned() {
     let (fixture, volume) = Fixture::new().await;
     let first = write(&volume, &data(100)).await.position;
@@ -377,4 +389,112 @@ async fn test_a_misplaced_chunk_is_not_returned() {
         let error = volume.read(at(first)).await.expect_err("is from elsewhere");
         assert!(matches!(error, Error::Damaged { .. }), "{error}");
     }
+}
+
+#[compio::test]
+async fn test_a_volume_opened_to_read_is_never_written() {
+    let (fixture, volume) = Fixture::new().await;
+    let offset = write(&volume, &data(10)).await;
+    volume.sync().await.expect("syncs it");
+    let before = fixture.bytes();
+    let reader = fixture.open().await;
+    assert_eq!((reader.id(), reader.len()), (ID, before.len() as u64));
+    let error = reader.write(Bytes::new(), Bytes::new(), 0).await.expect_err("is only to read");
+    assert!(matches!(error, Error::NotWritable { .. }), "{error}");
+    assert!(matches!(reader.sync().await, Err(Error::NotWritable { .. })));
+    assert_eq!(reader.read(offset).await.expect("reads it"), data(10));
+    reader.close().await.expect("closes it");
+    assert_eq!(fixture.bytes(), before);
+}
+
+#[compio::test]
+async fn test_inspect_and_open() {
+    let (fixture, volume) = Fixture::new().await;
+    assert_eq!(fixture.inspect().await, (4096, false));
+    let offset = write(&volume, &data(5120)).await;
+    assert_eq!(fixture.inspect().await, (3 * 4096, false));
+    take(volume).close().await.expect("closes it");
+    assert_eq!(fixture.inspect().await, (4 * 4096, true));
+    assert_eq!(fixture.open().await.read(offset).await.expect("reads it"), data(5120));
+
+    let other = Uuid::from_u128(8);
+    let inspected = Volume::inspect(&fixture.path, other, ID).await.expect("reads it");
+    assert_eq!(inspected, (4 * 4096, false), "a footer of another shelf");
+    let error = Volume::open(fixture.path.clone(), SHELF, other, ID).await.expect_err("another shelf");
+    assert!(matches!(error, Error::Invalid { .. }), "{error}");
+    let error =
+        Volume::open(fixture.path.clone(), SHELF, UUID, VolumeId::new(4)).await.expect_err("another volume");
+    assert!(matches!(error, Error::Invalid { .. }), "{error}");
+
+    // A footer that is not at the end of the chunks
+    let file = fixture.file();
+    let footer = fixture.bytes()[3 * PAGE..].to_vec();
+    file.write_all_at(&footer, 4 * 4096).expect("adds one");
+    assert_eq!(fixture.inspect().await, (5 * 4096, false));
+    file.set_len(4 * 4096 - 1).expect("cuts it");
+    assert_eq!(fixture.inspect().await, (4 * 4096 - 1, false));
+    // What a crash in the middle of creating it may leave
+    file.set_len(0).expect("empties it");
+    assert_eq!(fixture.inspect().await, (0, false));
+    let error = Volume::open(fixture.path.clone(), SHELF, UUID, ID).await.expect_err("is empty");
+    assert!(matches!(error, Error::Invalid { .. }), "{error}");
+
+    let missing = fixture.path.with_extension("missing");
+    let error = Volume::open(missing, SHELF, UUID, ID).await.expect_err("isn't there");
+    assert!(matches!(error, Error::Io { .. }), "{error}");
+}
+
+#[compio::test]
+async fn test_an_empty_volume_can_be_closed() {
+    let (fixture, volume) = Fixture::new().await;
+    volume.sync().await.expect("syncs it");
+    take(volume).close().await.expect("closes it");
+    assert_eq!(fixture.inspect().await, (2 * 4096, true));
+}
+
+#[compio::test]
+async fn test_another_thread_reads_while_this_one_writes() {
+    let (fixture, volume) = Fixture::new().await;
+    let path = fixture.path.clone();
+    let (sender, receiver) = std::sync::mpsc::channel::<(Offset, usize)>();
+    let reader = std::thread::spawn(move || {
+        let runtime = compio::runtime::Runtime::new().expect("a runtime");
+        runtime.block_on(async {
+            let volume = Volume::open(path, SHELF, UUID, ID).await.expect("opens it");
+            let mut count = 0;
+            for (offset, len) in receiver {
+                assert_eq!(volume.read(offset).await.expect("reads it"), data(len));
+                count += 1;
+            }
+            count
+        })
+    });
+    for round in 0..50 {
+        let all: Vec<_> = (0..4).map(|n| data(round * 1000 + n * 30_000)).collect();
+        for (offset, data) in write_together(&volume, &all).await.into_iter().zip(&all) {
+            sender.send((offset, data.len())).expect("the reader is there");
+        }
+    }
+    drop(sender);
+    assert_eq!(reader.join().expect("doesn't panic"), 200);
+}
+
+#[test]
+fn test_a_runtime_that_goes_away_leaves_nobody_waiting() {
+    let runtime = || compio::runtime::Runtime::new().expect("a runtime");
+    let first = runtime();
+    let (_fixture, volume) = first.block_on(Fixture::new());
+    let data = data(MAX_DATA);
+    let mut write = Box::pin(volume.write(Bytes::new(), data.clone(), crc32c::crc32c(&data)));
+    // Starts the task that writes, and doesn't wait for it
+    let polled =
+        first.block_on(std::future::poll_fn(|context| std::task::Poll::Ready(write.as_mut().poll(context))));
+    assert!(polled.is_pending());
+    drop(first);
+
+    let second = runtime();
+    let error = second.block_on(write).expect_err("nobody knows what was written");
+    assert!(matches!(error, Error::NotWritable { .. }), "{error}");
+    let error = second.block_on(volume.sync()).expect_err("nobody knows what was written");
+    assert!(matches!(error, Error::NotWritable { .. }), "{error}");
 }
