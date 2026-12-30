@@ -1,6 +1,8 @@
 //! What the simulated tests of ouroblob in `tests/` share: `just sim-test`.
 
 #[cfg(compio_sim)]
+mod archive_scene;
+#[cfg(compio_sim)]
 mod content;
 #[cfg(compio_sim)]
 mod faulty_meta;
@@ -33,6 +35,8 @@ mod storage_node;
 #[cfg(compio_sim)]
 mod synced;
 
+#[cfg(compio_sim)]
+pub use archive_scene::ArchiveScene;
 #[cfg(compio_sim)]
 pub use content::Content;
 #[cfg(compio_sim)]
