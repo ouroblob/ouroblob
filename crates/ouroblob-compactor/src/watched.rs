@@ -35,6 +35,9 @@ const CHUNK: Duration = Duration::from_secs(30);
 const LONG: Duration = Duration::from_secs(55);
 
 /// The nodes, of which those are left alone for a while that fail.
+///
+/// Each call is on the heap: over the network it is a future of about 25 KiB, which would be
+/// a part of everything that waits for it, down to the whole round.
 #[derive(Debug)]
 pub(crate) struct Watched<N> {
     nodes: Rc<N>,
@@ -128,7 +131,7 @@ impl<N: Nodes> Watched<N> {
         chunks: Option<Chunks<'a>>,
     ) -> Option<(Result<ListedChunk, Error>, Option<Chunks<'a>>)> {
         let mut chunks = chunks?;
-        let next = async { chunks.next().await.transpose() };
+        let next = Box::pin(async { chunks.next().await.transpose() });
         match self.call(self.owner(volume.shelf), Purpose::Read, CHUNK, next).await {
             Ok(chunk) => Some((Ok(chunk?), Some(chunks))),
             Err(error @ Error::Node(_)) => Some((Err(error), None)),
@@ -141,7 +144,7 @@ impl<N: Nodes> Nodes for Watched<N> {
     type Writer = WatchedWriter<N::Writer>;
 
     async fn volume_list(&self, shelf: ShelfId) -> Result<Vec<VolumeInfo>, Error> {
-        self.call(self.owner(shelf), Purpose::Read, LONG, self.nodes.volume_list(shelf)).await
+        self.call(self.owner(shelf), Purpose::Read, LONG, Box::pin(self.nodes.volume_list(shelf))).await
     }
 
     fn chunk_list(&self, volume: VolumeKey) -> Chunks<'_> {
@@ -150,17 +153,18 @@ impl<N: Nodes> Nodes for Watched<N> {
     }
 
     async fn volume_delete(&self, volume: VolumeKey) -> Result<(), Error> {
-        let delete = self.nodes.volume_delete(volume);
+        let delete = Box::pin(self.nodes.volume_delete(volume));
         self.call(self.owner(volume.shelf), Purpose::Write, QUICK, delete).await
     }
 
     async fn chunk_read(&self, offset: Offset, crc32c: u32) -> Result<Bytes, Error> {
-        let read = self.nodes.chunk_read(offset, crc32c);
+        let read = Box::pin(self.nodes.chunk_read(offset, crc32c));
         self.call(self.owner(offset.shelf), Purpose::Read, CHUNK, read).await
     }
 
     async fn chunk_write(&self, node: NodeId, owner: Bytes, data: Bytes) -> Result<Offset, Error> {
-        self.call(Some(node), Purpose::Write, CHUNK, self.nodes.chunk_write(node, owner, data)).await
+        let write = Box::pin(self.nodes.chunk_write(node, owner, data));
+        self.call(Some(node), Purpose::Write, CHUNK, write).await
     }
 
     async fn volume_create(
@@ -169,7 +173,7 @@ impl<N: Nodes> Nodes for Watched<N> {
         kind: VolumeKind,
         length: u64,
     ) -> Result<Self::Writer, Error> {
-        let create = self.nodes.volume_create(node, kind, length);
+        let create = Box::pin(self.nodes.volume_create(node, kind, length));
         let writer = self.call(Some(node), Purpose::Write, QUICK, create).await;
         if writer.is_err() {
             // All that was written for the group is lost
@@ -179,7 +183,7 @@ impl<N: Nodes> Nodes for Watched<N> {
     }
 
     async fn volume_read(&self, volume: VolumeKey, range: Range<u64>) -> Result<Bytes, Error> {
-        let read = self.nodes.volume_read(volume, range);
+        let read = Box::pin(self.nodes.volume_read(volume, range));
         self.call(self.owner(volume.shelf), Purpose::Read, QUICK, read).await
     }
 }
@@ -211,16 +215,16 @@ impl<W: VolumeWriter> VolumeWriter for WatchedWriter<W> {
     }
 
     async fn chunk_write(&mut self, owner: Bytes, data: Bytes) -> Result<Offset, Error> {
-        let written = in_time(LONG, self.writer.chunk_write(owner, data)).await;
+        let written = in_time(LONG, Box::pin(self.writer.chunk_write(owner, data))).await;
         Self::note(&self.health, self.node, written)
     }
 
     async fn bytes_write(&mut self, data: Bytes) -> Result<(), Error> {
-        let written = in_time(LONG, self.writer.bytes_write(data)).await;
+        let written = in_time(LONG, Box::pin(self.writer.bytes_write(data))).await;
         Self::note(&self.health, self.node, written)
     }
 
     async fn close(self) -> Result<u64, Error> {
-        Self::note(&self.health, self.node, in_time(LONG, self.writer.close()).await)
+        Self::note(&self.health, self.node, in_time(LONG, Box::pin(self.writer.close())).await)
     }
 }

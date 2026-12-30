@@ -30,7 +30,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     pub(crate) async fn step(&self) {
         self.pause().await;
         if self.is_mend_due() {
-            self.mend().await;
+            // On the heap, as it would be a part of all other work
+            Box::pin(self.mend()).await;
         }
     }
 
