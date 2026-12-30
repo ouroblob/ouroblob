@@ -29,8 +29,7 @@ use crate::wait::until_possible;
 const MAX_CACHE: u64 = 1 << 30;
 
 /// Runs a gateway until a signal stops it. An error is why it can't start.
-pub(crate) fn run(config: &GatewayConfig) -> Result<(), Error> {
-    let runtime = Runtime::new().map_err(Error::Runtime)?;
+pub(crate) fn run(runtime: &Runtime, config: &GatewayConfig) -> Result<(), Error> {
     let cache = MetaCache::new((memory() / 20).min(MAX_CACHE));
     let shown = Shown::new();
     let gateway = run_gateway(

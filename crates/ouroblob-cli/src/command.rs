@@ -3,6 +3,7 @@ use std::io;
 use std::io::Write;
 use std::path::PathBuf;
 
+use compio::runtime::Runtime;
 use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 
@@ -94,34 +95,38 @@ impl Command {
     }
 
     pub(crate) fn run(self) -> Result<(), Error> {
+        let runtime = || Runtime::new().map_err(Error::Runtime);
         match self {
             Self::Help => print(HELP),
             Self::Version => print(VERSION),
-            Self::Status { config, is_json } => print(&status::run(&config, is_json)?),
+            Self::Status { config, is_json } => print(&status::run(&runtime()?, &config, is_json)?),
             Self::Node { config } => {
-                let config = Config::read(&config)?;
+                let runtime = runtime()?;
+                let config = runtime.block_on(Config::read(&config))?;
                 logs::init()?;
                 files::raise_limit();
                 banner::show(&banner::node_facts(&config.oxia(), &config.node()));
-                node::run(&config)
+                node::run(&runtime, &config)
             }
             Self::Gateway { config } => {
-                let config = GatewayConfig::read(&config)?;
+                let runtime = runtime()?;
+                let config = runtime.block_on(GatewayConfig::read(&config))?;
                 logs::init()?;
                 files::raise_limit();
                 banner::show(&banner::gateway_facts(&config.oxia(), config.zone(), &config.server()));
-                gateway::run(&config)
+                gateway::run(&runtime, &config)
             }
             Self::Compactor { config } => {
-                let config = CompactorConfig::read(&config)?;
+                let runtime = runtime()?;
+                let config = runtime.block_on(CompactorConfig::read(&config))?;
                 logs::init()?;
                 files::raise_limit();
                 banner::show(&banner::compactor_facts(&config.oxia()));
-                compactor::run(&config)
+                compactor::run(&runtime, &config)
             }
             Self::Shelves { config, task } => {
                 logs::init()?;
-                print(&shelves::run(&config, task)?)
+                print(&shelves::run(&runtime()?, &config, task)?)
             }
         }
     }

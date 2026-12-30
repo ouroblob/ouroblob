@@ -1,5 +1,7 @@
 use std::fs;
 
+use compio::runtime::Runtime;
+
 use super::*;
 
 const SMALLEST: &str = r#"
@@ -15,7 +17,7 @@ fn read(text: &str) -> Result<GatewayConfig, String> {
     let temp = tempfile::tempdir().expect("a temporary directory");
     let path = temp.path().join("gateway.toml");
     fs::write(&path, text).expect("writes it");
-    GatewayConfig::read(&path).map_err(|error| error.to_string())
+    Runtime::new().expect("starts").block_on(GatewayConfig::read(&path)).map_err(|error| error.to_string())
 }
 
 #[test]

@@ -90,7 +90,7 @@ fn check_interval() -> Duration {
 }
 
 impl CompactorConfig {
-    pub(crate) fn read(path: &Path) -> Result<Self, Error> {
+    pub(crate) async fn read(path: &Path) -> Result<Self, Error> {
         config_file::read(path, |config: &Self| {
             config.cluster.check()?;
             if !(0.0..=1.0).contains(&config.max_used) {
@@ -101,6 +101,7 @@ impl CompactorConfig {
             }
             Ok(())
         })
+        .await
     }
 
     pub(crate) fn metrics(&self) -> Option<Metrics> {

@@ -95,8 +95,8 @@ fn default_dir() -> PathBuf {
 }
 
 impl Config {
-    pub(crate) fn read(path: &Path) -> Result<Self, Error> {
-        config_file::read(path, |config: &Self| config.check())
+    pub(crate) async fn read(path: &Path) -> Result<Self, Error> {
+        config_file::read(path, |config: &Self| config.check()).await
     }
 
     /// Checks what fits together only as a whole.

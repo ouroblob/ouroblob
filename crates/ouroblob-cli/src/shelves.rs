@@ -46,15 +46,15 @@ struct Config {
 }
 
 /// Does it, and returns what to tell about it.
-pub(crate) fn run(config: &Path, task: Task) -> Result<String, Error> {
-    let config: Config = config_file::read(config, |_| Ok(()))?;
+pub(crate) fn run(runtime: &Runtime, config: &Path, task: Task) -> Result<String, Error> {
     let work = async {
+        let config: Config = config_file::read(config, |_| Ok(())).await?;
         let meta = OxiaMeta::connect(config.oxia.options()).await?;
         let done = work(&meta, task).await;
         meta.close().await?;
         done
     };
-    Runtime::new().map_err(Error::Runtime)?.block_on(work)
+    runtime.block_on(work)
 }
 
 async fn work(meta: &(impl Meta + Cluster), task: Task) -> Result<String, Error> {

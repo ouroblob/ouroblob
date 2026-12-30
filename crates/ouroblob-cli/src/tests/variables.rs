@@ -1,20 +1,28 @@
+use compio::runtime::Runtime;
+
 use super::*;
 
 /// Fills in a text where `A` is `1`, `B` is empty and `C` has all that is special.
 fn filled(text: &str) -> Result<String, String> {
-    fill(text, |name| match name {
+    let find = async |name: &str| match name {
         "A" => Some("1".into()),
         "B" => Some(String::new()),
         "C" => Some("\"\\\n${A}".into()),
+        "file:/a b/{c" => Some("2".into()),
         _ => None,
-    })
+    };
+    Runtime::new().expect("starts").block_on(fill(text, find))
 }
 
 #[test]
 fn test_variables_get_their_values() {
-    for (text, expected) in
-        [("", ""), ("$A {A} $", "$A {A} $"), ("id = ${A}", "id = 1"), ("${A}${B}-${A}\n", "1-1\n")]
-    {
+    for (text, expected) in [
+        ("", ""),
+        ("$A {A} $", "$A {A} $"),
+        ("id = ${A}", "id = 1"),
+        ("${A}${B}-${A}\n", "1-1\n"),
+        ("${file:/a b/{c}}", "2}"),
+    ] {
         assert_eq!(filled(text).as_deref(), Ok(expected));
     }
 }
@@ -27,8 +35,15 @@ fn test_any_value_can_be_in_a_string() {
 
 #[test]
 fn test_a_missing_variable_is_an_error() {
-    for (text, name) in [("${A} ${D}", "D"), ("${}", ""), ("${A", "A"), ("${A\nb = {}", "A"), ("${A B}", "A")]
-    {
+    for (text, name) in [
+        ("${A} ${D}", "D"),
+        ("${}", ""),
+        ("${A", "A"),
+        ("${A\nb = {}", "A"),
+        ("${A B}", "A"),
+        ("${file:/d}", "file:/d"),
+        ("${file:/a\n}", "file:/a"),
+    ] {
         assert_eq!(filled(text), Err(name.to_owned()));
     }
 }
