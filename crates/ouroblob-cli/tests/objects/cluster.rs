@@ -20,18 +20,19 @@ const NAMESPACE: &str = "default";
 /// How long a node may take to say what room it has.
 const PATIENCE: Duration = Duration::from_secs(30);
 
-/// Three nodes with a disk each. No other test has any in the same Oxia.
+/// Nodes with a disk each. No other test has any in the same Oxia.
 pub struct Cluster {
     pub nodes: Vec<Node>,
     pub meta: OxiaMeta,
-    /// Where they listen. Other runs of this test have others.
+    /// Where they listen for users and for others. Other runs of this test have others.
     addresses: Vec<SocketAddr>,
     dir: TempDir,
 }
 
 impl Cluster {
-    /// Starts it, unless the file system can't stand for disks, as in some containers.
-    pub async fn start() -> Option<Self> {
+    /// Starts so many nodes, unless the file system can't stand for disks, as in some
+    /// containers.
+    pub async fn start(count: usize) -> Option<Self> {
         let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temporary directory");
         if let Err(error) = FileSystem::disk(dir.path()).await {
             eprintln!("skipped: {error}");
@@ -43,17 +44,17 @@ impl Cluster {
             session_timeout: Duration::from_secs(10),
         };
         let meta = OxiaMeta::connect(options).await.expect("connects");
-        let addresses = free_addresses(3);
+        let addresses = free_addresses(2 * count);
         let mut cluster = Self { nodes: Vec::new(), meta, addresses, dir };
-        for id in 1..=3 {
+        for id in 1..=count {
             std::fs::create_dir_all(cluster.node_dir(id).join("disk1")).expect("creates it");
             cluster.nodes.push(cluster.start_node(id));
         }
-        cluster.until_writable(3).await;
+        cluster.until_writable(count).await;
         Some(cluster)
     }
 
-    fn node_dir(&self, id: usize) -> PathBuf {
+    pub fn node_dir(&self, id: usize) -> PathBuf {
         self.dir.path().join(format!("node{id}"))
     }
 
@@ -63,9 +64,10 @@ impl Cluster {
         Node::start(&format!(
             "id = {id}\ndir = {dir:?}\nallow_unmounted = true\n\
              [oxia]\naddress = \"{}\"\nnamespace = \"{NAMESPACE}\"\n\
-             [server]\nlisten = \"{}\"\nslots = 2\n",
+             [server]\nlisten = \"{}\"\ninternal_listen = \"{}\"\nslots = 2\n",
             address(),
-            self.addresses[id - 1]
+            self.addresses[2 * id - 2],
+            self.addresses[2 * id - 1]
         ))
     }
 

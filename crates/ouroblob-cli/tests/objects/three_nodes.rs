@@ -32,7 +32,7 @@ async fn copies(catalog: &OxiaCatalog, size: usize) -> Vec<usize> {
 
 #[compio::test]
 async fn test_objects_on_three_nodes() {
-    let Some(mut cluster) = Cluster::start().await else { return };
+    let Some(mut cluster) = Cluster::start(3).await else { return };
     let client = cluster.client().await;
     let catalog = OxiaCatalog::new(cluster.meta.clone());
     assert_eq!(client.bucket_create(BUCKET).await.expect("creates it").replicas, 3);

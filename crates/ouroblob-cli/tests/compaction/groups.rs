@@ -1,0 +1,126 @@
+use std::time::Duration;
+use std::time::Instant;
+
+use ouroblob_catalog::Catalog;
+use ouroblob_catalog::Contents;
+use ouroblob_catalog::Groups;
+use ouroblob_catalog::OxiaCatalog;
+use ouroblob_catalog::Read;
+use ouroblob_compactor::Compactor;
+use ouroblob_compactor::CompactorOptions;
+use ouroblob_compactor::GrpcNodes;
+use ouroblob_compactor::Numbers;
+use ouroblob_meta::Cluster as _;
+use ouroblob_meta::OxiaMeta;
+use ouroblob_types::Offset;
+use rustix::process::Signal;
+
+use crate::cluster::Cluster;
+use crate::stored::BUCKET;
+use crate::stored::check;
+use crate::stored::write;
+
+const NODES: usize = 7;
+const SECOND: Duration = Duration::from_secs(1);
+const MIB: usize = 1 << 20;
+
+type RealCompactor = Compactor<OxiaCatalog, OxiaMeta, GrpcNodes<OxiaMeta>>;
+
+/// Returns the size of all volumes on the disks, but for the trash.
+fn stored_bytes(cluster: &Cluster) -> u64 {
+    let volumes = (1..=NODES).map(|id| cluster.node_dir(id).join("disk1/volumes"));
+    let files = volumes.flat_map(|dir| std::fs::read_dir(dir).expect("lists it"));
+    files.map(|file| file.expect("reads it").metadata().expect("it stays").len()).sum()
+}
+
+/// Returns where the chunks of an object are.
+async fn offsets(catalog: &OxiaCatalog, size: usize) -> Vec<Vec<Offset>> {
+    let object = catalog.object_get(BUCKET, &size.to_string(), Read::Fresh).await.expect("Oxia works");
+    let Contents::Chunks(chunks) = object.expect("it is there").contents else { panic!("it has parts") };
+    chunks.into_iter().map(|chunk| chunk.offsets).collect()
+}
+
+/// Makes rounds until it is done.
+async fn rounds_until(compactor: &RealCompactor, mut done: impl AsyncFnMut(&Numbers) -> bool) {
+    let end = Instant::now() + 90 * SECOND;
+    loop {
+        let numbers = compactor.round().await.expect("Oxia works");
+        eprintln!("{numbers}");
+        if done(&numbers).await {
+            return;
+        }
+        assert!(Instant::now() < end, "it takes too long");
+        compio::time::sleep(SECOND / 2).await;
+    }
+}
+
+#[compio::test]
+async fn test_old_data_takes_less_space_and_survives_a_lost_node() {
+    let Some(mut cluster) = Cluster::start(NODES).await else { return };
+    let client = cluster.client().await;
+    let catalog = OxiaCatalog::new(cluster.meta.clone());
+    client.bucket_create(BUCKET).await.expect("creates it");
+    let sizes: Vec<_> = (1..=24).map(|index| 5 * MIB + index).collect();
+    for size in &sizes {
+        write(&client, *size).await.expect("stores it");
+    }
+    let (kept, deleted) = sizes.split_at(16);
+    for size in deleted {
+        client.object_delete(BUCKET, &size.to_string(), None).await.expect("deletes it");
+    }
+    // A node closes its volumes when it stops
+    for id in 1..=NODES {
+        cluster.nodes[id - 1].signal(Signal::TERM);
+        cluster.nodes[id - 1].exit();
+        cluster.nodes[id - 1] = cluster.start_node(id);
+    }
+    cluster.until_writable(NODES).await;
+    let before = stored_bytes(&cluster);
+    assert!(before > 3 * 24 * 5 * MIB as u64, "{before}");
+
+    let options = CompactorOptions {
+        max_write_time: 5 * SECOND,
+        min_age: 10 * SECOND,
+        delete_delay: SECOND,
+        look_again: SECOND,
+        repair_interval: SECOND,
+        repair_after: 3 * SECOND,
+        group_volume: 16 * MIB as u64,
+        max_rate: 10 << 30,
+        ..CompactorOptions::default()
+    };
+    compio::time::sleep(options.min_age).await;
+    let nodes = GrpcNodes::new(cluster.meta.clone());
+    let compactor =
+        Compactor::new(catalog.clone(), cluster.meta.clone(), nodes, options).expect("the times are right");
+    // Four parts of data and two of parity take half more than the data. What doesn't fill
+    // a group stays as three copies
+    let data = 16 * 5 * MIB as u64;
+    let is_small = async |_: &Numbers| stored_bytes(&cluster) < data * 2;
+    rounds_until(&compactor, is_small).await;
+    eprintln!("{} MiB instead of {} MiB", stored_bytes(&cluster) >> 20, before >> 20);
+    for size in kept {
+        check(&client, *size).await;
+    }
+    let groups = catalog.group_list().await.expect("Oxia works");
+    assert!(!groups.is_empty());
+
+    // One disk is gone for good
+    let lost = groups[0].data[0].shelf;
+    let owner = cluster.meta.shelf_list().await.expect("Oxia works").into_iter().find(|(id, _)| *id == lost);
+    let gone = usize::try_from(owner.expect("a node has it").1.get()).expect("it is small") - 1;
+    cluster.nodes[gone].signal(Signal::KILL);
+    cluster.nodes[gone].exit();
+    let is_restored = async |_: &Numbers| {
+        for size in kept {
+            if offsets(&catalog, *size).await.iter().flatten().any(|offset| offset.shelf == lost) {
+                return false;
+            }
+        }
+        true
+    };
+    rounds_until(&compactor, is_restored).await;
+    for size in kept {
+        check(&client, *size).await;
+    }
+}

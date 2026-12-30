@@ -35,7 +35,7 @@ const RUN: Duration = Duration::from_secs(5);
 fn main() {
     let runtime = Runtime::new().expect("starts");
     runtime.block_on(async {
-        let Some(cluster) = Cluster::start().await else { return };
+        let Some(cluster) = Cluster::start(3).await else { return };
         for replicas in [1, 3] {
             let config = NonZeroU32::new(replicas).expect("not zero");
             cluster.meta.config_set(BUCKET_REPLICAS, config).await.expect("Oxia works");
