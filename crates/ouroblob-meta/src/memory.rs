@@ -10,13 +10,13 @@ use ouroblob_types::Uuid;
 
 use crate::AUTO_REGISTER_SHELVES;
 use crate::Claim;
+use crate::ConfigKey;
+use crate::ConfigValue;
 use crate::Error;
 use crate::Meta;
 use crate::NewShelf;
 use crate::NodeRecord;
 use crate::NodeStats;
-use crate::Setting;
-use crate::SettingValue;
 use crate::ShelfRecord;
 use crate::ShelfState;
 use crate::ShelfStats;
@@ -219,24 +219,24 @@ impl Meta for MemoryMeta {
         self.report(key::node_online(node), encoding::encode_node_stats(stats))
     }
 
-    async fn setting<T: SettingValue>(&self, setting: Setting<T>) -> Result<T, Error> {
+    async fn config<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error> {
         self.store.check()?;
-        setting.decode(self.store.lock().value(&setting.key()))
+        key.decode(self.store.lock().value(&key.key()))
     }
 
     async fn init(&self) -> Result<(), Error> {
         self.store.check()?;
         let mut state = self.store.lock();
-        let setting = AUTO_REGISTER_SHELVES;
-        if state.value(&setting.key()).is_none() {
-            state.put(setting.key(), setting.encode_default().into_bytes(), None);
+        let key = AUTO_REGISTER_SHELVES;
+        if state.value(&key.key()).is_none() {
+            state.put(key.key(), key.encode_default().into_bytes(), None);
         }
         Ok(())
     }
 
-    async fn set_setting<T: SettingValue>(&self, setting: Setting<T>, value: T) -> Result<(), Error> {
+    async fn set_config<T: ConfigValue>(&self, key: ConfigKey<T>, value: T) -> Result<(), Error> {
         self.store.check()?;
-        self.store.lock().put(setting.key(), value.to_string().into_bytes(), None);
+        self.store.lock().put(key.key(), value.to_string().into_bytes(), None);
         Ok(())
     }
 

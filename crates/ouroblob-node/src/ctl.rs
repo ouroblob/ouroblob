@@ -122,7 +122,7 @@ struct Open {
 
 impl<M: Meta> Ctl<M> {
     /// Claims the node, and opens and claims its shelves. The first node of a
-    /// cluster also writes its settings.
+    /// cluster also writes its config.
     ///
     /// A shelf that can't be used doesn't stop the others: see
     /// [`problems`](Self::problems).
@@ -677,11 +677,11 @@ impl<M: Meta> Ctl<M> {
         Ok(Open { shelf, active: record.state != ShelfState::Draining, stats, reported: None })
     }
 
-    /// Registers the disk at `dir`, if the settings allow it.
+    /// Registers the disk at `dir`, if the config allows it.
     async fn register(&self, dir: &Path, found: Found) -> Result<ShelfRecord, Error> {
         let disk = disk_kind(dir).await?;
         self.note_kind(dir, disk);
-        if !self.meta.setting(AUTO_REGISTER_SHELVES).await? {
+        if !self.meta.config(AUTO_REGISTER_SHELVES).await? {
             return Err(Error::NotRegistered { dir: dir.into(), uuid: found.uuid });
         }
         let shelf = NewShelf {

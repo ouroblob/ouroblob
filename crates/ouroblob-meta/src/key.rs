@@ -29,8 +29,8 @@ pub(crate) fn stats(claim: &str) -> String {
     format!("{claim}:stats")
 }
 
-/// Holds the value of a setting, as text.
-pub(crate) fn setting(name: &str) -> String {
+/// Holds a value of the config, as text.
+pub(crate) fn config(name: &str) -> String {
     format!("config:{name}")
 }
 

@@ -2,12 +2,12 @@ use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
+use crate::ConfigKey;
+use crate::ConfigValue;
 use crate::Error;
 use crate::NewShelf;
 use crate::NodeRecord;
 use crate::NodeStats;
-use crate::Setting;
-use crate::SettingValue;
 use crate::ShelfRecord;
 use crate::ShelfState;
 use crate::ShelfStats;
@@ -86,14 +86,14 @@ pub trait Meta {
     /// When this process doesn't have the node (any more), or the store fails.
     async fn report_node(&self, node: NodeId, stats: NodeStats) -> Result<(), Error>;
 
-    /// Returns a setting of the cluster, or its default if nobody has set it.
+    /// Returns a config of the cluster, or its default if nobody has set it.
     ///
     /// # Errors
     ///
     /// When the store fails, or the value has the wrong form.
-    async fn setting<T: SettingValue>(&self, setting: Setting<T>) -> Result<T, Error>;
+    async fn config<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error>;
 
-    /// Writes the default of every setting that nobody has set, so that people
+    /// Writes the default of every config that nobody has set, so that people
     /// can see and change it. Doing it again changes nothing.
     ///
     /// # Errors
@@ -101,12 +101,12 @@ pub trait Meta {
     /// When the store fails.
     async fn init(&self) -> Result<(), Error>;
 
-    /// Changes a setting for the whole cluster.
+    /// Changes a config for the whole cluster.
     ///
     /// # Errors
     ///
     /// When the store fails.
-    async fn set_setting<T: SettingValue>(&self, setting: Setting<T>, value: T) -> Result<(), Error>;
+    async fn set_config<T: ConfigValue>(&self, key: ConfigKey<T>, value: T) -> Result<(), Error>;
 
     /// Gives up everything that this process has claimed. It is the last thing
     /// that a process does.

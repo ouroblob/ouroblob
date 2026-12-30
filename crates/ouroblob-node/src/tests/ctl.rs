@@ -234,7 +234,7 @@ async fn test_an_unknown_disk_is_left_alone_if_the_cluster_says_so() {
     let store = MemoryStore::new();
     plug(1).await;
     let meta = store.connect();
-    meta.set_setting(AUTO_REGISTER_SHELVES, false).await.expect("sets it");
+    meta.set_config(AUTO_REGISTER_SHELVES, false).await.expect("sets it");
     let error = refused(&store).await;
     assert!(matches!(*error, Error::NotRegistered { uuid, .. } if uuid == Uuid::from_u128(1)), "{error}");
     assert_eq!(meta.find_shelf(Uuid::from_u128(1)).await.expect("reads it"), None);
@@ -836,11 +836,11 @@ async fn test_a_new_disk_that_hangs_holds_up_no_other_new_one() {
 #[compio_sim::test]
 async fn test_an_unknown_disk_is_used_as_soon_as_the_cluster_allows_it() {
     let store = MemoryStore::new();
-    store.connect().set_setting(AUTO_REGISTER_SHELVES, false).await.expect("sets it");
+    store.connect().set_config(AUTO_REGISTER_SHELVES, false).await.expect("sets it");
     let process = run(&store, &[1]).await;
     sleep(SOON).await;
     assert_eq!(ids(&process.ctl), [0; 0]);
-    store.connect().set_setting(AUTO_REGISTER_SHELVES, true).await.expect("sets it");
+    store.connect().set_config(AUTO_REGISTER_SHELVES, true).await.expect("sets it");
     sleep(SOON).await;
     assert_eq!(ids(&process.ctl), [1]);
 }

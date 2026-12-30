@@ -74,7 +74,7 @@ macro_rules! meta_tests {
             test_closing_leaves_the_claims_of_others_alone
             test_stats_are_reported_by_the_owner_only
             test_a_shelf_is_found_once_it_is_registered
-            test_a_setting_is_the_same_for_all
+            test_a_config_is_the_same_for_all
         }
     };
     (@each $cluster:expr, $attrs:tt, $($name:ident)+) => {
@@ -317,14 +317,14 @@ pub(crate) async fn test_a_shelf_is_found_once_it_is_registered(cluster: &impl C
     assert_eq!(second.find_shelf(shelf.uuid).await.expect("looks"), Some(registered));
 }
 
-pub(crate) async fn test_a_setting_is_the_same_for_all(cluster: &impl Cluster) {
+pub(crate) async fn test_a_config_is_the_same_for_all(cluster: &impl Cluster) {
     let (first, second) = (cluster.join().await, cluster.join().await);
-    assert!(second.setting(AUTO_REGISTER_SHELVES).await.expect("has a default"));
+    assert!(second.config(AUTO_REGISTER_SHELVES).await.expect("has a default"));
     first.init().await.expect("writes the default");
-    assert!(second.setting(AUTO_REGISTER_SHELVES).await.expect("reads it"));
+    assert!(second.config(AUTO_REGISTER_SHELVES).await.expect("reads it"));
     for value in [false, true] {
-        first.set_setting(AUTO_REGISTER_SHELVES, value).await.expect("sets it");
+        first.set_config(AUTO_REGISTER_SHELVES, value).await.expect("sets it");
         second.init().await.expect("leaves it as it is");
-        assert_eq!(second.setting(AUTO_REGISTER_SHELVES).await.expect("reads it"), value);
+        assert_eq!(second.config(AUTO_REGISTER_SHELVES).await.expect("reads it"), value);
     }
 }

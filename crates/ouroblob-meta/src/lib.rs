@@ -2,6 +2,7 @@
 //! and which node has each of them now.
 
 mod clock;
+mod config;
 mod encoding;
 mod error;
 mod key;
@@ -10,8 +11,10 @@ mod meta;
 #[cfg(not(compio_sim))]
 mod oxia;
 mod record;
-mod setting;
 
+pub use config::AUTO_REGISTER_SHELVES;
+pub use config::ConfigKey;
+pub use config::ConfigValue;
 pub use error::Error;
 pub use memory::MemoryMeta;
 pub use memory::MemoryStore;
@@ -29,6 +32,3 @@ pub use record::ShelfRecord;
 pub use record::ShelfState;
 pub use record::ShelfStats;
 pub use record::ShelfStatus;
-pub use setting::AUTO_REGISTER_SHELVES;
-pub use setting::Setting;
-pub use setting::SettingValue;

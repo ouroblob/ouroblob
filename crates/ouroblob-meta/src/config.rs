@@ -7,24 +7,24 @@ use crate::key;
 
 /// Whether a disk that the cluster doesn't know is registered when a node finds
 /// it. If not, the node refuses it.
-pub const AUTO_REGISTER_SHELVES: Setting<bool> = Setting { name: "shelf:auto_register", default: true };
+pub const AUTO_REGISTER_SHELVES: ConfigKey<bool> = ConfigKey { name: "shelf:auto_register", default: true };
 
-/// A setting of the whole cluster. Each has a key of its own, with its value as
+/// A config of the whole cluster. Each has a key of its own, with its value as
 /// text, so that people can read and change it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Setting<T> {
+pub struct ConfigKey<T> {
     name: &'static str,
     default: T,
 }
 
-/// What a setting can hold: anything that can be written as text and read back.
-pub trait SettingValue: Copy + Display + FromStr {}
+/// What a config can hold: anything that can be written as text and read back.
+pub trait ConfigValue: Copy + Display + FromStr {}
 
-impl<T: Copy + Display + FromStr> SettingValue for T {}
+impl<T: Copy + Display + FromStr> ConfigValue for T {}
 
-impl<T: SettingValue> Setting<T> {
+impl<T: ConfigValue> ConfigKey<T> {
     pub(crate) fn key(&self) -> String {
-        key::setting(self.name)
+        key::config(self.name)
     }
 
     /// Returns the value to write when nobody has set it.
@@ -43,5 +43,5 @@ impl<T: SettingValue> Setting<T> {
 }
 
 #[cfg(test)]
-#[path = "tests/setting.rs"]
+#[path = "tests/config.rs"]
 mod tests;

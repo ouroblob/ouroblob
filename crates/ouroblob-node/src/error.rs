@@ -56,7 +56,7 @@ pub enum Error {
         /// The one that has it.
         other: PathBuf,
     },
-    /// The cluster doesn't know the disk, and its settings say not to register
+    /// The cluster doesn't know the disk, and its config says not to register
     /// one just because a node has it.
     #[error("the disk of {} is not registered: {uuid}", dir.display())]
     NotRegistered {

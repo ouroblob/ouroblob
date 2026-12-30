@@ -7,14 +7,14 @@ use compio::time::sleep;
 use compio_sim::rand::below;
 use compio_sim::rand::chance;
 use ouroblob_meta::Claim;
+use ouroblob_meta::ConfigKey;
+use ouroblob_meta::ConfigValue;
 use ouroblob_meta::Error;
 use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::Meta;
 use ouroblob_meta::NewShelf;
 use ouroblob_meta::NodeRecord;
 use ouroblob_meta::NodeStats;
-use ouroblob_meta::Setting;
-use ouroblob_meta::SettingValue;
 use ouroblob_meta::ShelfRecord;
 use ouroblob_meta::ShelfState;
 use ouroblob_meta::ShelfStats;
@@ -98,16 +98,16 @@ impl Meta for RemoteMeta {
         self.ask(self.meta.report_node(node, stats)).await
     }
 
-    async fn setting<T: SettingValue>(&self, setting: Setting<T>) -> Result<T, Error> {
-        self.ask(self.meta.setting(setting)).await
+    async fn config<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error> {
+        self.ask(self.meta.config(key)).await
     }
 
     async fn init(&self) -> Result<(), Error> {
         self.ask(self.meta.init()).await
     }
 
-    async fn set_setting<T: SettingValue>(&self, setting: Setting<T>, value: T) -> Result<(), Error> {
-        self.ask(self.meta.set_setting(setting, value)).await
+    async fn set_config<T: ConfigValue>(&self, key: ConfigKey<T>, value: T) -> Result<(), Error> {
+        self.ask(self.meta.set_config(key, value)).await
     }
 
     async fn close(&self) -> Result<(), Error> {
