@@ -35,3 +35,7 @@ fn is_of_the_disk(error: &io::Error) -> bool {
     );
     !other && !error.raw_os_error().is_some_and(|code| TOO_MANY_FILES.contains(&code))
 }
+
+#[cfg(test)]
+#[path = "tests/health.rs"]
+mod tests;

@@ -450,3 +450,7 @@ impl Lock {
 #[cfg(all(test, not(compio_sim)))]
 #[path = "tests/shelf.rs"]
 mod tests;
+
+#[cfg(all(test, compio_sim))]
+#[path = "tests/shelf_sim.rs"]
+mod sim_tests;
