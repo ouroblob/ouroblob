@@ -1,5 +1,4 @@
 //! The S3 interface of ouroblob: an HTTP server, on top of any [`Store`].
-
 mod body;
 #[allow(dead_code, reason = "what uses it is still to come")]
 mod clock;
@@ -14,6 +13,8 @@ mod server;
 mod store;
 mod stream;
 mod worker;
+#[allow(dead_code, reason = "what uses it is still to come")]
+mod xml;
 
 pub use error::Error;
 pub use memory::MemoryObjectReader;
