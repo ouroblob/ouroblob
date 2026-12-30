@@ -183,9 +183,10 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
             }
             // What fills no group stays as copies
             self.empty_all().await;
+            let compared = self.compare_all().await;
             self.copies_spread().await;
             self.check_all().await;
-            Ok::<_, Error>(())
+            compared
         };
         if let Err(error) = work.await {
             self.note_problem();
@@ -349,6 +350,8 @@ pub struct CompactorOptions {
     pub settle_time: Duration,
     /// How often it reads all old data to find what is damaged.
     pub check_interval: Duration,
+    /// How often it lets the nodes compare what they have with what the catalog lists.
+    pub compare_interval: Duration,
 }
 
 impl Default for CompactorOptions {
@@ -369,6 +372,7 @@ impl Default for CompactorOptions {
             repair_after: HOUR,
             settle_time: HOUR / 12,
             check_interval: 30 * 24 * HOUR,
+            compare_interval: 24 * HOUR,
         }
     }
 }
