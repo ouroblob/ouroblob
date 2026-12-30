@@ -39,11 +39,17 @@ pub(crate) struct Answer {
 
 impl Client {
     pub(crate) async fn start() -> Self {
+        Self::start_with(|_| {}).await
+    }
+
+    /// Starts it with other options.
+    pub(crate) async fn start_with(change: impl FnOnce(&mut ServerOptions)) -> Self {
         let store = MemoryStore::new();
         let key = AccessKey { access_key: "key".into(), secret_key: SECRET_KEY.into() };
         let mut options = ServerOptions::new(([127, 0, 0, 1], 0).into(), vec![key]);
         options.threads = NonZeroUsize::new(1);
         options.domain = Some("s3.test".to_owned());
+        change(&mut options);
         let server = Server::start(options, async move || Ok(store.clone())).await.expect("starts");
         Self { server }
     }

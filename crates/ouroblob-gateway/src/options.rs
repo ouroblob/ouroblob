@@ -12,6 +12,9 @@ pub struct ServerOptions {
     /// The domain whose subdomains are the buckets, such as `s3.example.com` for
     /// `bucket.s3.example.com`. The path can have the bucket all the same.
     pub domain: Option<String>,
+    /// The region that clients are told. If not given, each hears the one that it signs
+    /// its requests for. Any is fine there.
+    pub region: Option<String>,
     /// How many threads serve requests. If not given, one for each core.
     pub threads: Option<NonZeroUsize>,
     /// How many connections it has at most, of all threads together. More are closed
@@ -22,7 +25,7 @@ pub struct ServerOptions {
 impl ServerOptions {
     /// Listens at `address` for those who have one of the keys.
     pub fn new(address: SocketAddr, keys: Vec<AccessKey>) -> Self {
-        Self { address, keys, domain: None, threads: None, max_connections: 4096 }
+        Self { address, keys, domain: None, region: None, threads: None, max_connections: 4096 }
     }
 }
 

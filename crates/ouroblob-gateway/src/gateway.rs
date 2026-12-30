@@ -32,11 +32,13 @@ const HEALTHY: &str = "/-/healthy";
 pub(crate) struct Settings {
     keys: Keys,
     domain: Option<String>,
+    region: Option<String>,
 }
 
 impl Settings {
     pub(crate) fn new(options: &ServerOptions) -> Self {
-        Self { keys: Keys::new(options.keys.clone()), domain: options.domain.clone() }
+        let ServerOptions { keys, domain, region, .. } = options;
+        Self { keys: Keys::new(keys.clone()), domain: domain.clone(), region: region.clone() }
     }
 }
 
@@ -53,7 +55,7 @@ pub(crate) struct Call<'a> {
     pub(crate) path: &'a str,
     pub(crate) query: &'a Query,
     pub(crate) headers: &'a HeaderMap,
-    /// The region that the client believes to talk to.
+    /// The region that the client should hear.
     pub(crate) region: &'a str,
     pub(crate) request_id: &'a str,
     pub(crate) payload: Payload<'a>,
@@ -107,8 +109,9 @@ impl<S: Store> Gateway<S> {
         let (method, headers) = (&head.method, &head.headers);
         let access = self.settings.keys.check(method, &decoded_path, &query, headers, SystemTime::now())?;
         let address = Address::find(host, &decoded_path, self.settings.domain.as_deref())?;
+        let region = self.settings.region.as_deref().unwrap_or(&access.region);
         let payload = Payload::new(body, headers, access.content)?;
-        let call = Call { method, path, query: &query, headers, region: &access.region, request_id, payload };
+        let call = Call { method, path, query: &query, headers, region, request_id, payload };
         self.route(address, call).await
     }
 

@@ -49,3 +49,12 @@ async fn test_what_a_bucket_cannot_have_is_refused() {
     let allowed = [("x-amz-acl", "private"), ("x-amz-bucket-object-lock-enabled", "false")];
     assert_eq!(put(&allowed, ""), (200, String::new()));
 }
+
+#[compio::test]
+async fn test_the_region_can_be_configured() {
+    let client = Client::start_with(|options| options.region = Some("here".to_owned())).await;
+    client.send("PUT", "/bucket", &[], "");
+    let answer = client.send("HEAD", "/bucket", &[], "");
+    assert_eq!(answer.header("x-amz-bucket-region"), Some("here"));
+    assert!(client.send("GET", "/bucket?location", &[], "").body.ends_with(">here</LocationConstraint>"));
+}
