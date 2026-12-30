@@ -16,12 +16,12 @@ use ouroblob_proto::ouroblob_client::OuroblobClient;
 use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 
+use crate::health::Failures;
+use crate::health::Health;
 use crate::picker::node_pick;
 
 /// How old the list of nodes may be.
 const LIST_AGE: Duration = Duration::from_secs(3);
-/// How long a node that has failed is only used if there is no other.
-const FAILED: Duration = Duration::from_secs(10);
 /// How long a node may take to accept a connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -32,7 +32,7 @@ pub(crate) struct Nodes<K> {
     list: RefCell<Vec<Node>>,
     listed: Cell<Option<Instant>>,
     connections: RefCell<HashMap<String, OuroblobClient<Channel>>>,
-    failed: RefCell<HashMap<NodeId, Instant>>,
+    failures: Failures,
     rng: RefCell<fastrand::Rng>,
 }
 
@@ -52,7 +52,7 @@ impl<K: Cluster> Nodes<K> {
             list: RefCell::default(),
             listed: Cell::default(),
             connections: RefCell::default(),
-            failed: RefCell::default(),
+            failures: Failures::default(),
             rng: RefCell::new(fastrand::Rng::with_seed(seed)),
         }
     }
@@ -80,7 +80,6 @@ impl<K: Cluster> Nodes<K> {
     fn set_list(&self, list: Vec<Node>) {
         let is_known = |address: &str| list.iter().any(|node| node.record.data_address == address);
         self.connections.borrow_mut().retain(|address, _| is_known(address));
-        self.failed.borrow_mut().retain(|_, since| since.elapsed() < FAILED);
         self.list.replace(list);
         self.listed.set(Some(Instant::now()));
     }
@@ -92,7 +91,7 @@ impl<K: Cluster> Nodes<K> {
         // One without a valid address can't be called
         let mut used = used.to_vec();
         loop {
-            let node = node_pick(&list, &used, |node| self.has_failed(node), &mut rng)?;
+            let node = node_pick(&list, &used, |node| self.health(node), &mut rng)?;
             if let Some(client) = self.client(node) {
                 return Some(client);
             }
@@ -112,17 +111,16 @@ impl<K: Cluster> Nodes<K> {
         Ok(node.and_then(|node| self.client(&node)))
     }
 
-    /// Notes that a node has failed. The next call to it makes a new connection.
-    pub(crate) fn note_failed(&self, node: NodeId) {
-        self.failed.borrow_mut().insert(node, Instant::now());
+    /// Notes that a call to a node went wrong. The next one makes a new connection.
+    pub(crate) fn note(&self, node: NodeId, health: Health) {
+        self.failures.note(node, health);
         if let Some(node) = self.list.borrow().iter().find(|other| other.id == node) {
             self.connections.borrow_mut().remove(&node.record.data_address);
         }
     }
 
-    /// Tells whether a node has failed a moment ago.
-    pub(crate) fn has_failed(&self, node: NodeId) -> bool {
-        self.failed.borrow().get(&node).is_some_and(|since| since.elapsed() < FAILED)
+    pub(crate) fn health(&self, node: NodeId) -> Health {
+        self.failures.health(node)
     }
 
     /// Returns a random number, to put things in a random order.

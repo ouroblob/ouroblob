@@ -19,10 +19,11 @@ fn node(id: u64, zone: &str, free_bytes: u64) -> Node {
 fn picks(nodes: &[Node], copies: usize, failed: &[u64]) -> BTreeSet<BTreeSet<u64>> {
     let mut rng = fastrand::Rng::with_seed(7);
     let mut sets = BTreeSet::new();
+    let health = |id: NodeId| if failed.contains(&id.get()) { Health::Failed } else { Health::Good };
     for _ in 0..1000 {
         let mut used = Vec::new();
         while used.len() < copies
-            && let Some(node) = node_pick(nodes, &used, |id| failed.contains(&id.get()), &mut rng)
+            && let Some(node) = node_pick(nodes, &used, health, &mut rng)
         {
             assert!(!used.contains(&node.id), "{} is used twice", node.id);
             used.push(node.id);
@@ -73,7 +74,7 @@ fn test_a_node_with_more_room_is_picked_more_often() {
     let mut rng = fastrand::Rng::with_seed(7);
     let mut first = 0;
     for _ in 0..10_000 {
-        let picked = node_pick(&nodes, &[], |_| false, &mut rng).expect("there are some");
+        let picked = node_pick(&nodes, &[], |_| Health::Good, &mut rng).expect("there are some");
         first += u32::from(picked.id.get() == 1);
     }
     assert!((2300..2700).contains(&first), "{first}");

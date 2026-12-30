@@ -1,20 +1,22 @@
 use ouroblob_meta::Node;
 use ouroblob_types::NodeId;
 
+use crate::health::Health;
+
 /// Picks a node for one more copy of a chunk that has copies on `used`.
 ///
-/// It takes one that has not just failed if it can, and then one in a zone with as
+/// It takes one with the best health, and then one in a zone with as
 /// few copies as possible. Of those, one with more free space is more likely.
 pub(crate) fn node_pick<'a>(
     nodes: &'a [Node],
     used: &[NodeId],
-    has_failed: impl Fn(NodeId) -> bool,
+    health: impl Fn(NodeId) -> Health,
     rng: &mut fastrand::Rng,
 ) -> Option<&'a Node> {
     let rank = |node: &Node| {
         let copies = nodes.iter().filter(|other| used.contains(&other.id));
         let in_zone = copies.filter(|other| other.record.zone == node.record.zone).count();
-        (has_failed(node.id), in_zone)
+        (health(node.id), in_zone)
     };
     let usable = nodes.iter().filter(|node| {
         !used.contains(&node.id) && !node.record.data_address.is_empty() && free_mib(node) > 0
