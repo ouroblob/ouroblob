@@ -255,7 +255,17 @@ impl<S: Store> Gateway<S> {
                 let wanted = call.headers.get_all("x-amz-object-attributes").iter();
                 let wanted = wanted.filter_map(|names| names.to_str().ok()).collect::<Vec<_>>().join(",");
                 let is_wanted = |name| wanted.split(',').any(|found| found.trim() == name);
-                let page = part_page(call.headers)?;
+                // Which of the parts
+                let number = |name: &str, default: u32| {
+                    let Some(number) = call.headers.get(name) else { return Ok(default) };
+                    let wrong =
+                        || S3Error::invalid_argument(format!("{name} must be a number, and not negative."));
+                    number.to_str().ok().and_then(|number| number.parse().ok()).ok_or_else(wrong)
+                };
+                let limit = number("x-amz-max-parts", MAX_PARTS)?.min(MAX_PARTS) as usize;
+                let after = number("x-amz-part-number-marker", 0)?;
+                let mut left = object.parts.iter().filter(|part| part.number > after).peekable();
+                let page: Vec<_> = left.by_ref().take(limit).collect();
                 let mut answer = answer::xml(Xml::document("GetObjectAttributesResponse", |xml| {
                     if is_wanted("ETag") {
                         xml.text("ETag", &object.etag);
@@ -266,7 +276,24 @@ impl<S: Store> Gateway<S> {
                         xml.element("Checksum", |xml| sum.write_xml(xml));
                     }
                     if is_wanted("ObjectParts") && !object.parts.is_empty() {
-                        write_parts(&object, page, xml);
+                        xml.element("ObjectParts", |xml| {
+                            xml.text("PartsCount", object.parts.len());
+                            xml.text("PartNumberMarker", after);
+                            xml.text("MaxParts", limit);
+                            xml.text("IsTruncated", left.peek().is_some());
+                            if let Some(last) = page.last() {
+                                xml.text("NextPartNumberMarker", last.number);
+                            }
+                            for part in &page {
+                                xml.element("Part", |xml| {
+                                    xml.text("PartNumber", part.number);
+                                    xml.text("Size", part.size);
+                                    if let Some(sum) = part.checksum.as_deref().and_then(Sum::parse) {
+                                        sum.write_value(xml);
+                                    }
+                                });
+                            }
+                        });
                     }
                     if is_wanted("StorageClass") {
                         xml.text("StorageClass", "STANDARD");
@@ -284,41 +311,6 @@ impl<S: Store> Gateway<S> {
             _ => Err(S3Error::not_implemented(&format!("The query parameter {setting}"))),
         }
     }
-}
-
-/// Reads after which part a page of them starts, and how many parts it has at most.
-fn part_page(headers: &HeaderMap) -> Result<(u32, usize), S3Error> {
-    let number = |name: &str, default: u32| {
-        let Some(number) = headers.get(name) else { return Ok(default) };
-        let wrong = || S3Error::invalid_argument(format!("{name} must be a number, and not negative."));
-        number.to_str().ok().and_then(|number| number.parse().ok()).ok_or_else(wrong)
-    };
-    let limit = number("x-amz-max-parts", MAX_PARTS)?.min(MAX_PARTS);
-    Ok((number("x-amz-part-number-marker", 0)?, limit as usize))
-}
-
-/// Writes a page of the parts that an object was made of.
-fn write_parts(object: &Object, (after, limit): (u32, usize), xml: &mut Xml) {
-    let mut left = object.parts.iter().filter(|part| part.number > after).peekable();
-    let page: Vec<_> = left.by_ref().take(limit).collect();
-    xml.element("ObjectParts", |xml| {
-        xml.text("PartsCount", object.parts.len());
-        xml.text("PartNumberMarker", after);
-        xml.text("MaxParts", limit);
-        xml.text("IsTruncated", left.peek().is_some());
-        if let Some(last) = page.last() {
-            xml.text("NextPartNumberMarker", last.number);
-        }
-        for part in &page {
-            xml.element("Part", |xml| {
-                xml.text("PartNumber", part.number);
-                xml.text("Size", part.size);
-                if let Some(sum) = part.checksum.as_deref().and_then(Sum::parse) {
-                    sum.write_value(xml);
-                }
-            });
-        }
-    });
 }
 
 #[cfg(test)]
