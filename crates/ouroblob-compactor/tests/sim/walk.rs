@@ -96,7 +96,7 @@ async fn test_a_damaged_volume_stays_while_an_upload_with_it_is_completed() {
     sleep(61 * SECOND).await;
     // It stops after it has said that it begins
     scene.store.fail_write(2, WriteFault::Away);
-    complete().await.expect_err("the store is away");
+    _ = complete().await.expect_err("the store is away");
     scene.store.set_away(false);
     // The volume is old, and the upload isn't
     let (_, compactor) = scene.compactor(options(), 0.0);
