@@ -46,6 +46,10 @@ pub enum Error {
     /// first.
     #[error("the object was changed at the same moment")]
     Conflict,
+    /// Others have changed the object at the same moment, again and again, or in a way that
+    /// leaves open whether this was done. Without a condition, doing it again is fine.
+    #[error("others change the object all the time")]
+    Busy,
     /// There is no such upload, or not any more.
     #[error("there is no upload {upload}")]
     NoSuchUpload {
