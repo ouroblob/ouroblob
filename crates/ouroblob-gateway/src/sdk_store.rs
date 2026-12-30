@@ -72,7 +72,13 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
         name: &str,
         range: Option<Range>,
     ) -> Result<Self::ObjectReader, StoreError> {
-        let options = ReaderOptions { range: range.map(sdk_range) };
+        let options = ReaderOptions {
+            range: range.map(|range| match range {
+                Range::From(first) => ByteRange::From(first),
+                Range::Between(first, last) => ByteRange::Within(first..last.saturating_add(1)),
+                Range::Last(length) => ByteRange::Last(length),
+            }),
+        };
         let reader = self.object_reader(bucket, name, options).await?;
         Ok(SdkObjectReader { object: reader.object().clone().into(), reader })
     }
@@ -250,23 +256,15 @@ impl From<ouroblob_sdk::UploadEntry> for UploadEntry {
 }
 
 /// Finds an upload that the client has named. One whose id is none was never there.
-pub(crate) fn sdk_upload(upload: &Upload) -> Result<ouroblob_sdk::Upload, StoreError> {
+fn sdk_upload(upload: &Upload) -> Result<ouroblob_sdk::Upload, StoreError> {
     let Upload { bucket, name, id } = upload.clone();
     Ok(ouroblob_sdk::Upload { bucket, name, id: id.parse().map_err(|_| StoreError::NoUpload)? })
 }
 
-pub(crate) fn sdk_condition(condition: Condition) -> ouroblob_sdk::Condition {
+fn sdk_condition(condition: Condition) -> ouroblob_sdk::Condition {
     match condition {
         Condition::Absent => ouroblob_sdk::Condition::IfNotExists,
         Condition::Etag(etag) => ouroblob_sdk::Condition::IfMatch(etag),
-    }
-}
-
-pub(crate) fn sdk_range(range: Range) -> ByteRange {
-    match range {
-        Range::From(first) => ByteRange::From(first),
-        Range::Between(first, last) => ByteRange::Within(first..last.saturating_add(1)),
-        Range::Last(length) => ByteRange::Last(length),
     }
 }
 
