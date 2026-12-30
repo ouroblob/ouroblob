@@ -4,6 +4,7 @@ use compio::runtime::JoinHandle;
 use compio::time::sleep;
 use compio_sim::fs::DiskOp;
 use compio_sim::fs::OpFilter;
+use ouroblob_meta::DiskStats;
 use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MemoryStore;
 use ouroblob_types::Disk;
@@ -471,4 +472,73 @@ async fn test_a_slow_disk_holds_up_neither_the_others_nor_the_claims() {
     sleep(MEASURED).await;
     assert_claimed(&store, &[1, 2]);
     assert_eq!(measured(&process, 2).status, ShelfStatus::Full);
+}
+
+fn assert_reported(store: &MemoryStore, shelf: u64, status: ShelfStatus, free_bytes: u64) {
+    let stats = store.shelf_stats(ShelfId::new(shelf)).expect("was reported");
+    assert_eq!((stats.status, stats.free_bytes), (status, free_bytes));
+}
+
+#[compio_sim::test]
+async fn test_a_node_tells_how_much_room_it_has() {
+    let store = MemoryStore::new();
+    plug(1).await;
+    // The second one is missing
+    let process = run_as_it_is(&store, &[1, 2]).await;
+    sleep(Duration::from_millis(1)).await;
+    let empty = 1 << 40;
+    assert_reported(&store, 1, ShelfStatus::Online, empty);
+    let ssd = DiskStats { shelves: 2, writable: 1, total_bytes: empty, free_bytes: empty };
+    let node = || store.node_stats(NODE).expect("was reported");
+    assert_eq!(node(), NodeStats { ssd, ..NodeStats::default() });
+
+    plug(2).await;
+    sleep(SOON * 2).await;
+    assert_reported(&store, 2, ShelfStatus::Online, empty);
+    assert_eq!(
+        node().ssd,
+        DiskStats { shelves: 2, writable: 2, total_bytes: 2 * empty, free_bytes: 2 * empty }
+    );
+
+    simulated_disk().fail_at(1, EIO, OpFilter::any().under("/disk1"));
+    assert!(process.ctl.shelves()[0].new_volume().await.is_err(), "the disk fails");
+    sleep(MEASURED + SOON).await;
+    assert_reported(&store, 1, ShelfStatus::Failing, empty);
+    assert_eq!(node().ssd, DiskStats { shelves: 2, ..ssd });
+}
+
+#[compio_sim::test]
+async fn test_only_what_changed_enough_is_reported() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1]).await;
+    let shelf = process.ctl.shelves().remove(0);
+    let (empty, percent) = (1 << 40, (1 << 40) / 100);
+    for (free_bytes, reported) in [
+        (empty - percent + 1, empty),
+        (empty - percent, empty - percent),
+        (empty - 1, empty - percent),
+        (empty, empty),
+    ] {
+        shelf.set_free_bytes(free_bytes);
+        sleep(MEASURED + SOON).await;
+        assert_reported(&store, 1, ShelfStatus::Online, reported);
+        assert_eq!(store.node_stats(NODE).expect("was reported").ssd.free_bytes, reported);
+    }
+}
+
+#[compio_sim::test]
+async fn test_everything_is_reported_again_after_a_claim_was_lost() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1]).await;
+    sleep(MEASURED).await;
+    let before = (store.node_stats(NODE), store.shelf_stats(ShelfId::new(1)));
+    assert!(before.0.is_some() && before.1.is_some());
+    for away in [Duration::ZERO, Duration::from_secs(100)] {
+        store.set_away(true);
+        process.meta.end_session();
+        sleep(away).await;
+        store.set_away(false);
+        sleep(SOON + MEASURED).await;
+        assert_eq!((store.node_stats(NODE), store.shelf_stats(ShelfId::new(1))), before);
+    }
 }
