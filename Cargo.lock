@@ -2308,12 +2308,14 @@ dependencies = [
  "futures-util",
  "grpc-compio",
  "ouroblob-catalog",
+ "ouroblob-group",
  "ouroblob-meta",
  "ouroblob-proto",
  "ouroblob-shelf",
  "ouroblob-types",
  "thiserror 2.0.27",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

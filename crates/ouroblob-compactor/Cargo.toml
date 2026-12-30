@@ -18,11 +18,14 @@ futures-channel = { workspace = true, features = ["sink"] }
 futures-util = { workspace = true, features = ["sink"] }
 grpc-compio.workspace = true
 ouroblob-catalog.workspace = true
+ouroblob-group.workspace = true
 ouroblob-meta.workspace = true
 ouroblob-proto.workspace = true
+ouroblob-shelf.workspace = true
 ouroblob-types.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(not(compio_sim))'.dependencies]
 compio = { workspace = true, features = ["time"] }
@@ -31,6 +34,5 @@ compio = { workspace = true, features = ["time"] }
 compio-dst = { workspace = true, features = ["time"] }
 
 [target.'cfg(compio_sim)'.dev-dependencies]
-ouroblob-shelf.workspace = true
 compio-dst = { workspace = true, features = ["macros"] }
 compio-sim.workspace = true

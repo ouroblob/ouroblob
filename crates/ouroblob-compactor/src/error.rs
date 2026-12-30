@@ -56,6 +56,9 @@ pub enum Error {
     /// The catalog knows of no copy of a chunk.
     #[error("the chunk has no copy")]
     NoCopy,
+    /// A volume can't be restored from the others of its group.
+    #[error("can't restore a volume: {0}")]
+    Group(#[from] ouroblob_group::Error),
     /// There is no node for one more copy.
     #[error("no other node has room")]
     NoRoom,
@@ -67,6 +70,6 @@ pub enum Error {
 impl Error {
     /// Whether it may work already in the next round.
     pub(crate) fn may_pass(&self) -> bool {
-        matches!(self, Self::Catalog(_) | Self::Cluster(_) | Self::Node(_) | Self::Away(_))
+        matches!(self, Self::Catalog(_) | Self::Cluster(_) | Self::Node(_) | Self::Away(_) | Self::Group(_))
     }
 }
