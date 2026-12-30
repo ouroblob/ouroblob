@@ -67,7 +67,13 @@ fn test_the_bytes_of_the_records_do_not_change() {
 
 #[test]
 fn test_records_are_read_as_they_were_written() {
-    for state in [ShelfState::Registered, ShelfState::Active, ShelfState::Draining, ShelfState::Removed] {
+    for state in [
+        ShelfState::Registered,
+        ShelfState::Active,
+        ShelfState::Draining,
+        ShelfState::Drained,
+        ShelfState::Removed,
+    ] {
         let shelf = ShelfRecord { state, ..shelf() };
         assert_eq!(decode_shelf(KEY, UUID, &encode_shelf(&shelf, &[])).expect("a shelf"), shelf);
     }
@@ -91,7 +97,7 @@ fn test_enum_values_that_are_unknown_or_not_set_are_refused() {
     assert_eq!(refused(Shelf { disk: 0, ..good.clone() }), "disk type is not set");
     assert_eq!(refused(Shelf { disk: 3, ..good.clone() }), "unknown disk type 3");
     assert_eq!(refused(Shelf { state: 0, ..good.clone() }), "shelf state is not set");
-    assert_eq!(refused(Shelf { state: 5, ..good.clone() }), "unknown shelf state 5");
+    assert_eq!(refused(Shelf { state: 6, ..good.clone() }), "unknown shelf state 6");
     assert_eq!(refused(Shelf { id: 0, ..good }), "shelf id is not set");
 
     let refused = |status| {

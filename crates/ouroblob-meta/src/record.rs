@@ -43,6 +43,8 @@ pub enum ShelfState {
     Active,
     /// It gets no new data and is being emptied.
     Draining,
+    /// It is empty: nothing refers to it any more, so its disk can be taken away.
+    Drained,
     /// It is gone. Its id stays taken.
     Removed,
 }

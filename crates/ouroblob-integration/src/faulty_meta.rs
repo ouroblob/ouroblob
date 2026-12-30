@@ -111,6 +111,10 @@ impl Meta for FaultyMeta {
         self.run(self.meta.shelf_find_fresh(uuid)).await
     }
 
+    async fn shelf_records(&self) -> Result<Vec<ShelfRecord>, Error> {
+        self.run(self.meta.shelf_records()).await
+    }
+
     async fn shelf_set_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error> {
         self.run(self.meta.shelf_set_state(uuid, from, to)).await
     }

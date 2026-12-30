@@ -53,6 +53,14 @@ pub trait Meta {
     /// When the store fails or has a damaged record.
     async fn shelf_find_fresh(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error>;
 
+    /// Returns all shelves that were ever registered, in the order of their ids. It always
+    /// asks the store.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails or has a damaged record.
+    async fn shelf_records(&self) -> Result<Vec<ShelfRecord>, Error>;
+
     /// Changes the state of a registered shelf from `from` to `to`, and nothing
     /// else of it. If it is `to` already, that is fine, so trying again after an
     /// error is safe.

@@ -340,6 +340,17 @@ impl Meta for OxiaMeta {
         found.map(|found| encoding::decode_shelf(&key, uuid, value(&found))).transpose()
     }
 
+    async fn shelf_records(&self) -> Result<Vec<ShelfRecord>, Error> {
+        let mut shelves = Vec::new();
+        for found in self.scan(key::SHELVES, key::SHELVES_END, usize::MAX).await? {
+            let no_id = || encoding::invalid(&found.key, "it is not the key of a shelf");
+            let uuid = key::registered_shelf(&found.key).ok_or_else(no_id)?;
+            shelves.push(encoding::decode_shelf(&found.key, uuid, value(&found))?);
+        }
+        shelves.sort_by_key(|shelf| shelf.id);
+        Ok(shelves)
+    }
+
     async fn shelf_set_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error> {
         let key = key::shelf(uuid);
         let _write = self.cache.begin(&key, false);

@@ -137,6 +137,7 @@ stored_enum!(StateValue for ShelfState, "shelf state", {
     Active = 2,
     Draining = 3,
     Removed = 4,
+    Drained = 5,
 });
 stored_enum!(StatusValue for ShelfStatus, "shelf status", { Online = 1, Full = 2, Failing = 3 });
 
