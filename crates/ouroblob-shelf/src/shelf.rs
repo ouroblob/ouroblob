@@ -20,6 +20,9 @@ use crate::health::is_no_room;
 use crate::lock::LOCK;
 use crate::lock::Lock;
 use crate::shelf_meta::ShelfMeta;
+use crate::shelf_uuid;
+use crate::shelf_uuid::NEW_UUID;
+use crate::shelf_uuid::UUID;
 use crate::space::Space;
 use crate::volume::Volume;
 use crate::volume_header::VolumeHeader;
@@ -221,6 +224,47 @@ impl Shelf {
         }
         let ShelfMeta { id, uuid, disk } = load_meta(&dir).await?;
         Ok(Some(ShelfInfo { id, uuid, disk }))
+    }
+
+    /// Returns the UUID that `dir` has of its own, from
+    /// [`uuid_create`](Self::uuid_create), or nothing if it has none. If there is a
+    /// shelf, that is its UUID.
+    ///
+    /// # Errors
+    ///
+    /// When `dir` can't be read, or what it says is damaged.
+    pub async fn uuid_find(dir: impl AsRef<Path>) -> Result<Option<Uuid>, Error> {
+        own_uuid(&Directory::open(dir.as_ref()).await?).await
+    }
+
+    /// Returns the UUID that `dir` has of its own, and gives it one if it has none.
+    /// The directory keeps it wherever it goes.
+    ///
+    /// It is for a directory that has to share its file system with other shelves,
+    /// and so can't be known by the UUID of that.
+    ///
+    /// # Errors
+    ///
+    /// When `dir` doesn't exist, or has other files but no shelf. When another
+    /// process does the same just now.
+    pub async fn uuid_create(dir: impl AsRef<Path>) -> Result<Uuid, Error> {
+        let dir = Directory::open(dir.as_ref()).await?;
+        // Leaves nothing in a directory of others
+        has_meta(&dir).await?;
+        let uuid = match own_uuid(&dir).await? {
+            Some(uuid) => uuid,
+            None => {
+                let _lock = Lock::take(&dir).await?;
+                // Another process may have been faster
+                match own_uuid(&dir).await? {
+                    Some(uuid) => uuid,
+                    None => shelf_uuid::create(&dir).await?,
+                }
+            }
+        };
+        // Also if it was there: whoever wrote it may have died before this
+        dir.sync().await?;
+        Ok(uuid)
     }
 
     /// Returns what the shelf is.
@@ -468,7 +512,7 @@ async fn has_meta(dir: &Directory) -> Result<bool, Error> {
     }
     for name in names {
         match name.as_str() {
-            LOCK | PROBE | NEW_META | LOST_AND_FOUND => {}
+            LOCK | PROBE | UUID | NEW_UUID | NEW_META | LOST_AND_FOUND => {}
             VOLUMES | TRASH => {
                 if let Some(file) = dir.open_dir(&name).await?.list().await?.first() {
                     return Err(Error::NotAShelf { dir: dir.path().into(), found: format!("{name}/{file}") });
@@ -478,6 +522,19 @@ async fn has_meta(dir: &Directory) -> Result<bool, Error> {
         }
     }
     Ok(false)
+}
+
+/// Returns the UUID of a directory that has one of its own.
+async fn own_uuid(dir: &Directory) -> Result<Option<Uuid>, Error> {
+    if let Some(uuid) = shelf_uuid::read(dir).await? {
+        return Ok(Some(uuid));
+    }
+    // It may have become a shelf without that file
+    match load_meta(dir).await {
+        Ok(meta) => Ok(Some(meta.uuid)),
+        Err(error) if error.is_not_found() => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 async fn load_meta(dir: &Directory) -> Result<ShelfMeta, Error> {

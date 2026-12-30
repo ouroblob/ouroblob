@@ -17,6 +17,7 @@ mod health;
 mod lock;
 mod shelf;
 mod shelf_meta;
+mod shelf_uuid;
 mod space;
 mod volume;
 mod volume_chunks;
