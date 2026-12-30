@@ -2,7 +2,6 @@
 //! and which node has each of them now.
 
 #[cfg(not(compio_sim))]
-#[allow(dead_code, reason = "nobody reads through it")]
 mod cache;
 mod clock;
 mod config;
@@ -10,7 +9,6 @@ mod encoding;
 mod error;
 mod key;
 #[cfg(not(compio_sim))]
-#[allow(dead_code, reason = "nobody has a cache")]
 mod listener;
 mod memory;
 mod meta;
