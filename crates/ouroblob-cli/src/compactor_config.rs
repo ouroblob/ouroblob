@@ -35,6 +35,9 @@ pub(crate) struct CompactorConfig {
     /// How long a disk must be away until its data is copied from others.
     #[serde(default = "repair_after", deserialize_with = "duration")]
     repair_after: Duration,
+    /// How often it reads all old data to find what is damaged.
+    #[serde(default = "check_interval", deserialize_with = "duration")]
+    check_interval: Duration,
 }
 
 fn interval() -> Duration {
@@ -59,6 +62,10 @@ fn max_rate() -> NonZeroU32 {
 
 fn repair_after() -> Duration {
     CompactorOptions::default().repair_after
+}
+
+fn check_interval() -> Duration {
+    CompactorOptions::default().check_interval
 }
 
 impl CompactorConfig {
@@ -87,6 +94,7 @@ impl CompactorConfig {
             max_used: self.max_used,
             max_rate: u64::from(self.max_rate.get()) << 20,
             repair_after: self.repair_after,
+            check_interval: self.check_interval,
             ..CompactorOptions::default()
         }
     }

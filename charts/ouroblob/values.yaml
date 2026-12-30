@@ -67,6 +67,8 @@ compactor:
   maxRate: ""
   # How long a disk must be away until its data is copied from others.
   repairAfter: ""
+  # How often it reads all old data to find what is damaged.
+  checkInterval: ""
   resources:
     requests: {cpu: 100m, memory: 256Mi}
 

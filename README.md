@@ -134,6 +134,7 @@ cat > compactor.toml <<EOF
 # max_used = 0.5          # volumes of which less is used are emptied
 # max_rate = 100          # how many MiB it reads in a second
 # repair_after = "1h"     # a disk must be away for so long before its data is restored
+# check_interval = "30d"  # how often it reads all old data to find what is damaged
 
 [oxia]
 address = "localhost:6648"

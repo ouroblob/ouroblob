@@ -117,7 +117,7 @@ secret_key = "${SECRET_KEY}"
 
 {{- define "ouroblob.compactorConfig" -}}
 {{- $compactor := .Values.compactor -}}
-{{- range $key, $value := dict "interval" $compactor.interval "min_age" $compactor.minAge "delete_delay" $compactor.deleteDelay "repair_after" $compactor.repairAfter }}
+{{- range $key, $value := dict "interval" $compactor.interval "min_age" $compactor.minAge "delete_delay" $compactor.deleteDelay "repair_after" $compactor.repairAfter "check_interval" $compactor.checkInterval }}
 {{- with $value }}
 {{ $key }} = {{ quote . }}
 {{- end }}
