@@ -1,0 +1,19 @@
+# ouroblob skills
+
+Each skill is a folder with a `SKILL.md`: a short guide for one task, readable here on GitHub and loadable by coding agents.
+
+## Run it
+
+| Skill | Use it to |
+|---|---|
+| [getting-started](getting-started/SKILL.md) | Run a small cluster on one machine, and store a first object |
+| [kubernetes](kubernetes/SKILL.md) | Install it with the Helm chart |
+| [disks](disks/SKILL.md) | Give a node its disks, move them, and choose how safe a write is |
+| [s3-gateway](s3-gateway/SKILL.md) | Configure the gateway, and see what works compared to S3 |
+| [compactor](compactor/SKILL.md) | Free the space of deleted objects, and repair lost data |
+
+## Work on it
+
+| Skill | Use it to |
+|---|---|
+| [testing](testing/SKILL.md) | Check a change, run the S3 tests of Ceph, and measure the performance |

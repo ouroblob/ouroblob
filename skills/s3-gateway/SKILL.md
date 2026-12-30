@@ -1,0 +1,56 @@
+---
+name: s3-gateway
+description: Configure the S3 gateway of ouroblob, connect clients, and see which parts of S3 work. Use when setting up a gateway or when an S3 client gets an error.
+---
+
+# The S3 gateway
+
+```toml
+oxia = { address = "oxia:6648", namespace = "default" }
+
+[gateway]
+listen = "0.0.0.0:9000"
+# domain = "s3.example.com"    # its subdomains are the buckets then, not only the paths
+# region = "us-east-1"         # what clients are told: the one that they ask for if left out
+# threads = 4                  # one for each core if left out
+# max_connections = 4096
+# buffer_mib = 1024            # for what is read ahead or not stored yet: a quarter of the memory if left out
+
+[[gateway.keys]]               # there can be more
+access_key = "me"
+secret_key = "${SECRET_KEY}"   # a variable of the environment
+```
+
+```sh
+SECRET_KEY=secret ouroblob gateway gateway.toml
+```
+
+Clients need its address and a key, and nothing else. There can be many gateways, as they keep nothing themselves. They have no TLS, so put a proxy in front of them. `GET /-/healthy` answers `ok` to everybody.
+
+## What works
+
+| | Works | Different from S3, or not there |
+|---|---|---|
+| **Buckets** | create, head, list, delete, location | all keys own all buckets; any region is fine |
+| **Settings of buckets** | GET says that nothing is configured | none can be set: no versioning, policies, lifecycle, CORS, website, replication, logging, notifications or tags |
+| **Objects** | put, get, head, delete, copy, DeleteObjects, GetObjectAttributes | no append, restore, select, torrent, rename or HTML forms |
+| **Headers of objects** | `Content-Type`, `Cache-Control`, `Content-Disposition`, `Content-Encoding`, `Content-Language`, `Expires`, metadata of the user up to 2 KB, `response-*` in the query | the only storage class is `STANDARD`; no redirects, tags, object lock or encryption with keys |
+| **Lists** | ListObjects, ListObjectsV2, ListObjectVersions, with prefix, delimiter, pages and `encoding-type=url` | each object has one version, `null` |
+| **Ranges** | one range, `If-Range`, one part with `partNumber` | of several ranges at once, all are ignored |
+| **Conditions** | `If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since` for reads and for the source of a copy; `If-Match` and `If-None-Match: *` for writes | `If-Match` for deletes (404 if there is no object), but not the others that S3 has only for directory buckets |
+| **Uploads in parts** | create, UploadPart, UploadPartCopy, complete, abort, ListParts, ListMultipartUploads | no delimiter for ListMultipartUploads |
+| **Checksums** | CRC32, CRC32C, CRC64NVME, SHA1, SHA256 and `Content-MD5`; in headers or trailers; checked, stored and returned | one that the client doesn't send isn't made; not in lists of objects |
+| **Checksums of uploads** | of the whole object for CRCs, of those of the parts for the others | for CRC32 and CRC32C of the parts, CompleteMultipartUpload must say `x-amz-checksum-type: COMPOSITE`, not only CreateMultipartUpload |
+| **Bodies** | `Content-Length`, `aws-chunked` with and without signatures, `Expect: 100-continue` | up to 5 GiB for one request |
+| **Signatures** | version 4, in headers and in URLs. A presigned URL can have `x-amz-` headers in its query, as those of the AWS SDK for JavaScript do. As in S3, checksums there are ignored | no version 2 or 4A, no temporary keys, nothing without a signature |
+| **Access** | a list of keys, all with full rights | no ACLs: those that change nothing, such as `private`, are fine, and others are refused |
+| **Addresses** | the bucket in the path, or in the host if a domain is configured | no TLS: put a proxy in front |
+
+What isn't there is refused, mostly with `NotImplemented`: also a write with a query parameter that isn't known, or with one of the headers above that don't work.
+
+
+## Tried with
+
+- The AWS command line, in the tests of `ouroblob-cli`, with real nodes. `just aws-test` runs all of them.
+- The S3 tests of Ceph: `just s3-tests`. [expected.txt](../../tests/s3/expected.txt) has those that don't pass, and why.
+- By hand: boto3, the AWS SDKs for Java and JavaScript, minio-go, rclone and s5cmd. boto3 signs URLs with version 2 unless it is told `signature_version='s3v4'`.
