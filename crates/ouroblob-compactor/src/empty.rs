@@ -13,10 +13,8 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeInfo;
-use crate::again::again;
 use crate::placement::node_pick;
 use crate::volume_chunks::UsedChunk;
-use crate::volume_chunks::used_chunks;
 
 /// How many chunks are moved at the same time.
 const MOVES: usize = 8;
@@ -25,7 +23,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Moves the used chunks of a volume to others. If it stops early, those that were
     /// moved aren't used in this one any more.
     pub(crate) async fn volume_empty(&self, volume: &VolumeInfo) -> Result<(), Error> {
-        let chunks = used_chunks(&self.catalog, &self.nodes, &self.rate, volume.key);
+        let chunks = self.used_chunks(volume.key);
         let moves = chunks.map(move |used| async move { self.chunk_move(used?).await });
         pin!(moves.buffer_unordered(MOVES)).try_collect().await
     }
@@ -48,7 +46,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             chunk.offsets.iter().map(|offset| if *offset == from { to } else { *offset }).collect();
         self.check_is_new(started)?;
         // If it isn't so, the chunk was deleted or changed: the next look finds out
-        if again(async || self.catalog.chunk_replace(&owner, &chunk.offsets, &moved).await).await? {
+        if self.again.call(async || self.catalog.chunk_replace(&owner, &chunk.offsets, &moved).await).await? {
             self.count(|numbers| numbers.bytes_moved += chunk.length);
         }
         Ok(())

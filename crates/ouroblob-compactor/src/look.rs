@@ -15,7 +15,6 @@ use crate::VolumeInfo;
 use crate::VolumeKey;
 use crate::known::Known;
 use crate::known::Usage;
-use crate::volume_chunks::all_chunks;
 
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Whether something is so old that everybody who wrote to it has told the catalog, or
@@ -76,7 +75,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Finds out how much of a volume is used.
     async fn volume_look(&self, volume: VolumeKey) -> Result<Usage, Error> {
         self.count(|numbers| numbers.volumes_read += 1);
-        let mut chunks = pin!(all_chunks(&self.catalog, &self.nodes, &self.rate, volume));
+        let mut chunks = pin!(self.all_chunks(volume));
         let mut usage = Usage::default();
         while let Some(chunk) = chunks.next().await {
             let (size, used) = chunk?;

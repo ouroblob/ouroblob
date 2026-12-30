@@ -22,6 +22,7 @@ use crate::Error;
 use crate::Nodes;
 use crate::Numbers;
 use crate::VolumeKey;
+use crate::again::Again;
 use crate::cluster_view::ClusterView;
 use crate::known::KnownVolumes;
 use crate::mend::Mended;
@@ -43,6 +44,7 @@ const CLAIM_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Debug)]
 pub struct Compactor<C, M, N> {
     pub(crate) catalog: C,
+    pub(crate) again: Again,
     pub(crate) cluster: M,
     pub(crate) nodes: Watched<N>,
     pub(crate) options: CompactorOptions,
@@ -85,6 +87,7 @@ impl<C, M, N> Compactor<C, M, N> {
         let view = Rc::<RefCell<Rc<ClusterView>>>::default();
         Ok(Self {
             catalog,
+            again: Again::default(),
             cluster,
             nodes: Watched::new(nodes, view.clone()),
             options,

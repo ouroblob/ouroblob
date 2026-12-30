@@ -18,8 +18,6 @@ use crate::VolumeKey;
 use crate::fetch::check_data;
 use crate::restored::Way;
 use crate::volume_chunks::UsedChunk;
-use crate::volume_chunks::look_up;
-use crate::volume_chunks::used_chunks;
 
 /// How many chunks are read at the same time.
 const READS: usize = 8;
@@ -57,7 +55,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         taken: &'a Taken,
     ) -> LocalBoxStream<'a, Result<(UsedChunk, Bytes), Error>> {
         let Some(Restored { group, number, way }) = &source.restored else {
-            let chunks = used_chunks(&self.catalog, &self.nodes, &self.rate, source.volume);
+            let chunks = self.used_chunks(source.volume);
             let new = chunks.filter_map(async |used| used.map(|used| take(taken, used)).transpose());
             let read = move |used: Result<UsedChunk, Error>| async move {
                 let used = used?;
@@ -68,7 +66,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         };
         let look = move |restored: Result<_, Error>| async move {
             let (listed, data) = restored?;
-            let Some(used) = look_up(&self.catalog, source.volume, listed).await? else { return Ok(None) };
+            let Some(used) = self.look_up(source.volume, listed).await? else { return Ok(None) };
             let data = match check_data(&used.chunk, used.listed.offset, data) {
                 Ok(data) => data,
                 // Another copy may be the right one

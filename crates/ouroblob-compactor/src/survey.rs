@@ -14,7 +14,6 @@ use crate::Nodes;
 use crate::VolumeInfo;
 use crate::VolumeKey;
 use crate::VolumeKind;
-use crate::again::again;
 
 /// The volumes and groups as they were at some time, and the groups that were made since.
 #[derive(Clone, Debug, Default)]
@@ -100,7 +99,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         }
         // After the volumes: whoever has made one that is old now has written its group long
         // ago, or never will
-        for group in again(async || self.catalog.group_list().await).await? {
+        for group in self.again.call(async || self.catalog.group_list().await).await? {
             survey.add_group(group);
         }
         for (shelf, volumes) in &survey.volumes {

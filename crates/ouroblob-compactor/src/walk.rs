@@ -28,7 +28,6 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
-use crate::again::again;
 use crate::listed::ListedVolumes;
 use crate::pause::PAUSE_EVERY;
 
@@ -77,7 +76,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
         };
         let is_complete = Cell::new(self.parts_note(&listed).await?);
-        for (bucket, record) in again(async || self.catalog.bucket_list().await).await? {
+        for (bucket, record) in self.again.call(async || self.catalog.bucket_list().await).await? {
             let walk = Walk {
                 aim,
                 lost,
@@ -151,7 +150,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let mut last = None;
         while !listed.is_empty() {
             self.pause().await;
-            let page = match again(async || self.catalog.part_chunks(last, PAGE).await).await {
+            let page = match self.again.call(async || self.catalog.part_chunks(last, PAGE).await).await {
                 Ok(page) => page,
                 Err(error @ CatalogError::Meta(MetaError::Invalid { .. })) => {
                     self.note_problem();
@@ -173,7 +172,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let mut start = None;
         while self.may_go_on(walk).await {
             let list = async || self.catalog.upload_walk(walk.bucket_id, start.as_deref(), PAGE).await;
-            let page = again(list).await?;
+            let page = self.again.call(list).await?;
             page.damaged.iter().for_each(|error| self.note_unread(walk, error));
             for upload in &page.found {
                 self.upload_repair(walk, upload.id).await?;
@@ -190,7 +189,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let mut start = None;
         loop {
             let list = async || self.catalog.part_walk(upload, start.as_deref(), PAGE).await;
-            let page = again(list).await?;
+            let page = self.again.call(list).await?;
             page.damaged.iter().for_each(|error| self.note_unread(walk, error));
             for (number, record) in &page.found {
                 let owner = ChunkOwner::part(upload, *number)?;
@@ -210,7 +209,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 return Ok(false);
             }
             let list = async || self.catalog.object_walk(walk.bucket_id, start.as_deref(), PAGE).await;
-            let page = again(list).await?;
+            let page = self.again.call(list).await?;
             page.damaged.iter().for_each(|error| self.note_unread(walk, error));
             let repairs = page.found.iter().map(|(name, object)| async move {
                 let owner = ChunkOwner::object(walk.bucket_id, name)?;
@@ -219,7 +218,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 }
                 let age = self.options.min_age;
                 let drop = async || self.catalog.object_drop_empty(walk.bucket, name, age).await;
-                if self.unless_unread(walk, again(drop).await)?.unwrap_or(false) {
+                if self.unless_unread(walk, self.again.call(drop).await)?.unwrap_or(false) {
                     let (bucket, id) = (walk.bucket, object.id);
                     tracing::warn!(bucket, name, %id, "deleted an object that had lost all its parts");
                 }
@@ -252,7 +251,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let mut has_any = false;
         for part in parts {
             let get = async || self.catalog.part_get(upload, part, Read::Fresh).await;
-            let found = self.unless_unread(walk, again(get).await)?;
+            let found = self.unless_unread(walk, self.again.call(get).await)?;
             // It is gone if the object is
             has_any |= !matches!(found, Some(None));
             if let Some(Some(record)) = found {

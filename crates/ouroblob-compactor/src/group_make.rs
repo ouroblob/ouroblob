@@ -27,7 +27,6 @@ use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
 use crate::VolumeKind;
-use crate::again::again;
 use crate::group_source::Source;
 use crate::group_source::Taken;
 use crate::group_writer::GroupWriter;
@@ -168,7 +167,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             try_join_all(group.volumes().map(check)).await?;
             self.check_is_new(started)?;
             // Before any chunk is said to be there, so that it can be restored from then on
-            again(async || self.catalog.group_create(&group).await).await?;
+            self.again.call(async || self.catalog.group_create(&group).await).await?;
             self.count(|numbers| numbers.groups_made += 1);
             tracing::debug!(group = %group.id, chunks = moved.len(), "made a group");
             self.survey.borrow_mut().add_new_group(group);
@@ -243,7 +242,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     async fn chunk_regroup(&self, chunk: Moved, started: Stopwatch) -> Result<(), Error> {
         self.check_is_new(started)?;
         // If it isn't so, the chunk was deleted or changed
-        if again(async || self.catalog.chunk_replace(&chunk.owner, &chunk.old, &[chunk.new]).await).await? {
+        if self
+            .again
+            .call(async || self.catalog.chunk_replace(&chunk.owner, &chunk.old, &[chunk.new]).await)
+            .await?
+        {
             self.count(|numbers| numbers.bytes_moved += chunk.length);
         }
         Ok(())
