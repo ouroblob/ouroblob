@@ -83,6 +83,36 @@ async fn test_stats_find_out_that_the_disk_fails() {
 }
 
 #[compio_sim::test]
+async fn test_a_shelf_is_full_until_stats_find_room() {
+    let disk = compio_sim::fs::Disk::current();
+    let shelf = Shelf::open("/shelf", OPTIONS).await.expect("creates it");
+    disk.set_capacity(disk.usage());
+    shelf.new_volume().await.expect_err("there is no room");
+    for _ in 0..2 {
+        shelf.stats().await.expect("the disk works");
+        assert!(shelf.full() && !shelf.failing());
+    }
+    disk.set_capacity(None);
+    shelf.stats().await.expect("the disk works");
+    assert!(!shelf.full() && !shelf.failing());
+}
+
+/// Each time, the file must be a new one: an old one says nothing about the room
+/// for another.
+#[compio_sim::test]
+async fn test_stats_leave_no_file_behind() {
+    let disk = compio_sim::fs::Disk::current();
+    let shelf = Shelf::open("/shelf", OPTIONS).await.expect("creates it");
+    let before = directory::list(Path::new("/shelf")).await.expect("lists it");
+    for (n, kind) in [(1, DiskOp::Write), (1, DiskOp::Sync), (100, DiskOp::Sync)] {
+        disk.fail_at(n, ENOSPC, OpFilter::any().kinds([kind]));
+        shelf.stats().await.expect("the disk works");
+        assert_eq!(shelf.full(), n == 1);
+        assert_eq!(directory::list(Path::new("/shelf")).await.expect("lists it"), before);
+    }
+}
+
+#[compio_sim::test]
 async fn test_clones_may_ask_for_stats_at_once() {
     let disk = compio_sim::fs::Disk::current();
     let shelf = Shelf::open("/shelf", OPTIONS).await.expect("creates it");
