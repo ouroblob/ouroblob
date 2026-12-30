@@ -16,6 +16,9 @@ mod listener;
 mod memory;
 mod meta;
 #[cfg(not(compio_sim))]
+#[allow(dead_code, reason = "nothing uses it yet")]
+mod meta_cache;
+#[cfg(not(compio_sim))]
 mod oxia;
 mod record;
 mod records;
