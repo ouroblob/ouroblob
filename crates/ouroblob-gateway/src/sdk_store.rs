@@ -62,7 +62,7 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
     ) -> Result<Self::ObjectWriter, StoreError> {
         let WriterOptions { headers, metadata, condition } = options;
         let condition = condition.map(sdk_condition);
-        let options = ouroblob_sdk::WriterOptions { headers, metadata, condition };
+        let options = ouroblob_sdk::WriterOptions { headers, metadata, condition, ..Default::default() };
         Ok(self.object_writer(bucket, name, options).await?)
     }
 
@@ -114,7 +114,11 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
         options: WriterOptions,
     ) -> Result<String, StoreError> {
         let WriterOptions { headers, metadata, .. } = options;
-        Ok(self.upload_create(bucket, name, UploadOptions { headers, metadata }).await?.id.to_string())
+        Ok(self
+            .upload_create(bucket, name, UploadOptions { headers, metadata, ..Default::default() })
+            .await?
+            .id
+            .to_string())
     }
 
     async fn upload_writer(&self, upload: &Upload, part: u32) -> Result<Self::PartWriter, StoreError> {
@@ -224,7 +228,7 @@ impl From<ouroblob_sdk::Bucket> for Bucket {
 
 impl From<ouroblob_sdk::Object> for Object {
     fn from(object: ouroblob_sdk::Object) -> Self {
-        let ouroblob_sdk::Object { size, etag, checksum, created, headers, metadata, parts } = object;
+        let ouroblob_sdk::Object { size, etag, checksum, created, headers, metadata, parts, .. } = object;
         let parts = parts.into_iter().map(ObjectPart::from).collect();
         Self { size, etag, checksum, modified: created, headers, metadata, parts }
     }

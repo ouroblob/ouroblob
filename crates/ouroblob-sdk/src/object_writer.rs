@@ -90,11 +90,11 @@ impl<C: Catalog + 'static, K: Cluster + 'static> ObjectWriter<C, K> {
     pub async fn close(self, etag: impl Into<String>, checksum: Option<String>) -> Result<Object, Error> {
         let Self { client, bucket, name, options, chunks, owner } = self;
         let Written { size, chunks, late } = chunks.finish().await?;
-        let WriterOptions { headers, metadata, condition } = options;
+        let WriterOptions { headers, metadata, tags, condition } = options;
         // Without chunks, it doesn't matter for which bucket they were written
-        let has_owner = (!chunks.is_empty()).then(|| owner.clone());
-        let object =
-            NewObject { size, etag: etag.into(), checksum, headers, metadata, chunks, owner: has_owner };
+        let for_owner = (!chunks.is_empty()).then(|| owner.clone());
+        let etag = etag.into();
+        let object = NewObject { size, etag, checksum, headers, metadata, tags, chunks, owner: for_owner };
         let created = SystemTime::now();
         let condition = Condition::of(condition.as_ref());
         match client.catalog.object_commit(&bucket, &name, object.clone(), condition).await {
@@ -107,8 +107,8 @@ impl<C: Catalog + 'static, K: Cluster + 'static> ObjectWriter<C, K> {
             result => result?,
         };
         client.add_late(owner, late);
-        let NewObject { size, etag, checksum, headers, metadata, .. } = object;
-        Ok(Object { size, etag, checksum, created, headers, metadata, parts: Vec::new() })
+        let NewObject { size, etag, checksum, headers, metadata, tags, .. } = object;
+        Ok(Object { size, etag, checksum, created, headers, metadata, tags, parts: Vec::new() })
     }
 }
 

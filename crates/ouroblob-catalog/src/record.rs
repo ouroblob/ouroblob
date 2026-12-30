@@ -45,6 +45,8 @@ pub struct NewObject {
     pub headers: Headers,
     /// What the user says about it.
     pub metadata: Headers,
+    /// What the user has sorted it by. It can change without the object.
+    pub tags: Headers,
     /// Its data, in order. An empty object has none.
     pub chunks: Vec<Chunk>,
     /// The owner that its chunks were written with. If it is given and the object has
@@ -70,6 +72,11 @@ pub struct ObjectRecord {
     pub headers: Headers,
     /// What the user says about it.
     pub metadata: Headers,
+    /// What the user has sorted it by. It can change without the object.
+    pub tags: Headers,
+    /// Tells the last change of the tags from others, if they were changed since the object
+    /// was written.
+    pub tagged: Option<Uuid>,
     /// Where its data is.
     pub contents: Contents,
     /// The ids of the objects that were there before it, the last one first, each followed by
@@ -113,6 +120,8 @@ pub struct NewUpload {
     pub headers: Headers,
     /// The metadata that the object will get.
     pub metadata: Headers,
+    /// The tags that the object will get.
+    pub tags: Headers,
 }
 
 /// An upload that was started, and neither completed nor aborted.

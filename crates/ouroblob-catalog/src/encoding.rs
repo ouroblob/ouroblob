@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use ouroblob_meta::keep_unknown;
 use ouroblob_meta::read_record;
+use ouroblob_meta::with_format;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
@@ -78,7 +79,12 @@ struct StoredObject {
     parts: Vec<StoredPartRef>,
     #[prost(string, optional, tag = "10")]
     checksum: Option<String>,
-    // 11 to 13 are taken by the next version
+    #[prost(btree_map = "string, string", tag = "11")]
+    tags: BTreeMap<String, String>,
+    /// Empty if the tags are those that it was written with.
+    #[prost(bytes = "vec", tag = "12")]
+    tagged: Vec<u8>,
+    // Nothing has ever written 13
     /// Ids, one after the other.
     #[prost(bytes = "vec", tag = "14")]
     replaced: Vec<u8>,
@@ -113,6 +119,8 @@ struct StoredUpload {
     /// 0 if nobody has aborted it.
     #[prost(uint64, tag = "6")]
     aborted_ms: u64,
+    #[prost(btree_map = "string, string", tag = "7")]
+    tags: BTreeMap<String, String>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -271,6 +279,8 @@ pub(crate) fn encode_object(object: &ObjectRecord, old: &[u8]) -> Vec<u8> {
         upload,
         parts,
         checksum: object.checksum.clone(),
+        tags: object.tags.clone(),
+        tagged: object.tagged.map(Vec::from).unwrap_or_default(),
         replaced: object.replaced.iter().flat_map(|id| *id.as_bytes()).collect(),
     };
     keep_unknown::<StoredObject>(stored.encode_to_vec(), old)
@@ -296,18 +306,23 @@ pub(crate) fn decode_object(key: &str, value: &[u8]) -> Result<ObjectRecord, Err
         checksum: object.checksum,
         headers: object.headers,
         metadata: object.metadata,
+        tags: object.tags,
+        tagged: optional_id(key, &object.tagged)?,
         contents,
         replaced: object.replaced.chunks(16).map(|bytes| id(key, bytes)).collect::<Result<_, _>>()?,
     })
 }
 
 pub(crate) fn encode_upload(upload: &StartedUpload, old: &[u8]) -> Vec<u8> {
-    let UploadRecord { created_ms, upload: NewUpload { headers, metadata } } = upload.record.clone();
+    let UploadRecord { created_ms, upload: NewUpload { headers, metadata, tags } } = upload.record.clone();
     let over = upload.completing.and_then(|completing| completing.over).map(Vec::from).unwrap_or_default();
     let completing_ms = upload.completing.map_or(0, |completing| completing.since_ms);
     let aborted_ms = upload.aborted_ms.unwrap_or_default();
-    let stored = StoredUpload { created_ms, headers, metadata, over, completing_ms, aborted_ms };
-    keep_unknown::<StoredUpload>(stored.encode_to_vec(), old)
+    // Older versions would make an object without them
+    let has_tags = !tags.is_empty();
+    let stored = StoredUpload { created_ms, headers, metadata, over, completing_ms, aborted_ms, tags };
+    let value = keep_unknown::<StoredUpload>(stored.encode_to_vec(), old);
+    if has_tags { with_format(value, 2) } else { value }
 }
 
 pub(crate) fn decode_upload(key: &str, value: &[u8]) -> Result<StartedUpload, Error> {
@@ -315,7 +330,7 @@ pub(crate) fn decode_upload(key: &str, value: &[u8]) -> Result<StartedUpload, Er
     let since_ms = upload.completing_ms;
     let over = optional_id(key, &upload.over)?;
     let completing = (since_ms != 0).then_some(Completing { over, since_ms });
-    let new = NewUpload { headers: upload.headers, metadata: upload.metadata };
+    let new = NewUpload { headers: upload.headers, metadata: upload.metadata, tags: upload.tags };
     let record = UploadRecord { created_ms: upload.created_ms, upload: new };
     let aborted_ms = (upload.aborted_ms != 0).then_some(upload.aborted_ms);
     Ok(StartedUpload { record, completing, aborted_ms })

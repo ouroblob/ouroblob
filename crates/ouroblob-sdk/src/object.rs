@@ -39,6 +39,8 @@ pub struct Object {
     pub headers: Headers,
     /// What the user says about it.
     pub metadata: Headers,
+    /// What the user has sorted it by.
+    pub tags: Headers,
     /// The parts that it was made of, or none if it was written at once.
     pub parts: Vec<PartRef>,
 }
@@ -97,12 +99,12 @@ impl Bucket {
 
 impl From<ObjectRecord> for Object {
     fn from(record: ObjectRecord) -> Self {
-        let ObjectRecord { size, etag, checksum, created_ms, headers, metadata, contents, .. } = record;
+        let ObjectRecord { size, etag, checksum, created_ms, headers, metadata, tags, contents, .. } = record;
         let parts = match contents {
             Contents::Chunks(_) => Vec::new(),
             Contents::Parts { parts, .. } => parts,
         };
-        Self { size, etag, checksum, created: time(created_ms), headers, metadata, parts }
+        Self { size, etag, checksum, created: time(created_ms), headers, metadata, tags, parts }
     }
 }
 
@@ -136,6 +138,8 @@ pub struct WriterOptions {
     pub headers: Headers,
     /// What the user says about it.
     pub metadata: Headers,
+    /// What the user has sorted it by.
+    pub tags: Headers,
     /// What must be true at the moment when the object starts to exist.
     pub condition: Option<Condition>,
 }
@@ -197,6 +201,8 @@ pub struct UploadOptions {
     pub headers: Headers,
     /// What the user says about it.
     pub metadata: Headers,
+    /// What the user has sorted it by.
+    pub tags: Headers,
 }
 
 #[cfg(test)]
