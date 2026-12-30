@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use compio::fs::File;
 use compio::fs::OpenOptions;
@@ -446,6 +447,40 @@ impl Shelf {
         // The new name first: a crash must not leave the file without one
         trash.sync().await?;
         volumes.sync().await
+    }
+
+    /// Removes the volumes for good that were moved to the trash at least `min_age`
+    /// ago, and returns how many.
+    ///
+    /// # Errors
+    ///
+    /// When the file system fails.
+    pub async fn trash_clean(&self, min_age: Duration) -> Result<usize, Error> {
+        let (volumes, trash) = (&self.0.volumes, &self.0.trash);
+        let mut old = Vec::new();
+        for name in trash.list().await? {
+            // One whose time is still to come isn't old
+            let age = trash.changed(&name).await?.and_then(|changed| changed.elapsed().ok());
+            if let Some(number) = volume_number(&name).filter(|_| age.is_some_and(|age| age >= min_age)) {
+                old.push((number, name));
+            }
+        }
+        if old.is_empty() {
+            return Ok(0);
+        }
+        // The one with the highest number stays, as it keeps the number from being
+        // used again. A crash must not take away the name that is seen here.
+        let mut highest = 0;
+        for sub in [volumes, trash] {
+            let names = sub.list().await?;
+            highest = names.iter().filter_map(|name| volume_number(name)).fold(highest, u64::max);
+            sub.sync().await?;
+        }
+        old.retain(|(number, _)| *number < highest);
+        for (_, name) in &old {
+            trash.remove_file(name).await?;
+        }
+        Ok(old.len())
     }
 
     async fn inspect(&self, id: VolumeId) -> Result<VolumeInfo, Error> {

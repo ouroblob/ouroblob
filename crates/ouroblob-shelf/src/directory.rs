@@ -9,6 +9,9 @@ use std::os::fd::IntoRawFd;
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::path::PathBuf;
+#[cfg(not(compio_sim))]
+use std::time::Duration;
+use std::time::SystemTime;
 
 use compio::fs::Dir;
 use compio::fs::File;
@@ -159,6 +162,26 @@ impl Directory {
         }
     }
 
+    /// Returns when a file was last written to or moved, or nothing if it is gone.
+    pub(crate) async fn changed(&self, name: &str) -> Result<Option<SystemTime>, Error> {
+        #[cfg(not(compio_sim))]
+        let changed = match self.descriptor() {
+            Ok(fd) => {
+                let name = name.to_owned();
+                blocking::run(move || read_changed(&fd, &name)).await
+            }
+            Err(error) => Err(error),
+        };
+        // A simulated disk doesn't know when it was moved
+        #[cfg(compio_sim)]
+        let changed = async { self.dir()?.metadata(name).await?.modified() }.await;
+        match changed {
+            Ok(changed) => Ok(Some(changed)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(Error::io(self.path_of(name))(error)),
+        }
+    }
+
     /// Removes a file, unless it is gone already.
     pub(crate) async fn remove_file(&self, name: &str) -> Result<(), Error> {
         self.remove(name).await.map_err(Error::io(self.path_of(name)))
@@ -191,6 +214,14 @@ impl Directory {
         };
         synced.await.map_err(Error::io(&self.path))
     }
+}
+
+/// Returns when a file was last written to or moved, which compio can't tell.
+#[cfg(not(compio_sim))]
+fn read_changed(dir: &OwnedFd, name: &str) -> io::Result<SystemTime> {
+    let stat = rustix::fs::statat(dir, name, rustix::fs::AtFlags::empty())?;
+    let seconds = u64::try_from(stat.st_ctime).unwrap_or_default();
+    Ok(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
 }
 
 /// Lists an open directory.
