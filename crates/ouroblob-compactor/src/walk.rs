@@ -96,13 +96,14 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         }
 
         let damaged = if aim == Aim::LastCopies { Vec::new() } else { self.known.damaged() };
-        let listed = Listed::default();
+        let (listed, mut settled) = (Listed::default(), BTreeMap::new());
         listed.volumes.borrow_mut().extend(damaged.into_iter().map(|volume| (volume, false)));
         // The shelves that no new record can list any more
         if aim == Aim::All {
             for (shelf, leaving) in &self.view().leaving {
                 if !leaving.is_drained && self.is_settled(*shelf, leaving).await {
                     listed.shelves.borrow_mut().insert(*shelf, false);
+                    settled.insert(*shelf, *leaving);
                 }
             }
         }
@@ -231,14 +232,18 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         if aim != Aim::LastCopies && is_complete.get() {
             for (shelf, is_listed) in listed.shelves.into_inner() {
                 let is_grouped = self.survey.borrow().grouped.keys().any(|volume| volume.shelf == shelf);
-                let Some(leaving) = self.view().leaving.get(&shelf).copied() else { continue };
+                let leaving = settled[&shelf];
                 // Its node may have written to it in the meantime
                 if is_listed || is_grouped || !self.is_settled(shelf, &leaving).await {
                     continue;
                 }
-                let (from, to) = (ShelfState::Draining, ShelfState::Drained);
-                match self.cluster.shelf_set_state(leaving.uuid, from, to).await {
-                    Ok(()) => tracing::info!(%shelf, "nothing needs the shelf any more, so its disk can go"),
+                // It may have been used again since the walk began, whatever its state is now
+                let Leaving { uuid, version, .. } = leaving;
+                match self.cluster.shelf_replace_state(uuid, version, ShelfState::Drained).await {
+                    Ok(true) => {
+                        tracing::info!(%shelf, "nothing needs the shelf any more, so its disk can go")
+                    }
+                    Ok(false) => {}
                     Err(error) => {
                         self.note_problem();
                         tracing::warn!(%shelf, %error, "can't tell that nothing needs the shelf any more");

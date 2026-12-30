@@ -8,6 +8,7 @@ use crate::Error;
 use crate::NewShelf;
 use crate::NodeRecord;
 use crate::NodeStats;
+use crate::RecordVersion;
 use crate::ShelfRecord;
 use crate::ShelfState;
 use crate::ShelfStats;
@@ -53,13 +54,13 @@ pub trait Meta {
     /// When the store fails or has a damaged record.
     async fn shelf_find_fresh(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error>;
 
-    /// Returns all shelves that were ever registered, in the order of their ids. It always
-    /// asks the store.
+    /// Returns all shelves that were ever registered, in the order of their ids, and which
+    /// write each record is from. It always asks the store.
     ///
     /// # Errors
     ///
     /// When the store fails or has a damaged record.
-    async fn shelf_records(&self) -> Result<Vec<ShelfRecord>, Error>;
+    async fn shelf_records(&self) -> Result<Vec<(ShelfRecord, RecordVersion)>, Error>;
 
     /// Changes the state of a registered shelf from `from` to `to`, and nothing
     /// else of it. If it is `to` already, that is fine, so trying again after an
@@ -69,6 +70,21 @@ pub trait Meta {
     ///
     /// When there is no such shelf, it is in another state, or the store fails.
     async fn shelf_set_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error>;
+
+    /// Changes the state of a registered shelf, and nothing else of it, but only if nobody has
+    /// written its record since `version`. Then the state wasn't another one in between either,
+    /// which [`shelf_set_state`](Self::shelf_set_state) can't tell. Returns whether it was so.
+    /// If a reply gets lost, it may be done although this says no.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such shelf, or the store fails.
+    async fn shelf_replace_state(
+        &self,
+        uuid: Uuid,
+        version: RecordVersion,
+        to: ShelfState,
+    ) -> Result<bool, Error>;
 
     /// Says that `node`, which is this process, has the shelf. Doing it again
     /// changes nothing, unless the claim was lost.

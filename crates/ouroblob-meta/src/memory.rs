@@ -322,16 +322,16 @@ impl Meta for MemoryMeta {
         self.shelf_find(uuid).await
     }
 
-    async fn shelf_records(&self) -> Result<Vec<ShelfRecord>, Error> {
+    async fn shelf_records(&self) -> Result<Vec<(ShelfRecord, RecordVersion)>, Error> {
         self.check()?;
         let state = self.store.lock();
         let found = state.records.range(key::SHELVES.to_owned()..key::SHELVES_END.to_owned());
         let shelves = found.map(|(key, record)| {
             let uuid = key::registered_shelf(key).ok_or_else(|| encoding::invalid(key, "it has no UUID"))?;
-            encoding::decode_shelf(key, uuid, &record.value)
+            Ok::<_, Error>((encoding::decode_shelf(key, uuid, &record.value)?, record.version))
         });
         let mut shelves = shelves.collect::<Result<Vec<_>, _>>()?;
-        shelves.sort_by_key(|shelf| shelf.id);
+        shelves.sort_by_key(|(shelf, _)| shelf.id);
         Ok(shelves)
     }
 
@@ -350,6 +350,25 @@ impl Meta for MemoryMeta {
         let value = encoding::encode_shelf(&ShelfRecord { state: to, ..record }, value);
         store.put(key, value, None);
         Ok(())
+    }
+
+    async fn shelf_replace_state(
+        &self,
+        uuid: Uuid,
+        version: RecordVersion,
+        to: ShelfState,
+    ) -> Result<bool, Error> {
+        self.check()?;
+        let mut store = self.store.lock();
+        let key = key::shelf(uuid);
+        let found = store.records.get(&key).ok_or(Error::UnknownShelf { uuid })?;
+        if found.version != version {
+            return Ok(false);
+        }
+        let record = ShelfRecord { state: to, ..encoding::decode_shelf(&key, uuid, &found.value)? };
+        let value = encoding::encode_shelf(&record, &found.value);
+        store.put(key, value, None);
+        Ok(true)
     }
 
     async fn shelf_claim(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error> {

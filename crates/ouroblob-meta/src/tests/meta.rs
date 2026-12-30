@@ -78,6 +78,7 @@ macro_rules! meta_tests {
             test_the_state_changes_and_the_index_still_finds_the_shelf
             test_an_unknown_shelf_has_no_state
             test_a_state_changes_only_from_the_expected_one
+            test_a_state_changes_only_over_the_expected_write
             test_all_shelves_are_listed_with_their_states
             test_one_of_two_that_race_to_change_a_state_wins
             test_a_claimed_shelf_is_refused_to_others
@@ -195,10 +196,35 @@ pub(crate) async fn test_all_shelves_are_listed_with_their_states(cluster: &impl
     }
     // Neither claims nor stats are among them
     meta.shelf_claim(shelves[0].id, new_node(cluster)).await.expect("claims it");
-    let mut listed = meta.shelf_records().await.expect("lists them");
+    let listed = meta.shelf_records().await.expect("lists them");
+    let mut listed: Vec<_> = listed.into_iter().map(|(shelf, _)| shelf).collect();
     assert!(listed.is_sorted_by_key(|shelf| shelf.id));
     listed.retain(|shelf| shelves.iter().any(|known| known.id == shelf.id));
     assert_eq!(listed, shelves);
+}
+
+pub(crate) async fn test_a_state_changes_only_over_the_expected_write(cluster: &impl Cluster) {
+    let meta = cluster.join().await;
+    let shelf = meta.shelf_register(new_shelf(cluster)).await.expect("registers it");
+    let uuid = shelf.shelf.uuid;
+    let version = async || {
+        let listed = meta.shelf_records().await.expect("lists them");
+        listed.into_iter().find(|(found, _)| found.id == shelf.id).expect("it is there").1
+    };
+    let first = version().await;
+    assert!(meta.shelf_replace_state(uuid, first, ShelfState::Draining).await.expect("works"));
+    let draining = version().await;
+    // The same state again is another write
+    for (from, to) in [(ShelfState::Draining, ShelfState::Active), (ShelfState::Active, ShelfState::Draining)]
+    {
+        meta.shelf_set_state(uuid, from, to).await.expect("changes it");
+    }
+    assert!(!meta.shelf_replace_state(uuid, draining, ShelfState::Drained).await.expect("works"));
+    let expected = ShelfRecord { state: ShelfState::Draining, ..shelf.clone() };
+    assert_eq!(cluster.shelf(shelf.id).await, Some(expected));
+    assert!(meta.shelf_replace_state(uuid, version().await, ShelfState::Drained).await.expect("works"));
+    let expected = ShelfRecord { state: ShelfState::Drained, ..shelf.clone() };
+    assert_eq!(cluster.shelf(shelf.id).await, Some(expected));
 }
 
 pub(crate) async fn test_an_unknown_shelf_has_no_state(cluster: &impl Cluster) {

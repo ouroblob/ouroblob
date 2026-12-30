@@ -34,8 +34,7 @@ Take disks out of service. Each reads only `[oxia]` of the config file:
   ouroblob drain <config file> shelf <id>           Move the data of a shelf to others
   ouroblob drain <config file> node <id>            The same for all shelves of a node
   ouroblob undrain <config file> shelf|node <id>    Use them again
-  ouroblob forget <config file> <id> [--force]      Give up on a shelf that is drained, or on
-                                                    any one, whatever is lost with it
+  ouroblob forget <config file> <id>                Give up on a shelf that is drained
 ";
 
 const VERSION: &str = concat!("ouroblob ", env!("CARGO_PKG_VERSION"), "\n");
@@ -66,14 +65,7 @@ impl Command {
             [verb, config, what, more @ ..] => {
                 let id = |id: &OsString| id.to_str().and_then(|id| id.parse().ok()).ok_or(Error::Arguments);
                 let task = match (verb.to_str(), what.to_str(), more) {
-                    (Some("forget"), _, _) => {
-                        let is_forced = match more {
-                            [] => false,
-                            [force] if force == "--force" => true,
-                            _ => return Err(Error::Arguments),
-                        };
-                        Task::Forget { shelf: ShelfId::new(id(what)?), is_forced }
-                    }
+                    (Some("forget"), _, []) => Task::Forget(ShelfId::new(id(what)?)),
                     (Some(verb @ ("drain" | "undrain")), Some(kind), [which]) => {
                         let which = match kind {
                             "shelf" => Which::Shelf(ShelfId::new(id(which)?)),

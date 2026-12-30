@@ -13,6 +13,7 @@ use ouroblob_meta::Cluster;
 use ouroblob_meta::Error;
 use ouroblob_meta::Meta;
 use ouroblob_meta::Node;
+use ouroblob_meta::RecordVersion;
 use ouroblob_meta::ShelfState;
 use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
@@ -27,7 +28,7 @@ pub(crate) struct ClusterView {
     pub(crate) nodes: Vec<Node>,
     /// The shelves that a live node has, with their nodes.
     pub(crate) shelves: BTreeMap<ShelfId, NodeId>,
-    /// The shelves that should become empty, whether a node has them or not.
+    /// The shelves that should become empty, or are gone, whether a node has them or not.
     pub(crate) leaving: BTreeMap<ShelfId, Leaving>,
 }
 
@@ -35,9 +36,11 @@ pub(crate) struct ClusterView {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Leaving {
     pub(crate) uuid: Uuid,
+    /// The write of its record that says so. Another one may come after it was used again.
+    pub(crate) version: RecordVersion,
     /// Whether the cluster was told that nothing is on it any more.
     pub(crate) is_drained: bool,
-    /// When this process has found out that it should.
+    /// When this process has found out about that write.
     pub(crate) since: Instant,
 }
 
@@ -58,14 +61,16 @@ impl<C, M: Cluster + Meta, N> Compactor<C, M, N> {
         let last = self.view().leaving.clone();
         let leaving = match self.cluster.shelf_records().await {
             Ok(records) => {
-                let leaving = records.into_iter().filter_map(|record| {
+                let leaving = records.into_iter().filter_map(|(record, version)| {
                     let is_drained = match record.state {
                         ShelfState::Draining => false,
-                        ShelfState::Drained => true,
+                        // Nothing lists what was on a shelf that is gone, or it is repaired
+                        ShelfState::Drained | ShelfState::Removed => true,
                         _ => return None,
                     };
-                    let since = last.get(&record.id).map_or_else(Instant::now, |last| last.since);
-                    Some((record.id, Leaving { uuid: record.shelf.uuid, is_drained, since }))
+                    let last = last.get(&record.id).filter(|last| last.version == version);
+                    let since = last.map_or_else(Instant::now, |last| last.since);
+                    Some((record.id, Leaving { uuid: record.shelf.uuid, version, is_drained, since }))
                 });
                 leaving.collect()
             }

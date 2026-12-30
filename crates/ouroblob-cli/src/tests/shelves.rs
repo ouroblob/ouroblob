@@ -30,7 +30,7 @@ async fn node(store: &MemoryStore) -> MemoryMeta {
 }
 
 async fn states(meta: &MemoryMeta) -> Vec<ShelfState> {
-    meta.shelf_records().await.expect("works").iter().map(|shelf| shelf.state).collect()
+    meta.shelf_records().await.expect("works").iter().map(|(shelf, _)| shelf.state).collect()
 }
 
 #[compio::test]
@@ -56,17 +56,17 @@ async fn test_a_shelf_or_a_whole_node_goes_out_of_service_and_back() {
 }
 
 #[compio::test]
-async fn test_only_a_drained_shelf_is_forgotten_unless_that_is_forced() {
+async fn test_only_a_drained_shelf_is_forgotten() {
     use ShelfState::*;
     let meta = node(&MemoryStore::new()).await;
-    let forget = |shelf, is_forced| Task::Forget { shelf: ShelfId::new(shelf), is_forced };
-    work(&meta, forget(1, false)).await.expect_err("it is in use");
+    let forget = |shelf| Task::Forget(ShelfId::new(shelf));
+    work(&meta, forget(1)).await.expect_err("it is in use");
     work(&meta, Task::Drain(Which::Node(NODE))).await.expect("works");
-    work(&meta, forget(1, false)).await.expect_err("it is not empty yet");
+    work(&meta, forget(1)).await.expect_err("it is not empty yet");
     meta.shelf_set_state(Uuid::from_u128(1), Draining, Drained).await.expect("it is draining");
-    work(&meta, forget(1, false)).await.expect("it is empty");
-    work(&meta, forget(2, true)).await.expect("it is forced");
-    assert_eq!(states(&meta).await, [Removed, Removed]);
+    work(&meta, forget(1)).await.expect("it is empty");
+    work(&meta, forget(1)).await.expect("it is done already");
+    assert_eq!(states(&meta).await, [Removed, Draining]);
     work(&meta, Task::Undrain(Which::Shelf(ShelfId::new(1)))).await.expect_err("it is gone for good");
 }
 
