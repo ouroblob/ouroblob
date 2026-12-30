@@ -13,6 +13,7 @@ use compio_sim::fs::Disk;
 use compio_sim::fs::DiskImage;
 use compio_sim::fs::DiskOp;
 use compio_sim::fs::OpFilter;
+use compio_sim::fs::TraceEntry;
 use compio_sim::fs::power_loss;
 use compio_sim::rand::below;
 use compio_sim::time::elapsed;
@@ -137,9 +138,11 @@ impl Cluster {
     fn check_reports(&self, free_bytes: u64, since: Duration) {
         let mut online = 0;
         for (dir, uuid) in DISKS {
-            // Its first volume is synced as the shelf is opened
+            // A crash may have left its first volume, which is synced as the shelf is opened. If
+            // it can't even be looked at, the shelf isn't opened, and later it may be fine.
             let files = ["probe", "volumes/1.vol"].map(|file| Disk::current().trace(format!("{dir}/{file}")));
-            let failed = files.concat().iter().any(|op| op.at >= since && op.result == Some(Err(EIO)));
+            let counts = |op: &TraceEntry| op.at >= since && op.kind != DiskOp::Stat;
+            let failed = files.concat().iter().any(|op| counts(op) && op.result == Some(Err(EIO)));
             let status = if failed { ShelfStatus::Failing } else { ShelfStatus::Online };
             online += u64::from(!failed);
             let shelf = self.ids[&Uuid::from_u128(uuid)];
