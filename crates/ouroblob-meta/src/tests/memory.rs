@@ -93,3 +93,15 @@ async fn test_a_write_goes_wrong_as_it_was_told() {
     store.set_away(false);
     assert_eq!(records.record_get("a").await.expect("works"), None, "it wasn't done");
 }
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_the_store_is_away_for_one_process_only() {
+    let store = MemoryStore::new();
+    let (first, second) = (store.connect(), store.connect());
+    first.set_away(true);
+    assert!(first.record_get("a").await.is_err());
+    assert_eq!(second.record_get("a").await.expect("works"), None);
+    first.set_away(false);
+    assert_eq!(first.record_get("a").await.expect("works again"), None);
+}
