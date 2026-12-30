@@ -2,6 +2,7 @@ use bytes::Bytes;
 
 use crate::Bucket;
 use crate::Object;
+use crate::ObjectList;
 use crate::Range;
 use crate::WriterOptions;
 
@@ -70,6 +71,20 @@ pub trait Store: 'static {
     ) -> Result<Self::ObjectReader, StoreError>;
     /// Returns what is known about an object.
     async fn object_head(&self, bucket: &str, name: &str) -> Result<Object, StoreError>;
+    /// Lists the objects whose names start with `prefix`, up to `limit` names and
+    /// common prefixes together.
+    ///
+    /// Names with `delimiter` after the prefix are not listed, but what they start
+    /// with, up to the delimiter, once. Only names after `start_after` count. If
+    /// that is a common prefix itself, those that start with it don't either.
+    async fn object_list(
+        &self,
+        bucket: &str,
+        prefix: &str,
+        delimiter: Option<&str>,
+        start_after: Option<&str>,
+        limit: usize,
+    ) -> Result<ObjectList, StoreError>;
     /// Removes an object. If there is none, that is fine.
     async fn object_delete(&self, bucket: &str, name: &str) -> Result<(), StoreError>;
 }

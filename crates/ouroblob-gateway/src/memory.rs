@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ops::Bound;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
@@ -8,7 +9,10 @@ use std::time::SystemTime;
 use bytes::Bytes;
 
 use crate::Bucket;
+use crate::Condition;
 use crate::Object;
+use crate::ObjectEntry;
+use crate::ObjectList;
 use crate::ObjectReader;
 use crate::ObjectWriter;
 use crate::Range;
@@ -59,6 +63,17 @@ impl State {
 impl MemoryBucket {
     fn object(&self, name: &str) -> Result<&MemoryObject, StoreError> {
         self.objects.get(name).ok_or(StoreError::NoObject)
+    }
+
+    fn check(&self, name: &str, condition: Option<&Condition>) -> Result<(), StoreError> {
+        match (condition, self.object(name)) {
+            (Some(Condition::Absent), Ok(_)) => Err(StoreError::ConditionFailed),
+            (Some(Condition::Etag(_)), Err(error)) => Err(error),
+            (Some(Condition::Etag(etag)), Ok(found)) if found.object.etag != *etag => {
+                Err(StoreError::ConditionFailed)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Makes an object of the data, or replaces it.
@@ -138,6 +153,45 @@ impl Store for MemoryStore {
         Ok(self.lock().bucket(bucket)?.object(name)?.object.clone())
     }
 
+    async fn object_list(
+        &self,
+        bucket: &str,
+        prefix: &str,
+        delimiter: Option<&str>,
+        start_after: Option<&str>,
+        limit: usize,
+    ) -> Result<ObjectList, StoreError> {
+        let mut state = self.lock();
+        let mut list = ObjectList::default();
+        let mut last = start_after.map(str::to_owned);
+        for (name, found) in
+            state.bucket(bucket)?.objects.range::<str, _>((Bound::Included(prefix), Bound::Unbounded))
+        {
+            let Some(rest) = name.strip_prefix(prefix) else { break };
+            let common = delimiter.and_then(|delimiter| {
+                rest.find(delimiter).map(|at| &name[..prefix.len() + at + delimiter.len()])
+            });
+            if start_after.is_some_and(|after| name.as_str() <= after)
+                || common.is_some() && common == last.as_deref()
+            {
+                continue;
+            }
+            if list.objects.len() + list.prefixes.len() == limit {
+                list.next = last;
+                break;
+            }
+            last = Some(common.unwrap_or(name).to_owned());
+            match common {
+                Some(common) => list.prefixes.push(common.to_owned()),
+                None => {
+                    let Object { size, etag, modified, .. } = found.object.clone();
+                    list.objects.push(ObjectEntry { name: name.clone(), size, etag, modified });
+                }
+            }
+        }
+        Ok(list)
+    }
+
     async fn object_delete(&self, bucket: &str, name: &str) -> Result<(), StoreError> {
         self.lock().bucket(bucket)?.objects.remove(name);
         Ok(())
@@ -163,6 +217,7 @@ impl ObjectWriter for MemoryObjectWriter {
     async fn close(self, etag: String) -> Result<Object, StoreError> {
         let mut state = self.store.lock();
         let bucket = state.bucket(&self.bucket)?;
+        bucket.check(&self.name, self.options.condition.as_ref())?;
         Ok(bucket.put(&self.name, self.options, self.data, etag))
     }
 }
