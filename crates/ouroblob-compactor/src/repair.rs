@@ -52,6 +52,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Does what goes before all other work. Whatever is less urgent calls this before each
     /// thing that takes a while.
     pub(crate) async fn step(&self) {
+        // Whoever has it may repair for a long time, and everything else waits for that
+        let _stepping = self.stepping.lock().await;
+        // It may have been stopped in the middle of that
+        self.nodes.rates.is_repair.set(false);
         self.pause().await;
         if self.shelves.are_back.take()
             && let Err(error) = self.survey_take().await
