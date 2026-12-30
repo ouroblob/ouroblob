@@ -413,3 +413,7 @@ impl Again {
         }
     }
 }
+
+#[cfg(all(test, compio_sim))]
+#[path = "tests/compactor.rs"]
+mod tests;

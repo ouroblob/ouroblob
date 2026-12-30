@@ -1,8 +1,11 @@
 //! Missing copies are made.
 
 use std::time::Duration;
+use std::time::Instant;
 
+use compio::runtime::spawn;
 use compio::time::sleep;
+use ouroblob_compactor::CompactorOptions;
 use ouroblob_types::ShelfId;
 
 use crate::scene::SECOND;
@@ -113,4 +116,52 @@ async fn test_no_shelf_gets_two_copies_when_it_comes_back() {
     node.end_session();
     node.start().await;
     scene.check(3).await;
+}
+
+/// Each of nine nodes helps, as fast as it is allowed to.
+#[compio_sim::test]
+async fn test_a_lost_node_is_repaired_by_all_others_at_once() {
+    const RATE: u64 = 8 << 10;
+    let scene = Scene::new(10).await;
+    for index in 0..200 {
+        scene.put(&format!("{index}"), Duration::ZERO).await;
+    }
+    let options = CompactorOptions { max_rate: 1 << 10, repair_rate: RATE, ..options() };
+    let (_, compactor) = scene.compactor(options, 0.0);
+    compactor.round().await.expect("works");
+    let lost = &scene.nodes()[0];
+    let bytes: u64 = lost.volumes().await.expect("it runs").iter().map(|volume| volume.length).sum();
+    lost.lose();
+    compactor.round().await.expect("works");
+    scene.client.nodes.moved.borrow_mut().clear();
+    // Now it counts as lost
+    sleep(31 * SECOND).await;
+    let start = Instant::now();
+    let work = spawn(async move { compactor.round().await });
+    let is_repaired = async || {
+        for index in 0..200 {
+            let name = format!("{index}");
+            let object = scene.client.object_get(&name).await.expect("it is there");
+            let chunks = scene.client.chunks(&name, &object).await.expect("they are there");
+            let mut offsets = chunks.iter().flat_map(|(_, chunk)| &chunk.offsets);
+            if offsets.any(|offset| offset.shelf == lost.shelf_id()) {
+                return false;
+            }
+        }
+        true
+    };
+    while !is_repaired().await {
+        sleep(SECOND).await;
+    }
+    let time = start.elapsed().as_secs();
+    drop(work);
+    scene.check(3).await;
+    // One after the other would take ten times as long: all is read and written once
+    assert!(time < 2 * bytes / RATE / 4, "{time} s for {bytes} bytes");
+    let moved = scene.client.nodes.moved.borrow();
+    assert_eq!(moved.len(), 9);
+    for (node, moved) in &*moved {
+        // The last chunks of all tasks need no time
+        assert!(*moved < RATE * (time + 1) + 32 * 20_000, "{moved} bytes for node {node}");
+    }
 }

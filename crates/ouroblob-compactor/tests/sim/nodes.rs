@@ -1,4 +1,6 @@
 use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
@@ -38,6 +40,8 @@ pub struct RemoteNodes {
     pub after: Hook,
     /// Whether it is told by nodes that are sick, and what it writes is on disk.
     pub is_compactor: bool,
+    /// How many bytes of chunks a compactor has read from each node, and written to it.
+    pub moved: Rc<RefCell<BTreeMap<NodeId, u64>>>,
 }
 
 /// Is told the name and the shelf of some calls to nodes when they are done. The answer takes as long as
@@ -197,16 +201,24 @@ impl Nodes for RemoteNodes {
 
     async fn chunk_read(&self, offset: Offset, crc32c: u32) -> Result<Bytes, Error> {
         self.reach(self.at(offset.shelf), false).await?;
+        let count = |bytes: usize| {
+            if self.is_compactor {
+                *self.moved.borrow_mut().entry(self.at(offset.shelf).id).or_default() += bytes as u64;
+            }
+        };
         let read = async {
             let running = self.at(offset.shelf).running()?;
             let volume = running.shelf.volume_open(offset.volume).await.map_err(damaged(offset.into()))?;
             volume.read_expected(offset, crc32c, None).await.map_err(damaged(offset.into()))
         };
-        self.call(read).await
+        self.call(read).await.inspect(|data| count(data.len()))
     }
 
     async fn chunk_write(&self, node: NodeId, owner: Bytes, data: Bytes) -> Result<Offset, Error> {
         self.reach(self.node(node), true).await?;
+        if self.is_compactor {
+            *self.moved.borrow_mut().entry(node).or_default() += data.len() as u64;
+        }
         self.call(self.node(node).write(owner, data, self.is_compactor)).await
     }
 
