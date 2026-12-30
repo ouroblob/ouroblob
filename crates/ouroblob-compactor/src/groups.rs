@@ -10,7 +10,6 @@ use std::pin::pin;
 use std::time::Duration;
 use std::time::Instant;
 
-use bytes::Bytes;
 use futures_util::StreamExt;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::GroupRecord;
@@ -165,11 +164,6 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Returns how many volumes of a group are lost.
     pub(crate) fn group_lost(&self, group: &GroupRecord) -> usize {
         self.group_states(group).iter().filter(|state| matches!(state, State::Lost)).count()
-    }
-
-    /// Returns how many volumes a group can still lose until data is lost.
-    pub(crate) fn group_spare(&self, group: &GroupRecord) -> usize {
-        group.parity.len().saturating_sub(self.group_lost(group))
     }
 
     fn group_states(&self, group: &GroupRecord) -> Vec<State> {
@@ -387,7 +381,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         Ok(())
     }
 
-    /// Writes the used chunks of these volumes as copies. Returns whether these were all.
+    /// Writes the used chunks of these volumes, which are in groups, as copies: as many as the
+    /// bucket wants, or as it takes to survive what a whole group does. A chunk stays in its
+    /// group if that can lose more now than the copies. Returns whether all were written.
     pub(crate) async fn sources_scatter(&self, sources: &mut VecDeque<Source>) -> Result<bool, Error> {
         let buckets = self.again.call(async || self.catalog.bucket_list().await).await?.into_iter();
         let replicas: HashMap<_, _> =
@@ -396,10 +392,39 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         while let Some(source) = sources.pop_front() {
             let (taken, replicas) = (Taken::default(), &replicas);
             let copies = self.source_chunks(&source, &taken).map(|chunk| async move {
-                let (used, data) = chunk?;
+                let (UsedChunk { listed, owner, chunk }, data) = chunk?;
+                self.pause().await;
+                let group = self.survey.borrow().group_of(listed.offset.into()).ok_or(Error::NoCopy)?;
                 // A part doesn't tell its bucket. If it needs more, they are made later
-                let wanted = used.owner.bucket().and_then(|bucket| replicas.get(&bucket)).copied();
-                self.chunk_scatter(used, data, wanted.unwrap_or(1)).await
+                let wanted = owner.bucket().and_then(|bucket| replicas.get(&bucket)).copied();
+                let wanted = wanted.unwrap_or_default().max(group.parity.len() + 1);
+                // More than the volumes that the group can lose now
+                let is_enough =
+                    |copies: usize| copies > group.parity.len().saturating_sub(self.group_lost(&group));
+                let (good, mut nodes) = (self.good_nodes(), Vec::new());
+                while nodes.len() < wanted
+                    && let Some(node) = node_pick(&good, &nodes, None, chunk.length)
+                {
+                    nodes.push(node);
+                }
+                if !is_enough(nodes.len()) {
+                    return Err(Error::NoRoom);
+                }
+
+                let started = Stopwatch::start();
+                let nowhere = (Vec::new(), None);
+                let offsets = self.copies_write((listed.owner, data), wanted, nowhere, Vec::new()).await;
+                self.check_is_new(started)?;
+                // A node may have failed, or a volume that was away may be back
+                if !is_enough(offsets.len()) {
+                    return Err(Error::NoRoom);
+                }
+                // If it isn't so, the chunk was deleted or changed
+                let replace = async || self.catalog.chunk_replace(&owner, &chunk.offsets, &offsets).await;
+                if self.again.call(replace).await? {
+                    self.count(|numbers| numbers.copies_made += offsets.len() as u64);
+                }
+                Ok(())
             });
             let mut copies = pin!(copies.buffer_unordered(WRITES));
             let mut moves = Moves::default();
@@ -412,42 +437,6 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             are_whole &= moves.is_whole;
         }
         Ok(are_whole)
-    }
-
-    /// Writes copies of a chunk that is in a group: as many as wanted, or as it takes to
-    /// survive what a whole group does. It stays in its group if that can lose more now than
-    /// the copies.
-    async fn chunk_scatter(&self, used: UsedChunk, data: Bytes, wanted: usize) -> Result<(), Error> {
-        self.pause().await;
-        let UsedChunk { listed, owner, chunk } = used;
-        let group = self.survey.borrow().group_of(listed.offset.into()).ok_or(Error::NoCopy)?;
-        let wanted = wanted.max(group.parity.len() + 1);
-        let (good, mut nodes) = (self.good_nodes(), Vec::new());
-        while nodes.len() < wanted
-            && let Some(node) = node_pick(&good, &nodes, None, chunk.length)
-        {
-            nodes.push(node);
-        }
-        let is_enough = |copies: usize| copies > self.group_spare(&group);
-        if !is_enough(nodes.len()) {
-            return Err(Error::NoRoom);
-        }
-        let started = Stopwatch::start();
-        let offsets = self.copies_write((listed.owner, data), wanted, (Vec::new(), None), Vec::new()).await;
-        self.check_is_new(started)?;
-        // A node may have failed, or a volume that was away may be back
-        if !is_enough(offsets.len()) {
-            return Err(Error::NoRoom);
-        }
-        // If it isn't so, the chunk was deleted or changed
-        if self
-            .again
-            .call(async || self.catalog.chunk_replace(&owner, &chunk.offsets, &offsets).await)
-            .await?
-        {
-            self.count(|numbers| numbers.copies_made += offsets.len() as u64);
-        }
-        Ok(())
     }
 }
 
