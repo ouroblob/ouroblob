@@ -2355,6 +2355,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
+name = "ouroblob-archive"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "compio",
+ "compio-dst",
+ "fastrand",
+ "futures-channel",
+ "futures-rustls",
+ "futures-util",
+ "hyper",
+ "ouroblob-signature",
+ "quick-xml",
+ "serde",
+ "sha2",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "ouroblob-catalog"
 version = "0.1.0"
 dependencies = [
