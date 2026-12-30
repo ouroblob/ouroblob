@@ -1,8 +1,12 @@
 //! How all chunks are found that the catalog lists.
 
 use std::collections::BTreeSet;
+use std::pin::pin;
 use std::time::Duration;
 
+use futures_util::StreamExt;
+use futures_util::TryStreamExt;
+use futures_util::stream;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Chunk;
 use ouroblob_catalog::ChunkOwner;
@@ -25,6 +29,8 @@ use crate::listed::ListedVolumes;
 
 /// How many records are listed at once.
 const PAGE: usize = 1000;
+/// How many objects are looked at at the same time.
+const OBJECTS: usize = 8;
 
 /// What to do with the chunks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,7 +154,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 return Ok(false);
             }
             let page = self.catalog.object_list(walk.bucket, "", "", &start, PAGE).await?;
-            for (name, object) in &page.objects {
+            let repairs = page.objects.iter().map(|(name, object)| async move {
                 let owner = ChunkOwner::object(walk.bucket_id, name)?;
                 if !self.object_repair(walk, &owner, object).await?
                     && walk.aim == Aim::All
@@ -157,7 +163,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     let (bucket, id) = (walk.bucket, object.id);
                     tracing::warn!(bucket, name, %id, "deleted an object that had lost all its parts");
                 }
-            }
+                Ok::<_, Error>(())
+            });
+            pin!(stream::iter(repairs).buffer_unordered(OBJECTS)).try_collect::<()>().await?;
             after = page.next;
         }
         Ok(true)
@@ -210,6 +218,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         };
         let is_meant = |chunk: &&Chunk| walk.aim == Aim::All || self.copies_left(chunk) == 1;
         for chunk in chunks.iter().filter(|chunk| !is_grouped(chunk) && is_meant(chunk)) {
+            // The next walk begins at once if this ends early
+            if self.copies_left(chunk) < walk.replicas && !self.may_go_on(walk).await {
+                return;
+            }
             if let Err(error) = self.chunk_repair(owner, chunk, walk.replicas).await {
                 self.note_problem();
                 tracing::warn!(%owner, %error, "can't repair a chunk");

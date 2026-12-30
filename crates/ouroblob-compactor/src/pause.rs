@@ -25,6 +25,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         if self.paused.get().is_some_and(|at| at.elapsed() < PAUSE_EVERY) {
             return;
         }
+        // Now, too, as others may ask in the meantime
+        self.paused.set(Some(Instant::now()));
         if let Err(error) = self.look_around().await {
             self.note_problem();
             tracing::warn!(%error, "can't find out which nodes there are now");
