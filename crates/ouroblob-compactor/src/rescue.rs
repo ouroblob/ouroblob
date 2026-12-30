@@ -64,8 +64,14 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let mut is_whole = true;
         while !sources.is_empty() {
             let writer = scheme.and_then(|scheme| self.group_begin(scheme, &sources));
-            let writer = writer.ok_or(Error::NoRoom)?;
-            is_whole &= self.group_make(survey, writer, &mut sources).await?;
+            is_whole &= match writer {
+                Some(writer) => self.group_make(survey, writer, &mut sources).await?,
+                None => {
+                    self.note_problem();
+                    tracing::warn!("too few nodes for a new group, so its data is stored as copies");
+                    self.sources_scatter(&mut sources).await?
+                }
+            };
         }
         Ok(is_whole)
     }

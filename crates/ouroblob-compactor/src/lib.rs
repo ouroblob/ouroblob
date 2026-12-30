@@ -27,6 +27,7 @@ mod repair;
 mod rescue;
 mod restoration;
 mod restored;
+mod scatter;
 mod survey;
 mod volume;
 mod volume_chunks;

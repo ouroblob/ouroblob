@@ -112,13 +112,17 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
     async fn round_with(&self) -> Result<(), Error> {
         let mut survey = self.survey().await?;
         self.free_all(&survey).await;
-        let sources = self.groups_look(&survey).await;
+        let mut sources = self.groups_look(&survey).await;
         self.groups_rescue(&mut survey).await;
         // What a group leaves that fails takes space until it is old
         let may_make = self.group_failed.get().is_none_or(|at| at.elapsed() >= self.options.repair_interval);
-        if let Some(scheme) = self.scheme().await?.filter(|_| may_make)
-            && let Err(error) = self.groups_make(&mut survey, scheme, sources).await
-        {
+        let made = match self.scheme().await? {
+            Some(scheme) if may_make => self.groups_make(&mut survey, scheme, sources).await,
+            Some(_) => Ok(()),
+            // There should be no groups any more
+            None => self.sources_scatter(&mut sources).await.map(drop),
+        };
+        if let Err(error) = made {
             self.group_failed.set(Some(Instant::now()));
             self.note_problem();
             tracing::warn!(%error, "can't make a group");
