@@ -26,16 +26,20 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::VolumeId;
 
 use crate::Error;
+use crate::nodes::ACK_TIMEOUT;
 use crate::nodes::Health;
 use crate::nodes::NodeClient;
 use crate::nodes::Nodes;
+use crate::nodes::Turns;
 
-/// How long after a majority the other nodes count as late.
+/// How long after a majority the other nodes count as late, if the majority was faster than
+/// that. Otherwise they have as long as it took.
 const LATE: Duration = Duration::from_secs(1);
 /// With so many chunks to do, a node is too far behind the others.
 const MAX_BEHIND: usize = 16;
-/// How long a node may confirm nothing while it has something to do.
-const ACK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How often to look at a chunk that has waited for so long, whether it still has its turn.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// Writes several copies of chunks, each to another node. It goes on with the same
 /// nodes until one fails.
@@ -71,11 +75,13 @@ impl<K: Cluster> Copies<K> {
         let needed = self.count / 2 + 1;
         let confirmed = || offsets.borrow().len();
         // The nodes that were tried, and the streams that haven't answered yet
-        let (mut used, mut waiting) = (Vec::new(), Vec::new());
+        let (mut used, mut waiting, mut waiting_late) = (Vec::new(), Vec::new(), Vec::new());
         let mut writes = FuturesUnordered::new();
         let mut reason = None;
         let mut stored = Some(stored);
         let mut has_spare = true;
+        let started = Instant::now();
+        let mut late_after = LATE;
         loop {
             while confirmed() + waiting.len() < self.count && (stored.is_some() || has_spare) {
                 has_spare = stored.is_some();
@@ -110,11 +116,9 @@ impl<K: Cluster> Copies<K> {
                 used.push(stream.node);
                 waiting.push(*number);
                 let (number, state) = (*number, stream.state.clone());
-                let (sender, receiver) = oneshot::channel();
-                if state.waiting.borrow().is_empty() {
-                    state.since.set(Instant::now());
-                }
-                state.waiting.borrow_mut().push_back(sender);
+                let (confirmed, receiver) = oneshot::channel();
+                let turn_end = state.turns.take();
+                state.waiting.borrow_mut().push_back(Waiting { confirmed, turn_end, since: Instant::now() });
                 // If nobody takes it any more, the stream fails, which tells the one who waits
                 let _ = stream.requests.unbounded_send(request.clone());
                 writes.push(async move {
@@ -126,19 +130,29 @@ impl<K: Cluster> Copies<K> {
             let next = if stored.is_some() || !has_spare {
                 writes.next().await
             } else {
-                match timeout(LATE, writes.next()).await {
+                match timeout(late_after, writes.next()).await {
                     Ok(next) => next,
                     Err(_) => {
                         let mut streams = self.streams.borrow_mut();
-                        for (_, stream) in streams.iter().filter(|(number, _)| waiting.contains(number)) {
-                            self.nodes.note_late(stream.node);
+                        // One that is busy with what came before isn't late, and a copy elsewhere
+                        // would only be more work for all
+                        waiting_late.clear();
+                        for (number, stream) in streams.iter().filter(|(number, _)| waiting.contains(number))
+                        {
+                            if !stream.state.goes_on(late_after) {
+                                waiting_late.push(*number);
+                                self.nodes.note_late(stream.node);
+                            }
+                        }
+                        if waiting_late.is_empty() {
+                            continue;
                         }
                         // It may still answer, if no other one can take its place
                         let other = self.nodes.pick(&used);
                         has_spare = other.is_some_and(|node| self.nodes.health(node.id) == Health::Good);
                         if has_spare {
                             // Its write fails now
-                            streams.retain(|(number, _)| !waiting.contains(number));
+                            streams.retain(|(number, _)| !waiting_late.contains(number));
                         }
                         continue;
                     }
@@ -153,6 +167,7 @@ impl<K: Cluster> Copies<K> {
             if confirmed() >= needed
                 && let Some(stored) = stored.take()
             {
+                late_after = started.elapsed().clamp(LATE, ACK_TIMEOUT);
                 // It is fine if nobody waits for it any more
                 _ = stored.send(Ok(()));
             }
@@ -178,12 +193,42 @@ struct NodeStream {
 
 #[derive(Debug)]
 struct StreamState {
-    /// Who waits for the chunks that are not confirmed.
-    waiting: RefCell<VecDeque<oneshot::Sender<Offset>>>,
-    /// When the node has confirmed something, or got something to do again.
-    since: Cell<Instant>,
-    is_dropped: Cell<bool>,
+    /// The chunks that are not confirmed.
+    waiting: RefCell<VecDeque<Waiting>>,
+    turns: Rc<Turns>,
+    /// When the node has confirmed a chunk of this stream last.
+    confirmed: Cell<Option<Instant>>,
+    dropped: Cell<Option<Instant>>,
     failure: RefCell<Option<Status>>,
+}
+
+/// A chunk that a node hasn't confirmed yet.
+#[derive(Debug)]
+struct Waiting {
+    confirmed: oneshot::Sender<Offset>,
+    /// See [`Turns::take`].
+    turn_end: u64,
+    since: Instant,
+}
+
+impl StreamState {
+    /// Whether the node goes on with this stream, or with others until it is the turn of the
+    /// first chunk that isn't confirmed.
+    fn goes_on(&self, within: Duration) -> bool {
+        self.confirmed.get().is_some_and(|last| last.elapsed() < within)
+            || self
+                .waiting
+                .borrow()
+                .front()
+                .is_some_and(|chunk| self.turns.is_waiting(chunk.turn_end, within))
+    }
+
+    /// Lets go of all chunks that aren't confirmed, and returns whether there were any.
+    fn give_up(&self) -> bool {
+        let chunks = self.waiting.take().len();
+        self.turns.give_up(chunks);
+        chunks > 0
+    }
 }
 
 impl NodeStream {
@@ -191,8 +236,9 @@ impl NodeStream {
     fn open(node: NodeClient) -> Self {
         let state = Rc::new(StreamState {
             waiting: RefCell::default(),
-            since: Cell::new(Instant::now()),
-            is_dropped: Cell::default(),
+            turns: node.turns.clone(),
+            confirmed: Cell::default(),
+            dropped: Cell::default(),
             failure: RefCell::default(),
         });
         let (requests, receiver) = mpsc::unbounded();
@@ -215,9 +261,10 @@ impl NodeStream {
                     let (Some(offset), Some(waiting)) = (offset, waiting) else {
                         return Status::internal("the node has confirmed what it didn't get");
                     };
-                    shared.since.set(Instant::now());
+                    shared.turns.confirm();
+                    shared.confirmed.set(Some(Instant::now()));
                     // It is fine if nobody waits for it any more
-                    let _ = waiting.send(Offset {
+                    let _ = waiting.confirmed.send(Offset {
                         shelf: ShelfId::new(offset.shelf),
                         volume: VolumeId::new(offset.volume),
                         position: offset.position,
@@ -227,18 +274,20 @@ impl NodeStream {
             // Until the node has done nothing for too long although it should
             let slow = async {
                 loop {
-                    let idle = shared.since.get().elapsed();
-                    let is_busy = shared.is_dropped.get() || !shared.waiting.borrow().is_empty();
-                    if is_busy && idle >= ACK_TIMEOUT {
+                    let first = shared.waiting.borrow().front().map(|chunk| chunk.since);
+                    let dropped = shared.dropped.get();
+                    let waited = dropped.or(first).map_or(Duration::ZERO, |since| since.elapsed());
+                    if waited >= ACK_TIMEOUT && (dropped.is_some() || !shared.goes_on(ACK_TIMEOUT)) {
                         return Status::deadline_exceeded("the node doesn't answer");
                     }
-                    sleep(if is_busy { ACK_TIMEOUT.saturating_sub(idle) } else { ACK_TIMEOUT }).await;
+                    // Longer than that, it has to look from time to time
+                    sleep(ACK_TIMEOUT.saturating_sub(waited).max(LOOK_EVERY)).await;
                 }
             };
             let (Either::Left((failure, _)) | Either::Right((failure, _))) =
                 select(pin!(acks), pin!(slow)).await;
             shared.failure.replace(Some(failure));
-            shared.waiting.take();
+            shared.give_up();
         });
         Self { node: id, requests, state, task: Some(task) }
     }
@@ -246,13 +295,12 @@ impl NodeStream {
 
 impl Drop for NodeStream {
     fn drop(&mut self) {
-        self.state.is_dropped.set(true);
-        self.state.since.set(Instant::now());
+        self.state.dropped.set(Some(Instant::now()));
         // Without requests, the node ends the stream
         self.requests.close_channel();
-        let waiting = self.state.waiting.take();
+        let was_waiting = self.state.give_up();
         if let Some(task) = self.task.take()
-            && waiting.is_empty()
+            && !was_waiting
         {
             task.detach();
         }

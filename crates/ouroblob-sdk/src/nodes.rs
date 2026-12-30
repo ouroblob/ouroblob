@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::hash::RandomState;
+use std::rc::Rc;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -29,6 +30,9 @@ const MEMORY: Duration = Duration::from_secs(10);
 /// How many answers may be late in that time until no more are expected.
 const MAX_LATE: u32 = 3;
 
+/// How long a node may leave a chunk without an answer when it is the turn of that chunk.
+pub(crate) const ACK_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// The nodes of the cluster, with a connection to each that is used.
 #[derive(Debug)]
 pub(crate) struct Nodes<K> {
@@ -38,7 +42,7 @@ pub(crate) struct Nodes<K> {
     listed: Cell<Option<Instant>>,
     /// Why the list can't be read, since it was read last.
     problem: RefCell<Option<String>>,
-    connections: RefCell<HashMap<String, OuroblobClient<Channel>>>,
+    connections: RefCell<HashMap<String, Connection>>,
     /// Those that are only used to restore chunks.
     replicas: RefCell<HashMap<String, ReplicaClient<Channel>>>,
     /// Those that have failed or were late a moment ago.
@@ -46,12 +50,54 @@ pub(crate) struct Nodes<K> {
     rng: RefCell<fastrand::Rng>,
 }
 
+type Connection = (OuroblobClient<Channel>, Rc<Turns>);
+
 /// A node that can be called.
 #[derive(Clone, Debug)]
 pub(crate) struct NodeClient {
     pub(crate) id: NodeId,
     pub(crate) zone: String,
     pub(crate) client: OuroblobClient<Channel>,
+    /// Of all chunks that go over this connection.
+    pub(crate) turns: Rc<Turns>,
+}
+
+/// Tells a chunk that waits for its turn from one that a node has forgotten. A node takes
+/// the chunks of a connection one after the other, but only about in the order they were
+/// sent.
+#[derive(Debug, Default)]
+pub(crate) struct Turns {
+    sent: Cell<u64>,
+    /// Those that were confirmed, or that nobody waits for any more.
+    done: Cell<u64>,
+    /// When the last one was confirmed.
+    last: Cell<Option<Instant>>,
+}
+
+impl Turns {
+    /// Counts one more chunk, and returns after how many of all chunks its turn is over: so
+    /// many that all before it are done, even if the node has taken others first.
+    pub(crate) fn take(&self) -> u64 {
+        let before = self.sent.replace(self.sent.get() + 1) - self.done.get();
+        self.done.get() + 2 * before + 16
+    }
+
+    /// Notes that nobody waits for so many chunks any more, which the node may never confirm.
+    pub(crate) fn give_up(&self, chunks: usize) {
+        self.done.update(|done| done + chunks as u64);
+    }
+
+    /// Notes that the node has confirmed a chunk.
+    pub(crate) fn confirm(&self) {
+        self.done.update(|done| done + 1);
+        self.last.set(Some(Instant::now()));
+    }
+
+    /// Whether the node is still busy with others before the chunk whose turn is over with
+    /// `end`, and has confirmed one in the time of `within`.
+    pub(crate) fn is_waiting(&self, end: u64, within: Duration) -> bool {
+        self.done.get() < end && self.last.get().is_some_and(|last| last.elapsed() < within)
+    }
 }
 
 /// How the last calls to a node went, the best first.
@@ -248,10 +294,10 @@ impl<K: Cluster> Nodes<K> {
         let address = &node.record.data_address;
         if !connections.contains_key(address) {
             let client = OuroblobClient::new(channel(address)?).max_decoding_message_size(MAX_MESSAGE);
-            connections.insert(address.clone(), client);
+            connections.insert(address.clone(), (client, Rc::default()));
         }
-        let client = connections[address].clone();
-        Some(NodeClient { id: node.id, zone: node.record.zone.clone(), client })
+        let (client, turns) = connections[address].clone();
+        Some(NodeClient { id: node.id, zone: node.record.zone.clone(), client, turns })
     }
 }
 
