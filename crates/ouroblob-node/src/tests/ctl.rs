@@ -94,7 +94,7 @@ fn options() -> NodeOptions {
     NodeOptions {
         id: NODE,
         zone: "a".into(),
-        data_address: String::new(),
+        data_address: "node:7000".into(),
         dir: "/ouroblob".into(),
         allow_unmounted: false,
     }
@@ -471,7 +471,8 @@ async fn run_as_it_is(store: &MemoryStore) -> Process {
 }
 
 fn assert_claimed(store: &MemoryStore, shelves: &[u64]) {
-    assert_eq!(store.node(NODE).expect("the node is claimed").zone, "a");
+    let node = store.node(NODE).expect("the node is claimed");
+    assert_eq!((node.zone.as_str(), node.data_address.as_str()), ("a", "node:7000"));
     for shelf in shelves {
         assert_eq!(store.shelf_owner(ShelfId::new(*shelf)), Some(NODE));
     }
@@ -827,6 +828,20 @@ async fn test_a_node_waits_for_its_first_disk() {
     plug(1).await;
     sleep(SOON).await;
     assert_eq!((ids(&process.ctl), logs.take().len()), (vec![1], 0));
+}
+
+#[compio_sim::test]
+async fn test_whoever_uses_the_shelves_hears_when_they_change() {
+    let process = run(&MemoryStore::new(), &[1]).await;
+    let changed = async || compio::time::timeout(SOON * 3, process.ctl.shelves_changed()).await.is_ok();
+    // The first ones are a change, too
+    assert_eq!([changed().await, changed().await], [true, false]);
+    plug(2).await;
+    assert_eq!([changed().await, changed().await], [true, false]);
+    assert_eq!(ids(&process.ctl), [1, 2]);
+    unplug(1).await;
+    assert_eq!([changed().await, changed().await], [true, false]);
+    assert_eq!(ids(&process.ctl), [2]);
 }
 
 #[compio_sim::test]
