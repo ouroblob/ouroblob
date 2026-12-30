@@ -248,3 +248,41 @@ async fn test_a_walk_leaves_out_what_can_not_be_read() {
     let numbers: Vec<_> = parts.found.iter().map(|(number, _)| *number).collect();
     assert_eq!((numbers, parts.damaged.len()), (vec![1, 3], 1));
 }
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_all_chunks_are_found_with_their_owners() {
+    let catalog = MemoryCatalog::new(MemoryStore::new().connect());
+    let done = object_of_parts(&catalog).await;
+    let bucket = catalog.bucket_ref(BUCKET, Read::Fresh).await.expect("works").expect("it is there").id;
+    let mut expected = Vec::new();
+    for number in 1..=5 {
+        let name = format!("dogs/{number}.jpg");
+        let object = NewObject { chunks: vec![chunk(number)], ..NewObject::default() };
+        catalog.object_commit(BUCKET, &name, object, Condition::None).await.expect("writes it");
+        expected.push((ChunkOwner::object(bucket, &name).expect("a good name"), vec![chunk(number)]));
+    }
+    // The one that has only parts
+    expected.insert(0, (ChunkOwner::object(bucket, NAME).expect("a good name"), Vec::new()));
+    for number in [1, 7] {
+        let owner = ChunkOwner::part(done, number).expect("a good number");
+        expected.push((owner, vec![chunk(number.into())]));
+    }
+    let key = key::object(bucket, "broken").expect("a good name");
+    catalog.store.record_put(&key, b"\x0a\x01a".to_vec(), None).await.expect("works").expect("is new");
+    for limit in [1, 3, 100] {
+        let (mut found, mut damaged, mut start) = (Vec::new(), 0, None);
+        loop {
+            let page = catalog.chunk_walk(start.as_deref(), limit).await.expect("works");
+            assert!(page.found.len() <= limit);
+            found.extend(page.found);
+            damaged += page.damaged.len();
+            start = page.next;
+            if start.is_none() {
+                break;
+            }
+        }
+        assert_eq!(damaged, 1);
+        assert_eq!(found, expected, "{limit}");
+    }
+}
