@@ -100,7 +100,10 @@ pub(crate) fn access_control() -> String {
             xml.element("Grant", |xml| {
                 let user =
                     "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"CanonicalUser\"";
-                xml.element_with("Grantee", user, |xml| xml.text("ID", OWNER));
+                xml.element_with("Grantee", user, |xml| {
+                    xml.text("ID", OWNER);
+                    xml.text("DisplayName", OWNER);
+                });
                 xml.text("Permission", "FULL_CONTROL");
             });
         });

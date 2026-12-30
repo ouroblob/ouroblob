@@ -8,6 +8,7 @@ async fn test_what_is_not_configured() {
     assert_eq!((get("versioning").status, get("versioning").text("Status")), (200, None));
     assert!(get("location").body.ends_with(">eu-west-1</LocationConstraint>"));
     assert_eq!(get("acl").text("Permission"), Some("FULL_CONTROL"));
+    assert_eq!(get("acl").body.matches("<DisplayName>ouroblob<").count(), 2);
     assert_eq!(get("ownershipControls").text("ObjectOwnership"), Some("BucketOwnerEnforced"));
     for (setting, code) in [
         ("cors", "NoSuchCORSConfiguration"),
