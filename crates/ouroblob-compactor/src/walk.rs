@@ -20,6 +20,7 @@ use ouroblob_catalog::Contents;
 use ouroblob_catalog::Error as CatalogError;
 use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
+use ouroblob_meta::CompactorStats;
 use ouroblob_meta::Error as MetaError;
 use ouroblob_meta::Meta;
 use ouroblob_meta::ShelfState;
@@ -66,6 +67,9 @@ struct Walk<'a> {
     is_complete: &'a Cell<bool>,
     /// How many chunks have too few copies, as there are no nodes for more.
     short: &'a Cell<u64>,
+    /// How many could not be repaired, and how many records not be read.
+    failed: &'a Cell<u64>,
+    unread: &'a Cell<u64>,
     bucket: &'a str,
     /// How many copies its chunks should have.
     replicas: usize,
@@ -109,6 +113,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
         }
         let (is_complete, short) = (Cell::new(true), Cell::new(0));
+        let (failed, unread) = (Cell::new(0), Cell::new(0));
 
         // Notes the chunks of all parts. A list of uploads leaves out those that somebody has
         // begun to complete, and may go on with
@@ -139,6 +144,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 listed: &listed,
                 is_complete: &is_complete,
                 short: &short,
+                failed: &failed,
+                unread: &unread,
                 bucket: &bucket,
                 replicas: record.replicas as usize,
             };
@@ -228,6 +235,19 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             let chunks = short.get();
             tracing::warn!(chunks, "there are too few nodes with room for all copies of some chunks");
         }
+        if aim == Aim::All {
+            let stats = CompactorStats {
+                checked_ms: now_ms(),
+                chunks_short: short.get(),
+                chunks_failed: failed.get(),
+                records_unread: unread.get(),
+            };
+            self.found.set(Some(stats));
+            // Only people look at it, and the next one tells it again
+            if let Err(error) = self.cluster.compactor_report(stats).await {
+                tracing::debug!(%error, "can't tell how the copies are");
+            }
+        }
         // Notes what was found out about damaged volumes. A record that can't be read may list
         // anything
         if aim != Aim::LastCopies && is_complete.get() {
@@ -291,6 +311,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Notes that a record can't be read. The others are still looked at.
     fn note_unread(&self, walk: Walk<'_>, error: &CatalogError) {
         walk.is_complete.set(false);
+        walk.unread.set(walk.unread.get() + 1);
         self.note_problem();
         tracing::error!(bucket = walk.bucket, %error, "can't read a record, so nobody looks after its data");
     }
@@ -359,6 +380,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 }
                 Err(error) => {
                     self.note_problem();
+                    walk.failed.set(walk.failed.get() + 1);
                     tracing::warn!(%owner, %error, "can't repair a chunk");
                 }
             }

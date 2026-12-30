@@ -21,6 +21,7 @@ use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::MemoryMeta;
+use ouroblob_metrics::Page;
 
 /// Cuts the power of a node, and starts it again.
 async fn cut_power(scene: &ObjectScene, index: usize) {
@@ -80,9 +81,19 @@ async fn test_what_a_node_loses_with_its_power_is_copied_again() {
 
     let options = CompactorOptions { settle_time: Duration::ZERO, ..CompactorOptions::default() };
     let catalog = MemoryCatalog::new(meta.clone());
-    let compactor = Compactor::new(catalog, meta.clone(), GrpcNodes::new(meta), options);
-    let numbers = compactor.expect("the times are right").round().await.expect("works");
+    let compactor = Compactor::new(catalog, meta.clone(), GrpcNodes::new(meta.clone()), options);
+    let compactor = compactor.expect("the times are right");
+    let numbers = compactor.round().await.expect("works");
     assert!(numbers.copies_made > 0, "{numbers}");
+    let mut page = Page::default();
+    compactor.metrics(&mut page);
+    let (page, line) =
+        (page.into_text(), format!("ouroblob_compactor_copies_made_total {}\n", numbers.copies_made));
+    assert!(page.contains(&line), "{line} is not in\n{page}");
+    // Others can see that nothing is missing any more
+    let stats = meta.compactor_stats().await.expect("works").expect("it has looked at all");
+    assert!(stats.checked_ms > 0);
+    assert_eq!((stats.chunks_short, stats.chunks_failed, stats.records_unread), (0, 0, 0));
     let chunks = all_chunks(&scene).await;
     assert_eq!(missing(&nodes, &chunks).await, 0);
     assert!(chunks.iter().all(|chunk| chunk.offsets.len() == 3));

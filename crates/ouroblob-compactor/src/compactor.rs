@@ -18,8 +18,11 @@ use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Error as CatalogError;
 use ouroblob_meta::Claim;
 use ouroblob_meta::Cluster;
+use ouroblob_meta::CompactorStats;
 use ouroblob_meta::Error as MetaError;
 use ouroblob_meta::Meta;
+use ouroblob_meta::now_ms;
+use ouroblob_metrics::Page;
 use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::NodeId;
 
@@ -85,8 +88,15 @@ pub struct Compactor<C, M, N> {
     pub(crate) group_slots: Slots,
     /// Only one looks for what goes first, and all others wait until that is done.
     pub(crate) stepping: Mutex<()>,
-    /// What was done in this round.
+    /// What was done in this round, and since it has started.
     numbers: Cell<Numbers>,
+    totals: Cell<Numbers>,
+    /// What it has found out when it last looked at all copies.
+    pub(crate) found: Cell<Option<CompactorStats>>,
+    /// Whether no other process is the compactor.
+    is_at_work: Cell<bool>,
+    /// When a round has ended the last time.
+    round_ended: Cell<Option<Instant>>,
 }
 
 impl<C, M, N> Compactor<C, M, N> {
@@ -125,6 +135,10 @@ impl<C, M, N> Compactor<C, M, N> {
             group_slots: Slots::new(options.max_memory / 4 * 3 / GROUP_MEMORY),
             stepping: Mutex::default(),
             numbers: Cell::default(),
+            totals: Cell::default(),
+            found: Cell::default(),
+            is_at_work: Cell::default(),
+            round_ended: Cell::default(),
         })
     }
 }
@@ -176,9 +190,63 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
 
 impl<C, M, N> Compactor<C, M, N> {
     pub(crate) fn count(&self, change: impl FnOnce(&mut Numbers)) {
-        let mut numbers = self.numbers.get();
+        // Only the difference is new
+        let before = self.numbers.get();
+        let mut numbers = before;
         change(&mut numbers);
         self.numbers.set(numbers);
+        let mut totals = self.totals.get();
+        totals.volumes_read += numbers.volumes_read - before.volumes_read;
+        totals.volumes_freed += numbers.volumes_freed - before.volumes_freed;
+        totals.bytes_freed += numbers.bytes_freed - before.bytes_freed;
+        totals.bytes_moved += numbers.bytes_moved - before.bytes_moved;
+        totals.groups_made += numbers.groups_made - before.groups_made;
+        totals.groups_freed += numbers.groups_freed - before.groups_freed;
+        totals.copies_made += numbers.copies_made - before.copies_made;
+        totals.problems += numbers.problems - before.problems;
+        self.totals.set(totals);
+    }
+
+    /// Writes what it has done, and what it has found out.
+    pub fn metrics(&self, page: &mut Page) {
+        let one = |page: &mut Page, name: &str, help: &str, value: f64| {
+            page.gauge(name, help, [(String::new(), value)]);
+        };
+        let help = "1 if this process is the compactor, and 0 if it waits for another one to end.";
+        one(page, "ouroblob_compactor_at_work", help, f64::from(u8::from(self.is_at_work.get())));
+        if let Some(ended) = self.round_ended.get() {
+            let help = "How long ago it has gone through everything the last time.";
+            one(page, "ouroblob_compactor_round_age_seconds", help, ended.elapsed().as_secs_f64());
+        }
+        let totals = self.totals.get();
+        for (name, help, value) in [
+            (
+                "volumes_read",
+                "How many volumes were read to find out what is used in them.",
+                totals.volumes_read,
+            ),
+            ("volumes_freed", "How many volumes were deleted.", totals.volumes_freed),
+            ("bytes_freed", "The size of these.", totals.bytes_freed),
+            ("bytes_moved", "How much data was moved to other volumes, or into groups.", totals.bytes_moved),
+            ("groups_made", "How many groups were made.", totals.groups_made),
+            ("groups_freed", "How many groups were deleted.", totals.groups_freed),
+            ("copies_made", "How many copies of chunks were made that were missing.", totals.copies_made),
+            ("problems", "What could not be done. The log says why.", totals.problems),
+        ] {
+            page.counter(&format!("ouroblob_compactor_{name}_total"), help, [("", value)]);
+        }
+        // Only the one that works knows it, and all of it only once it has looked at everything
+        if let Some(found) = self.found.get().filter(|_| self.is_at_work.get()) {
+            let help = "How long ago it has looked at the copies of all chunks.";
+            let age = now_ms().saturating_sub(found.checked_ms) as f64 / 1e3;
+            one(page, "ouroblob_copies_checked_age_seconds", help, age);
+            let help = "How many chunks had fewer copies than they should then, as no node had room.";
+            one(page, "ouroblob_chunks_short", help, found.chunks_short as f64);
+            let help = "How many chunks could not be repaired then.";
+            one(page, "ouroblob_chunks_not_repaired", help, found.chunks_failed as f64);
+            let help = "How many records could not be read then, so that nobody looks after their data.";
+            one(page, "ouroblob_records_unread", help, found.records_unread as f64);
+        }
     }
 
     pub(crate) fn note_problem(&self) {
@@ -193,7 +261,10 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
         let rounds = async || {
             loop {
                 match self.round().await {
-                    Ok(numbers) => tracing::info!("{numbers}"),
+                    Ok(numbers) => {
+                        self.round_ended.set(Some(Instant::now()));
+                        tracing::info!("{numbers}");
+                    }
                     Err(error) => tracing::warn!(%error, "can't find the nodes"),
                 }
                 sleep(self.options.interval).await;
@@ -216,7 +287,9 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
                     last = None;
                     tracing::info!("this is the compactor now");
                     // Whatever it does stops at once when the claim is lost
+                    self.is_at_work.set(true);
                     select(pin!(rounds()), pin!(is_mine())).await;
+                    self.is_at_work.set(false);
                     tracing::warn!("this may not be the compactor any more");
                 }
                 Err(error) => {
