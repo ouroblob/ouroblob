@@ -72,6 +72,9 @@ impl<S: Meta + Records> RecordCatalog<S> {
         let key = key::object(bucket, name)?;
         let end = Instant::now() + self.patience;
         self.until(end, async || self.bucket_check(bucket).await).await?;
+        if object.owner.is_some_and(|owner| owner.as_str() != key) {
+            return Err(Error::NoSuchBucket { bucket: bucket.to_owned() });
+        }
         let object = ObjectRecord {
             id: Uuid::new_v4(),
             created_ms: now_ms(),

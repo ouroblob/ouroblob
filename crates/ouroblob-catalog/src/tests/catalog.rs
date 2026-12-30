@@ -120,6 +120,7 @@ pub(crate) fn object(number: u64) -> NewObject {
         headers,
         metadata,
         chunks: vec![chunk(number)],
+        owner: None,
     }
 }
 

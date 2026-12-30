@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use ouroblob_types::Offset;
 use ouroblob_types::Uuid;
 
+use crate::ChunkOwner;
+
 /// Names and their values, such as `content-type` and `text/plain`.
 pub type Headers = BTreeMap<String, String>;
 
@@ -45,6 +47,9 @@ pub struct NewObject {
     pub metadata: Headers,
     /// Its data, in order. An empty object has none.
     pub chunks: Vec<Chunk>,
+    /// The owner that its chunks were written with. If it is given and the object has
+    /// another key by now, then the bucket is not there any more that it was for.
+    pub owner: Option<ChunkOwner>,
 }
 
 /// An object.

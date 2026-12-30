@@ -24,6 +24,7 @@ pub struct ObjectWriter<C, K> {
     name: String,
     options: WriterOptions,
     chunks: ChunkWriter<K>,
+    owner: ChunkOwner,
 }
 
 impl<C: Catalog, K: Cluster + 'static> Client<C, K> {
@@ -47,6 +48,7 @@ impl<C: Catalog, K: Cluster + 'static> Client<C, K> {
             name: name.to_owned(),
             options,
             chunks,
+            owner,
         })
     }
 
@@ -81,10 +83,11 @@ impl<C: Catalog, K: Cluster + 'static> ObjectWriter<C, K> {
     /// gone, or the catalog fails. If the store of the catalog fails, it is not known
     /// whether the object exists.
     pub async fn close(self, etag: impl Into<String>, checksum: Option<String>) -> Result<Object, Error> {
-        let Self { client, bucket, name, options, chunks } = self;
+        let Self { client, bucket, name, options, chunks, owner } = self;
         let (size, chunks) = chunks.finish().await?;
         let WriterOptions { headers, metadata, condition } = options;
-        let object = NewObject { size, etag: etag.into(), checksum, headers, metadata, chunks };
+        let object =
+            NewObject { size, etag: etag.into(), checksum, headers, metadata, chunks, owner: Some(owner) };
         let created = SystemTime::now();
         let condition = Condition::of(condition.as_ref());
         client.catalog.object_commit(&bucket, &name, object.clone(), condition).await?;
