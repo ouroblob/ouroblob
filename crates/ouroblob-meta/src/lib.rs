@@ -28,6 +28,7 @@ pub use config::ConfigValue;
 pub use error::Error;
 pub use memory::MemoryMeta;
 pub use memory::MemoryStore;
+pub use memory::WriteFault;
 pub use meta::Claim;
 pub use meta::Meta;
 #[cfg(not(compio_sim))]

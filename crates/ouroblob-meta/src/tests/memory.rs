@@ -71,3 +71,25 @@ fn test_connecting_writes_the_defaults_of_the_config() {
     store.connect();
     assert_eq!(store.lock().value(&key), Some("false".as_bytes()));
 }
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_a_write_goes_wrong_as_it_was_told() {
+    let store = MemoryStore::new();
+    let records = store.connect();
+    let put = async |key, expected| records.record_put(key, Vec::new(), expected).await;
+    store.fail_write(1, WriteFault::Repeated);
+    let version = put("a", None).await.expect("works").expect("the first goes well");
+    assert_eq!(put("b", None).await.expect("works"), None);
+    assert!(records.record_get("b").await.expect("works").is_some(), "it is done all the same");
+    assert!(!store.clear_fault());
+
+    store.fail_write(0, WriteFault::Repeated);
+    assert!(!records.record_delete("a", version).await.expect("works"));
+    assert_eq!(records.record_get("a").await.expect("works"), None, "it is done all the same");
+    store.fail_write(0, WriteFault::Away);
+    assert!(put("a", None).await.is_err());
+    assert!(records.record_get("a").await.is_err());
+    store.set_away(false);
+    assert_eq!(records.record_get("a").await.expect("works"), None, "it wasn't done");
+}

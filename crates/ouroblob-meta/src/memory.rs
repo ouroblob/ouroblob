@@ -38,6 +38,16 @@ pub struct MemoryStore {
     state: Arc<Mutex<State>>,
 }
 
+/// What can go wrong with a write of [`Records`] in a [`MemoryStore`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteFault {
+    /// It is done, but the writer hears that the record isn't as expected. This is
+    /// what happens when a reply is lost and the client sends the write again.
+    Repeated,
+    /// It isn't done, and the store is away from then on.
+    Away,
+}
+
 #[derive(Debug, Default)]
 struct State {
     records: BTreeMap<String, Record>,
@@ -45,6 +55,8 @@ struct State {
     /// How many writes there were.
     writes: i64,
     away: bool,
+    /// The next fault, and how many writes of [`Records`] go well before it.
+    fault: Option<(usize, WriteFault)>,
 }
 
 #[derive(Debug)]
@@ -92,6 +104,16 @@ impl MemoryStore {
         self.lock().away = away;
     }
 
+    /// Makes a write of [`Records`] go wrong, after so many that go well.
+    pub fn fail_write(&self, after: usize, fault: WriteFault) {
+        self.lock().fault = Some((after, fault));
+    }
+
+    /// Returns whether a fault that was set is still to come, and forgets it.
+    pub fn clear_fault(&self) -> bool {
+        self.lock().fault.take().is_some()
+    }
+
     /// Forgets everything, as a store that has lost its data.
     pub fn lose_data(&self) {
         self.lock().records.clear();
@@ -123,7 +145,7 @@ impl MemoryStore {
     }
 
     fn check(&self) -> Result<(), Error> {
-        if self.lock().away { Err(Error::Unreachable("it is away".into())) } else { Ok(()) }
+        if self.lock().away { Err(away()) } else { Ok(()) }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -134,6 +156,17 @@ impl MemoryStore {
 }
 
 impl State {
+    /// Returns the fault that the write has that is about to be done.
+    fn next_fault(&mut self) -> Option<WriteFault> {
+        let (after, fault) = self.fault.take()?;
+        if after > 0 {
+            self.fault = Some((after - 1, fault));
+            return None;
+        }
+        self.away = fault == WriteFault::Away;
+        Some(fault)
+    }
+
     fn value(&self, key: &str) -> Option<&[u8]> {
         self.records.get(key).map(|record| record.value.as_slice())
     }
@@ -322,19 +355,28 @@ impl Records for MemoryMeta {
         wait_a_turn().await;
         self.store.check()?;
         let mut state = self.store.lock();
+        let fault = state.next_fault();
+        if fault == Some(WriteFault::Away) {
+            return Err(away());
+        }
         let found = state.records.get(key).map(|record| record.version);
-        Ok((found == expected).then(|| state.put(key.to_owned(), value, None)))
+        let version = (found == expected).then(|| state.put(key.to_owned(), value, None));
+        Ok(version.filter(|_| fault.is_none()))
     }
 
     async fn record_delete(&self, key: &str, expected: RecordVersion) -> Result<bool, Error> {
         wait_a_turn().await;
         self.store.check()?;
         let mut state = self.store.lock();
+        let fault = state.next_fault();
+        if fault == Some(WriteFault::Away) {
+            return Err(away());
+        }
         let found = state.records.get(key).is_some_and(|record| record.version == expected);
         if found {
             state.records.remove(key);
         }
-        Ok(found)
+        Ok(found && fault.is_none())
     }
 
     async fn record_scan(&self, start: &str, end: &str, limit: usize) -> Result<Vec<StoredRecord>, Error> {
@@ -345,6 +387,10 @@ impl Records for MemoryMeta {
         let in_range = from_start.take_while(|(key, _)| key.as_str() < end).take(limit);
         Ok(in_range.map(|(key, record)| record.stored(key)).collect())
     }
+}
+
+fn away() -> Error {
+    Error::Unreachable("it is away".into())
 }
 
 /// Lets other tasks go first, as if the store took a while to answer.
