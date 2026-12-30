@@ -17,6 +17,10 @@ use crate::open_volume::OpenVolume;
 /// Asks the node for a volume, and is where the answer goes.
 pub(crate) type VolumeRequest = oneshot::Sender<Result<Reservation, ouroblob_node::Error>>;
 
+/// How many volumes may fail before a client is told. The node picks another disk for the
+/// next one, if there is one that works.
+const ATTEMPTS: u32 = 2;
+
 /// Writes the chunks of all streams of a slot to one volume, and gets the next one when
 /// it is full.
 #[derive(Debug)]
@@ -52,21 +56,28 @@ impl SlotWriter {
         }
     }
 
-    /// Writes a chunk. It is on disk when this returns.
+    /// Writes a chunk. It is on disk when this returns. If the volume fails, it goes to
+    /// another one.
     pub(crate) async fn write(self: &Rc<Self>, chunk: WriteRequest) -> Result<Offset, Status> {
-        let volume = self.volume_for(&chunk).await?;
-        let error = match volume.write(chunk).await {
-            Ok(offset) => return Ok(offset),
-            Err(error @ Error::InvalidArgument { .. }) => {
-                return Err(Status::invalid_argument(error.to_string()));
+        let mut failures = 0;
+        loop {
+            let volume = self.volume_for(&chunk).await?;
+            let error = match volume.write(chunk.clone()).await {
+                Ok(offset) => return Ok(offset),
+                Err(error @ Error::InvalidArgument { .. }) => {
+                    return Err(Status::invalid_argument(error.to_string()));
+                }
+                Err(error) => error,
+            };
+            // It takes no more chunks. Only the first who finds out tells it.
+            if self.volume.borrow_mut().take_if(|current| Rc::ptr_eq(current, &volume)).is_some() {
+                tracing::error!(%error, "can't write to the volume");
             }
-            Err(error) => error,
-        };
-        // It takes no more chunks. Only the first who finds out tells it.
-        if self.volume.borrow_mut().take_if(|current| Rc::ptr_eq(current, &volume)).is_some() {
-            tracing::error!(%error, "can't write to the volume");
+            failures += 1;
+            if failures == ATTEMPTS {
+                return Err(Status::unavailable(error.to_string()));
+            }
         }
-        Err(Status::unavailable(error.to_string()))
     }
 
     /// Returns a volume that has room for a chunk.
@@ -101,12 +112,23 @@ impl SlotWriter {
     }
 
     async fn open(&self) -> Result<OpenVolume, Status> {
-        let (request, answer) = oneshot::channel();
-        self.node.unbounded_send(request).map_err(|_| stopping())?;
-        let reservation = answer.await.map_err(|_| stopping())?;
-        let reservation = reservation.map_err(|error| Status::resource_exhausted(error.to_string()))?;
-        let volume = reservation.volume_create().await;
-        let volume = volume.map_err(|error| Status::unavailable(error.to_string()))?;
+        let mut failures = 0;
+        let volume = loop {
+            let (request, answer) = oneshot::channel();
+            self.node.unbounded_send(request).map_err(|_| stopping())?;
+            let reservation = answer.await.map_err(|_| stopping())?;
+            let reservation = reservation.map_err(|error| Status::resource_exhausted(error.to_string()))?;
+            match reservation.volume_create().await {
+                Ok(volume) => break volume,
+                Err(error) => {
+                    tracing::error!(%error, "can't create a volume");
+                    failures += 1;
+                    if failures == ATTEMPTS {
+                        return Err(Status::unavailable(error.to_string()));
+                    }
+                }
+            }
+        };
         let volumes = self.closer.borrow().as_ref().map(Closer::volumes);
         Ok(OpenVolume::new(volume, volumes.ok_or_else(stopping)?))
     }
