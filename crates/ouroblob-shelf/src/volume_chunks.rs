@@ -11,6 +11,7 @@ use crate::error::Error;
 use crate::format::PAGE;
 use crate::volume_reader::Reader;
 use crate::volume_reader::read_at;
+use crate::volume_reader::share;
 
 /// How much is read at once.
 const WINDOW: usize = 1024 * 1024;
@@ -29,13 +30,17 @@ pub struct Chunk {
     pub len: u64,
     /// The CRC32C of its data.
     pub crc: u32,
+    /// Its data, from [`Volume::chunks_with_data`](crate::Volume::chunks_with_data).
+    pub data: Option<Bytes>,
 }
 
 /// Goes through the chunks of a volume, from
-/// [`Volume::chunks`](crate::Volume::chunks).
+/// [`Volume::chunks`](crate::Volume::chunks) or
+/// [`Volume::chunks_with_data`](crate::Volume::chunks_with_data).
 #[derive(Debug)]
 pub struct Chunks<'a> {
     reader: &'a Reader,
+    with_data: bool,
     /// Where the last chunk ends, or the file if it has no footer.
     end: u64,
     /// Whether there is a footer.
@@ -51,11 +56,12 @@ pub struct Chunks<'a> {
 
 impl<'a> Chunks<'a> {
     /// The file has `len` bytes.
-    pub(crate) async fn new(reader: &'a Reader, len: u64) -> Self {
+    pub(crate) async fn new(reader: &'a Reader, len: u64, with_data: bool) -> Self {
         // If the disk can't read the footer, it may still read the chunks
         let closed_end = reader.closed_end(len).await.ok().flatten();
         Self {
             reader,
+            with_data,
             end: closed_end.unwrap_or(len),
             closed: closed_end.is_some(),
             position: PAGE as u64,
@@ -144,6 +150,8 @@ impl<'a> Chunks<'a> {
 
     async fn chunk(&mut self, at: u64, header: &ChunkHeader) -> Result<Chunk, Error> {
         let offset = self.reader.offset(at);
+        // First, as this reads all of the chunk
+        let data = if self.with_data { Some(self.data(at, header).await?) } else { None };
         let len = header.data_len as usize;
         let owner_start = at + (chunk::data_start(len) + len) as u64;
         let owner = self.look_at(owner_start..owner_start + u64::from(header.owner_len)).await?;
@@ -152,7 +160,25 @@ impl<'a> Chunks<'a> {
         if crc32c::crc32c(&owner) != header.owner_crc {
             return Err(Error::Damaged { offset, reason: "the owner has a wrong CRC" });
         }
-        Ok(Chunk { offset, owner, written_ms: header.written_ms, len: len as u64, crc: header.data_crc })
+        let (len, crc) = (len as u64, header.data_crc);
+        Ok(Chunk { offset, owner, written_ms: header.written_ms, len, crc, data })
+    }
+
+    /// Returns the data of the chunk at `at`, and checks it.
+    async fn data(&mut self, at: u64, header: &ChunkHeader) -> Result<Bytes, Error> {
+        let offset = self.reader.offset(at);
+        let damaged = |reason| Error::Damaged { offset, reason };
+        let start = chunk::data_start(header.data_len as usize);
+        let end = start + header.data_len as usize;
+        let chunk = self.look_at(at..at + size(header)).await?;
+        let (Some(crcs), Some(data)) = (chunk.get(HEADER..start), chunk.get(start..end)) else {
+            return Err(damaged("the data is cut off"));
+        };
+        if chunk::check_blocks(data, crcs).map_err(damaged)? != header.data_crc {
+            return Err(damaged("the data has a wrong CRC"));
+        }
+        let before = (at - self.window_start) as usize;
+        Ok(share(&self.window, before + start..before + end))
     }
 
     /// Returns the bytes at `wanted` in the file, or less if it ends before. If

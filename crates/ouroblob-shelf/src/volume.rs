@@ -152,7 +152,12 @@ impl Volume {
     /// end, and what was not synced may look damaged. If it is still written to,
     /// this ends where the file ended when it was opened.
     pub async fn chunks(&self) -> Chunks<'_> {
-        Chunks::new(&self.reader, self.len()).await
+        Chunks::new(&self.reader, self.len(), false).await
+    }
+
+    /// Like [`chunks`](Self::chunks), but reads and checks the data, too.
+    pub async fn chunks_with_data(&self) -> Chunks<'_> {
+        Chunks::new(&self.reader, self.len(), true).await
     }
 
     /// Waits until every chunk whose [`write`](Self::write) returned before this

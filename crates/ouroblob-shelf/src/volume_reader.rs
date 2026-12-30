@@ -42,13 +42,17 @@ impl Part {
     /// Returns the bytes at `range` in the chunk if this part has them all.
     fn get(&self, range: &Range<usize>) -> Option<Bytes> {
         let range = range.start.checked_sub(self.start)?..range.end.checked_sub(self.start)?;
-        let bytes = self.bytes.get(range.clone())?;
-        // A few bytes shouldn't keep a large buffer in memory
-        if bytes.len() < self.bytes.len() / 2 {
-            return Some(Bytes::copy_from_slice(bytes));
-        }
-        Some(Bytes::slice(&self.bytes, range))
+        (range.end <= self.bytes.len()).then(|| share(&self.bytes, range))
     }
+}
+
+/// Returns part of `bytes`, which must have it. A few bytes are copied, as they
+/// shouldn't keep a large buffer in memory.
+pub(crate) fn share(bytes: &Bytes, range: Range<usize>) -> Bytes {
+    if range.len() < bytes.len() / 2 {
+        return Bytes::copy_from_slice(&bytes[range]);
+    }
+    Bytes::slice(bytes, range)
 }
 
 /// Reads the chunks of a volume. Its file may grow at the same time, or have
