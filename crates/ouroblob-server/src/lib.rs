@@ -4,6 +4,7 @@ mod error;
 mod options;
 mod server;
 mod service;
+mod slot;
 
 pub use error::Error;
 pub use options::ServerOptions;

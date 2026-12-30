@@ -2313,7 +2313,11 @@ version = "0.0.1"
 dependencies = [
  "futures-util",
  "grpc-compio",
+ "ouroblob-meta",
+ "ouroblob-node",
  "ouroblob-proto",
+ "ouroblob-shelf",
+ "ouroblob-types",
  "thiserror 2.0.27",
 ]
 

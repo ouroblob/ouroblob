@@ -14,5 +14,9 @@ workspace = true
 [dependencies]
 futures-util.workspace = true
 grpc-compio.workspace = true
+ouroblob-meta.workspace = true
+ouroblob-node.workspace = true
 ouroblob-proto.workspace = true
+ouroblob-shelf.workspace = true
+ouroblob-types.workspace = true
 thiserror.workspace = true
