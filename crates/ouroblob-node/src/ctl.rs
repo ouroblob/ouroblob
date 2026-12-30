@@ -507,7 +507,10 @@ impl<M: Meta> Ctl<M> {
             }
             Ok(Claim::Kept) => {}
             Err(error @ ouroblob_meta::Error::ShelfClaimed { .. }) => {
-                self.note(dir, Err(error.into()));
+                // The directory may have the shelf of another disk by now
+                if self.shelf(dir).is_some_and(|now| now.info().id == shelf) {
+                    self.note(dir, Err(error.into()));
+                }
             }
             Err(error) => {
                 self.forget_report(dir);
