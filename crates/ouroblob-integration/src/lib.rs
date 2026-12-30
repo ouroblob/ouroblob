@@ -7,6 +7,8 @@ mod node_process;
 #[cfg(compio_sim)]
 mod remote_meta;
 #[cfg(compio_sim)]
+mod scene;
+#[cfg(compio_sim)]
 mod scene_disk;
 #[cfg(compio_sim)]
 mod synced;
@@ -21,6 +23,8 @@ pub use node::unplug;
 pub use node_process::NodeProcess;
 #[cfg(compio_sim)]
 pub use remote_meta::RemoteMeta;
+#[cfg(compio_sim)]
+pub use scene::Scene;
 #[cfg(compio_sim)]
 pub use scene_disk::SceneDisk;
 #[cfg(compio_sim)]

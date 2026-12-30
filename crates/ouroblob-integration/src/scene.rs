@@ -1,0 +1,163 @@
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use compio::time::sleep;
+use compio_sim::time::elapsed;
+use ouroblob_meta::MemoryMeta;
+use ouroblob_meta::MemoryStore;
+use ouroblob_types::Disk;
+use ouroblob_types::NodeId;
+
+use crate::NodeProcess;
+use crate::RemoteMeta;
+use crate::SceneDisk;
+use crate::node_options;
+use crate::plug;
+use crate::scene_disk::SETTLE;
+
+pub(crate) const NODE: NodeId = NodeId::new(1);
+/// The node that takes shelves.
+pub(crate) const OTHER: NodeId = NodeId::new(2);
+pub(crate) const GIB: u64 = 1 << 30;
+
+/// A node with two SSDs and two hard disks, and what has happened to it, which says
+/// how it should be.
+#[derive(Debug)]
+pub struct Scene {
+    /// The disks of the node.
+    pub disks: [SceneDisk; 4],
+    pub(crate) store: MemoryStore,
+    pub(crate) away: Cell<bool>,
+    pub(crate) lossy: Rc<Cell<bool>>,
+    /// Another process with the id of the node.
+    pub(crate) twin: RefCell<Option<MemoryMeta>>,
+    pub(crate) quiet_from: Cell<Duration>,
+}
+
+impl Scene {
+    /// Starts the node on the machine of the caller, and waits until it has settled.
+    pub async fn start() -> (Rc<Self>, NodeProcess) {
+        let scene = Rc::new(Self {
+            disks: [
+                SceneDisk::new("/disk1", Disk::Ssd, 1),
+                SceneDisk::new("/disk2", Disk::Ssd, 2),
+                SceneDisk::new("/disk3", Disk::Hdd, 3),
+                SceneDisk::new("/disk4", Disk::Hdd, 4),
+            ],
+            store: MemoryStore::new(),
+            away: Cell::default(),
+            lossy: Rc::default(),
+            twin: RefCell::default(),
+            quiet_from: Cell::default(),
+        });
+        for disk in &scene.disks {
+            plug(disk.dir, disk.number.into()).await.expect("the disk works");
+        }
+        let options = node_options(NODE.get(), &scene.disks.each_ref().map(|disk| (disk.dir, disk.kind)));
+        let (store, lossy) = (scene.store.clone(), scene.lossy.clone());
+        let connect = move || {
+            let meta = store.connect();
+            (meta.clone(), RemoteMeta::new(meta, lossy.clone()))
+        };
+        let node = NodeProcess::spawn(connect, options, |_| std::future::ready(()));
+        scene.disturb();
+        // The shelves get their numbers in this order, before anything happens
+        sleep(SETTLE).await;
+        (scene, node)
+    }
+
+    /// Returns whether the store can't be reached.
+    pub fn is_away(&self) -> bool {
+        self.away.get()
+    }
+
+    /// Makes the store fail, or work again.
+    pub fn set_away(&self, away: bool) {
+        self.away.set(away);
+        self.store.set_away(away);
+        self.disturb();
+    }
+
+    /// Returns whether half of the calls to the store fail.
+    pub fn is_lossy(&self) -> bool {
+        self.lossy.get()
+    }
+
+    /// Makes half of the calls to the store fail, or none.
+    pub fn set_lossy(&self, lossy: bool) {
+        self.lossy.set(lossy);
+        self.disturb();
+    }
+
+    /// Lets the store forget the claims of the node.
+    pub fn end_session(&self, node: &NodeProcess) {
+        node.end_session();
+        self.disturb();
+    }
+
+    /// Lets another node claim a shelf before this one does.
+    pub async fn take(&self, disk: &SceneDisk, node: &NodeProcess) {
+        self.end_session(node);
+        let other = self.store.connect();
+        self.store.set_away(false);
+        ouroblob_meta::Meta::claim_shelf(&other, disk.shelf(), OTHER).await.expect("is free");
+        self.store.set_away(self.away.get());
+        disk.other.replace(Some(other));
+        disk.taken.set(true);
+        disk.disturb(Duration::ZERO);
+    }
+
+    /// Lets the other node give the shelf back. Returns whether it had it.
+    pub fn give_back(&self, disk: &SceneDisk) -> bool {
+        let Some(other) = disk.other.take() else { return false };
+        other.end_session();
+        disk.disturb(Duration::ZERO);
+        true
+    }
+
+    /// Lets another process claim the id of the node.
+    pub async fn start_twin(&self, node: &NodeProcess) {
+        self.end_session(node);
+        let twin = self.store.connect();
+        self.store.set_away(false);
+        ouroblob_meta::Meta::claim_node(&twin, NODE, Default::default()).await.expect("is free");
+        self.store.set_away(self.away.get());
+        self.twin.replace(Some(twin));
+    }
+
+    /// Ends the other process with that id. Returns whether there was one.
+    pub fn end_twin(&self) -> bool {
+        self.disturb();
+        self.twin.take().inspect(MemoryMeta::end_session).is_some()
+    }
+
+    /// Starts the node after it was killed.
+    pub fn restart(&self, node: &NodeProcess) {
+        for disk in &self.disks {
+            disk.bad.set(false);
+            disk.used_since.set(None);
+            disk.taken.set(disk.other.borrow().is_some());
+        }
+        node.restart();
+        self.disturb();
+    }
+
+    /// Ends all faults but two: disks stay unplugged, and shelves stay taken.
+    /// Disks may hang for up to that long.
+    pub fn calm_down(&self, hang: Duration) {
+        self.set_away(false);
+        self.set_lossy(false);
+        self.end_twin();
+        compio_sim::fs::Disk::current().stop_failing();
+        for disk in &self.disks {
+            disk.disarm(hang);
+        }
+    }
+
+    /// Notes that something happens to the store or the node.
+    pub fn disturb(&self) {
+        self.quiet_from.set(elapsed() + SETTLE);
+    }
+}
