@@ -26,8 +26,12 @@ use crate::volume_chunks::OVERHEAD;
 
 /// How long a volume waits for its next chunk. A node gives up after 60 seconds.
 const IDLE: Duration = Duration::from_secs(20);
-/// The most chunks that a volume gets, as it must be remembered where each of them is.
-const MAX_CHUNKS: usize = 100_000;
+/// About how many bytes of memory it may take to remember the chunks of a group. Those with
+/// very small chunks get smaller volumes.
+const MAX_MEMORY: usize = 64 << 20;
+/// About what a chunk takes of that besides its owner: where it was, where it is, and that it
+/// was seen.
+const CHUNK_MEMORY: usize = 400;
 
 /// Writes the volumes of a new group, each to another node. Until the catalog knows the
 /// group, nobody uses them, and they are deleted like all unused volumes.
@@ -54,6 +58,8 @@ struct OpenVolume<W> {
     writer: W,
     bytes: u64,
     chunks: Vec<Written>,
+    /// What it takes to remember the chunks.
+    memory: usize,
     /// When the node has got something last.
     last: Instant,
 }
@@ -66,11 +72,11 @@ impl<'a, N: Nodes> GroupWriter<'a, N> {
     /// Writes a chunk, and returns where it will be. Nothing if the group is full.
     pub(crate) async fn chunk_write(&mut self, owner: Bytes, data: Bytes) -> Result<Option<Offset>, Error> {
         let size = data.len() as u64 + owner.len() as u64 + OVERHEAD;
-        if self
-            .open
-            .as_ref()
-            .is_some_and(|open| open.bytes + size > self.limit || open.chunks.len() == MAX_CHUNKS)
-        {
+        let memory = CHUNK_MEMORY + owner.len();
+        let has_room = |open: &OpenVolume<_>| {
+            open.bytes + size <= self.limit && open.memory + memory <= MAX_MEMORY / self.scheme.data()
+        };
+        if self.open.as_ref().is_some_and(|open| !has_room(open)) {
             self.volume_close().await?;
         }
         if self.open.is_none() {
@@ -84,6 +90,7 @@ impl<'a, N: Nodes> GroupWriter<'a, N> {
         let offset = open.writer.chunk_write(owner, data).await?;
         open.bytes += size;
         open.chunks.push((offset.position, crc));
+        open.memory += memory;
         open.last = Instant::now();
         Ok(Some(offset))
     }
@@ -130,7 +137,8 @@ impl<'a, N: Nodes> GroupWriter<'a, N> {
     async fn volume_open(&mut self) -> Result<(), Error> {
         let node = self.places[self.data.len()];
         let writer = self.nodes.volume_create(node, VolumeKind::Data, self.limit).await?;
-        self.open = Some(OpenVolume { writer, bytes: 0, chunks: Vec::new(), last: Instant::now() });
+        self.open =
+            Some(OpenVolume { writer, bytes: 0, chunks: Vec::new(), memory: 0, last: Instant::now() });
         Ok(())
     }
 
