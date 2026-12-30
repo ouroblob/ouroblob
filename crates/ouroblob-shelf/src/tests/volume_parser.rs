@@ -88,3 +88,19 @@ async fn test_no_damage_is_overlooked() {
     }
     assert!(overlooked < 5, "{overlooked}");
 }
+
+#[compio::test]
+async fn test_a_single_chunk_is_found_in_its_bytes() {
+    let (bytes, expected) = volume(&SIZES).await;
+    for chunk in expected {
+        let start = chunk.offset.position as usize;
+        let end = bytes.len().min(start + Chunk::max_size(chunk.len) as usize);
+        let own = Bytes::copy_from_slice(&bytes[start..end]);
+        assert_eq!(Chunk::parse(chunk.offset, &own).expect("it is as it was written"), chunk);
+        let elsewhere = Offset { position: chunk.offset.position + 8, ..chunk.offset };
+        assert!(Chunk::parse(elsewhere, &own).is_err());
+        for cut in [0, 10, 63, 63 + chunk.len as usize] {
+            assert!(Chunk::parse(chunk.offset, &Bytes::slice(&own, ..cut)).is_err(), "{cut}");
+        }
+    }
+}
