@@ -51,7 +51,7 @@ use crate::connection::Connections;
 use crate::connection::RequestBody;
 
 /// The most that is read of an answer without data.
-const MAX_TEXT: u64 = 8 << 20;
+pub(crate) const MAX_TEXT: u64 = 8 << 20;
 /// How slow the server may be on average, in bytes per second.
 const MIN_RATE: u64 = 64 << 10;
 /// How long to wait before a request is sent again, at most: twice as long each time.
