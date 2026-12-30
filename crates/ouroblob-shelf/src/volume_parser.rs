@@ -18,7 +18,8 @@ use crate::volume_header::VolumeHeader;
 /// one that is restored from others.
 ///
 /// It takes the bytes in pieces of any size, and keeps only what it needs for the next
-/// chunk. Everything is checked. After an error, nothing more can be found.
+/// chunk. Everything is checked. After an error, it can only go on somewhere else, with
+/// [`resume_at`](Self::resume_at).
 #[derive(Debug)]
 pub struct VolumeParser {
     shelf: ShelfId,
@@ -32,6 +33,9 @@ pub struct VolumeParser {
     /// The bytes from there on.
     bytes: BytesMut,
     chunks: u64,
+    after: Option<u64>,
+    /// Whether something was left out, so that nobody knows how many chunks there were.
+    has_gap: bool,
     is_done: bool,
 }
 
@@ -40,7 +44,54 @@ impl VolumeParser {
     pub fn new(shelf: ShelfId, id: VolumeId, len: u64) -> Self {
         let end = len.saturating_sub(PAGE as u64);
         let (position, bytes) = (0, BytesMut::new());
-        Self { shelf, id, end, uuid: None, position, bytes, chunks: 0, is_done: false }
+        Self {
+            shelf,
+            id,
+            end,
+            uuid: None,
+            position,
+            bytes,
+            chunks: 0,
+            after: None,
+            has_gap: false,
+            is_done: false,
+        }
+    }
+
+    /// Returns where the next chunk starts, or what was found instead of it.
+    pub fn position(&self) -> u64 {
+        self.position
+    }
+
+    /// Returns where the next chunk starts after the one at the position, if the header of
+    /// that is fine. The rest of it may be damaged.
+    pub fn after(&self) -> Option<u64> {
+        self.after
+    }
+
+    /// Returns where the footer starts, after the last chunk.
+    pub fn end(&self) -> u64 {
+        self.end
+    }
+
+    /// Forgets the bytes that were not used yet. The next ones are those from `position`
+    /// on, where a chunk starts, or the footer.
+    pub fn resume_at(&mut self, position: u64) {
+        self.has_gap |= position != self.position;
+        self.position = position;
+        self.after = None;
+        self.is_done = false;
+        self.bytes.clear();
+    }
+
+    /// Tells whether `page`, which is at `position` in the file, starts a batch. Each batch
+    /// can be read without what is before it.
+    pub fn is_batch(&self, position: u64, page: &[u8]) -> bool {
+        ChunkHeader::is_at_start_of(page)
+            && ChunkHeader::decode(page).is_ok_and(|header| {
+                let is_ours = (header.volume, header.position) == (self.id, position);
+                is_ours && header.first_of_batch && self.uuid.is_none_or(|uuid| uuid == header.shelf)
+            })
     }
 
     /// Adds the next bytes of the file.
@@ -61,7 +112,7 @@ impl VolumeParser {
     /// [`Error::Damaged`] when this isn't the volume, or not as it was written.
     pub fn next_chunk(&mut self) -> Result<Option<Chunk>, Error> {
         loop {
-            let Some(uuid) = self.uuid else {
+            if self.position == 0 {
                 let Some(page) = self.bytes.get(..PAGE) else { return Ok(None) };
                 let header = VolumeHeader::decode(page).map_err(|reason| self.damaged(reason))?;
                 if header.id != self.id {
@@ -70,7 +121,7 @@ impl VolumeParser {
                 self.uuid = Some(header.shelf);
                 self.skip(PAGE);
                 continue;
-            };
+            }
             if self.is_done {
                 return Ok(None);
             }
@@ -78,7 +129,7 @@ impl VolumeParser {
                 return Err(self.damaged("the volume is too short"));
             }
             if self.position == self.end {
-                self.finish(uuid)?;
+                self.finish()?;
                 return Ok(None);
             }
             let page_end = self.position.next_multiple_of(PAGE as u64).min(self.end);
@@ -87,7 +138,7 @@ impl VolumeParser {
             let needed = if to_page_end == 0 { HEADER } else { to_page_end.min(HEADER) };
             let Some(start) = self.bytes.get(..needed) else { return Ok(None) };
             if ChunkHeader::is_at_start_of(start) {
-                return self.chunk(uuid);
+                return self.chunk();
             }
             let Some(rest) = self.bytes.get(..to_page_end) else { return Ok(None) };
             if rest.is_empty() || rest.iter().any(|byte| *byte != 0) {
@@ -98,32 +149,36 @@ impl VolumeParser {
     }
 
     /// Returns the chunk at the position, once all of it is there.
-    fn chunk(&mut self, uuid: Uuid) -> Result<Option<Chunk>, Error> {
+    fn chunk(&mut self) -> Result<Option<Chunk>, Error> {
         if self.bytes.len() < HEADER {
             return Ok(None);
         }
         let header = ChunkHeader::decode(&self.bytes).map_err(|reason| self.damaged(reason))?;
-        if (header.shelf, header.volume, header.position) != (uuid, self.id, self.position) {
+        let is_ours = self.uuid.is_none_or(|uuid| uuid == header.shelf);
+        if !is_ours || (header.volume, header.position) != (self.id, self.position) {
             return Err(self.damaged("it was written to another place"));
         }
         let size = chunk::chunk_size(header.data_len as usize, usize::from(header.owner_len));
         if self.position + size as u64 > self.end {
             return Err(self.damaged("the chunk is cut off"));
         }
+        self.after = Some(self.position + size as u64);
         if self.bytes.len() < size {
             return Ok(None);
         }
         let chunk = Chunk::parse(self.offset(), &self.bytes.split_to(size).freeze())?;
         self.position += size as u64;
+        self.after = None;
         self.chunks += 1;
         Ok(Some(chunk))
     }
 
     /// Checks the footer against what came before it, once it is there.
-    fn finish(&mut self, uuid: Uuid) -> Result<(), Error> {
+    fn finish(&mut self) -> Result<(), Error> {
         let Some(page) = self.bytes.get(..PAGE) else { return Ok(()) };
         let footer = VolumeFooter::decode(page).map_err(|reason| self.damaged(reason))?;
-        if (footer.shelf, footer.id, footer.chunks) != (uuid, self.id, self.chunks) {
+        let is_ours = footer.id == self.id && self.uuid.is_none_or(|uuid| uuid == footer.shelf);
+        if !is_ours || !self.has_gap && footer.chunks != self.chunks {
             return Err(self.damaged("a chunk is missing before the footer"));
         }
         self.is_done = true;
