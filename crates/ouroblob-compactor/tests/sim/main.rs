@@ -3,6 +3,7 @@
 #![cfg(compio_sim)]
 
 mod bad_disk;
+mod bad_node;
 mod check;
 mod client;
 mod free;
