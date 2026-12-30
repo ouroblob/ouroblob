@@ -84,8 +84,9 @@ impl Volume {
     /// `crc` is the CRC32C of `data`.
     ///
     /// When it returns the offset, the operating system has the chunk: it
-    /// survives a crash of the process, but not a power cut. Chunks that are
-    /// written at the same time go to the file together.
+    /// survives a crash of the process, but a power cut only after a
+    /// [`sync`](Self::sync). Chunks that are written at the same time go to the
+    /// file together.
     ///
     /// If the future is dropped, the chunk may be written or not, and nothing
     /// refers to it.
@@ -95,8 +96,8 @@ impl Volume {
     /// - [`Error::InvalidArgument`] when the owner or the data is too long, or
     ///   the data doesn't match its CRC.
     /// - [`Error::Io`] when writing failed.
-    /// - [`Error::NotWritable`] when an earlier write failed, or the volume is open
-    ///   only for reading.
+    /// - [`Error::NotWritable`] when an earlier write or sync failed, or the
+    ///   volume is open only for reading.
     pub async fn write(&self, owner: Bytes, data: Bytes, crc: u32) -> Result<Offset, Error> {
         self.writer()?.write(owner, data, crc).await
     }
@@ -123,6 +124,22 @@ impl Volume {
     /// range isn't in the data.
     pub async fn read_range(&self, offset: Offset, range: Range<u64>) -> Result<Bytes, Error> {
         self.reader.read(offset, Some(range)).await
+    }
+
+    /// Waits until every chunk whose [`write`](Self::write) returned before this
+    /// call is on disk.
+    ///
+    /// If it fails, any chunk written since the last sync that succeeded may be
+    /// lost, and nobody can find out which by trying again. The volume takes no
+    /// more writes then.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Io`] when syncing failed.
+    /// - [`Error::NotWritable`] when an earlier write or sync failed, or the
+    ///   volume is open only for reading.
+    pub async fn sync(&self) -> Result<(), Error> {
+        self.writer()?.sync().await
     }
 
     fn writer(&self) -> Result<&Rc<Writer>, Error> {

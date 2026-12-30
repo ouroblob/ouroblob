@@ -29,9 +29,11 @@ type Answer<T> = oneshot::Sender<Result<T, Error>>;
 
 /// Everything that changes the file of a volume.
 ///
-/// One task at a time does all writes, and nobody can cancel it: the futures of
-/// the callers only wait for its answers. So a caller that goes away leaves no
-/// half-written page behind.
+/// One task at a time does all writes and syncs, and nobody can cancel it: the
+/// futures of the callers only wait for its answers. So a caller that goes away
+/// leaves no half-written page behind, and can't take the error of a sync with
+/// it. The system reports that error only once, and a sync after it succeeds
+/// although data was lost.
 #[derive(Debug)]
 pub(crate) struct Writer {
     file: File,
@@ -46,6 +48,7 @@ pub(crate) struct Writer {
 #[derive(Debug)]
 struct State {
     writes: VecDeque<Write>,
+    syncs: Vec<Answer<()>>,
     /// Whether the task runs.
     running: bool,
     /// Why nothing may be written any more.
@@ -73,7 +76,13 @@ struct Batch {
 impl Writer {
     /// The file has just its header, which is on disk.
     pub(crate) fn new(file: File, path: PathBuf, shelf: ShelfId, uuid: Uuid, id: VolumeId) -> Rc<Self> {
-        let state = State { writes: VecDeque::new(), running: false, stopped: None, end: PAGE as u64 };
+        let state = State {
+            writes: VecDeque::new(),
+            syncs: Vec::new(),
+            running: false,
+            stopped: None,
+            end: PAGE as u64,
+        };
         Rc::new(Self { file, path, shelf, uuid, id, state: RefCell::new(state) })
     }
 
@@ -102,6 +111,10 @@ impl Writer {
             state.writes.push_back(Write { owner, data, data_crc, block_crcs, answer });
         })
         .await
+    }
+
+    pub(crate) async fn sync(self: &Rc<Self>) -> Result<(), Error> {
+        self.ask(|state, answer| state.syncs.push(answer)).await
     }
 
     /// Queues a request for the task, and waits for the answer.
@@ -189,19 +202,32 @@ impl Writer {
         }
     }
 
+    async fn sync_for(&self, answers: Vec<Answer<()>>) {
+        let result = self.file.sync_data().await;
+        if result.is_err() {
+            self.stop("an earlier sync failed");
+        }
+        for answer in answers {
+            let _ = answer.send(result.as_ref().map_err(|error| self.io(error)).copied());
+        }
+    }
+
     async fn write_at(&self, buf: Vec<u8>, position: u64) -> io::Result<()> {
         (&self.file).write_all_at(buf, position).await.0
     }
 
     /// Refuses everything that waits, and all that comes later.
     fn stop(&self, reason: &'static str) {
-        let writes = {
+        let (writes, syncs) = {
             let mut state = self.state.borrow_mut();
             state.stopped = Some(reason);
-            std::mem::take(&mut state.writes)
+            (std::mem::take(&mut state.writes), std::mem::take(&mut state.syncs))
         };
         for write in writes {
             let _ = write.answer.send(Err(self.not_writable(reason)));
+        }
+        for answer in syncs {
+            let _ = answer.send(Err(self.not_writable(reason)));
         }
     }
 
@@ -225,10 +251,21 @@ struct Task(Rc<Writer>);
 impl Task {
     async fn run(self) {
         let writer = &*self.0;
-        while let Some(batch) = writer.next_batch() {
-            writer.write_batch(batch).await;
+        loop {
+            if let Some(batch) = writer.next_batch() {
+                writer.write_batch(batch).await;
+            }
+            let mut syncs = std::mem::take(&mut writer.state.borrow_mut().syncs);
+            syncs.retain(|answer| !answer.is_canceled());
+            if !syncs.is_empty() {
+                writer.sync_for(syncs).await;
+            }
+            let mut state = writer.state.borrow_mut();
+            if state.writes.is_empty() && state.syncs.is_empty() {
+                state.running = false;
+                return;
+            }
         }
-        writer.state.borrow_mut().running = false;
     }
 }
 
