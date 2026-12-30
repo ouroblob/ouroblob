@@ -12,6 +12,7 @@ use ouroblob_meta::Cluster;
 use ouroblob_proto::MAX_CHUNK;
 use ouroblob_proto::WriteRequest;
 use ouroblob_types::MAX_WRITE_TIME;
+use ouroblob_types::Offset;
 use ouroblob_types::Stopwatch;
 use ouroblob_types::crc32c;
 
@@ -26,8 +27,9 @@ use crate::nodes::Nodes;
 const MAX_WRITING: usize = 8;
 /// How long a chunk always may be. While the budget is used up, it is no longer.
 const PIECE: usize = 1 << 20;
-/// How long to wait for the last copies once a majority of the nodes has everything.
-const PATIENCE: Duration = Duration::from_secs(1);
+/// How long to wait for the last copies once a majority of the nodes has everything. One
+/// that comes later costs another write in the catalog, and most come in this time.
+const PATIENCE: Duration = Duration::from_micros(300);
 
 /// Cuts data into chunks, and writes them. If it is dropped, no more is written.
 #[derive(Debug)]
@@ -97,8 +99,8 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
     }
 
     /// Writes the rest, and waits until a majority of the nodes has everything, and a moment
-    /// for the other copies. Returns the number of bytes and the chunks.
-    pub(crate) async fn finish(mut self) -> Result<(u64, Vec<Chunk>), Error> {
+    /// for the other copies.
+    pub(crate) async fn finish(mut self) -> Result<Written, Error> {
         if self.is_broken {
             return Err(Error::Broken);
         }
@@ -116,7 +118,16 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
         // It is fine if they take longer
         _ = timeout(PATIENCE, copy).await;
         self.note_copies();
-        Ok((self.size, self.written))
+        let late = self.copying.into_iter().map(|(index, chunk)| {
+            let offsets = self.written[index].offsets.clone();
+            LateChunk { offsets, chunk }
+        });
+        let late = late.collect();
+        Ok(Written {
+            size: self.size,
+            chunks: self.written,
+            late: LateChunks { chunks: late, started: self.started },
+        })
     }
 
     /// Takes what the next chunk needs from the budget. If that is used up, it waits for
@@ -171,6 +182,30 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
             !chunk.is_done()
         });
     }
+}
+
+/// What was written, and what is still going on.
+#[derive(Debug)]
+pub(crate) struct Written {
+    pub(crate) size: u64,
+    pub(crate) chunks: Vec<Chunk>,
+    pub(crate) late: LateChunks,
+}
+
+/// The chunks that may still get copies.
+#[derive(Debug)]
+pub(crate) struct LateChunks {
+    pub(crate) chunks: Vec<LateChunk>,
+    /// When the first chunk was written.
+    pub(crate) started: Stopwatch,
+}
+
+/// A chunk that may still get copies.
+#[derive(Debug)]
+pub(crate) struct LateChunk {
+    /// Where [`Written`] says that it is.
+    pub(crate) offsets: Vec<Offset>,
+    pub(crate) chunk: ChunkWrite,
 }
 
 #[cfg(all(test, not(compio_sim)))]

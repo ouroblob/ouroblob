@@ -13,6 +13,7 @@ mod copies;
 mod copy_reader;
 mod error;
 mod health;
+mod late_copies;
 mod node_stream;
 mod nodes;
 mod object;

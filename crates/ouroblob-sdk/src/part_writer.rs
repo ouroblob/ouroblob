@@ -11,6 +11,7 @@ use crate::Error;
 use crate::Part;
 use crate::Upload;
 use crate::chunk_writer::ChunkWriter;
+use crate::chunk_writer::Written;
 
 /// Writes a part of an upload, which exists only once this is closed. If it is dropped
 /// before, nothing is left.
@@ -41,7 +42,7 @@ impl<C: Catalog, K: Cluster + 'static> Client<C, K> {
     }
 }
 
-impl<C: Catalog, K: Cluster + 'static> PartWriter<C, K> {
+impl<C: Catalog + 'static, K: Cluster + 'static> PartWriter<C, K> {
     /// Adds data to the end. Waits while too much of it is not stored yet.
     ///
     /// # Errors
@@ -60,10 +61,11 @@ impl<C: Catalog, K: Cluster + 'static> PartWriter<C, K> {
     pub async fn close(self, etag: impl Into<String>, checksum: Option<String>) -> Result<Part, Error> {
         let Self { client, upload, number, chunks } = self;
         let Upload { bucket, name, id } = &upload;
-        let (size, chunks) = chunks.finish().await?;
+        let Written { size, chunks, late } = chunks.finish().await?;
         let part = NewPart { size, etag: etag.into(), checksum, chunks };
         let created = SystemTime::now();
         client.catalog.part_commit(bucket, name, *id, number, part.clone()).await?;
+        client.add_late(ChunkOwner::part(*id, number)?, late);
         let NewPart { size, etag, checksum, .. } = part;
         Ok(Part { number, size, etag, checksum, created })
     }

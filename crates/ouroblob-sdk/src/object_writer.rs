@@ -15,6 +15,7 @@ use crate::Error;
 use crate::Object;
 use crate::WriterOptions;
 use crate::chunk_writer::ChunkWriter;
+use crate::chunk_writer::Written;
 
 /// Writes an object, which exists only once this is closed. If it is dropped before,
 /// nothing is left.
@@ -64,7 +65,7 @@ impl<C: Catalog, K: Cluster + 'static> Client<C, K> {
     }
 }
 
-impl<C: Catalog, K: Cluster + 'static> ObjectWriter<C, K> {
+impl<C: Catalog + 'static, K: Cluster + 'static> ObjectWriter<C, K> {
     /// Adds data to the end. Waits while too much of it is not stored yet.
     ///
     /// # Errors
@@ -85,11 +86,12 @@ impl<C: Catalog, K: Cluster + 'static> ObjectWriter<C, K> {
     /// [`Error::BucketReplaced`] when the bucket was deleted and created again.
     pub async fn close(self, etag: impl Into<String>, checksum: Option<String>) -> Result<Object, Error> {
         let Self { client, bucket, name, options, chunks, owner } = self;
-        let (size, chunks) = chunks.finish().await?;
+        let Written { size, chunks, late } = chunks.finish().await?;
         let WriterOptions { headers, metadata, condition } = options;
         // Without chunks, it doesn't matter for which bucket they were written
-        let owner = (!chunks.is_empty()).then_some(owner);
-        let object = NewObject { size, etag: etag.into(), checksum, headers, metadata, chunks, owner };
+        let has_owner = (!chunks.is_empty()).then(|| owner.clone());
+        let object =
+            NewObject { size, etag: etag.into(), checksum, headers, metadata, chunks, owner: has_owner };
         let created = SystemTime::now();
         let condition = Condition::of(condition.as_ref());
         match client.catalog.object_commit(&bucket, &name, object.clone(), condition).await {
@@ -101,6 +103,7 @@ impl<C: Catalog, K: Cluster + 'static> ObjectWriter<C, K> {
             }
             result => result?,
         };
+        client.add_late(owner, late);
         let NewObject { size, etag, checksum, headers, metadata, .. } = object;
         Ok(Object { size, etag, checksum, created, headers, metadata, parts: Vec::new() })
     }

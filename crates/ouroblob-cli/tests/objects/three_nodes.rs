@@ -38,6 +38,7 @@ async fn test_objects_on_three_nodes() {
     assert_eq!(client.bucket_create(BUCKET).await.expect("creates it").replicas, 3);
     for size in SIZES {
         write(&client, size).await.expect("stores it");
+        client.until_copied().await;
         assert_eq!(copies(&catalog, size).await, vec![3; size.div_ceil(CHUNK)], "{size}");
     }
 
