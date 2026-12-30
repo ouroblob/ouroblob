@@ -14,6 +14,7 @@ use ouroblob_server::ServerOptions;
 
 use crate::config::Config;
 use crate::error::Error;
+use crate::logs;
 use crate::stop::stop_signal;
 use crate::wait::unless_stopped;
 use crate::wait::until_possible;
@@ -27,7 +28,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// Runs a node until a signal stops it. An error is why it can't go on.
 pub(crate) fn run(config: &Config) -> Result<(), Error> {
     let runtime = Runtime::new().map_err(Error::Runtime)?;
-    runtime.block_on(run_node(config.oxia(), config.node(), config.server()))
+    runtime.block_on(logs::write_while(run_node(config.oxia(), config.node(), config.server())))
 }
 
 async fn run_node(

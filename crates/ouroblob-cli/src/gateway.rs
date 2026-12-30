@@ -16,6 +16,7 @@ use ouroblob_sdk::memory;
 
 use crate::error::Error;
 use crate::gateway_config::GatewayConfig;
+use crate::logs;
 use crate::stop::stop_signal;
 use crate::wait::unless_stopped;
 use crate::wait::until_possible;
@@ -28,13 +29,13 @@ const MAX_CACHE: u64 = 1 << 30;
 pub(crate) fn run(config: &GatewayConfig) -> Result<(), Error> {
     let runtime = Runtime::new().map_err(Error::Runtime)?;
     let cache = MetaCache::new((memory() / 20).min(MAX_CACHE));
-    runtime.block_on(run_gateway(
+    runtime.block_on(logs::write_while(run_gateway(
         config.oxia(),
         cache,
         config.zone().to_owned(),
         config.buffers(),
         config.server(),
-    ))
+    )))
 }
 
 async fn run_gateway(
