@@ -55,3 +55,7 @@ pub(crate) fn is_composite(kind: Option<&str>, algorithm: Option<Algorithm>) -> 
         _ => Err(S3Error::new(Code::InvalidRequest, "This checksum can't be of this type.")),
     }
 }
+
+#[cfg(test)]
+#[path = "tests/upload_sum.rs"]
+mod tests;
