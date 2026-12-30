@@ -1,6 +1,9 @@
 //! Clients that store objects on several nodes.
 #![cfg(compio_sim)]
 
+use std::time::Duration;
+
+use compio::time::sleep;
 use compio_sim::fs::Disk;
 use compio_sim::rand::below;
 use futures_util::future::join_all;
@@ -107,5 +110,33 @@ async fn test_one_good_copy_is_enough() {
         node.restart();
     }
     scene.until_ready().await;
+    scene.check().await;
+}
+
+#[compio_sim::test]
+async fn test_a_disk_that_was_put_back_gives_nobody_the_data_of_others() {
+    let scene = ObjectScene::start(3, 3).await;
+    // The client reads from this one first, as they are in the same zone
+    let node = &scene.nodes[1];
+    let disk = Disk::from_machine(node.machine());
+    // It knows its shelves, but has nothing on them
+    let before = disk.snapshot();
+    // Each takes a page of its own, so that others get the same places
+    let content = |seed| Content { seed, size: 1000 };
+    for seed in 0..10 {
+        scene.write(content(seed)).await.expect("the nodes work");
+    }
+    node.cut_power();
+    disk.boot(&before);
+    node.restart();
+    scene.until_ready().await;
+    for seed in 10..40 {
+        // The client may still have its old connection
+        if scene.write(content(seed)).await.is_err() {
+            sleep(Duration::from_secs(1)).await;
+        }
+    }
+    // Until the client forgets that it was gone
+    sleep(Duration::from_secs(11)).await;
     scene.check().await;
 }
