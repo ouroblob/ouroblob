@@ -89,7 +89,7 @@ fn test_old_data_takes_less_space_and_survives_a_lost_node() {
 }
 
 async fn takes_less_space_and_survives_a_lost_node() {
-    let Some(mut cluster) = Cluster::start(NODES).await else { return };
+    let Some(mut cluster) = Cluster::start(NODES, true).await else { return };
     let client = cluster.client().await;
     let catalog = OxiaCatalog::new(cluster.meta.clone());
     client.bucket_create(BUCKET).await.expect("creates it");
