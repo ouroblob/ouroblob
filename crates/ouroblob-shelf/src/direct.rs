@@ -47,3 +47,7 @@ pub(crate) fn start_of(buf: &[u8]) -> usize {
     let address = buf.as_ptr().addr();
     address.next_multiple_of(PAGE) - address
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/direct.rs"]
+mod tests;

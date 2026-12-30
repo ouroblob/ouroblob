@@ -84,3 +84,7 @@ impl DataWriter {
         self.pieces.finish(&footer.encode()).await
     }
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/data_writer.rs"]
+mod tests;
