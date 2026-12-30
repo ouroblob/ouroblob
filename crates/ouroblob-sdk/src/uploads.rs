@@ -12,7 +12,6 @@ use crate::Part;
 use crate::Upload;
 use crate::UploadEntry;
 use crate::UploadOptions;
-use crate::commit::until_known;
 use crate::object::time;
 
 /// Uploads of objects in parts.
@@ -51,11 +50,7 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
     ) -> Result<Object, Error> {
         let Upload { bucket, name, id } = upload;
         let (etag, condition) = (etag.into(), Condition::of(condition));
-        until_known(async || {
-            let (etag, checksum) = (etag.clone(), checksum.clone());
-            self.catalog.upload_complete(bucket, name, *id, parts, etag, checksum, condition).await
-        })
-        .await?;
+        self.catalog.upload_complete(bucket, name, *id, parts, etag, checksum, condition).await?;
         // If somebody has replaced it already, that is what is there now
         let object = self.catalog.object_get(bucket, name, Read::Fresh).await?;
         Ok(object.ok_or(Error::Gone)?.into())

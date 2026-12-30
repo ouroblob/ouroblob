@@ -4,7 +4,6 @@ mod chunk_reader;
 mod chunk_source;
 mod chunk_writer;
 mod client;
-mod commit;
 #[cfg(not(compio_sim))]
 mod connect;
 mod copies;

@@ -11,7 +11,6 @@ use crate::Error;
 use crate::Part;
 use crate::Upload;
 use crate::chunk_writer::ChunkWriter;
-use crate::commit::until_known;
 
 /// Writes a part of an upload, which exists only once this is closed. If it is dropped
 /// before, nothing is left.
@@ -64,8 +63,7 @@ impl<C: Catalog, K: Cluster + 'static> PartWriter<C, K> {
         let (size, chunks) = chunks.finish().await?;
         let part = NewPart { size, etag: etag.into(), checksum, chunks };
         let created = SystemTime::now();
-        let commit = async || client.catalog.part_commit(bucket, name, *id, number, part.clone()).await;
-        until_known(commit).await?;
+        client.catalog.part_commit(bucket, name, *id, number, part.clone()).await?;
         let NewPart { size, etag, checksum, .. } = part;
         Ok(Part { number, size, etag, checksum, created })
     }

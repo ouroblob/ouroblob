@@ -13,7 +13,6 @@ use crate::Error;
 use crate::Object;
 use crate::WriterOptions;
 use crate::chunk_writer::ChunkWriter;
-use crate::commit::object_commit;
 
 /// Writes an object, which exists only once this is closed. If it is dropped before,
 /// nothing is left.
@@ -88,7 +87,7 @@ impl<C: Catalog, K: Cluster + 'static> ObjectWriter<C, K> {
         let object = NewObject { size, etag: etag.into(), checksum, headers, metadata, chunks };
         let created = SystemTime::now();
         let condition = Condition::of(condition.as_ref());
-        object_commit(&*client.catalog, &bucket, &name, &object, condition).await?;
+        client.catalog.object_commit(&bucket, &name, object.clone(), condition).await?;
         let NewObject { size, etag, checksum, headers, metadata, .. } = object;
         Ok(Object { size, etag, checksum, created, headers, metadata, parts: Vec::new() })
     }
