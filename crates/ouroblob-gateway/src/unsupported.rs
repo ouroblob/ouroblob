@@ -46,9 +46,16 @@ pub(crate) fn check_headers(headers: &HeaderMap) -> Result<(), S3Error> {
 /// a part or a setting of an object, and not about the object.
 pub(crate) fn check_query(query: &Query) -> Result<(), S3Error> {
     let is_harmless = |name: &str| name == "x-id" || name.to_ascii_lowercase().starts_with("x-amz-");
-    match query.iter().find(|(name, _)| !is_harmless(name)) {
-        None | Some(("versionId", "null")) => Ok(()),
-        Some(("versionId", _)) => Err(S3Error::new(Code::NoSuchVersion, "The version does not exist.")),
+    match query.iter().find(|(name, _)| *name != "versionId" && !is_harmless(name)) {
+        None => check_version(query),
         Some((name, _)) => Err(S3Error::not_implemented(&format!("The query parameter {name}"))),
+    }
+}
+
+/// Refuses to do anything with a version, as there are none.
+pub(crate) fn check_version(query: &Query) -> Result<(), S3Error> {
+    match query.get("versionId") {
+        None | Some("null") => Ok(()),
+        Some(_) => Err(S3Error::new(Code::NoSuchVersion, "The version does not exist.")),
     }
 }

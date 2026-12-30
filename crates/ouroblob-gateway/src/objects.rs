@@ -31,6 +31,9 @@ impl<S: Store> Gateway<S> {
         name: &str,
         call: Call<'_>,
     ) -> Result<Answer, S3Error> {
+        if [Method::GET, Method::HEAD].contains(call.method) {
+            return self.get_object(bucket, name, &call).await;
+        }
         unsupported::check_query(call.query)?;
         match *call.method {
             Method::PUT => self.put_object(bucket, name, call).await,

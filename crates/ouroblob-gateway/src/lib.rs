@@ -8,7 +8,6 @@ mod buckets;
 mod checksum;
 mod chunks;
 mod clock;
-#[allow(dead_code, reason = "what uses it is still to come")]
 mod conditions;
 mod content;
 mod encoding;
@@ -16,7 +15,7 @@ mod error;
 mod gateway;
 mod memory;
 mod object;
-#[allow(dead_code, reason = "what uses it is still to come")]
+mod object_get;
 mod object_headers;
 mod objects;
 mod options;

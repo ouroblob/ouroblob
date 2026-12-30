@@ -83,8 +83,7 @@ fn text(headers: &HeaderMap, name: &str) -> Result<Option<String>, S3Error> {
 /// Tells about an object. The query can replace some headers.
 pub(crate) fn write(object: &Object, query: &Query, headers: &mut HeaderMap) -> Result<(), S3Error> {
     headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    write_etag(&object.etag, headers);
-    headers.insert(LAST_MODIFIED, http_date(object.modified));
+    write_version(object, headers);
     headers.insert(CONTENT_TYPE, HeaderValue::from_static(DEFAULT_TYPE));
     for (name, value) in &object.headers {
         insert(headers, name, value)?;
@@ -98,6 +97,12 @@ pub(crate) fn write(object: &Object, query: &Query, headers: &mut HeaderMap) -> 
         }
     }
     Ok(())
+}
+
+/// Tells which version of an object it is.
+pub(crate) fn write_version(object: &Object, headers: &mut HeaderMap) {
+    write_etag(&object.etag, headers);
+    headers.insert(LAST_MODIFIED, http_date(object.modified));
 }
 
 pub(crate) fn write_etag(etag: &str, headers: &mut HeaderMap) {
