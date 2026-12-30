@@ -19,6 +19,7 @@ use crate::error::Error;
 use crate::format::PAGE;
 use crate::health::Health;
 use crate::lock::Lock;
+use crate::lock::Writing;
 use crate::new_chunk::ChunkPlace;
 use crate::new_chunk::NewChunk;
 use crate::volume_footer::VolumeFooter;
@@ -43,7 +44,7 @@ pub(crate) struct Writer {
     uuid: Uuid,
     id: VolumeId,
     /// Keeps the shelf locked, and tells it that the volume is written to.
-    _lock: Arc<Lock>,
+    _writing: Writing,
     health: Health,
     // Never borrowed across an await
     state: RefCell<State>,
@@ -109,7 +110,8 @@ impl Writer {
             chunks_end: PAGE as u64,
             chunks: 0,
         };
-        Rc::new(Self { file, path, shelf, uuid, id, _lock: lock, health, state: RefCell::new(state) })
+        let writing = Writing::new(lock, id);
+        Rc::new(Self { file, path, shelf, uuid, id, _writing: writing, health, state: RefCell::new(state) })
     }
 
     /// The length of the file.

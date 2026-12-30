@@ -178,3 +178,22 @@ async fn test_a_trash_with_nothing_to_remove_is_not_synced() {
         assert_eq!(compio_sim::fs::Disk::current().ops(&syncs), before);
     }
 }
+
+#[compio_sim::test]
+async fn test_a_volume_whose_data_may_be_lost_gets_no_end() {
+    let shelf = Shelf::open("/shelf", OPTIONS).await.expect("creates it");
+    for kind in [DiskOp::Write, DiskOp::DataSync] {
+        let volume = shelf.volume_create().await.expect("creates it");
+        let id = volume.id();
+        volume.write(Bytes::new(), Bytes::new(), 0).await.expect("the system takes it");
+        // What the system couldn't write in the meantime only shows now
+        let volumes = OpFilter::any().under("/shelf/volumes").kinds([kind]);
+        compio_sim::fs::Disk::current().fail_at(1, EIO, volumes);
+        assert!(shelf.volume_info(id).await.expect("is there").in_use);
+        let _ = volume.close().await.expect_err("the disk fails");
+        let info = shelf.volume_info(id).await.expect("is there");
+        // Others can look at it, and see that something may be missing
+        assert_eq!((info.closed, info.in_use), (false, false));
+        shelf.volume_delete(id).await.expect("nobody writes to it");
+    }
+}

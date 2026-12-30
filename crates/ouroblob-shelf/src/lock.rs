@@ -1,8 +1,15 @@
+use std::collections::HashSet;
 use std::io;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
 #[cfg(compio_sim)]
 use std::sync::atomic::AtomicU64;
 #[cfg(compio_sim)]
 use std::sync::atomic::Ordering;
+
+use ouroblob_types::VolumeId;
 
 use crate::directory::Directory;
 use crate::error::Error;
@@ -25,9 +32,41 @@ pub(crate) struct Lock {
     /// What a simulated disk says about its space.
     #[cfg(compio_sim)]
     free: AtomicU64,
+    /// The volumes that somebody writes to, on any thread.
+    written: Mutex<HashSet<VolumeId>>,
+}
+
+/// Keeps a shelf locked, and says that a volume is written to, until it is dropped.
+#[derive(Debug)]
+pub(crate) struct Writing {
+    lock: Arc<Lock>,
+    volume: VolumeId,
+}
+
+impl Writing {
+    pub(crate) fn new(lock: Arc<Lock>, volume: VolumeId) -> Self {
+        lock.written().insert(volume);
+        Self { lock, volume }
+    }
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        self.lock.written().remove(&self.volume);
+    }
 }
 
 impl Lock {
+    fn written(&self) -> MutexGuard<'_, HashSet<VolumeId>> {
+        // Every change is a single one, so a panic elsewhere leaves nothing half done
+        self.written.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether somebody writes to a volume.
+    pub(crate) fn is_written(&self, volume: VolumeId) -> bool {
+        self.written().contains(&volume)
+    }
+
     #[cfg(not(compio_sim))]
     pub(crate) async fn take(dir: &Directory) -> Result<Self, Error> {
         use std::fs::TryLockError;
@@ -42,7 +81,7 @@ impl Lock {
             let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::CLOEXEC;
             let file = rustix::fs::openat(fd, LOCK, flags, Mode::from_raw_mode(0o666));
             let file = std::fs::File::from(file.map_err(|error| TryLockError::Error(error.into()))?);
-            file.try_lock().map(|()| Self { file })
+            file.try_lock().map(|()| Self { file, written: Mutex::default() })
         });
         locked.await.map_err(|error: TryLockError| match error {
             TryLockError::WouldBlock => Error::Locked { dir: dir.path().into() },
@@ -52,7 +91,7 @@ impl Lock {
 
     #[cfg(compio_sim)]
     pub(crate) async fn take(_dir: &Directory) -> Result<Self, Error> {
-        Ok(Self { free: AtomicU64::new(SIMULATED_BYTES) })
+        Ok(Self { free: AtomicU64::new(SIMULATED_BYTES), written: Mutex::default() })
     }
 
     #[cfg(not(compio_sim))]

@@ -120,10 +120,10 @@ pub struct VolumeInfo {
     /// The length of its file.
     pub len: u64,
     /// Whether it is closed: nothing in it is missing, and nothing will follow.
-    /// One that isn't is still written to, or was left by a crash or an error.
+    /// One that isn't is still written to, or was left by a crash or an error, and
+    /// then chunks may be missing or damaged that were written, but not synced.
     pub closed: bool,
-    /// Whether it may still be written to: it isn't closed, and this process has created
-    /// it.
+    /// Whether it may still be written to: it isn't closed, and its writer is there.
     pub in_use: bool,
     /// When it was closed, in milliseconds since 1970, by the clock of the node. If it
     /// isn't closed, when its file was changed last.
@@ -146,9 +146,6 @@ struct Inner {
     volumes: Directory,
     trash: Directory,
     info: ShelfInfo,
-    /// The first id that this process gives out. Nobody writes to a volume with
-    /// a lower one any more.
-    first_new: u64,
     next_volume: AtomicU64,
     health: Health,
     /// Every volume that is written to, or reserved, has a clone. So the shelf
@@ -217,7 +214,6 @@ impl Shelf {
             volumes,
             trash,
             info: ShelfInfo { id: meta.id, uuid: meta.uuid, disk: meta.disk },
-            first_new: highest + 1,
             next_volume: AtomicU64::new(highest + 1),
             health: Health::default(),
             lock: Arc::new(lock),
@@ -429,7 +425,7 @@ impl Shelf {
     pub async fn volume_open_raw(&self, id: VolumeId) -> Result<RawVolume, Error> {
         let (cached, path) = self.open_file(id).await?;
         let (len, footer) = Volume::inspect(&cached, self.0.info.uuid, id).await.map_err(Error::io(&path))?;
-        if footer.is_none() && self.is_new(id) {
+        if footer.is_none() && self.0.lock.is_written(id) {
             return Err(Error::NotClosed { dir: self.0.dir.path().into(), id });
         }
         let file = direct::open(&self.0.volumes, &volume_name(id), OpenOptions::new().read(true)).await?;
@@ -471,8 +467,8 @@ impl Shelf {
 
     /// Moves a volume to the trash. It is there for good when this returns.
     ///
-    /// It must be closed, unless it was left by an earlier process, which can't
-    /// write to it any more.
+    /// It must be closed, unless nobody can write to it any more, as after a crash or an
+    /// error.
     ///
     /// After an error or a crash, call it again: a volume that is in the trash
     /// already is fine.
@@ -480,9 +476,9 @@ impl Shelf {
     /// # Errors
     ///
     /// When the shelf has no such volume, not even in the trash, or the file
-    /// can't be moved. When it isn't closed.
+    /// can't be moved. When it may still be written to.
     pub async fn volume_delete(&self, id: VolumeId) -> Result<(), Error> {
-        if self.is_new(id) {
+        if self.0.lock.is_written(id) {
             match self.volume_info(id).await {
                 Ok(VolumeInfo { closed: false, .. }) => {
                     return Err(Error::NotClosed { dir: self.0.dir.path().into(), id });
@@ -568,12 +564,7 @@ impl Shelf {
         let closed = footer.is_some();
         // Every volume with parity has a footer
         let kind = footer.map_or(VolumeKind::Data, |footer| footer.kind());
-        Ok(VolumeInfo { id, len, closed, in_use: !closed && self.is_new(id), closed_ms, kind })
-    }
-
-    /// Whether this process has created it. Nobody can write to an older one.
-    fn is_new(&self, id: VolumeId) -> bool {
-        id.get() >= self.0.first_new
+        Ok(VolumeInfo { id, len, closed, in_use: !closed && self.0.lock.is_written(id), closed_ms, kind })
     }
 
     /// Opens the file of a volume to read it.
