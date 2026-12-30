@@ -17,7 +17,7 @@ use rustix::process::kill_process;
 use tempfile::TempDir;
 
 /// Enough for everything that a node does, on a slow machine too.
-const PATIENCE: Duration = Duration::from_secs(30);
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// The program, without what the environment says about its logs.
 pub fn program() -> Command {

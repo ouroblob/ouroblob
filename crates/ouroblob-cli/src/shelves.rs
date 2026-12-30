@@ -130,3 +130,7 @@ async fn work(meta: &(impl Meta + Cluster), task: Task) -> Result<String, Error>
     }
     Ok(told)
 }
+
+#[cfg(test)]
+#[path = "tests/shelves.rs"]
+mod tests;
