@@ -38,12 +38,20 @@ pub trait Meta {
     /// When the store fails or has a damaged record.
     async fn shelf_register(&self, shelf: NewShelf) -> Result<ShelfRecord, Error>;
 
-    /// Returns the shelf with the uuid, if it is registered.
+    /// Returns the shelf with the uuid, if it is registered. What another process has just
+    /// changed may be missing.
     ///
     /// # Errors
     ///
     /// When the store fails or has a damaged record.
     async fn shelf_find(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error>;
+
+    /// Like [`shelf_find`](Self::shelf_find), but always asks the store.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails or has a damaged record.
+    async fn shelf_find_fresh(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error>;
 
     /// Changes the state of a registered shelf from `from` to `to`, and nothing
     /// else of it. If it is `to` already, that is fine, so trying again after an

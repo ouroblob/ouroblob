@@ -265,6 +265,10 @@ impl Meta for MemoryMeta {
         state.value(&key).map(|value| encoding::decode_shelf(&key, uuid, value)).transpose()
     }
 
+    async fn shelf_find_fresh(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error> {
+        self.shelf_find(uuid).await
+    }
+
     async fn shelf_set_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error> {
         self.check()?;
         let mut store = self.store.lock();

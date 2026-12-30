@@ -380,6 +380,8 @@ pub(crate) async fn test_a_shelf_is_found_once_it_is_registered(cluster: &impl C
     assert_eq!(second.shelf_find(shelf.uuid).await.expect("looks"), None);
     let registered = Some(first.shelf_register(shelf.clone()).await.expect("registers it"));
     assert_eq!(first.shelf_find(shelf.uuid).await.expect("looks"), registered);
+    // Although it remembers that there was none
+    assert_eq!(second.shelf_find_fresh(shelf.uuid).await.expect("looks"), registered);
     soon(async || second.shelf_find(shelf.uuid).await.expect("looks") == registered).await;
 }
 

@@ -330,6 +330,12 @@ impl Meta for OxiaMeta {
         found.map(|found| encoding::decode_shelf(&key, uuid, &found)).transpose()
     }
 
+    async fn shelf_find_fresh(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error> {
+        let key = key::shelf(uuid);
+        let found = self.get(&key).await?;
+        found.map(|found| encoding::decode_shelf(&key, uuid, value(&found))).transpose()
+    }
+
     async fn shelf_set_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error> {
         let key = key::shelf(uuid);
         let _forget = self.forget_after(&key);

@@ -94,6 +94,10 @@ impl Meta for RemoteMeta {
         self.ask(self.meta.shelf_find(uuid)).await
     }
 
+    async fn shelf_find_fresh(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error> {
+        self.ask(self.meta.shelf_find_fresh(uuid)).await
+    }
+
     async fn shelf_set_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error> {
         self.ask(self.meta.shelf_set_state(uuid, from, to)).await
     }

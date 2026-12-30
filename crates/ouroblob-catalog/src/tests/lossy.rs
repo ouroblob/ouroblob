@@ -136,6 +136,7 @@ impl<S: Meta> Meta for Lossy<S> {
     hand_on! {
         shelf_register(shelf: NewShelf) -> ShelfRecord;
         shelf_find(uuid: Uuid) -> Option<ShelfRecord>;
+        shelf_find_fresh(uuid: Uuid) -> Option<ShelfRecord>;
         shelf_set_state(uuid: Uuid, from: ShelfState, to: ShelfState) -> ();
         shelf_claim(shelf: ShelfId, node: NodeId) -> Claim;
         shelf_report(shelf: ShelfId, stats: ShelfStats) -> ();
