@@ -79,12 +79,14 @@ run_ouroblob() {
     "$root/target/release/ouroblob" "$1" "$work/data/$2.toml" 2> "$work/data/$2.log" &
 }
 
-# Three nodes with a disk each, so that each has a copy of everything, a gateway and Oxia
+# Three nodes with a disk each, so that each has a copy of everything, a gateway and Oxia.
+# PERF_OXIA_IMAGE and PERF_OXIA name another image and program for that
 start_cluster() {
     local oxia listen node
     oxia=127.0.0.1:$(free_port)
-    docker run --detach --rm --name "ouroblob-perf-server-$$" --network host oxia/oxia:0.18.0 \
-        oxia standalone --shards 4 --public-addr "$oxia" --metrics-addr 127.0.0.1:0 > /dev/null
+    docker run --detach --rm --name "ouroblob-perf-server-$$" --network host \
+        "${PERF_OXIA_IMAGE:-oxia/oxia:0.18.0}" "${PERF_OXIA:-oxia}" standalone --shards 4 \
+        --public-addr "$oxia" --metrics-addr 127.0.0.1:0 > /dev/null
     wait_until grep -q 'Started Grpc server' <(docker logs --follow "ouroblob-perf-server-$$" 2>&1)
     oxia="oxia = { address = \"$oxia\", namespace = \"default\" }"
     for node in 1 2 3; do
