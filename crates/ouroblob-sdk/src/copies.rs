@@ -306,3 +306,7 @@ impl Drop for NodeStream {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/copies.rs"]
+mod tests;
