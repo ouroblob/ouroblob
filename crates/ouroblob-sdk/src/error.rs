@@ -1,0 +1,56 @@
+use grpc_compio::Status;
+use ouroblob_catalog::ChunkOwner;
+
+/// Why something can't be done with the objects.
+#[must_use]
+#[non_exhaustive]
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The catalog refuses it, or failed. A failure of its store leaves open whether
+    /// a change was made.
+    #[error(transparent)]
+    Catalog(#[from] ouroblob_catalog::Error),
+    /// The state of the cluster can't be read.
+    #[error("can't find the nodes: {0}")]
+    Cluster(#[from] ouroblob_meta::Error),
+    /// There is no such object.
+    #[error("there is no object {name:?} in bucket {bucket}")]
+    NoSuchObject {
+        /// The bucket, which is there.
+        bucket: String,
+        /// The name.
+        name: String,
+    },
+    /// The object has none of the bytes that were asked for.
+    #[error("the range is outside the object, which has {size} bytes")]
+    OutsideRange {
+        /// How many bytes the object has.
+        size: u64,
+    },
+    /// Too few nodes have confirmed a chunk.
+    #[error("only {confirmed} nodes have stored a chunk, but {needed} must")]
+    NotStored {
+        /// How many have.
+        confirmed: usize,
+        /// How many it takes.
+        needed: usize,
+        /// What the last node that failed has said, if there was one.
+        #[source]
+        reason: Option<Status>,
+    },
+    /// No copy of a chunk can be read now. It may work later.
+    #[error("no copy of a chunk of {owner} can be read")]
+    Unreadable {
+        /// What the chunk belongs to.
+        owner: ChunkOwner,
+        /// What the last node that failed has said, if there was one.
+        #[source]
+        reason: Option<Status>,
+    },
+    /// The object was replaced or deleted while it was read, and its data is gone.
+    #[error("the object is gone")]
+    Gone,
+    /// An earlier write has failed or was dropped before it was done.
+    #[error("an earlier write was not done")]
+    Broken,
+}

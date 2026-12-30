@@ -2340,8 +2340,11 @@ dependencies = [
 name = "ouroblob-sdk"
 version = "0.0.1"
 dependencies = [
+ "grpc-compio",
  "ouroblob-catalog",
+ "ouroblob-meta",
  "ouroblob-types",
+ "thiserror 2.0.27",
 ]
 
 [[package]]

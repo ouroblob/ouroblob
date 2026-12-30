@@ -12,5 +12,8 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+grpc-compio.workspace = true
 ouroblob-catalog.workspace = true
+ouroblob-meta.workspace = true
 ouroblob-types.workspace = true
+thiserror.workspace = true
