@@ -1,5 +1,12 @@
+use std::pin::pin;
+use std::time::Duration;
+
 use bytes::Bytes;
+use compio_sim::fs::CrashPoint;
+use compio_sim::fs::DiskFaults;
+use compio_sim::fs::DiskOp;
 use compio_sim::fs::OpFilter;
+use futures_util::future::join_all;
 
 use super::*;
 
@@ -48,4 +55,61 @@ async fn test_a_simulated_disk_has_the_space_that_the_test_says() {
     assert_eq!(shelf.free_bytes().expect("knows it"), 7);
     let stats = shelf.stats().await.expect("has some");
     assert_eq!((stats.free_bytes, stats.total_bytes), (7, 1 << 40));
+}
+
+#[compio_sim::test]
+async fn test_stats_wait_for_a_disk_that_hangs() {
+    let shelf = Shelf::open("/shelf", OPTIONS).await.expect("creates it");
+    let writes = OpFilter::any().kinds([DiskOp::Open, DiskOp::Write, DiskOp::Sync]);
+    compio_sim::fs::Disk::current().pause_at(1, Duration::from_secs(100), writes);
+    let mut stats = pin!(shelf.stats());
+    assert!(compio::time::timeout(Duration::from_secs(99), stats.as_mut()).await.is_err());
+    stats.await.expect("the disk answers again");
+    assert!(!shelf.failing());
+}
+
+#[compio_sim::test]
+async fn test_stats_find_out_that_the_disk_fails() {
+    let disk = compio_sim::fs::Disk::current();
+    for kind in [DiskOp::Open, DiskOp::Write, DiskOp::Sync, DiskOp::Unlink] {
+        let shelf = Shelf::open(format!("/{kind:?}"), OPTIONS).await.expect("creates it");
+        disk.fail_at(1, EIO, OpFilter::any().kinds([kind]));
+        let error = shelf.stats().await.expect_err("the disk fails");
+        assert!(matches!(error, Error::Io { .. }), "{error}");
+        assert!(shelf.failing(), "{kind:?}");
+        shelf.stats().await.expect("works again");
+        assert!(shelf.failing(), "{kind:?}");
+    }
+}
+
+#[compio_sim::test]
+async fn test_clones_may_ask_for_stats_at_once() {
+    let disk = compio_sim::fs::Disk::current();
+    let shelf = Shelf::open("/shelf", OPTIONS).await.expect("creates it");
+    disk.set_faults(DiskFaults::new().slow(0.5, Duration::from_millis(1)));
+    for _ in 0..20 {
+        for result in join_all((0..4).map(|_| shelf.stats())).await {
+            result.expect("has some");
+        }
+    }
+    assert!(!shelf.failing() && !shelf.full());
+}
+
+#[compio_sim::test]
+async fn test_a_shelf_opens_after_a_power_cut_during_stats() {
+    let disk = compio_sim::fs::Disk::current();
+    for n in 1.. {
+        let dir = format!("/shelf-{n}");
+        let shelf = Shelf::open(&dir, OPTIONS).await.expect("creates it");
+        disk.crash_at(n, CrashPoint::After, OpFilter::any());
+        let _ = shelf.stats().await;
+        if !disk.is_crashed() {
+            disk.stop_failing();
+            assert!(n > 5, "only {n} operations");
+            break;
+        }
+        disk.restart();
+        let shelf = Shelf::open(&dir, ShelfOptions { create: false, ..OPTIONS }).await.expect("opens it");
+        shelf.stats().await.expect("has some");
+    }
 }

@@ -471,3 +471,12 @@ async fn test_a_volume_that_is_only_read_leaves_the_shelf_unlocked() {
     drop(shelf);
     assert!(!is_locked(temp.path()));
 }
+
+#[compio::test]
+async fn test_a_probe_that_was_cut_off_is_no_file_of_others() {
+    let temp = temp_dir();
+    fs::write(temp.path().join(PROBE), "cut off").expect("writes it");
+    let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates a shelf");
+    shelf.stats().await.expect("has some");
+    assert!(!temp.path().join(PROBE).exists());
+}
