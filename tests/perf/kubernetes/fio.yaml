@@ -1,0 +1,130 @@
+# Measures the disks with `fio`, as the upper bound of what ouroblob can do: the one of the
+# machine, and a volume of EBS. Each has a machine of its own, which isn't needed afterwards.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ouroblob-perf-fio
+  labels: {app.kubernetes.io/part-of: ouroblob-perf, app.kubernetes.io/component: fio}
+data:
+  measure.sh: |
+    set -eu
+    apk add -q --no-cache fio jq
+    # What /data is on: the disks of a machine are called "Instance Storage"
+    grep ' /data ' /proc/mounts
+    df -h /data | tail -n 1
+    cat /proc/mdstat 2> /dev/null || true
+    for disk in /sys/class/nvme/nvme*; do
+      echo "$(basename "$disk"): $(cat "$disk/model")"
+    done
+    run() { # what, size, how many at once, and the arguments
+      what=$1 size=$2 many=$3
+      shift 3
+      fio --name=x --directory=/data --bs="$size" --time_based --runtime=10 --group_reporting \
+        --output-format=json "$@" | jq -r --arg what "$what" --arg size "$size" --arg many "$many" '
+          .jobs[0] | (if .read.total_ios > 0 then .read else .write end) as $io
+          | (if .sync.total_ios > 0 then .sync.lat_ns else $io.clat_ns end).percentile as $at
+          | [$what, $size, $many, $io.iops, $io.bw_bytes / 1048576]
+            + ([$at."50.000000", $at."90.000000", $at."99.000000"] | map(. / 1e6))
+          | map(if type == "number" then . * 1000 | round / 1000 else . end) | @tsv' >> /tmp/results
+      tail -n 1 /tmp/results
+      rm -f /data/x.*
+    }
+    printf 'what\tsize\tat_once\tper_second\tMiB_s\tp50_ms\tp90_ms\tp99_ms\n' > /tmp/results
+    # Adds to files, and syncs after each write: the latency is that of the sync
+    for size in 4k 128k 1M 16M; do
+      for many in 1 16 64; do
+        run sync "$size" "$many" --rw=write --ioengine=psync --fdatasync=1 --fallocate=none \
+          --numjobs="$many" --size=$((8192 / many))M
+      done
+    done
+    # Past the cache of the system
+    run write 1M 32 --rw=write --ioengine=libaio --direct=1 --iodepth=32 --size=4G
+    run read 1M 32 --rw=read --ioengine=libaio --direct=1 --iodepth=32 --size=4G
+    run randread 4k 256 --rw=randread --ioengine=libaio --direct=1 --iodepth=256 --size=4G
+    echo BEGIN
+    cat /tmp/results
+    echo END
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ouroblob-perf-fio-disk
+  labels: {app.kubernetes.io/part-of: ouroblob-perf, app.kubernetes.io/component: fio}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels: {app.kubernetes.io/part-of: ouroblob-perf, app.kubernetes.io/component: fio, sidecar.istio.io/inject: "false"}
+      annotations: {karpenter.sh/do-not-disrupt: "true"}
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      nodeSelector:
+        kubernetes.io/arch: amd64
+        topology.kubernetes.io/zone: us-east-2c
+        node.kubernetes.io/instance-type: i7i.2xlarge
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: {app.kubernetes.io/part-of: ouroblob-perf}
+      containers:
+        - name: fio
+          image: docker.io/library/alpine:3.22
+          command: [sh, /measure/measure.sh]
+          resources: {requests: {cpu: 6500m, memory: 48Gi}}
+          volumeMounts:
+            - {name: measure, mountPath: /measure}
+            - {name: data, mountPath: /data}
+      volumes:
+        - {name: measure, configMap: {name: ouroblob-perf-fio}}
+        - name: data
+          emptyDir: {sizeLimit: 100Gi}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ouroblob-perf-fio-gp3
+  labels: {app.kubernetes.io/part-of: ouroblob-perf, app.kubernetes.io/component: fio}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels: {app.kubernetes.io/part-of: ouroblob-perf, app.kubernetes.io/component: fio, sidecar.istio.io/inject: "false"}
+      annotations: {karpenter.sh/do-not-disrupt: "true"}
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      nodeSelector:
+        kubernetes.io/arch: amd64
+        topology.kubernetes.io/zone: us-east-2c
+        node.kubernetes.io/instance-type: i7i.2xlarge
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: {app.kubernetes.io/part-of: ouroblob-perf}
+      containers:
+        - name: fio
+          image: docker.io/library/alpine:3.22
+          command: [sh, /measure/measure.sh]
+          resources: {requests: {cpu: 6500m, memory: 48Gi}}
+          volumeMounts:
+            - {name: measure, mountPath: /measure}
+            - {name: data, mountPath: /data}
+      volumes:
+        - {name: measure, configMap: {name: ouroblob-perf-fio}}
+        - name: data
+          # It goes away with the pod
+          ephemeral:
+            volumeClaimTemplate:
+              metadata:
+                labels: {app.kubernetes.io/part-of: ouroblob-perf}
+              spec:
+                accessModes: [ReadWriteOnce]
+                storageClassName: sn-ssd
+                resources: {requests: {storage: 100Gi}}
