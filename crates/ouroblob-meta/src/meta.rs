@@ -36,14 +36,14 @@ pub trait Meta {
     /// # Errors
     ///
     /// When the store fails or has a damaged record.
-    async fn register_shelf(&self, shelf: NewShelf) -> Result<ShelfRecord, Error>;
+    async fn shelf_register(&self, shelf: NewShelf) -> Result<ShelfRecord, Error>;
 
     /// Returns the shelf with the uuid, if it is registered.
     ///
     /// # Errors
     ///
     /// When the store fails or has a damaged record.
-    async fn find_shelf(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error>;
+    async fn shelf_find(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error>;
 
     /// Changes the state of a registered shelf from `from` to `to`, and nothing
     /// else of it. If it is `to` already, that is fine, so trying again after an
@@ -52,7 +52,7 @@ pub trait Meta {
     /// # Errors
     ///
     /// When there is no such shelf, it is in another state, or the store fails.
-    async fn set_shelf_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error>;
+    async fn shelf_set_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error>;
 
     /// Says that `node`, which is this process, has the shelf. Doing it again
     /// changes nothing, unless the claim was lost.

@@ -92,7 +92,7 @@ pub(crate) use meta_tests;
 pub(crate) async fn test_a_shelf_keeps_its_id_and_what_was_registered(cluster: &impl Cluster) {
     let shelf = new_shelf(cluster);
     let first = cluster.join().await;
-    let registered = first.register_shelf(shelf.clone()).await.expect("registers it");
+    let registered = first.shelf_register(shelf.clone()).await.expect("registers it");
     assert_ne!(registered.id.get(), 0);
     assert_ne!(registered.created_ms, 0);
     assert_eq!((registered.state, &registered.shelf), (ShelfState::Registered, &shelf));
@@ -100,7 +100,7 @@ pub(crate) async fn test_a_shelf_keeps_its_id_and_what_was_registered(cluster: &
 
     let second = cluster.join().await;
     let moved = NewShelf { zone: "b".into(), device: "sdb".into(), ..shelf };
-    assert_eq!(second.register_shelf(moved).await.expect("finds it"), registered);
+    assert_eq!(second.shelf_register(moved).await.expect("finds it"), registered);
     assert_eq!(cluster.shelf(registered.id).await, Some(registered));
 }
 
@@ -115,7 +115,7 @@ pub(crate) async fn test_clients_that_register_at_once_never_share_an_id(cluster
             compio::runtime::spawn(async move {
                 let mut ids = Vec::new();
                 for shelf in shelves {
-                    ids.push(meta.register_shelf(shelf).await.expect("registers it").id);
+                    ids.push(meta.shelf_register(shelf).await.expect("registers it").id);
                 }
                 ids
             })
@@ -134,7 +134,7 @@ pub(crate) async fn test_a_shelf_registered_by_two_at_once_gets_one_id(cluster: 
         let shelf = new_shelf(cluster);
         let tasks = clients.clone().map(|meta| {
             let shelf = shelf.clone();
-            compio::runtime::spawn(async move { meta.register_shelf(shelf).await.expect("registers it") })
+            compio::runtime::spawn(async move { meta.shelf_register(shelf).await.expect("registers it") })
         });
         let [a, b] = tasks;
         assert_eq!(a.await.expect("no panic"), b.await.expect("no panic"));
@@ -143,19 +143,19 @@ pub(crate) async fn test_a_shelf_registered_by_two_at_once_gets_one_id(cluster: 
 
 pub(crate) async fn test_the_state_changes_and_the_index_still_finds_the_shelf(cluster: &impl Cluster) {
     let meta = cluster.join().await;
-    let mut shelf = meta.register_shelf(new_shelf(cluster)).await.expect("registers it");
+    let mut shelf = meta.shelf_register(new_shelf(cluster)).await.expect("registers it");
     for state in [ShelfState::Active, ShelfState::Active, ShelfState::Draining, ShelfState::Removed] {
-        meta.set_shelf_state(shelf.shelf.uuid, shelf.state, state).await.expect("changes it");
+        meta.shelf_set_state(shelf.shelf.uuid, shelf.state, state).await.expect("changes it");
         shelf.state = state;
         assert_eq!(cluster.shelf(shelf.id).await.as_ref(), Some(&shelf));
     }
-    assert_eq!(meta.register_shelf(shelf.shelf.clone()).await.expect("finds it"), shelf);
+    assert_eq!(meta.shelf_register(shelf.shelf.clone()).await.expect("finds it"), shelf);
 }
 
 pub(crate) async fn test_an_unknown_shelf_has_no_state(cluster: &impl Cluster) {
     let uuid = new_shelf(cluster).uuid;
     let meta = cluster.join().await;
-    let result = meta.set_shelf_state(uuid, ShelfState::Registered, ShelfState::Active).await;
+    let result = meta.shelf_set_state(uuid, ShelfState::Registered, ShelfState::Active).await;
     assert!(matches!(result, Err(Error::UnknownShelf { uuid: unknown }) if unknown == uuid), "{result:?}");
 }
 
@@ -166,12 +166,12 @@ fn assert_state(result: Result<(), Error>, expected: ShelfState) {
 pub(crate) async fn test_a_state_changes_only_from_the_expected_one(cluster: &impl Cluster) {
     let (node, other) = (cluster.join().await, cluster.join().await);
     for state in [ShelfState::Draining, ShelfState::Removed] {
-        let shelf = node.register_shelf(new_shelf(cluster)).await.expect("registers it");
+        let shelf = node.shelf_register(new_shelf(cluster)).await.expect("registers it");
         let uuid = shelf.shelf.uuid;
-        other.set_shelf_state(uuid, ShelfState::Registered, state).await.expect("changes it");
-        assert_state(node.set_shelf_state(uuid, shelf.state, ShelfState::Active).await, state);
+        other.shelf_set_state(uuid, ShelfState::Registered, state).await.expect("changes it");
+        assert_state(node.shelf_set_state(uuid, shelf.state, ShelfState::Active).await, state);
         // As after a reply that was lost
-        other.set_shelf_state(uuid, ShelfState::Registered, state).await.expect("is there already");
+        other.shelf_set_state(uuid, ShelfState::Registered, state).await.expect("is there already");
         assert_eq!(cluster.shelf(shelf.id).await, Some(ShelfRecord { state, ..shelf }));
     }
 }
@@ -179,10 +179,10 @@ pub(crate) async fn test_a_state_changes_only_from_the_expected_one(cluster: &im
 pub(crate) async fn test_one_of_two_that_race_to_change_a_state_wins(cluster: &impl Cluster) {
     let clients = [(cluster.join().await, ShelfState::Active), (cluster.join().await, ShelfState::Removed)];
     for _ in 0..10 {
-        let shelf = clients[0].0.register_shelf(new_shelf(cluster)).await.expect("registers it");
+        let shelf = clients[0].0.shelf_register(new_shelf(cluster)).await.expect("registers it");
         let uuid = shelf.shelf.uuid;
         let tasks = clients.clone().map(|(meta, state)| {
-            compio::runtime::spawn(async move { meta.set_shelf_state(uuid, shelf.state, state).await })
+            compio::runtime::spawn(async move { meta.shelf_set_state(uuid, shelf.state, state).await })
         });
         let [active, removed] = tasks;
         let (active, removed) = (active.await.expect("no panic"), removed.await.expect("no panic"));
@@ -195,7 +195,7 @@ pub(crate) async fn test_one_of_two_that_race_to_change_a_state_wins(cluster: &i
 pub(crate) async fn test_a_claimed_shelf_is_refused_to_others(cluster: &impl Cluster) {
     let (owner, other) = (cluster.join().await, cluster.join().await);
     let (node, other_node) = (new_node(cluster), new_node(cluster));
-    let shelf = owner.register_shelf(new_shelf(cluster)).await.expect("registers it").id;
+    let shelf = owner.shelf_register(new_shelf(cluster)).await.expect("registers it").id;
     assert_eq!(owner.claim_shelf(shelf, node).await.expect("claims it"), Claim::New);
     assert_eq!(owner.claim_shelf(shelf, node).await.expect("has it already"), Claim::Kept);
     assert_shelf_claimed(other.claim_shelf(shelf, other_node).await, node);
@@ -218,7 +218,7 @@ pub(crate) async fn test_one_of_two_that_race_for_a_claim_wins(cluster: &impl Cl
     let clients = [cluster.join().await, cluster.join().await];
     for _ in 0..10 {
         let node = new_node(cluster);
-        let shelf = clients[0].register_shelf(new_shelf(cluster)).await.expect("registers it").id;
+        let shelf = clients[0].shelf_register(new_shelf(cluster)).await.expect("registers it").id;
         let tasks = clients.clone().map(|meta| {
             compio::runtime::spawn(async move {
                 (meta.claim_node(node, record("1")).await, meta.claim_shelf(shelf, node).await)
@@ -243,7 +243,7 @@ pub(crate) async fn test_one_of_two_that_race_for_a_claim_wins(cluster: &impl Cl
 pub(crate) async fn test_claims_go_away_when_their_owner_gives_them_up(cluster: &impl Cluster) {
     let (owner, other) = (cluster.join().await, cluster.join().await);
     let (node, other_node) = (new_node(cluster), new_node(cluster));
-    let registered = owner.register_shelf(new_shelf(cluster)).await.expect("registers it");
+    let registered = owner.shelf_register(new_shelf(cluster)).await.expect("registers it");
     for _ in 0..2 {
         owner.claim_node(node, record("1")).await.expect("claims it");
         owner.claim_shelf(registered.id, node).await.expect("claims it");
@@ -262,7 +262,7 @@ pub(crate) async fn test_claims_go_away_when_their_owner_gives_them_up(cluster: 
 pub(crate) async fn test_closing_leaves_the_claims_of_others_alone(cluster: &impl Cluster) {
     let (owner, other) = (cluster.join().await, cluster.join().await);
     let (node, other_node) = (new_node(cluster), new_node(cluster));
-    let shelf = owner.register_shelf(new_shelf(cluster)).await.expect("registers it").id;
+    let shelf = owner.shelf_register(new_shelf(cluster)).await.expect("registers it").id;
     owner.claim_node(node, record("1")).await.expect("claims it");
     owner.claim_shelf(shelf, node).await.expect("claims it");
     owner.report_node(node, node_stats(1)).await.expect("has it");
@@ -289,7 +289,7 @@ fn shelf_stats(volumes: u64) -> ShelfStats {
 pub(crate) async fn test_stats_are_reported_by_the_owner_only(cluster: &impl Cluster) {
     let (owner, other) = (cluster.join().await, cluster.join().await);
     let node = new_node(cluster);
-    let shelf = owner.register_shelf(new_shelf(cluster)).await.expect("registers it").id;
+    let shelf = owner.shelf_register(new_shelf(cluster)).await.expect("registers it").id;
     let refused = |result: Result<(), Error>| {
         assert!(matches!(result, Err(Error::NotClaimed { .. })), "{result:?}");
     };
@@ -312,9 +312,9 @@ pub(crate) async fn test_stats_are_reported_by_the_owner_only(cluster: &impl Clu
 pub(crate) async fn test_a_shelf_is_found_once_it_is_registered(cluster: &impl Cluster) {
     let (first, second) = (cluster.join().await, cluster.join().await);
     let shelf = new_shelf(cluster);
-    assert_eq!(second.find_shelf(shelf.uuid).await.expect("looks"), None);
-    let registered = first.register_shelf(shelf.clone()).await.expect("registers it");
-    assert_eq!(second.find_shelf(shelf.uuid).await.expect("looks"), Some(registered));
+    assert_eq!(second.shelf_find(shelf.uuid).await.expect("looks"), None);
+    let registered = first.shelf_register(shelf.clone()).await.expect("registers it");
+    assert_eq!(second.shelf_find(shelf.uuid).await.expect("looks"), Some(registered));
 }
 
 pub(crate) async fn test_a_config_is_the_same_for_all(cluster: &impl Cluster) {

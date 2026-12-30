@@ -124,7 +124,7 @@ async fn test_new_disks_are_registered_opened_and_claimed() {
 
     let other = store.connect();
     for number in 1..=2 {
-        let record = other.find_shelf(Uuid::from_u128(number)).await.expect("reads it").expect("is there");
+        let record = other.shelf_find(Uuid::from_u128(number)).await.expect("reads it").expect("is there");
         assert_eq!((record.state, record.shelf.zone.as_str()), (ShelfState::Active, "a"));
         let result = other.claim_shelf(record.id, NodeId::new(2)).await;
         let Err(ouroblob_meta::Error::ShelfClaimed { node, .. }) = result else { panic!("{result:?}") };
@@ -164,12 +164,12 @@ async fn test_a_registration_that_was_cut_off_is_finished() {
         device: String::new(),
         serial: String::new(),
     };
-    let record = store.connect().register_shelf(shelf).await.expect("registers it");
+    let record = store.connect().shelf_register(shelf).await.expect("registers it");
     assert_eq!(record.state, ShelfState::Registered);
 
     let (meta, ctl) = start(&store).await;
     assert_eq!(ids(&ctl), [record.id.get()]);
-    let record = meta.find_shelf(record.shelf.uuid).await.expect("reads it").expect("is there");
+    let record = meta.shelf_find(record.shelf.uuid).await.expect("reads it").expect("is there");
     assert_eq!(record.state, ShelfState::Active);
 }
 
@@ -237,7 +237,7 @@ async fn test_an_unknown_disk_is_left_alone_if_the_cluster_says_so() {
     meta.set_config(AUTO_REGISTER_SHELVES, false).await.expect("sets it");
     let error = refused(&store).await;
     assert!(matches!(*error, Error::NotRegistered { uuid, .. } if uuid == Uuid::from_u128(1)), "{error}");
-    assert_eq!(meta.find_shelf(Uuid::from_u128(1)).await.expect("reads it"), None);
+    assert_eq!(meta.shelf_find(Uuid::from_u128(1)).await.expect("reads it"), None);
     assert!(is_empty(1).await, "nothing is created");
 }
 
@@ -247,7 +247,7 @@ async fn test_a_removed_disk_is_refused() {
     plug(1).await;
     let (meta, _) = start(&store).await;
     meta.end_session();
-    meta.set_shelf_state(Uuid::from_u128(1), ShelfState::Active, ShelfState::Removed)
+    meta.shelf_set_state(Uuid::from_u128(1), ShelfState::Active, ShelfState::Removed)
         .await
         .expect("removes it");
     let error = refused(&store).await;
@@ -369,7 +369,7 @@ async fn test_a_new_disk_is_refused_while_nobody_knows_its_kind() {
     let (_, error) = only_problem(&process.ctl);
     assert!(matches!(*error, Error::Shelf(ouroblob_shelf::Error::UnknownDisk { .. })), "{error}");
     sleep(SOON).await;
-    assert_eq!(process.meta.find_shelf(Uuid::from_u128(1)).await.expect("reads it"), None);
+    assert_eq!(process.meta.shelf_find(Uuid::from_u128(1)).await.expect("reads it"), None);
     assert!(is_empty(1).await, "nothing is created");
     assert_eq!(store.node_stats(NODE), Some(NodeStats::default()));
 
@@ -395,14 +395,14 @@ async fn test_no_volume_goes_to_a_shelf_that_is_being_emptied() {
     let store = MemoryStore::new();
     plug(1).await;
     let (meta, _) = start(&store).await;
-    meta.set_shelf_state(Uuid::from_u128(1), ShelfState::Active, ShelfState::Draining)
+    meta.shelf_set_state(Uuid::from_u128(1), ShelfState::Active, ShelfState::Draining)
         .await
         .expect("changes it");
     meta.end_session();
     let (meta, ctl) = start(&store).await;
     assert_eq!(ids(&ctl), [1]);
     assert_no_shelf(&ctl, Disk::Ssd);
-    let record = meta.find_shelf(Uuid::from_u128(1)).await.expect("reads it").expect("is there");
+    let record = meta.shelf_find(Uuid::from_u128(1)).await.expect("reads it").expect("is there");
     assert_eq!(record.state, ShelfState::Draining);
 }
 
@@ -570,7 +570,7 @@ async fn test_a_directory_must_be_a_mount_point() {
                 error => panic!("{error}"),
             }
             assert_eq!(writes(), before, "it was used");
-            assert_eq!(meta.find_shelf(Uuid::from_u128(1)).await.expect("reads it").is_some(), known);
+            assert_eq!(meta.shelf_find(Uuid::from_u128(1)).await.expect("reads it").is_some(), known);
             meta.end_session();
         }
         let process = run_as_it_is(&store).await;
@@ -1011,7 +1011,7 @@ async fn test_a_disk_that_hangs_gets_no_volumes_until_it_answers() {
 
 /// Changes the state of the shelf on `/ouroblob/disk1`, and waits until its node must know.
 async fn change_state(process: &Process, from: ShelfState, to: ShelfState) {
-    process.meta.set_shelf_state(Uuid::from_u128(1), from, to).await.expect("changes it");
+    process.meta.shelf_set_state(Uuid::from_u128(1), from, to).await.expect("changes it");
     sleep(MEASURED + SOON).await;
 }
 

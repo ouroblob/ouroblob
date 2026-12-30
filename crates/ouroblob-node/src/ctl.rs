@@ -367,7 +367,7 @@ impl<M: Meta> Ctl<M> {
     /// removed. Without an answer of the store, nothing changes.
     async fn read_state(&self, dir: &Path, shelf: &Shelf) {
         let (shelf, uuid) = (shelf.info().id, shelf.info().uuid);
-        let state = match compio::time::timeout(PATIENCE, self.meta.find_shelf(uuid)).await {
+        let state = match compio::time::timeout(PATIENCE, self.meta.shelf_find(uuid)).await {
             Ok(Ok(Some(record))) => record.state,
             unknown => {
                 tracing::debug!(%shelf, ?unknown, "can't read the state of the shelf");
@@ -645,7 +645,7 @@ impl<M: Meta> Ctl<M> {
     /// next start goes on from there.
     async fn open_found(&self, dir: &Path, found: Found) -> Result<Open, Error> {
         let uuid = found.uuid;
-        let record = match self.meta.find_shelf(uuid).await? {
+        let record = match self.meta.shelf_find(uuid).await? {
             Some(record) => record,
             None => self.register(dir, found).await?,
         };
@@ -669,7 +669,7 @@ impl<M: Meta> Ctl<M> {
             if !shelf.volumes().await?.is_empty() {
                 return Err(Error::Foreign { dir: dir.into() });
             }
-            self.meta.set_shelf_state(uuid, ShelfState::Registered, ShelfState::Active).await?;
+            self.meta.shelf_set_state(uuid, ShelfState::Registered, ShelfState::Active).await?;
         }
         self.meta.claim_shelf(id, self.options.id).await?;
         Ok(Open { shelf, active: record.state != ShelfState::Draining, stats, reported: None })
@@ -691,7 +691,7 @@ impl<M: Meta> Ctl<M> {
             device: found.device,
             serial: found.serial,
         };
-        Ok(self.meta.register_shelf(shelf).await?)
+        Ok(self.meta.shelf_register(shelf).await?)
     }
 
     fn note_kind(&self, dir: &Path, disk: Disk) {

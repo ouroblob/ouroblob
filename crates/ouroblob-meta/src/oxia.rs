@@ -227,7 +227,7 @@ impl OxiaMeta {
 }
 
 impl Meta for OxiaMeta {
-    async fn register_shelf(&self, shelf: NewShelf) -> Result<ShelfRecord, Error> {
+    async fn shelf_register(&self, shelf: NewShelf) -> Result<ShelfRecord, Error> {
         let key = key::shelf(shelf.uuid);
         if let Some(found) = self.get(&key).await? {
             return encoding::decode_shelf(&key, shelf.uuid, value(&found));
@@ -252,13 +252,13 @@ impl Meta for OxiaMeta {
         }
     }
 
-    async fn find_shelf(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error> {
+    async fn shelf_find(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error> {
         let key = key::shelf(uuid);
         let found = self.get(&key).await?;
         found.map(|found| encoding::decode_shelf(&key, uuid, value(&found))).transpose()
     }
 
-    async fn set_shelf_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error> {
+    async fn shelf_set_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error> {
         let key = key::shelf(uuid);
         loop {
             let found = self.get(&key).await?.ok_or(Error::UnknownShelf { uuid })?;

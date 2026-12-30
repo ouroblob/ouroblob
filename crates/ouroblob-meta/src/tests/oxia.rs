@@ -160,7 +160,7 @@ async fn test_an_id_that_was_given_out_but_not_used_is_skipped() {
         device: String::new(),
         serial: String::new(),
     };
-    assert!(meta.register_shelf(shelf).await.expect("registers it").id > skipped);
+    assert!(meta.shelf_register(shelf).await.expect("registers it").id > skipped);
     assert_eq!(cluster.shelf(skipped).await, None);
 }
 

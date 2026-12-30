@@ -38,7 +38,7 @@ async fn test_a_process_ends_with_the_power() {
         disk.crash_at(1, point, OpFilter::any());
         let process = async {
             let _ = compio::fs::create_dir("/directory").await;
-            meta.find_shelf(Uuid::from_u128(1)).await
+            meta.shelf_find(Uuid::from_u128(1)).await
         };
         assert!(until_dead(process, || disk.is_crashed()).await.is_none());
         assert_eq!(meta.ops(), 0, "it went on after the power cut");

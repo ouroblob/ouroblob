@@ -99,7 +99,7 @@ impl Cluster {
     async fn note_ids(&mut self) {
         let meta = self.store.connect();
         for uuid in DISKS.map(|(_, uuid)| Uuid::from_u128(uuid)) {
-            let id = meta.find_shelf(uuid).await.expect("the store works").map(|record| record.id);
+            let id = meta.shelf_find(uuid).await.expect("the store works").map(|record| record.id);
             let noted = self.ids.get(&uuid).copied();
             assert!(noted.is_none() || noted == id, "{uuid} was {noted:?} and is {id:?}");
             self.ids.extend(id.map(|id| (uuid, id)));
@@ -121,7 +121,7 @@ impl Cluster {
             let info = shelf.info();
             assert_eq!(self.ids[&info.uuid], info.id);
             assert_eq!(self.store.shelf_owner(info.id), Some(NodeId::new(1)));
-            let record = meta.find_shelf(info.uuid).await.expect("the store works");
+            let record = meta.shelf_find(info.uuid).await.expect("the store works");
             assert_eq!(record.expect("is registered").state, ShelfState::Active);
         }
         for (offset, data) in &self.chunks {

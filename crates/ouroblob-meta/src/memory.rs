@@ -160,7 +160,7 @@ impl MemoryMeta {
 }
 
 impl Meta for MemoryMeta {
-    async fn register_shelf(&self, shelf: NewShelf) -> Result<ShelfRecord, Error> {
+    async fn shelf_register(&self, shelf: NewShelf) -> Result<ShelfRecord, Error> {
         self.store.check()?;
         let mut state = self.store.lock();
         let key = key::shelf(shelf.uuid);
@@ -174,14 +174,14 @@ impl Meta for MemoryMeta {
         Ok(record)
     }
 
-    async fn find_shelf(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error> {
+    async fn shelf_find(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error> {
         self.store.check()?;
         let state = self.store.lock();
         let key = key::shelf(uuid);
         state.value(&key).map(|value| encoding::decode_shelf(&key, uuid, value)).transpose()
     }
 
-    async fn set_shelf_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error> {
+    async fn shelf_set_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error> {
         self.store.check()?;
         let mut store = self.store.lock();
         let key = key::shelf(uuid);

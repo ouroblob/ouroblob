@@ -99,16 +99,16 @@ impl FaultyMeta {
 }
 
 impl Meta for FaultyMeta {
-    async fn register_shelf(&self, shelf: NewShelf) -> Result<ShelfRecord, Error> {
-        self.run(self.meta.register_shelf(shelf)).await
+    async fn shelf_register(&self, shelf: NewShelf) -> Result<ShelfRecord, Error> {
+        self.run(self.meta.shelf_register(shelf)).await
     }
 
-    async fn find_shelf(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error> {
-        self.run(self.meta.find_shelf(uuid)).await
+    async fn shelf_find(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error> {
+        self.run(self.meta.shelf_find(uuid)).await
     }
 
-    async fn set_shelf_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error> {
-        self.run(self.meta.set_shelf_state(uuid, from, to)).await
+    async fn shelf_set_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error> {
+        self.run(self.meta.shelf_set_state(uuid, from, to)).await
     }
 
     async fn claim_shelf(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error> {
