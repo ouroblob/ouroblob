@@ -994,6 +994,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ouroblob-node"
+version = "0.0.1"
+dependencies = [
+ "compio-dst",
+ "ouroblob-meta",
+ "ouroblob-shelf",
+ "ouroblob-types",
+]
+
+[[package]]
 name = "ouroblob-shelf"
 version = "0.0.1"
 dependencies = [

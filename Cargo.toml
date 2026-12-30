@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ouroblob-integration", "crates/ouroblob-meta", "crates/ouroblob-shelf", "crates/ouroblob-types"]
+members = ["crates/ouroblob-integration", "crates/ouroblob-meta", "crates/ouroblob-node", "crates/ouroblob-shelf", "crates/ouroblob-types"]
 
 [workspace.package]
 version = "0.0.1"

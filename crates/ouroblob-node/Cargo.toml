@@ -1,0 +1,20 @@
+[package]
+name = "ouroblob-node"
+description = "A node of ouroblob: its disks, and its place in the cluster"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ouroblob-meta.workspace = true
+ouroblob-shelf.workspace = true
+ouroblob-types.workspace = true
+
+[target.'cfg(compio_sim)'.dependencies]
+compio-dst.workspace = true
