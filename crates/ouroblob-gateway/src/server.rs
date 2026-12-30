@@ -231,7 +231,7 @@ impl Server {
         let stop = stop.shared();
         let open = Arc::new(open);
         let settings = Arc::new(Settings {
-            keys: Keys::new(options.keys),
+            keys: RwLock::new(Arc::new(Keys::new(options.keys))),
             domain: options.domain,
             region: options.region,
             tls: options.certificate.map(|certificate| certificate.config()).transpose()?.map(RwLock::new),
@@ -265,6 +265,11 @@ impl Server {
     /// Returns where it listens.
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// Lets those with these keys use it from now on, and nobody else.
+    pub fn set_keys(&self, keys: Vec<AccessKey>) {
+        *self.settings.keys.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(Keys::new(keys));
     }
 
     /// Shows another certificate to all who connect from now on. If it had none, it goes on

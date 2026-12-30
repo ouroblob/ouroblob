@@ -12,6 +12,7 @@ use rcgen::CertifiedKey;
 use rcgen::generate_simple_self_signed;
 
 use super::*;
+use crate::client::Client;
 use crate::memory::MemoryStore;
 
 const HEALTHY: &str = "GET /-/healthy HTTP/1.1\r\nHost: a\r\n\r\n";
@@ -202,4 +203,16 @@ async fn test_a_wrong_certificate_is_an_error() {
         let error = Server::start(options, async || Ok(MemoryStore::new())).await.expect_err("it is wrong");
         assert!(matches!(error, Error::Certificate(_)), "{error}");
     }
+}
+
+#[compio::test]
+async fn test_keys_can_change_while_it_runs() {
+    let client = Client::start().await;
+    assert_eq!(client.send("GET", "/", &[], "").status, 200);
+    client.server.set_keys(vec![AccessKey::new("other", "secret")]);
+    assert_eq!(client.send("GET", "/", &[], "").error(), (403, "InvalidAccessKeyId"));
+    client.server.set_keys(vec![AccessKey::new("key", "wrong")]);
+    assert_eq!(client.send("GET", "/", &[], "").error(), (403, "SignatureDoesNotMatch"));
+    client.server.set_keys(vec![AccessKey::new("key", "secret")]);
+    assert_eq!(client.send("GET", "/", &[], "").status, 200);
 }
