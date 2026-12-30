@@ -21,7 +21,7 @@ use crate::Nodes;
 use crate::VolumeInfo;
 use crate::VolumeKey;
 use crate::VolumeKind;
-use crate::restored::PIECE;
+use crate::restore::PIECE;
 use crate::survey::Known;
 
 /// How often a node may fail to read the same bytes.

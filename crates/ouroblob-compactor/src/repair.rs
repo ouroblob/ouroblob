@@ -21,7 +21,7 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
-use crate::restored::Way;
+use crate::restore::Way;
 use crate::survey::Known;
 use crate::view::Presence;
 use crate::view::node_pick;

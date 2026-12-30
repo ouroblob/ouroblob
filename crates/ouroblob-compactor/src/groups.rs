@@ -35,7 +35,7 @@ use crate::group_make::Moves;
 use crate::group_make::Restored;
 use crate::group_make::Source;
 use crate::group_make::Taken;
-use crate::restored::Way;
+use crate::restore::Way;
 use crate::survey::Known;
 use crate::survey::Usage;
 use crate::view::Presence;
