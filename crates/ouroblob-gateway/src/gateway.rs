@@ -113,3 +113,7 @@ impl<S: Store> Gateway<S> {
 pub(crate) fn method_not_allowed() -> S3Error {
     S3Error::new(Code::MethodNotAllowed, "This method is not allowed for this resource.")
 }
+
+#[cfg(test)]
+#[path = "tests/gateway.rs"]
+mod tests;

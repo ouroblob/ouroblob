@@ -36,14 +36,20 @@ impl Signer {
         Self { key, context: format!("{time}\n{date}/{region}/s3/aws4_request") }
     }
 
-    fn sign(&self, kind: &str, text: &str) -> Hmac<Sha256> {
+    fn mac(&self, kind: &str, text: &str) -> Hmac<Sha256> {
         self.key.clone().chain_update(format!("{kind}\n{}\n{text}", self.context))
+    }
+
+    /// Signs a text of that kind.
+    #[cfg(test)]
+    pub(crate) fn sign(&self, kind: &str, text: &str) -> String {
+        hex(self.mac(kind, text).finalize().into_bytes())
     }
 
     /// Whether `signature` is right for a text of that kind. How long it takes doesn't
     /// tell how much of it is right.
     pub(crate) fn verify(&self, kind: &str, text: &str, signature: &str) -> bool {
-        unhex::<32>(signature).is_some_and(|signature| self.sign(kind, text).verify_slice(&signature).is_ok())
+        unhex::<32>(signature).is_some_and(|signature| self.mac(kind, text).verify_slice(&signature).is_ok())
     }
 }
 

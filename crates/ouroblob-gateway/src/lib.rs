@@ -8,6 +8,9 @@ mod body;
 mod checksum;
 #[allow(dead_code, reason = "what uses it is still to come")]
 mod chunks;
+#[cfg(test)]
+#[path = "tests/client.rs"]
+mod client;
 #[allow(dead_code, reason = "what uses it is still to come")]
 mod clock;
 #[allow(dead_code, reason = "what uses it is still to come")]

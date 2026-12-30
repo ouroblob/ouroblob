@@ -23,7 +23,7 @@ fn check(
     let names: Vec<_> = headers.iter().map(|(name, _)| *name).collect();
     let hash = hash_request(&method, path, &query, &map, &names, content);
     let signer = Signer::new(SECRET, TIME, "us-east-1");
-    assert_eq!(hex(signer.sign(ALGORITHM, &hash).finalize().into_bytes()), signature);
+    assert_eq!(signer.sign(ALGORITHM, &hash), signature);
     assert!(signer.verify(ALGORITHM, &hash, signature));
     assert!(!signer.verify(ALGORITHM, &hash, &signature.replace('a', "b")));
     assert!(!signer.verify(ALGORITHM, &hash, ""));
