@@ -1,0 +1,95 @@
+use std::time::SystemTime;
+
+use bytes::Bytes;
+use ouroblob_catalog::Catalog;
+use ouroblob_catalog::ChunkOwner;
+use ouroblob_catalog::NewObject;
+use ouroblob_catalog::Read;
+use ouroblob_meta::Cluster;
+
+use crate::Client;
+use crate::Condition;
+use crate::Error;
+use crate::Object;
+use crate::WriterOptions;
+use crate::chunk_writer::ChunkWriter;
+use crate::commit::object_commit;
+
+/// Writes an object, which exists only once this is closed. If it is dropped before,
+/// nothing is left.
+#[derive(Debug)]
+#[must_use = "the object exists only once it is closed"]
+pub struct ObjectWriter<C, K> {
+    client: Client<C, K>,
+    bucket: String,
+    name: String,
+    options: WriterOptions,
+    chunks: ChunkWriter<K>,
+}
+
+impl<C: Catalog, K: Cluster + 'static> Client<C, K> {
+    /// Starts to write an object.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such bucket, the name is not allowed, or the catalog fails.
+    pub async fn object_writer(
+        &self,
+        bucket: &str,
+        name: &str,
+        options: WriterOptions,
+    ) -> Result<ObjectWriter<C, K>, Error> {
+        let owner = ChunkOwner::object(bucket, name)?;
+        let replicas = self.replicas(bucket).await?;
+        let chunks = ChunkWriter::new(self.nodes.clone(), replicas, &owner);
+        Ok(ObjectWriter {
+            client: self.clone(),
+            bucket: bucket.to_owned(),
+            name: name.to_owned(),
+            options,
+            chunks,
+        })
+    }
+
+    /// Returns how many copies the chunks of a bucket have.
+    pub(crate) async fn replicas(&self, bucket: &str) -> Result<u32, Error> {
+        let known = self.catalog.bucket_get(bucket, Read::Cached).await?;
+        let record = match known {
+            Some(record) => record,
+            // It may have been created just now
+            None => self.bucket_find(bucket, Read::Fresh).await?,
+        };
+        Ok(record.replicas)
+    }
+}
+
+impl<C: Catalog, K: Cluster + 'static> ObjectWriter<C, K> {
+    /// Adds data to the end. Waits while too much of it is not stored yet.
+    ///
+    /// # Errors
+    ///
+    /// When too few nodes can store it. The object can't be written any more then, nor
+    /// if this is dropped before it is done.
+    pub async fn write(&mut self, data: Bytes) -> Result<(), Error> {
+        self.chunks.write(data).await
+    }
+
+    /// Makes the object exist, once all its data is stored.
+    ///
+    /// # Errors
+    ///
+    /// When too few nodes can store the data, the condition isn't met, the bucket is
+    /// gone, or the catalog fails. If the store of the catalog fails, it is not known
+    /// whether the object exists.
+    pub async fn close(self, etag: impl Into<String>, checksum: Option<String>) -> Result<Object, Error> {
+        let Self { client, bucket, name, options, chunks } = self;
+        let (size, chunks) = chunks.finish().await?;
+        let WriterOptions { headers, metadata, condition } = options;
+        let object = NewObject { size, etag: etag.into(), checksum, headers, metadata, chunks };
+        let created = SystemTime::now();
+        let condition = Condition::of(condition.as_ref());
+        object_commit(&*client.catalog, &bucket, &name, &object, condition).await?;
+        let NewObject { size, etag, checksum, headers, metadata, .. } = object;
+        Ok(Object { size, etag, checksum, created, headers, metadata })
+    }
+}
