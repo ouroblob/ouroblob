@@ -326,10 +326,9 @@ const OF_SIGNATURE: [&str; 8] = [
 
 /// The headers that can be in a URL, without the prefix: those that do something here or
 /// are refused, and those that change nothing. A `-` at the end stands for any more.
-const KNOWN: [&str; 30] = [
+const KNOWN: [&str; 28] = [
     "acl",
     "bucket-object-lock-enabled",
-    "checksum-",
     "copy-source",
     "copy-source-",
     "decoded-content-length",
@@ -347,7 +346,6 @@ const KNOWN: [&str; 30] = [
     "optional-object-attributes",
     "part-number-marker",
     "request-payer",
-    "sdk-checksum-algorithm",
     "server-side-encryption",
     "server-side-encryption-",
     "source-expected-bucket-owner",
@@ -358,6 +356,10 @@ const KNOWN: [&str; 30] = [
     "user-agent",
     "website-redirect-location",
 ];
+
+/// What S3 ignores in a URL, as this does, by the start of the name without the prefix. The
+/// AWS SDK for JavaScript signs the checksum of an empty body when it doesn't know the body.
+const IGNORED: [&str; 2] = ["checksum-", "sdk-checksum-algorithm"];
 
 /// Takes the headers out of the query of a presigned URL, and adds them to the others, as
 /// they mean the same there. Refuses those that nobody knows, and those that say something
@@ -374,7 +376,7 @@ pub(crate) fn take_headers(query: &mut Query, headers: &mut HeaderMap) -> Result
             }
             continue;
         }
-        if OF_SIGNATURE.contains(&short) {
+        if OF_SIGNATURE.contains(&short) || IGNORED.into_iter().any(|start| short.starts_with(start)) {
             continue;
         }
         let is_known = |known: &str| {
