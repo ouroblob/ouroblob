@@ -42,6 +42,8 @@ use crate::view::Presence;
 use crate::view::node_pick;
 use crate::walk::Aim;
 
+/// How many chunks a small group has at most. One with very small chunks can't be larger.
+const MAX_CHUNKS: u64 = 10_000;
 /// The length of a volume without chunks.
 const EMPTY: u64 = 8192;
 
@@ -65,10 +67,28 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             if !self.survey.borrow().groups.contains_key(&group.id) {
                 continue;
             }
-            if !self.group_tend(group).await && self.group_lost(group) == 0 && !self.has_damaged(group) {
-                let is_wanted = can_grow && self.is_small(group);
-                sources.extend(self.group_sources(group, is_wanted));
+            if self.group_tend(group).await || self.group_lost(group) > 0 || self.has_damaged(group) {
+                continue;
             }
+
+            // Whether it is old, and has so little that it should be part of a larger one
+            let mut is_small = can_grow
+                && self.is_old(group.created_ms)
+                && self.group_states(group).iter().all(|state| matches!(state, State::Here(_)));
+            let (mut chunks, mut bytes) = (0, 0);
+            for volume in &group.data {
+                match self.known.get(key(volume)) {
+                    Some(Known::Used { usage, .. }) => {
+                        chunks += usage.chunks;
+                        bytes += usage.unique;
+                    }
+                    Some(Known::Unused { .. }) => {}
+                    _ => is_small = false,
+                }
+            }
+            let full = self.options.group_volume * group.data.len() as u64;
+            is_small &= bytes < full / 2 && chunks < MAX_CHUNKS;
+            sources.extend(self.group_sources(group, is_small));
         }
         sources
     }
@@ -153,26 +173,25 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     }
 
     fn group_states(&self, group: &GroupRecord) -> Vec<State> {
-        group.volumes().map(|volume| self.volume_state(volume)).collect()
+        let survey = self.survey.borrow();
+        let state = |volume: &GroupVolume| {
+            match (self.shelves.presence(volume.shelf), survey.volumes.get(&volume.shelf)) {
+                (Presence::Lost, _) => State::Lost,
+                // Those of a group are always closed, so one that isn't has lost its footer
+                (Presence::Here, Some(volumes)) => {
+                    let volume = volumes.get(&key(volume)).filter(|volume| volume.closed_ms.is_some());
+                    volume.map_or(State::Lost, |volume| State::Here(*volume))
+                }
+                _ => State::Away,
+            }
+        };
+        group.volumes().map(state).collect()
     }
 
     /// Whether a volume of a group can't be read as a whole. Also one of which nothing is used
     /// is needed to restore the others.
     pub(crate) fn has_damaged(&self, group: &GroupRecord) -> bool {
         group.volumes().any(|volume| matches!(self.known.get(key(volume)), Some(Known::Damaged { .. })))
-    }
-
-    fn volume_state(&self, volume: &GroupVolume) -> State {
-        let key = key(volume);
-        match (self.shelves.presence(volume.shelf), self.survey.borrow().volumes.get(&volume.shelf)) {
-            (Presence::Lost, _) => State::Lost,
-            // Those of a group are always closed, so one that isn't has lost its footer
-            (Presence::Here, Some(volumes)) => {
-                let volume = volumes.get(&key).filter(|volume| volume.closed_ms.is_some());
-                volume.map_or(State::Lost, |volume| State::Here(*volume))
-            }
-            _ => State::Away,
-        }
     }
 
     /// Returns the volumes that have something to save, if that is wanted, or there is little.
@@ -210,28 +229,6 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             sources.push(Source { volume: key, bytes: usage.unique, largest: usage.largest, restored });
         }
         if is_wanted || all.is_little(self.options.max_used) { sources } else { Vec::new() }
-    }
-
-    /// Whether an old group has so little that it should be part of a larger one.
-    fn is_small(&self, group: &GroupRecord) -> bool {
-        // Those with very small chunks can't be larger
-        const MAX_CHUNKS: u64 = 10_000;
-        if self.group_states(group).iter().any(|state| !matches!(state, State::Here(_))) {
-            return false;
-        }
-        let (mut chunks, mut bytes) = (0, 0);
-        for volume in &group.data {
-            match self.known.get(key(volume)) {
-                Some(Known::Used { usage, .. }) => {
-                    chunks += usage.chunks;
-                    bytes += usage.unique;
-                }
-                Some(Known::Unused { .. }) => {}
-                _ => return false,
-            }
-        }
-        let full = self.options.group_volume * group.data.len() as u64;
-        self.is_old(group.created_ms) && bytes < full / 2 && chunks < MAX_CHUNKS
     }
 
     /// Whether all that is used in a volume that can't be read as a whole was moved a while
