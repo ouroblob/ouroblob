@@ -71,6 +71,8 @@ struct StoredObject {
     upload: Vec<u8>,
     #[prost(message, repeated, tag = "9")]
     parts: Vec<StoredPartRef>,
+    #[prost(string, optional, tag = "10")]
+    checksum: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -245,6 +247,7 @@ pub(crate) fn encode_object(object: &ObjectRecord) -> Vec<u8> {
         chunks,
         upload,
         parts,
+        checksum: object.checksum.clone(),
     }
     .encode_to_vec()
 }
@@ -261,6 +264,7 @@ pub(crate) fn decode_object(key: &str, value: &[u8]) -> Result<ObjectRecord, Err
         created_ms: object.created_ms,
         size: object.size,
         etag: object.etag,
+        checksum: object.checksum,
         headers: object.headers,
         metadata: object.metadata,
         contents,
