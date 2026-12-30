@@ -14,6 +14,8 @@ use crate::clock::now_ms;
 use crate::directory;
 use crate::error::Error;
 use crate::health::Health;
+use crate::lock::LOCK;
+use crate::lock::Lock;
 use crate::shelf_meta::ShelfMeta;
 use crate::space::Space;
 use crate::volume::Volume;
@@ -21,7 +23,6 @@ use crate::volume_header::VolumeHeader;
 
 const META: &str = "shelf.meta";
 const NEW_META: &str = "shelf.meta.new";
-const LOCK: &str = "lock";
 const VOLUMES: &str = "volumes";
 const TRASH: &str = "trash";
 /// Ends the name of a file that is being created.
@@ -195,7 +196,7 @@ impl Shelf {
     /// Sets the space that is left on a simulated disk.
     #[cfg(compio_sim)]
     pub fn set_free_bytes(&self, bytes: u64) {
-        self.0.lock.free.store(bytes, Ordering::Relaxed);
+        self.0.lock.set_free_bytes(bytes);
     }
 
     fn space(&self) -> Result<Space, Error> {
@@ -464,55 +465,6 @@ fn volume_name(id: VolumeId) -> String {
 /// Whether it is the name of a volume whose creation didn't finish.
 fn is_unfinished(name: &str) -> bool {
     name.strip_suffix(NEW).is_some_and(|name| volume_number(name).is_some())
-}
-
-/// The size of a simulated disk.
-#[cfg(compio_sim)]
-const SIMULATED_BYTES: u64 = 1 << 40;
-
-/// Keeps other processes out of a shelf. The system releases it when the
-/// process ends. A simulation has a single process, and no lock.
-#[derive(Debug)]
-struct Lock {
-    /// It also leads to the file system of the shelf.
-    #[cfg(not(compio_sim))]
-    file: std::fs::File,
-    /// What a simulated disk says about its space.
-    #[cfg(compio_sim)]
-    free: AtomicU64,
-}
-
-impl Lock {
-    #[cfg(not(compio_sim))]
-    async fn take(dir: &Path) -> Result<Self, Error> {
-        let dir = dir.to_path_buf();
-        // A disk that hangs must not hold up the thread
-        crate::blocking::run(move || {
-            let path = dir.join(LOCK);
-            let file = std::fs::File::create(&path).map_err(Error::io(&path))?;
-            match file.try_lock() {
-                Ok(()) => Ok(Self { file }),
-                Err(std::fs::TryLockError::WouldBlock) => Err(Error::Locked { dir }),
-                Err(std::fs::TryLockError::Error(error)) => Err(Error::io(&path)(error)),
-            }
-        })
-        .await
-    }
-
-    #[cfg(compio_sim)]
-    async fn take(_dir: &Path) -> Result<Self, Error> {
-        Ok(Self { free: AtomicU64::new(SIMULATED_BYTES) })
-    }
-
-    #[cfg(not(compio_sim))]
-    fn space(&self) -> io::Result<Space> {
-        Space::of(&self.file)
-    }
-
-    #[cfg(compio_sim)]
-    fn space(&self) -> io::Result<Space> {
-        Ok(Space { total: SIMULATED_BYTES, free: self.free.load(Ordering::Relaxed) })
-    }
 }
 
 #[cfg(all(test, not(compio_sim)))]

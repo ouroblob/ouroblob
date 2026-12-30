@@ -14,6 +14,7 @@ mod error;
 mod file_system;
 mod format;
 mod health;
+mod lock;
 mod shelf;
 mod shelf_meta;
 mod space;
