@@ -7,6 +7,7 @@ use ouroblob_types::Stopwatch;
 use super::*;
 use crate::ChunkOwner;
 use crate::Condition;
+use crate::Headers;
 use crate::MemoryCatalog;
 use crate::NewObject;
 
@@ -31,6 +32,8 @@ fn object(contents: Contents) -> ObjectRecord {
         checksum: Some("c".into()),
         headers: headers("h"),
         metadata: headers("m"),
+        tags: headers("t"),
+        tagged: Some(ID),
         contents,
         replaced: vec![ID],
     }
@@ -46,7 +49,7 @@ fn bucket() -> Bucket {
 }
 
 fn upload(completing: Option<Completing>) -> StartedUpload {
-    let upload = NewUpload { headers: headers("h"), metadata: headers("m") };
+    let upload = NewUpload { headers: headers("h"), metadata: headers("m"), tags: headers("t") };
     StartedUpload { record: UploadRecord { created_ms: 6, upload }, completing, aborted_ms: Some(8) }
 }
 
@@ -70,12 +73,25 @@ fn test_the_bytes_of_the_records_do_not_change() {
     assert_eq!(encode_bucket(&bucket(), &[]), format!("{id}\x10\x06\x18\x03\x20\x01").as_bytes());
     let replaced = "\x72\x100123456789abcdef";
     let start = format!("{id}\x10\x06\x18\x05\x22\x01e{maps}");
-    assert_eq!(encode_object(&chunks, &[]), format!("{start}\x3a\x0f{chunk}\x52\x01c{replaced}").as_bytes());
     let part_ref = "\x42\x100123456789abcdef\x4a\x0a\x08\x03\x10\x05\x1a\x01p\x22\x01d";
-    assert_eq!(encode_object(&parts, &[]), format!("{start}{part_ref}\x52\x01c{replaced}").as_bytes());
+    for (object, contents) in [(chunks, format!("\x3a\x0f{chunk}")), (parts, part_ref.to_owned())] {
+        // As 0.1.0 has written it
+        let old = format!("{start}{contents}\x52\x01c{replaced}");
+        let without = ObjectRecord { tags: Headers::new(), tagged: None, ..object.clone() };
+        assert_eq!(encode_object(&without, &[]), old.as_bytes());
+        assert_eq!(decode_object(KEY, old.as_bytes()).expect("an object"), without);
+        let tags = "\x5a\x06\x0a\x01k\x12\x01t\x62\x100123456789abcdef";
+        let new = format!("{start}{contents}\x52\x01c{tags}{replaced}");
+        assert_eq!(encode_object(&object, &[]), new.as_bytes());
+    }
     let maps = "\x12\x06\x0a\x01k\x12\x01h\x1a\x06\x0a\x01k\x12\x01m";
     let completing_bytes = format!("\x08\x06{maps}\x22\x100123456789abcdef\x28\x07\x30\x08");
-    assert_eq!(encode_upload(&upload(completing()), &[]), completing_bytes.as_bytes());
+    let mut started = upload(completing());
+    let with_tags = format!("{completing_bytes}\x3a\x06\x0a\x01k\x12\x01t");
+    // They need format 2
+    assert_eq!(encode_upload(&started, &[]), [with_tags.as_bytes(), b"\xa0\x06\x02"].concat());
+    started.record.upload.tags.clear();
+    assert_eq!(encode_upload(&started, &[]), completing_bytes.as_bytes());
     let version = format!("\x08\x06\x10\x05\x1a\x01p\x22\x0f{chunk}\x28\x01\x32\x01d");
     assert_eq!(encode_part(&part(), &[]), format!("\x0a\x08object:o\x12\x1d{version}").as_bytes());
 }

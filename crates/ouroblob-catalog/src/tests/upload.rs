@@ -39,7 +39,7 @@ pub(crate) async fn start(catalog: &impl Catalog, bucket: &str, name: &str, part
 
 fn new_upload() -> NewUpload {
     let headers = |value: &str| [("k".to_owned(), value.to_owned())].into();
-    NewUpload { headers: headers("h"), metadata: headers("m") }
+    NewUpload { headers: headers("h"), metadata: headers("m"), tags: headers("t") }
 }
 
 /// Completes an upload with these parts.
@@ -115,7 +115,8 @@ pub(crate) async fn test_an_object_is_made_from_the_parts_of_an_upload(store: &i
     assert_eq!(etag(replaced.expect("completes it")), etag_text(1));
     let made = catalog.object_get(&bucket, "a/b", Read::Cached).await.expect("reads it").expect("is there");
     assert_eq!((made.size, made.etag, made.checksum), (71, "whole".to_owned(), Some("sum".to_owned())));
-    assert_eq!((made.headers, made.metadata), (found.upload.headers, found.upload.metadata));
+    let given = found.upload;
+    assert_eq!((made.headers, made.metadata, made.tags), (given.headers, given.metadata, given.tags));
     assert_eq!(read(&catalog, &bucket, "a/b").await, Some(vec![chunk(20), chunk(51)]));
     assert_eq!(catalog.upload_get(&bucket, "a/b", upload).await.expect("reads it"), None);
     assert!(!is_used(&catalog, upload, 9, 90).await, "the object doesn't have it");

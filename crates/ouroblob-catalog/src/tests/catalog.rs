@@ -122,12 +122,14 @@ pub(crate) fn chunk(number: u64) -> Chunk {
 pub(crate) fn object(number: u64) -> NewObject {
     let headers = Headers::from([("content-type".into(), "text/plain".into())]);
     let metadata = Headers::from([("number".into(), number.to_string())]);
+    let tags = Headers::from([("tag".into(), number.to_string())]);
     NewObject {
         size: 5,
         etag: number.to_string(),
         checksum: Some("c".into()),
         headers,
         metadata,
+        tags,
         chunks: vec![chunk(number)],
         started: None,
         owner: None,
@@ -219,7 +221,7 @@ pub(crate) async fn test_an_object_is_there_until_it_is_replaced_or_deleted(stor
         let found = get("a/b.c").await.expect("it is there");
         assert_ne!(found.created_ms, 0);
         assert_eq!((found.size, &found.etag, &found.checksum), (new.size, &new.etag, &new.checksum));
-        assert_eq!((&found.headers, &found.metadata), (&new.headers, &new.metadata));
+        assert_eq!((&found.headers, &found.metadata, &found.tags), (&new.headers, &new.metadata, &new.tags));
         assert_eq!(found.contents, Contents::Chunks(new.chunks));
         before = Some(found);
     }

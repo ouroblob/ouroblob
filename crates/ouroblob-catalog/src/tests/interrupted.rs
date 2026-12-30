@@ -178,6 +178,8 @@ fn test_an_object_is_not_written_once_its_upload_may_be_cleaned_up() {
         checksum: None,
         headers: Headers::new(),
         metadata: Headers::new(),
+        tags: Headers::new(),
+        tagged: None,
         contents: Contents::Parts { upload, parts: Vec::new() },
         replaced: Vec::new(),
     };

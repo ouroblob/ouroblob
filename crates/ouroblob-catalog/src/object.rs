@@ -106,6 +106,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
             checksum: object.checksum,
             headers: object.headers,
             metadata: object.metadata,
+            tags: object.tags,
+            tagged: None,
             contents: Contents::Chunks(object.chunks),
             replaced: Vec::new(),
         };

@@ -203,8 +203,8 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
         name: &str,
         options: UploadOptions,
     ) -> Result<Upload, Error> {
-        let UploadOptions { headers, metadata } = options;
-        let id = self.catalog.upload_create(bucket, name, NewUpload { headers, metadata }).await?;
+        let UploadOptions { headers, metadata, tags } = options;
+        let id = self.catalog.upload_create(bucket, name, NewUpload { headers, metadata, tags }).await?;
         Ok(Upload { bucket: bucket.to_owned(), name: name.to_owned(), id })
     }
 

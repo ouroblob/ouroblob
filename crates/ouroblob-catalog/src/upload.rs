@@ -204,7 +204,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         let parts = self.until(end, async || self.upload_seal(key, upload, parts).await).await?;
         let watch = Stopwatch::start();
         let mark = async || self.upload_mark(key, upload, condition).await;
-        let (NewUpload { headers, metadata }, completing) = self.until(end, mark).await?;
+        let (NewUpload { headers, metadata, tags }, completing) = self.until(end, mark).await?;
         let object = ObjectRecord {
             id: Uuid::new_v4(),
             created_ms: completing.since_ms,
@@ -213,6 +213,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
             checksum,
             headers,
             metadata,
+            tags,
+            tagged: None,
             contents: Contents::Parts { upload, parts },
             replaced: Vec::new(),
         };

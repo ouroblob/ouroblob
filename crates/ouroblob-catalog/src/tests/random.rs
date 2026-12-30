@@ -63,6 +63,7 @@ async fn test_no_record_stops_who_reads_it() {
         checksum: Some("CRC32:NhCmhg==".into()),
         headers: headers.clone(),
         metadata: headers.clone(),
+        tags: headers.clone(),
         chunks: chunks.clone(),
         owner: None,
         started: None,
@@ -70,7 +71,7 @@ async fn test_no_record_stops_who_reads_it() {
     catalog.object_commit(BUCKET, "a.b/c", object, Condition::None).await.expect("writes it");
     let mut last = Uuid::nil();
     for name in ["parts", "going"] {
-        let new = NewUpload { headers: headers.clone(), metadata: headers.clone() };
+        let new = NewUpload { headers: headers.clone(), metadata: headers.clone(), tags: headers.clone() };
         last = catalog.upload_create(BUCKET, name, new).await.expect("starts it");
         let part =
             NewPart { size: 5, etag: "part".into(), checksum: None, chunks: chunks.clone(), started: None };
