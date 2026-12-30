@@ -2669,6 +2669,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ouroblob-test-bucket"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "compio",
+ "compio-dst",
+ "futures-util",
+ "ouroblob-signature",
+ "sha2",
+]
+
+[[package]]
 name = "ouroblob-test-history"
 version = "0.1.0"
 dependencies = [
