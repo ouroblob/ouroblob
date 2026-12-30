@@ -6,7 +6,6 @@
 # ceph       Only Ceph does this. The documentation of S3 says otherwise, or nothing.
 # client     Other versions of boto3 don't send what the test wants to send, or don't decode
 #            the answer.
-# parts      How an object was uploaded isn't known any more.
 # post-form  Forms of browsers can't upload. The tests sign them with version 2, too.
 accounts     test_access_bucket_private_object_private
 accounts     test_access_bucket_private_objectv2_private
@@ -73,8 +72,11 @@ ceph         test_delete_object_if_match_size
 ceph         test_delete_objects_if_match_last_modified_time
 ceph         test_delete_objects_if_match_size
 ceph         test_head_bucket_usage
+ceph         test_multipart_get_part
 ceph         test_multipart_put_object_if_match
 ceph         test_multipart_resend_first_finishes_last
+ceph         test_multipart_single_get_part
+ceph         test_non_multipart_get_part
 ceph         test_object_raw_put_authenticated_expired
 ceph         test_object_write_with_chunked_transfer_encoding
 ceph         test_put_object_if_match
@@ -146,14 +148,6 @@ object-lock  test_object_lock_multi_delete_object_with_retention
 object-lock  test_object_lock_put_*
 object-lock  test_object_lock_suspend_versioning
 object-lock  test_object_lock_uploading_obj
-parts        test_get_multipart_checksum_object_attributes
-parts        test_get_multipart_object_attributes
-parts        test_get_paginated_multipart_object_attributes
-parts        test_get_single_multipart_object_attributes
-parts        test_multipart_get_part
-parts        test_multipart_single_get_part
-parts        test_multipart_use_*
-parts        test_non_multipart_get_part
 policy       test_block_*
 policy       test_bucket_policy
 policy       test_bucket_policy_acl
