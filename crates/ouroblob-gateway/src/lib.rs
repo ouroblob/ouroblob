@@ -23,13 +23,13 @@ mod objects;
 mod options;
 mod payload;
 mod request_body;
-#[allow(dead_code, reason = "what uses it is still to come")]
 mod s3_error;
 mod server;
 mod signature;
 mod store;
 mod stream;
 mod unsupported;
+mod uploads;
 mod worker;
 mod xml;
 mod xml_request;

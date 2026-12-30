@@ -49,6 +49,8 @@ pub(crate) struct Gateway<S> {
 /// A request whose signature is right.
 pub(crate) struct Call<'a> {
     pub(crate) method: &'a Method,
+    /// The path, as the client sent it.
+    pub(crate) path: &'a str,
     pub(crate) query: &'a Query,
     pub(crate) headers: &'a HeaderMap,
     /// The region that the client believes to talk to.
@@ -92,13 +94,15 @@ impl<S: Store> Gateway<S> {
     /// Finds out who sends the request, and what it is about.
     async fn check(&self, head: &Parts, host: &str, body: &mut RequestBody) -> Result<Answer, S3Error> {
         let wrong_uri = || S3Error::new(Code::InvalidURI, "The URI can't be read.");
-        let path = decode_path(head.uri.path()).ok_or_else(wrong_uri)?;
+        let path = head.uri.path();
+        let decoded_path = decode_path(path).ok_or_else(wrong_uri)?;
         let query = Query::parse(head.uri.query().unwrap_or_default()).ok_or_else(wrong_uri)?;
         let (method, headers) = (&head.method, &head.headers);
-        let access = self.settings.keys.check(method, &path, &query, headers, SystemTime::now())?;
-        let address = Address::find(host, &path, self.settings.domain.as_deref())?;
+        let access = self.settings.keys.check(method, &decoded_path, &query, headers, SystemTime::now())?;
+        let address = Address::find(host, &decoded_path, self.settings.domain.as_deref())?;
         let payload = Payload::new(body, headers, access.content)?;
-        self.route(address, Call { method, query: &query, headers, region: &access.region, payload }).await
+        let call = Call { method, path, query: &query, headers, region: &access.region, payload };
+        self.route(address, call).await
     }
 
     async fn route(&self, address: Address<'_>, call: Call<'_>) -> Result<Answer, S3Error> {

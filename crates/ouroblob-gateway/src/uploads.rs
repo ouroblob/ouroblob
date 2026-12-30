@@ -1,0 +1,153 @@
+use hyper::Method;
+use hyper::StatusCode;
+use hyper::header::HOST;
+use md5::Digest;
+use md5::Md5;
+
+use crate::Part;
+use crate::PartId;
+use crate::Store;
+use crate::StoreError;
+use crate::Upload;
+use crate::answer;
+use crate::answer::Answer;
+use crate::encoding::hex;
+use crate::encoding::unhex;
+use crate::gateway::Call;
+use crate::gateway::Gateway;
+use crate::gateway::method_not_allowed;
+use crate::object_headers;
+use crate::objects::check_size;
+use crate::objects::receive;
+use crate::objects::write_checksum;
+use crate::s3_error::Code;
+use crate::s3_error::S3Error;
+use crate::unsupported;
+use crate::xml::Xml;
+use crate::xml_request;
+use crate::xml_request::CompleteMultipartUpload;
+use crate::xml_request::CompletedPart;
+use crate::xml_request::malformed;
+
+/// The highest number of a part.
+const MAX_PART: u32 = 10_000;
+/// The least bytes of each part but the last one.
+const MIN_PART: u64 = 5 << 20;
+/// How many parts are asked for at once.
+const PARTS_AT_ONCE: usize = 1000;
+
+impl<S: Store> Gateway<S> {
+    pub(crate) async fn create_upload(
+        &self,
+        bucket: &str,
+        name: &str,
+        call: &Call<'_>,
+    ) -> Result<Answer, S3Error> {
+        unsupported::check_headers(call.headers)?;
+        let options = object_headers::writer_options(call.headers)?;
+        let id = self.store.upload_create(bucket, name, options).await?;
+        Ok(answer::xml(Xml::document("InitiateMultipartUploadResult", |xml| {
+            xml.text("Bucket", bucket);
+            xml.text("Key", name);
+            xml.text("UploadId", id);
+        })))
+    }
+
+    /// Answers a request that is about an upload.
+    pub(crate) async fn upload_call(&self, upload: &Upload, call: Call<'_>) -> Result<Answer, S3Error> {
+        match *call.method {
+            Method::PUT => self.upload_part(upload, call).await,
+            Method::POST => self.complete_upload(upload, call).await,
+            Method::DELETE => {
+                self.store.upload_abort(upload).await?;
+                Ok(answer::empty(StatusCode::NO_CONTENT))
+            }
+            _ => Err(method_not_allowed()),
+        }
+    }
+
+    async fn upload_part(&self, upload: &Upload, call: Call<'_>) -> Result<Answer, S3Error> {
+        unsupported::check_headers(call.headers)?;
+        let number = call.query.get("partNumber").and_then(|number| number.parse().ok());
+        let wrong = || S3Error::invalid_argument("The partNumber must be from 1 to 10000.");
+        let number = number.filter(|number| (1..=MAX_PART).contains(number)).ok_or_else(wrong)?;
+        check_size(call.payload.size())?;
+        let writer = self.store.upload_writer(upload, number).await?;
+        let (Part { etag, .. }, digests) = receive(call.payload, writer).await?;
+        let mut answer = answer::empty(StatusCode::OK);
+        object_headers::write_etag(&etag, answer.headers_mut());
+        write_checksum(digests, answer.headers_mut());
+        Ok(answer)
+    }
+
+    async fn complete_upload(&self, upload: &Upload, call: Call<'_>) -> Result<Answer, S3Error> {
+        let condition = object_headers::write_condition(call.headers)?;
+        let CompleteMultipartUpload { parts } = xml_request::read(call.payload).await?;
+        let trim = |CompletedPart { part_number, etag }| PartId {
+            number: part_number,
+            etag: etag.trim_matches('"').to_ascii_lowercase(),
+        };
+        let parts: Vec<_> = parts.into_iter().map(trim).collect();
+        if parts.is_empty() {
+            return Err(malformed("An object needs at least one part."));
+        }
+        if !parts.is_sorted_by(|first, second| first.number < second.number) {
+            return Err(S3Error::new(
+                Code::InvalidPartOrder,
+                "The parts must be in the order of their numbers.",
+            ));
+        }
+        let size = self.size_of_parts(upload, &parts).await?;
+        if let Some(expected) = call.headers.get("x-amz-mp-object-size")
+            && expected.as_bytes() != size.to_string().as_bytes()
+        {
+            return Err(S3Error::new(
+                Code::InvalidRequest,
+                "The parts have another size than the request says.",
+            ));
+        }
+        let etag = etag_of_parts(&parts).ok_or(StoreError::NoPart)?;
+        let object = self.store.upload_complete(upload, &parts, etag, condition).await?;
+        let host = call.headers.get(HOST).and_then(|host| host.to_str().ok()).unwrap_or_default();
+        Ok(answer::xml(Xml::document("CompleteMultipartUploadResult", |xml| {
+            xml.text("Location", format_args!("http://{host}{}", call.path));
+            xml.text("Bucket", &upload.bucket);
+            xml.text("Key", &upload.name);
+            xml.text("ETag", format_args!("\"{}\"", object.etag));
+        })))
+    }
+
+    /// Checks that all parts are there and are large enough, and adds up their sizes.
+    async fn size_of_parts(&self, upload: &Upload, parts: &[PartId]) -> Result<u64, S3Error> {
+        let mut size = 0;
+        let mut wanted = parts.iter().peekable();
+        let mut after = 0;
+        loop {
+            let page = self.store.part_list(upload, after, PARTS_AT_ONCE).await?;
+            for Part { number, size: length, etag, .. } in &page.parts {
+                if wanted.next_if(|part| part.number == *number && part.etag == *etag).is_some() {
+                    size += length;
+                    if *length < MIN_PART && wanted.peek().is_some() {
+                        let message = format!("Part {number} has less than 5 MiB, and is not the last one.");
+                        return Err(S3Error::new(Code::EntityTooSmall, message));
+                    }
+                }
+            }
+            match page.parts.last() {
+                Some(last) if page.more => after = last.number,
+                _ if wanted.peek().is_none() => return Ok(size),
+                _ => return Err(StoreError::NoPart.into()),
+            }
+        }
+    }
+}
+
+/// Makes the etag of an object from those of its parts: the hash of their hashes, and
+/// how many they are.
+fn etag_of_parts(parts: &[PartId]) -> Option<String> {
+    let mut hash = Md5::new();
+    for part in parts {
+        hash.update(unhex::<16>(&part.etag)?);
+    }
+    Some(format!("{}-{}", hex(hash.finalize()), parts.len()))
+}

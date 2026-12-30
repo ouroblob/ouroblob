@@ -33,6 +33,21 @@ pub(crate) struct ObjectToDelete {
     pub(crate) etag: Option<String>,
 }
 
+/// The parts to make an object of.
+#[derive(Debug, Deserialize)]
+pub(crate) struct CompleteMultipartUpload {
+    #[serde(rename = "Part", default)]
+    pub(crate) parts: Vec<CompletedPart>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct CompletedPart {
+    pub(crate) part_number: u32,
+    #[serde(rename = "ETag")]
+    pub(crate) etag: String,
+}
+
 /// Reads a document from the body of a request.
 pub(crate) async fn read<T: DeserializeOwned>(payload: Payload<'_>) -> Result<T, S3Error> {
     parse(&payload.read_all(MAX_LENGTH).await?)

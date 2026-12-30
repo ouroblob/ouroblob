@@ -6,6 +6,7 @@ use hyper::header::HeaderValue;
 
 use crate::Object;
 use crate::Store;
+use crate::Upload;
 use crate::Writer;
 use crate::answer;
 use crate::answer::Answer;
@@ -31,6 +32,13 @@ impl<S: Store> Gateway<S> {
         name: &str,
         call: Call<'_>,
     ) -> Result<Answer, S3Error> {
+        if let Some(id) = call.query.get("uploadId") {
+            let upload = Upload { bucket: bucket.to_owned(), name: name.to_owned(), id: id.to_owned() };
+            return self.upload_call(&upload, call).await;
+        }
+        if *call.method == Method::POST && call.query.has("uploads") {
+            return self.create_upload(bucket, name, &call).await;
+        }
         if [Method::GET, Method::HEAD].contains(call.method) {
             return self.get_object(bucket, name, &call).await;
         }
