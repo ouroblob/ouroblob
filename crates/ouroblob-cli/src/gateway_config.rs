@@ -5,6 +5,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 use ouroblob_gateway::AccessKey;
+use ouroblob_gateway::ServerCertificate;
 use ouroblob_gateway::ServerOptions;
 use ouroblob_meta::OxiaOptions;
 use ouroblob_sdk::BufferBudget;
@@ -44,7 +45,26 @@ struct Gateway {
     max_connections: Option<NonZeroUsize>,
     /// How many MiB all threads together keep in memory of what is read and written.
     buffer_mib: Option<NonZeroU32>,
+    /// Without it, connections are not encrypted.
+    tls: Option<GatewayTls>,
     keys: Vec<Key>,
+}
+
+/// What is in PEM files, not where they are.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GatewayTls {
+    #[serde(deserialize_with = "config_file::pem")]
+    certificate: String,
+    #[serde(deserialize_with = "config_file::pem")]
+    key: String,
+}
+
+/// Without the key.
+impl std::fmt::Debug for GatewayTls {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GatewayTls").finish_non_exhaustive()
+    }
 }
 
 #[derive(Deserialize)]
@@ -95,7 +115,7 @@ impl GatewayConfig {
     }
 
     pub(crate) fn server(&self) -> ServerOptions {
-        let Gateway { listen, domain, region, threads, max_connections, keys, .. } = &self.gateway;
+        let Gateway { listen, domain, region, threads, max_connections, tls, keys, .. } = &self.gateway;
         let keys = keys.iter().map(|Key { access_key, secret_key }| AccessKey {
             access_key: access_key.clone(),
             secret_key: secret_key.clone(),
@@ -104,6 +124,10 @@ impl GatewayConfig {
         options.domain.clone_from(domain);
         options.region.clone_from(region);
         options.threads = *threads;
+        options.certificate = tls.as_ref().map(|GatewayTls { certificate, key }| ServerCertificate {
+            certificate: certificate.clone().into_bytes(),
+            key: key.clone().into_bytes(),
+        });
         if let Some(max) = max_connections {
             options.max_connections = max.get();
         }
