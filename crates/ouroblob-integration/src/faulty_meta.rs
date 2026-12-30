@@ -12,6 +12,7 @@ use ouroblob_meta::Meta;
 use ouroblob_meta::NewShelf;
 use ouroblob_meta::NodeRecord;
 use ouroblob_meta::NodeStats;
+use ouroblob_meta::RecordVersion;
 use ouroblob_meta::ShelfRecord;
 use ouroblob_meta::ShelfState;
 use ouroblob_meta::ShelfStats;
@@ -111,12 +112,21 @@ impl Meta for FaultyMeta {
         self.run(self.meta.shelf_find_fresh(uuid)).await
     }
 
-    async fn shelf_records(&self) -> Result<Vec<ShelfRecord>, Error> {
+    async fn shelf_records(&self) -> Result<Vec<(ShelfRecord, RecordVersion)>, Error> {
         self.run(self.meta.shelf_records()).await
     }
 
     async fn shelf_set_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error> {
         self.run(self.meta.shelf_set_state(uuid, from, to)).await
+    }
+
+    async fn shelf_replace_state(
+        &self,
+        uuid: Uuid,
+        version: RecordVersion,
+        to: ShelfState,
+    ) -> Result<bool, Error> {
+        self.run(self.meta.shelf_replace_state(uuid, version, to)).await
     }
 
     async fn shelf_claim(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error> {

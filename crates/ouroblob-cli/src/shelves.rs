@@ -8,6 +8,7 @@ use compio::runtime::Runtime;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Meta;
 use ouroblob_meta::OxiaMeta;
+use ouroblob_meta::RecordVersion;
 use ouroblob_meta::ShelfRecord;
 use ouroblob_meta::ShelfState;
 use ouroblob_types::NodeId;
@@ -26,11 +27,8 @@ pub(crate) enum Task {
     Drain(Which),
     /// Use them again.
     Undrain(Which),
-    /// Give up on a shelf for good. One that something may still need only if that `is_forced`.
-    Forget {
-        shelf: ShelfId,
-        is_forced: bool,
-    },
+    /// Give up on a shelf for good, once nothing needs it any more.
+    Forget(ShelfId),
 }
 
 /// Some shelves.
@@ -63,7 +61,7 @@ async fn work(meta: &(impl Meta + Cluster), task: Task) -> Result<String, Error>
     let shelves = meta.shelf_records().await?;
     let owners: HashMap<_, _> = meta.shelf_list().await?.into_iter().collect();
     let find = |shelf: ShelfId| {
-        let found = shelves.iter().find(|record| record.id == shelf);
+        let found = shelves.iter().find(|(record, _)| record.id == shelf);
         found.cloned().ok_or_else(|| Error::Shelf(format!("there is no shelf {shelf}")))
     };
     let mut told = String::new();
@@ -71,7 +69,7 @@ async fn work(meta: &(impl Meta + Cluster), task: Task) -> Result<String, Error>
     match task {
         Task::List => {
             tell(format!("{:<8}{:<12}{:<8}{:<10}{}", "SHELF", "STATE", "NODE", "SIZE", "DISK"));
-            for ShelfRecord { id, state, shelf, .. } in &shelves {
+            for (ShelfRecord { id, state, shelf, .. }, _) in &shelves {
                 let node = owners.get(id).map_or("-".to_owned(), NodeId::to_string);
                 let size = format!("{} GiB", shelf.capacity_bytes >> 30);
                 let disk = [&shelf.disk.to_string(), &shelf.device, &shelf.serial, &shelf.uuid.to_string()];
@@ -85,7 +83,8 @@ async fn work(meta: &(impl Meta + Cluster), task: Task) -> Result<String, Error>
             let chosen = match which {
                 Which::Shelf(shelf) => vec![find(shelf)?],
                 Which::Node(node) => {
-                    let of_node = |record: &&ShelfRecord| owners.get(&record.id) == Some(&node);
+                    let of_node =
+                        |found: &&(ShelfRecord, RecordVersion)| owners.get(&found.0.id) == Some(&node);
                     shelves.iter().filter(of_node).cloned().collect()
                 }
             };
@@ -93,7 +92,7 @@ async fn work(meta: &(impl Meta + Cluster), task: Task) -> Result<String, Error>
                 let reason = "it has no shelves now. If it is gone, name each of its shelves";
                 return Err(Error::Shelf(reason.to_owned()));
             }
-            for ShelfRecord { id, state, shelf, .. } in chosen {
+            for (ShelfRecord { id, state, shelf, .. }, _) in chosen {
                 match (task, state) {
                     (Task::Drain(_), ShelfState::Active) => {
                         meta.shelf_set_state(shelf.uuid, state, ShelfState::Draining).await?;
@@ -115,15 +114,20 @@ async fn work(meta: &(impl Meta + Cluster), task: Task) -> Result<String, Error>
                 }
             }
         }
-        Task::Forget { shelf: id, is_forced } => {
-            let ShelfRecord { state, shelf, .. } = find(id)?;
-            if state != ShelfState::Removed {
-                if state != ShelfState::Drained && !is_forced {
-                    return Err(Error::Shelf(format!(
-                        "objects may still need shelf {id}: drain it first, and wait until it is drained"
-                    )));
+        Task::Forget(id) => {
+            let (ShelfRecord { state, shelf, .. }, version) = find(id)?;
+            // The record stays, so that no node ever uses the disk or its number again
+            let is_forgotten = match state {
+                ShelfState::Removed => true,
+                ShelfState::Drained => {
+                    meta.shelf_replace_state(shelf.uuid, version, ShelfState::Removed).await?
                 }
-                meta.shelf_set_state(shelf.uuid, state, ShelfState::Removed).await?;
+                _ => false,
+            };
+            if !is_forgotten {
+                return Err(Error::Shelf(format!(
+                    "objects may still need shelf {id}: drain it first, and wait until it is drained"
+                )));
             }
             tell(format!("shelf {id} is forgotten, and no node uses its disk any more"));
         }

@@ -55,7 +55,7 @@ A drained shelf gets nothing new after about half a minute. What is on it can st
 
 `ouroblob undrain node.toml shelf 5` puts it back to use at any time before that. Only a running compactor empties a shelf.
 
-If a disk is broken, nothing has to be done: its data is repaired after `repair_after`. Drain it all the same to get rid of it in the list. `forget --force` gives up on a shelf in any state. **That loses every object that has no other copy.**
+If a disk is broken, nothing has to be done: its data is repaired after `repair_after`. Drain it all the same, so that it can be forgotten: that works without the disk, a day after it was seen last.
 
 ## Rules
 

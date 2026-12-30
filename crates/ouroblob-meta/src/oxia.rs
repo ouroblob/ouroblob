@@ -340,14 +340,15 @@ impl Meta for OxiaMeta {
         found.map(|found| encoding::decode_shelf(&key, uuid, value(&found))).transpose()
     }
 
-    async fn shelf_records(&self) -> Result<Vec<ShelfRecord>, Error> {
+    async fn shelf_records(&self) -> Result<Vec<(ShelfRecord, RecordVersion)>, Error> {
         let mut shelves = Vec::new();
         for found in self.scan(key::SHELVES, key::SHELVES_END, usize::MAX).await? {
             let no_id = || encoding::invalid(&found.key, "it is not the key of a shelf");
             let uuid = key::registered_shelf(&found.key).ok_or_else(no_id)?;
-            shelves.push(encoding::decode_shelf(&found.key, uuid, value(&found))?);
+            let shelf = encoding::decode_shelf(&found.key, uuid, value(&found))?;
+            shelves.push((shelf, RecordVersion(found.version.version_id)));
         }
-        shelves.sort_by_key(|shelf| shelf.id);
+        shelves.sort_by_key(|(shelf, _)| shelf.id);
         Ok(shelves)
     }
 
@@ -375,6 +376,31 @@ impl Meta for OxiaMeta {
                 Err(OxiaError::UnexpectedVersionId) => {}
                 Err(error) => return Err(store(error)),
             }
+        }
+    }
+
+    async fn shelf_replace_state(
+        &self,
+        uuid: Uuid,
+        version: RecordVersion,
+        to: ShelfState,
+    ) -> Result<bool, Error> {
+        let key = key::shelf(uuid);
+        let _write = self.cache.begin(&key, false);
+        let found = self.get(&key).await?.ok_or(Error::UnknownShelf { uuid })?;
+        if found.version.version_id != version.0 {
+            return Ok(false);
+        }
+        let record = ShelfRecord { state: to, ..encoding::decode_shelf(&key, uuid, value(&found))? };
+        let put = self
+            .client
+            .put(key.as_str(), encoding::encode_shelf(&record, value(&found)))
+            .expected_version_id(version.0)
+            .secondary_index(SHELF_ID_INDEX, key::digits(record.id.get()));
+        match put.await {
+            Ok(_) => Ok(true),
+            Err(OxiaError::UnexpectedVersionId) => Ok(false),
+            Err(error) => Err(store(error)),
         }
     }
 

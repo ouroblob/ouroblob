@@ -96,7 +96,7 @@ async fn test_a_disk_keeps_its_id_and_is_free_after_a_clean_stop() {
 }
 
 #[compio::test]
-async fn test_a_shelf_is_drained_and_forgotten_while_its_node_runs() {
+async fn test_a_shelf_is_drained_and_used_again_while_its_node_runs() {
     let temp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temporary directory");
     if let Err(error) = FileSystem::disk(&Directory::open(temp.path()).await.expect("opens it")).await {
         return eprintln!("skipped: {error}");
@@ -127,9 +127,7 @@ async fn test_a_shelf_is_drained_and_forgotten_while_its_node_runs() {
     assert!(!run("forget", &[&shelf]).0);
     assert!(run("undrain", &["shelf", &shelf]).0);
     assert_eq!(state(), "active");
-    assert!(run("forget", &[&shelf, "--force"]).0);
-    assert_eq!(state(), "removed");
-    node.wait_for("can't use the shelf");
+    node.wait_for("the state of the shelf has changed");
 }
 
 #[test]
