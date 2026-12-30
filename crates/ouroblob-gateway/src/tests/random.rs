@@ -25,6 +25,7 @@ use sha2::Sha256;
 use crate::AccessKey;
 use crate::Object;
 use crate::Server;
+use crate::ServerCertificate;
 use crate::ServerOptions;
 use crate::Store;
 use crate::Upload;
@@ -133,7 +134,7 @@ const HEADERS: [&str; 34] = [
     "x-amz-trailer",
 ];
 /// Values that some of them have.
-const VALUES: [&str; 30] = [
+const VALUES: [&str; 32] = [
     "*",
     "\"0cc175b9c0f1b6a831c399e269772661\"",
     "1",
@@ -141,6 +142,8 @@ const VALUES: [&str; 30] = [
     "1000",
     "2",
     "/bucket/a.b%2Fc",
+    "/other/a",
+    "other/a?versionId=null",
     "20130524T000000Z",
     "AAAAAA==",
     "AWS4-HMAC-SHA256",
@@ -269,6 +272,11 @@ fn request(random: &mut Random, upload: &str) -> Vec<u8> {
         if let Ok(value) = HeaderValue::from_bytes(value(random).as_bytes()) {
             headers.append(name, value);
         }
+    }
+
+    if method == "PUT" && random.once_in(3) {
+        let source = random.one_of(&["/bucket/a", "/other/a", "other/a.b%2Fc", "/bucket/../other/a"]);
+        headers.insert("x-amz-copy-source", source.parse().expect("a value"));
     }
 
     // As a client signs it, in a header or in the URL
@@ -486,4 +494,119 @@ async fn test_a_body_in_chunks_is_the_same_whatever_its_pieces() {
         assert_eq!(decode(1 << 20), decode(9), "{}", body.escape_ascii());
     })
     .await;
+}
+
+/// What nobody without the right to use the other bucket may see.
+const HIDDEN: &str = "nobody-may-see-this";
+
+/// Makes a bucket that a key may use and another one, and returns the uploads in them.
+async fn two_buckets(store: &MemoryStore) -> [String; 2] {
+    let mut uploads = Vec::new();
+    for bucket in ["bucket", "other"] {
+        store.bucket_create(bucket).await.expect("creates it");
+        for name in ["a", "a.b/c", if bucket == "other" { HIDDEN } else { "b" }] {
+            let options = WriterOptions::default();
+            let mut writer = store.object_writer(bucket, name, options.clone()).await.expect("starts");
+            let data = if bucket == "other" { HIDDEN } else { "0123456789" };
+            writer.write(Bytes::from_static(data.as_bytes())).await.expect("writes it");
+            writer.close("0cc175b9c0f1b6a831c399e269772661".into(), None).await.expect("writes it");
+        }
+        let id = store.upload_create(bucket, "parts", WriterOptions::default()).await.expect("starts");
+        let of = Upload { bucket: bucket.into(), name: "parts".into(), id: id.clone() };
+        let mut part = store.upload_writer(&of, 1).await.expect("starts");
+        part.write(Bytes::from_static(b"a")).await.expect("writes it");
+        part.close("0cc175b9c0f1b6a831c399e269772661".into(), None).await.expect("writes it");
+        uploads.push(id);
+    }
+    uploads.try_into().expect("two")
+}
+
+/// Returns all that there is in the other bucket, and which buckets there are beside the first.
+async fn others(store: &MemoryStore) -> String {
+    let buckets: Vec<_> = store.bucket_list().await.expect("lists them").into_iter().collect();
+    let objects = store.object_list("other", "", None, None, 100).await;
+    let uploads = store.upload_list("other", "", None, 100).await.expect("lists them");
+    let mut parts = Vec::new();
+    for upload in &uploads.uploads {
+        let of = Upload { bucket: "other".into(), name: upload.name.clone(), id: upload.id.clone() };
+        parts.push(store.part_list(&of, 0, 100).await.expect("lists them"));
+    }
+    let buckets: Vec<_> = buckets.into_iter().filter(|bucket| bucket.name != "bucket").collect();
+    format!("{buckets:?} {objects:?} {uploads:?} {parts:?}")
+}
+
+#[compio::test]
+async fn test_no_request_goes_beyond_the_rights_of_its_key() {
+    let (mut started, mut count, mut fine) = (None, 0, [0; 2]);
+    run(MOST_BYTES, async |random: &mut Random| {
+        if count % 200 == 0 {
+            let read_only = count % 400 == 0;
+            let store = MemoryStore::new();
+            let uploads = two_buckets(&store).await;
+            let buckets = (!read_only).then(|| vec!["bucket".to_owned(), "none-*".to_owned()]);
+            let key = AccessKey { read_only, buckets, ..AccessKey::new("key", SECRET_KEY) };
+            let mut options = ServerOptions::new(([127, 0, 0, 1], 0).into(), vec![key]);
+            options.threads = NonZeroUsize::new(1);
+            options.domain = Some("s3.test".into());
+            let open = store.clone();
+            let server = Server::start(options, async move || Ok(open.clone())).await.expect("starts");
+            let before = if read_only { format!("{store:?}") } else { others(&store).await };
+            let hidden = format!("{store:?}").matches(HIDDEN).count();
+            started = Some((server, store, uploads, read_only, before, hidden));
+        }
+        count += 1;
+        let (server, store, uploads, read_only, before, hidden) = started.as_ref().expect("it was started");
+        let upload = &uploads[random.below(2)];
+        let request = request(random, upload);
+        let answer = exchange(server.address(), &request, true);
+        let shown = || format!("{}\n{}", request.escape_ascii(), answer.escape_ascii());
+        let now = if *read_only { format!("{store:?}") } else { others(store).await };
+        assert!(now == *before, "it has changed something: {}", shown());
+        if !read_only {
+            // Nor may it get a copy, which it could read later
+            let copies = format!("{store:?}").matches(HIDDEN).count();
+            assert_eq!(copies, *hidden, "it has copied something: {}", shown());
+            let text = String::from_utf8_lossy(&answer);
+            let is_seen = text.contains(HIDDEN) || text.contains("<Name>other<");
+            assert!(!is_seen, "it sees something: {}", shown());
+        }
+        fine[usize::from(*read_only)] += u32::from(answer.get(9) == Some(&b'2'));
+    })
+    .await;
+    eprintln!("requests that were fine, by a key for one bucket and by one that can only read: {fine:?}");
+    assert!(fine[0] > 0, "{fine:?}");
+}
+
+#[compio::test]
+async fn test_no_certificate_and_no_handshake_stops_the_server() {
+    let made = rcgen::generate_simple_self_signed(["s3.test".to_owned()]).expect("makes it");
+    let good = ServerCertificate {
+        certificate: made.cert.pem().into(),
+        key: made.signing_key.serialize_pem().into(),
+    };
+    let mut options = ServerOptions::new(([127, 0, 0, 1], 0).into(), vec![AccessKey::new("key", SECRET_KEY)]);
+    options.threads = NonZeroUsize::new(1);
+    options.certificate = Some(good.clone());
+    let store = MemoryStore::new();
+    let server = Server::start(options, async move || Ok(store.clone())).await.expect("starts");
+    run(MOST_BYTES, async |random: &mut Random| {
+        let mut wrong = good.clone();
+        let is_key = random.once_in(2);
+        random.damage(if is_key { &mut wrong.key } else { &mut wrong.certificate });
+        // Whether it can be read or not
+        let _ = server.set_certificate(&wrong);
+
+        // The start of a handshake, or what looks like it
+        let hello = random.bytes(0..600);
+        let length = if random.once_in(4) { random.number() as u16 } else { hello.len() as u16 + 4 };
+        let inner = (hello.len() as u32).to_be_bytes();
+        let start = [&[22, 3, 1][..], &length.to_be_bytes(), &[1], &inner[1..], &hello].concat();
+        let answer = exchange(server.address(), &start, false);
+        assert!(!answer.starts_with(b"HTTP"), "it speaks without TLS: {}", answer.escape_ascii());
+    })
+    .await;
+    // It still knows the good one, and answers nobody without TLS
+    server.set_certificate(&good).expect("it is right");
+    let answer = exchange(server.address(), b"GET /-/healthy HTTP/1.1\r\nHost: a\r\n\r\n", false);
+    assert!(!answer.starts_with(b"HTTP"), "{}", answer.escape_ascii());
 }
