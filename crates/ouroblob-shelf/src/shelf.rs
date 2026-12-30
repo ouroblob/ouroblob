@@ -412,7 +412,8 @@ impl Reservation {
     ///
     /// When the file can't be created.
     pub async fn new_volume(self) -> Result<Volume, Error> {
-        let volume = self.shelf.create_volume(self.lock).await;
+        // Counts as being written until its error is noted
+        let volume = self.shelf.create_volume(self.lock.clone()).await;
         if let Err(Error::Io { source, .. }) = &volume {
             self.shelf.0.health.note(source);
         }
