@@ -46,7 +46,7 @@ fn completing() -> Option<Completing> {
 fn part() -> Part {
     let part = NewPart { size: 5, etag: "p".into(), checksum: Some("d".into()), chunks: chunks() };
     let version = PartVersion { record: PartRecord { created_ms: 6, part }, sealed: true };
-    Part { object: "o".into(), versions: vec![version] }
+    Part { object: "object:o".into(), versions: vec![version] }
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn test_the_bytes_of_the_records_do_not_change() {
     let completing_bytes = format!("\x08\x06{maps}\x22\x100123456789abcdef\x28\x07\x30\x08");
     assert_eq!(encode_upload(&upload(completing())), completing_bytes.as_bytes());
     let version = format!("\x08\x06\x10\x05\x1a\x01p\x22\x0f{chunk}\x28\x01\x32\x01d");
-    assert_eq!(encode_part(&part()), format!("\x0a\x01o\x12\x1d{version}").as_bytes());
+    assert_eq!(encode_part(&part()), format!("\x0a\x08object:o\x12\x1d{version}").as_bytes());
 }
 
 #[test]
@@ -92,5 +92,13 @@ fn test_damaged_records_are_refused() {
     for result in results {
         let error = result.expect_err("it is damaged");
         assert!(error.to_string().starts_with("record the:key: "), "{error}");
+    }
+}
+
+#[test]
+fn test_a_part_must_say_which_object_it_is_for() {
+    for object in ["", "object", "upload:o"] {
+        let wrong = Part { object: object.into(), ..part() };
+        let _ = decode_part(KEY, &encode_part(&wrong)).expect_err("no object has that key");
     }
 }

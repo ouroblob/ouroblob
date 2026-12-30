@@ -19,6 +19,7 @@ use crate::ObjectRecord;
 use crate::PartRecord;
 use crate::PartRef;
 use crate::UploadRecord;
+use crate::key;
 
 #[derive(Clone, PartialEq, Message)]
 struct StoredBucket {
@@ -327,6 +328,10 @@ pub(crate) fn encode_part(part: &Part) -> Vec<u8> {
 
 pub(crate) fn decode_part(key: &str, value: &[u8]) -> Result<Part, Error> {
     let StoredPart { object, versions } = decode(key, value)?;
+    // Whoever cleans up looks there before it deletes the part
+    if !object.starts_with(key::OBJECTS) {
+        return Err(invalid(key, "it is a part of no object"));
+    }
     let version = |version: StoredPartVersion| PartVersion {
         record: PartRecord {
             created_ms: version.created_ms,
