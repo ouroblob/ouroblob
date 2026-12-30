@@ -20,6 +20,7 @@ use crate::answer::Code;
 use crate::answer::S3Error;
 use crate::auth;
 use crate::auth::Keys;
+use crate::auth::amz_name;
 use crate::buckets;
 use crate::encoding::Query;
 use crate::encoding::decode_path;
@@ -80,8 +81,10 @@ impl<S: Store> Gateway<S> {
             let mut headers = head.headers.clone();
             if access.is_presigned {
                 auth::take_headers(&mut query, &mut headers)?;
-            } else {
-                auth::refuse_headers(&query)?;
+            } else if let Some((name, _)) = query.iter().find(|(name, _)| amz_name(name).is_some()) {
+                // They would mean nothing
+                let message = format!("{name} can only be in the query of a presigned URL.");
+                return Err(S3Error::invalid_argument(message));
             }
 
             // What it is about

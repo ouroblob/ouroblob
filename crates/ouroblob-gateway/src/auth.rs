@@ -392,18 +392,8 @@ pub(crate) fn take_headers(query: &mut Query, headers: &mut HeaderMap) -> Result
     Ok(())
 }
 
-/// Refuses headers in the query of any other request, as they would mean nothing.
-pub(crate) fn refuse_headers(query: &Query) -> Result<(), S3Error> {
-    match query.iter().find(|(name, _)| amz_name(name).is_some()) {
-        None => Ok(()),
-        Some((name, _)) => {
-            Err(S3Error::invalid_argument(format!("{name} can only be in the query of a presigned URL.")))
-        }
-    }
-}
-
 /// Returns a name without the prefix, if it has it.
-fn amz_name(name: &str) -> Option<&str> {
+pub(crate) fn amz_name(name: &str) -> Option<&str> {
     let (prefix, rest) = name.split_at_checked(PREFIX.len())?;
     prefix.eq_ignore_ascii_case(PREFIX).then_some(rest)
 }
