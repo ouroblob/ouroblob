@@ -52,6 +52,11 @@ spec:
           securityContext: {{- include "ouroblob.containerSecurity" . | nindent 12 }}
           volumeMounts:
             - {name: data, mountPath: /data}
+  {{- if .Values.oxia.emptyDir }}
+      volumes:
+        - name: data
+          emptyDir: {sizeLimit: {{ .Values.oxia.size }}}
+  {{- else }}
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -65,4 +70,5 @@ spec:
         {{- end }}
         resources:
           requests: {storage: {{ .Values.oxia.size }}}
+  {{- end }}
 {{- end }}

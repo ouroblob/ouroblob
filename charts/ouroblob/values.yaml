@@ -13,6 +13,9 @@ node:
   diskSize: 100Gi
   # Empty for the default class of the cluster.
   storageClass: ""
+  # Keeps the data in a directory of the machine, which is gone with the pod. Only for tests,
+  # such as on a machine with fast disks of its own. It needs `allowUnmounted`.
+  emptyDir: false
   # Takes volumes that are directories of a larger disk, as in kind. Only to try it out.
   allowUnmounted: false
   # Whether each chunk is on disk before it is confirmed. If not, a machine that loses its
@@ -92,6 +95,8 @@ oxia:
   # Empty for the default class of the cluster.
   storageClass: ""
   size: 8Gi
+  # Keeps the state in a directory of the machine, which is gone with the pod. Only for tests.
+  emptyDir: false
   nodeSelector: {}
   resources:
     requests: {cpu: 100m, memory: 256Mi}

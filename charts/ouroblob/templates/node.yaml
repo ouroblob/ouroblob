@@ -91,6 +91,13 @@ spec:
       volumes:
         - name: config
           configMap: {name: {{ $name }}}
+        {{- if $node.emptyDir }}
+        {{- range $disk := until (int $node.disks) }}
+        - name: disk{{ $disk }}
+          emptyDir: {sizeLimit: {{ $node.diskSize }}}
+        {{- end }}
+        {{- end }}
+  {{- if not $node.emptyDir }}
   volumeClaimTemplates:
     {{- range $disk := until (int $node.disks) }}
     - metadata:
@@ -106,3 +113,4 @@ spec:
         resources:
           requests: {storage: {{ $node.diskSize }}}
     {{- end }}
+  {{- end }}
