@@ -182,6 +182,10 @@ impl Store for MemoryStore {
         Ok(MemoryObjectReader { object, data: data.into_iter(), left })
     }
 
+    async fn object_refresh(&self, _: &str, _: &str) -> Result<(), StoreError> {
+        Ok(())
+    }
+
     async fn object_head(&self, bucket: &str, name: &str) -> Result<Object, StoreError> {
         Ok(self.lock().bucket(bucket)?.object(name)?.object.clone())
     }

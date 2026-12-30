@@ -87,6 +87,10 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
         Ok(self.object_head(bucket, name).await?.into())
     }
 
+    async fn object_refresh(&self, bucket: &str, name: &str) -> Result<(), StoreError> {
+        Ok(self.object_refresh(bucket, name).await?)
+    }
+
     async fn object_list(
         &self,
         bucket: &str,

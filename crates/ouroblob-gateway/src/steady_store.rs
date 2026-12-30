@@ -80,6 +80,10 @@ impl<S: Store> Store for SteadyStore<S> {
         self.store.object_head(bucket, name).await
     }
 
+    async fn object_refresh(&self, bucket: &str, name: &str) -> Result<(), StoreError> {
+        self.store.object_refresh(bucket, name).await
+    }
+
     async fn object_list(
         &self,
         bucket: &str,

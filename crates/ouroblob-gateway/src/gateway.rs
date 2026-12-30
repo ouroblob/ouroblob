@@ -158,6 +158,13 @@ impl<S: Store> Gateway<S> {
                 return self.get_object_setting(bucket, name, setting, &call).await;
             }
             if [Method::GET, Method::HEAD].contains(method) {
+                let answer = self.get_object(bucket, name, &call).await;
+                let refused = [StatusCode::PRECONDITION_FAILED, StatusCode::RANGE_NOT_SATISFIABLE];
+                if !matches!(&answer, Err(error) if refused.contains(&error.code.status())) {
+                    return answer;
+                }
+                // The object may be another one by now
+                self.store.object_refresh(bucket, name).await?;
                 return self.get_object(bucket, name, &call).await;
             }
             if method == Method::PUT && query.has("acl") {

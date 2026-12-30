@@ -98,6 +98,18 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
         Ok(self.object_find(bucket, name).await?.into())
     }
 
+    /// Asks the store of the catalog what is known about an object, and remembers that.
+    /// Without this, another process may have replaced the object a moment ago. So it is
+    /// for whoever is about to refuse a request because of what the object is.
+    ///
+    /// # Errors
+    ///
+    /// When the name is not allowed, or the catalog fails.
+    pub async fn object_refresh(&self, bucket: &str, name: &str) -> Result<(), Error> {
+        self.catalog.object_get(bucket, name, Read::Fresh).await?;
+        Ok(())
+    }
+
     /// Lists up to `limit` objects and common prefixes, of the objects whose names
     /// start with `prefix` and come after `start_after`.
     ///

@@ -209,9 +209,17 @@ impl<S: Store> Gateway<S> {
         range: Option<Range>,
         headers: &HeaderMap,
     ) -> Result<S::ObjectReader, S3Error> {
-        let reader = self.store.object_reader(bucket, name, range).await?;
-        if object_read::check_conditions(headers, "x-amz-copy-source-", reader.object()) != Verdict::Read {
-            return Err(StoreError::ConditionFailed.into());
+        let is_met = |reader: &S::ObjectReader| {
+            object_read::check_conditions(headers, "x-amz-copy-source-", reader.object()) == Verdict::Read
+        };
+        let mut reader = self.store.object_reader(bucket, name, range).await?;
+        if !is_met(&reader) {
+            // The object may be another one by now
+            self.store.object_refresh(bucket, name).await?;
+            reader = self.store.object_reader(bucket, name, range).await?;
+            if !is_met(&reader) {
+                return Err(StoreError::ConditionFailed.into());
+            }
         }
         let size = reader.object().size;
         if range

@@ -80,6 +80,11 @@ pub trait Store: 'static {
     ) -> Result<Self::ObjectReader, StoreError>;
     /// Returns what is known about an object.
     async fn object_head(&self, bucket: &str, name: &str) -> Result<Object, StoreError>;
+
+    /// Makes sure that the next answers about an object are no older than this call. Without
+    /// it, they may be what the store remembers, while others have replaced the object. A
+    /// request is refused by what the object is only after this.
+    async fn object_refresh(&self, bucket: &str, name: &str) -> Result<(), StoreError>;
     /// Lists the objects whose names start with `prefix`, up to `limit` names and
     /// common prefixes together.
     ///
