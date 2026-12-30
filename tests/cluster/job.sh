@@ -5,18 +5,19 @@
 # The variables are those of run.sh. For `consistency`, RELEASE is the Helm release of
 # ouroblob (ouroblob) and GATEWAYS the number of its gateways (2): this adds a service that
 # has the address of each of them, and takes the keys from the secret of the release.
-# CPU and MEMORY are what each pod gets (4 and 8Gi).
+# CPU and MEMORY are what each pod gets (4 and 8Gi), and ARCH is that of the image (amd64).
 set -eu
 what=${1:?sim, random or consistency}
 image=${2:?the image}
 pods=${3:?the number of pods}
 shift 3
-release=ouroblob gateways=2 cpu=4 memory=8Gi variables=
+release=ouroblob gateways=2 arch=amd64 cpu=4 memory=8Gi variables=
 for variable in "$@"; do
     value=${variable#*=}
     case $variable in
     RELEASE=*) release=$value ;;
     GATEWAYS=*) gateways=$value ;;
+    ARCH=*) arch=$value ;;
     CPU=*) cpu=$value ;;
     MEMORY=*) memory=$value ;;
     *=*) variables="$variables
@@ -67,8 +68,11 @@ spec:
   template:
     metadata:
       labels: {app: $name}
+      # Karpenter would move it to another machine, and it would start again
+      annotations: {karpenter.sh/do-not-disrupt: "true"}
     spec:
       restartPolicy: Never
+      nodeSelector: {kubernetes.io/arch: $arch}
       automountServiceAccountToken: false
       securityContext: {runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532}
       containers:

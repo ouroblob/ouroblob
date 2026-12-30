@@ -76,7 +76,8 @@ async fn run(done: &Cell<(u64, usize, usize)>) -> Result<(), String> {
         .collect();
     let gateways = variable("OUROBLOB_GATEWAYS", Some(endpoints.len()));
     let time = Duration::from_secs(variable("OUROBLOB_CONSISTENCY_SECONDS", Some(600)));
-    let staleness = Duration::from_millis(variable("OUROBLOB_CONSISTENCY_STALENESS_MS", Some(0)));
+    // A gateway that is cut off from Oxia remembers something for up to 10 seconds
+    let staleness = Duration::from_millis(variable("OUROBLOB_CONSISTENCY_STALENESS_MS", Some(11_000)));
     // Clients on other machines may run at the same time, and earlier objects may be left
     let seed = variable("OUROBLOB_CONSISTENCY_SEED", Some(fastrand::u64(..)));
     let round = Round {

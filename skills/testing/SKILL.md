@@ -52,7 +52,7 @@ k delete statefulset,deployment,job,pod,service,configmap,secret,pdb,networkpoli
 
 ## Consistency
 
-The clients write, read, list and delete the same few objects, with and without conditions and in parts. For each object, there must be an order of all requests in which every answer is right: nothing confirmed is lost, nothing deleted comes back, a read returns one whole version, and of several writes with the same condition only one succeeds. Through one gateway, nothing older than what it has said before is ever read. Through another one, reads may be late by `OUROBLOB_CONSISTENCY_STALENESS_MS`, 0 by default. If the answers can't be true, the test prints all requests for the object.
+The clients write, read, list and delete the same few objects, with and without conditions and in parts. For each object, there must be an order of all requests in which every answer is right: nothing confirmed is lost, nothing deleted comes back, a read returns one whole version, and of several writes with the same condition only one succeeds. Through one gateway, nothing older than what it has said before is ever read. Through another one, reads may return what was replaced or deleted up to `OUROBLOB_CONSISTENCY_STALENESS_MS` before, 11000 by default, but lists are never late. If the answers can't be true, the test prints all requests for the object.
 
 `ouroblob-consistency` does the same with a cluster that runs already, while somebody else kills its parts. The environment tells it all:
 
@@ -77,3 +77,11 @@ kubectl logs -l app=ouroblob-test-sim --tail 1 --prefix
 ```
 
 A seed that fails runs again as above, and random input with `OUROBLOB_RANDOM_SEED`.
+
+While `consistency` runs, this kills any one pod of the release every 40 seconds:
+
+```sh
+while sleep 40; do
+    kubectl get pod -o name -l app.kubernetes.io/instance=ouroblob | shuf -n 1 | xargs kubectl delete --force --wait=false
+done
+```

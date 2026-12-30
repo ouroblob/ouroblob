@@ -99,7 +99,8 @@ fn number(name: &str, default: u64) -> u64 {
 #[ignore = "it takes as long as one wants: `just consistency`"]
 async fn test_all_answers_can_be_true() {
     let time = Duration::from_secs(number("OUROBLOB_CONSISTENCY_SECONDS", 60));
-    let staleness = Duration::from_millis(number("OUROBLOB_CONSISTENCY_STALENESS_MS", 0));
+    // A gateway that is cut off from Oxia remembers something for up to 10 seconds
+    let staleness = Duration::from_millis(number("OUROBLOB_CONSISTENCY_STALENESS_MS", 11_000));
     let is_mixed = number("OUROBLOB_CONSISTENCY_MIXED", 0) > 0;
     let seed = number("OUROBLOB_CONSISTENCY_SEED", fastrand::u64(..));
     eprintln!("the seed is {seed}, but the processes go their own ways");
