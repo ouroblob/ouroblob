@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Measures an S3 server with `warp`, and prints the median of several rounds.
-# Usage: run.sh TARGET [WORKLOAD...]
+# Usage: run.sh TARGET[,TARGET...] [WORKLOAD...]
 #
-# The target is one of those in servers.sh, which this starts, or `endpoint`, which runs
+# A target is one of those in servers.sh, which this starts, or `endpoint`, which runs
 # already: see workload.sh for how the environment says where it is. The workloads are
 # put, get, range, stat, delete, list and mixed: all if none is given.
 #
 # PERF_ROUNDS, PERF_DURATION, PERF_SIZES and PERF_CONCURRENCY change what is run. What was
-# measured is added to PERF_RESULTS, a file, so that several targets can be compared.
+# measured is added to PERF_RESULTS, a file. Several targets take turns in each round, so
+# that whatever else the machine does disturbs all of them.
 #
 # It needs Docker, gawk, curl and zstd.
 set -euo pipefail
@@ -15,7 +16,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 source "$here/servers.sh"
 
-target=${1:?the target is missing}
+IFS=, read -ra targets <<< "${1:?the target is missing}"
 shift
 workloads=("$@")
 [ $# -gt 0 ] || workloads=(put get range stat delete list mixed)
@@ -56,15 +57,14 @@ fits() {
     esac
 }
 
-if [ "$target" = endpoint ]; then check_endpoint; else build_server "$target"; fi
-for round in $(seq "${PERF_ROUNDS:-3}"); do
+measure() {
+    local target=$1 workload size many load
     for workload in "${workloads[@]}"; do
         for size in $(sizes_of "$workload"); do
             # A new one each time, as what was deleted may still need its space
             [ "$target" = endpoint ] || start_server "$target"
             for many in "${concurrency[@]}"; do
-                # Of large objects, more don't fit into the memory of a small machine
-                [ "$size" != 128MiB ] || [ "$many" -le 16 ] || continue
+                fits "$target" "$size" "$many" || continue
                 load=$(cut -d ' ' -f 1 /proc/loadavg)
                 "$here/workload.sh" "$workload" "$size" "$many" "$work" |
                     while read -r line; do printf '%s\t%s\t%s\t%s\n' "$target" "$round" "$load" "$line"; done |
@@ -74,6 +74,13 @@ for round in $(seq "${PERF_ROUNDS:-3}"); do
             stop_server
         done
     done
+}
+
+for target in "${targets[@]}"; do
+    if [ "$target" = endpoint ]; then check_endpoint; else build_server "$target"; fi
+done
+for round in $(seq "${PERF_ROUNDS:-3}"); do
+    for target in "${targets[@]}"; do measure "$target"; done
 done
 echo
 echo "The median and the spread of all rounds, also in $results:"
