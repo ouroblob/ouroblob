@@ -77,3 +77,7 @@ impl Archive {
         }
     }
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/archive.rs"]
+mod tests;
