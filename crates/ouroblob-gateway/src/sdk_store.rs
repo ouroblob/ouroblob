@@ -104,6 +104,11 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
         Ok(self.upload_writer(&sdk_upload(upload)?, part).await?)
     }
 
+    async fn upload_parts(&self, upload: &Upload, parts: &[PartId]) -> Result<Vec<Part>, StoreError> {
+        let parts = self.upload_parts(&sdk_upload(upload)?, &numbers_and_etags(parts)).await?;
+        Ok(parts.into_iter().map(Part::from).collect())
+    }
+
     async fn upload_complete(
         &self,
         upload: &Upload,
@@ -112,7 +117,7 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
         checksum: Option<String>,
         condition: Option<Condition>,
     ) -> Result<Object, StoreError> {
-        let parts: Vec<_> = parts.iter().map(|part| (part.number, part.etag.clone())).collect();
+        let parts = numbers_and_etags(parts);
         let condition = condition.map(sdk_condition);
         let upload = sdk_upload(upload)?;
         Ok(self.upload_complete(&upload, &parts, etag, checksum, condition.as_ref()).await?.into())
@@ -184,6 +189,10 @@ impl<C: Catalog + 'static, K: Cluster + 'static> ObjectReader for SdkObjectReade
     async fn read(&mut self) -> Result<Option<Bytes>, StoreError> {
         Ok(self.reader.read().await?)
     }
+}
+
+fn numbers_and_etags(parts: &[PartId]) -> Vec<(u32, String)> {
+    parts.iter().map(|part| (part.number, part.etag.clone())).collect()
 }
 
 #[cfg(test)]

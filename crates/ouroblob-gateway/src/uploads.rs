@@ -40,8 +40,6 @@ use crate::xml_request::malformed;
 const MAX_PART: u32 = 10_000;
 /// The least bytes of each part but the last one.
 const MIN_PART: u64 = 5 << 20;
-/// How many parts are asked for at once.
-const PARTS_AT_ONCE: usize = 1000;
 
 impl<S: Store> Gateway<S> {
     pub(crate) async fn create_upload(
@@ -174,28 +172,13 @@ impl<S: Store> Gateway<S> {
 
     /// Returns the parts, which must all be there and be large enough.
     async fn find_parts(&self, upload: &Upload, parts: &[PartId]) -> Result<Vec<Part>, S3Error> {
-        let mut found = Vec::new();
-        let mut wanted = parts.iter().peekable();
-        let mut after = 0;
-        loop {
-            let page = self.store.part_list(upload, after, PARTS_AT_ONCE).await?;
-            let last = page.parts.last().map(|part| part.number);
-            for part in page.parts {
-                if wanted.next_if(|id| id.number == part.number && id.etag == part.etag).is_some() {
-                    if part.size < MIN_PART && wanted.peek().is_some() {
-                        let message =
-                            format!("Part {} has less than 5 MiB, and is not the last one.", part.number);
-                        return Err(S3Error::new(Code::EntityTooSmall, message));
-                    }
-                    found.push(part);
-                }
-            }
-            match last {
-                Some(last) if page.more => after = last,
-                _ if wanted.peek().is_none() => return Ok(found),
-                _ => return Err(StoreError::NoPart.into()),
-            }
+        let found = self.store.upload_parts(upload, parts).await?;
+        let (_, all_but_last) = found.split_last().ok_or(StoreError::NoPart)?;
+        if let Some(small) = all_but_last.iter().find(|part| part.size < MIN_PART) {
+            let message = format!("Part {} has less than 5 MiB, and is not the last one.", small.number);
+            return Err(S3Error::new(Code::EntityTooSmall, message));
         }
+        Ok(found)
     }
 }
 

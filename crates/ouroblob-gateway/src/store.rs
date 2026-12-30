@@ -116,6 +116,9 @@ pub trait Store: 'static {
     ) -> Result<String, StoreError>;
     /// Starts to write a part, which replaces the one with the same number.
     async fn upload_writer(&self, upload: &Upload, part: u32) -> Result<Self::PartWriter, StoreError>;
+    /// Returns these parts, to complete the upload with them. They may also be those of the
+    /// object that was already made from the upload.
+    async fn upload_parts(&self, upload: &Upload, parts: &[PartId]) -> Result<Vec<Part>, StoreError>;
     /// Makes the object from the parts, in that order, and forgets the upload. If a
     /// part isn't there with its etag, nothing changes.
     async fn upload_complete(

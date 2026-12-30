@@ -4,6 +4,7 @@ use crate::Bucket;
 use crate::Condition;
 use crate::Object;
 use crate::ObjectList;
+use crate::Part;
 use crate::PartId;
 use crate::PartList;
 use crate::Range;
@@ -107,6 +108,10 @@ impl<S: Store> Store for SteadyStore<S> {
     async fn upload_writer(&self, upload: &Upload, part: u32) -> Result<Self::PartWriter, StoreError> {
         let writer = self.store.upload_writer(upload, part).await?;
         Ok(SteadyWriter::new(writer, self.background.clone()))
+    }
+
+    async fn upload_parts(&self, upload: &Upload, parts: &[PartId]) -> Result<Vec<Part>, StoreError> {
+        self.store.upload_parts(upload, parts).await
     }
 
     async fn upload_complete(

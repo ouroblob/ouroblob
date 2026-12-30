@@ -256,6 +256,13 @@ impl Store for MemoryStore {
         Ok(MemoryPartWriter { store: self.clone(), upload: upload.clone(), number: part, data: Vec::new() })
     }
 
+    async fn upload_parts(&self, upload: &Upload, parts: &[PartId]) -> Result<Vec<Part>, StoreError> {
+        let mut state = self.lock();
+        let found = state.upload(upload)?;
+        let find = |id: &PartId| found.parts.get(&id.number).filter(|(part, _)| part.etag == id.etag);
+        parts.iter().map(|id| find(id).map(|(part, _)| part.clone()).ok_or(StoreError::NoPart)).collect()
+    }
+
     async fn upload_complete(
         &self,
         upload: &Upload,
