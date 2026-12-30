@@ -1,6 +1,7 @@
 //! How groups are looked after: those that are not used any more are deleted, and those that
 //! have lost a volume, or are hardly used, are written anew.
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -11,6 +12,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use futures_util::StreamExt;
+use futures_util::stream;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::GroupRecord;
 use ouroblob_catalog::GroupVolume;
@@ -41,6 +43,8 @@ use crate::view::Presence;
 use crate::view::node_pick;
 use crate::walk::Aim;
 
+/// How many groups are looked at at the same time.
+const LOOKS: usize = 16;
 /// How many chunks a small group has at most. One with very small chunks can't be larger.
 const MAX_CHUNKS: u64 = 10_000;
 /// The length of a volume without chunks.
@@ -59,15 +63,15 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Deletes the groups that nothing uses, and returns the volumes of those that are hardly
     /// used, or are small if that `can_grow`. Their chunks should go into new groups.
     pub(crate) async fn groups_look(&self, can_grow: bool) -> VecDeque<Source> {
-        let mut sources = VecDeque::new();
         let groups = self.survey.borrow().all_groups();
-        for group in &groups {
+        let looks = groups.iter().map(|group| async move {
             self.step().await;
-            if !self.survey.borrow().groups.contains_key(&group.id) {
-                continue;
-            }
-            if self.group_tend(group).await || self.group_lost(group) > 0 || self.has_damaged(group) {
-                continue;
+            if !self.survey.borrow().groups.contains_key(&group.id)
+                || self.group_tend(group).await
+                || self.group_lost(group) > 0
+                || self.has_damaged(group)
+            {
+                return Vec::new();
             }
 
             // Whether it is old, and has so little that it should be part of a larger one
@@ -87,9 +91,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
             let full = self.options.group_volume * group.data.len() as u64;
             is_small &= bytes < full / 2 && chunks < MAX_CHUNKS;
-            sources.extend(self.group_sources(group, is_small));
-        }
-        sources
+            self.group_sources(group, is_small)
+        });
+        let sources = stream::iter(looks).buffer_unordered(LOOKS).collect::<Vec<_>>().await;
+        sources.into_iter().flatten().collect()
     }
 
     /// Deletes a group if nothing in it was used for a while, and otherwise finds out more
@@ -260,19 +265,21 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
         }
         damaged.sort_by_key(|(lost, _)| Reverse(*lost));
-        for (lost, group) in damaged {
+        let (is_over, is_listing) = (Cell::new(false), Cell::new(false));
+        let rescues = damaged.into_iter().map(async |(lost, group)| {
+            let _slot = self.group_slots.take().await;
             self.pause().await;
-            if self.are_more_lost(shelves) {
-                return false;
+            is_over.set(is_over.get() || self.are_more_lost(shelves));
+            if is_over.get() {
+                return;
             }
             let mut sources = self.group_sources(&group, true);
             // Without any, it only waits to be deleted
             if sources.is_empty() {
-                continue;
+                return;
             }
             if !self.troubles.may_try(group.id, lost) {
-                self.note_problem();
-                continue;
+                return self.note_problem();
             }
 
             // Moves what is used in these volumes. Returns whether that was all
@@ -296,7 +303,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                                 self.group_begin(scheme, limit.clamp(most / 256, 2 * most))
                             });
                             is_whole &= match writer {
-                                Some(writer) => self.group_make(writer, &mut left).await?,
+                                Some(writer) => {
+                                    self.group_make(writer, &mut left, &RefCell::default()).await?
+                                }
                                 None => {
                                     self.note_problem();
                                     tracing::warn!(
@@ -343,15 +352,20 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 matches!(self.known.get(*volume), Some(Known::Damaged { is_unused: false, .. }))
             };
             if !only_last
+                && !is_listing.get()
                 && self.listed.get().is_none_or(|at| at.elapsed() >= self.options.delete_delay)
                 && self.known.damaged().iter().any(is_damaged)
-                && let Err(error) = self.walk(Aim::List, shelves).await
             {
-                self.note_problem();
-                tracing::warn!(%error, "can't look at all records");
+                is_listing.set(true);
+                if let Err(error) = self.walk(Aim::List, shelves).await {
+                    self.note_problem();
+                    tracing::warn!(%error, "can't look at all records");
+                }
+                is_listing.set(false);
             }
-        }
-        true
+        });
+        stream::iter(rescues).buffer_unordered(self.group_slots.count).collect::<()>().await;
+        !is_over.get()
     }
 
     /// Returns what the config says about groups, if there should be any.
@@ -376,6 +390,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             self.step().await;
             let Some(group) = self.survey.borrow().group_of(source.volume) else { continue };
             let lost = self.group_lost(&group);
+            let _slot = self.group_slots.take().await;
             if self.troubles.may_try(group.id, lost) && !self.sources_scatter(&mut [source].into()).await? {
                 self.troubles.note(group.id, lost, self.options.repair_interval);
             }
@@ -392,7 +407,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             buckets.map(|(_, bucket)| (bucket.id, bucket.replicas as usize)).collect();
         let mut are_whole = true;
         while let Some(source) = sources.pop_front() {
-            let (taken, replicas) = (Taken::default(), &replicas);
+            let (by_all, replicas) = (RefCell::default(), &replicas);
+            let taken = Taken { by_all: &by_all, here: RefCell::default() };
             let copies = self.source_chunks(&source, &taken).map(|chunk| async move {
                 let (UsedChunk { listed, owner, chunk }, data) = chunk?;
                 self.pause().await;

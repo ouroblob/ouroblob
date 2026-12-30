@@ -103,25 +103,41 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             sources.push_back(Source { volume: volume.key, bytes, largest, restored: None });
         }
 
+        // Several at the same time, each from sources of its own
         let full = self.options.group_volume * scheme.data() as u64;
-        loop {
-            self.step().await;
-            if sources.iter().map(|source| source.bytes).sum::<u64>() < full {
-                return Ok(());
-            }
-            let mut attempt = 1;
+        let (left, taken) = (RefCell::new(sources), RefCell::default());
+        let make = async || {
             loop {
-                let limit = self.options.group_volume;
-                let Some(writer) = self.group_begin(scheme, limit) else { return Ok(()) };
-                match self.group_make(writer, &mut sources).await {
-                    Err(error) if attempt < ATTEMPTS && error.is_of_node() => attempt += 1,
-                    result => {
-                        result?;
-                        break;
+                self.step().await;
+                let _slot = self.group_slots.take().await;
+                let mut sources = VecDeque::new();
+                {
+                    let mut left = left.borrow_mut();
+                    if left.iter().map(|source| source.bytes).sum::<u64>() < full {
+                        return Ok(());
+                    }
+                    let mut bytes = 0;
+                    while bytes < full {
+                        let source = left.pop_front().expect("they have as much");
+                        bytes += source.bytes;
+                        sources.push_back(source);
                     }
                 }
+                let mut attempt = 1;
+                let result = loop {
+                    let limit = self.options.group_volume;
+                    let Some(writer) = self.group_begin(scheme, limit) else { return Ok(()) };
+                    match self.group_make(writer, &mut sources, &taken).await {
+                        Err(error) if attempt < ATTEMPTS && error.is_of_node() => attempt += 1,
+                        result => break result,
+                    }
+                };
+                result?;
+                sources.into_iter().rev().for_each(|source| left.borrow_mut().push_front(source));
             }
-        }
+        };
+        let all = join_all((0..self.group_slots.count).map(|_| make())).await;
+        all.into_iter().collect()
     }
 
     /// Finds another node for each volume of a new group, which get about so many bytes, if
@@ -149,11 +165,13 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         &self,
         mut writer: GroupWriter<'_, N>,
         sources: &mut VecDeque<Source>,
+        taken_by_all: &RefCell<HashSet<Offset>>,
     ) -> Result<bool, Error> {
+        let taken = Taken { by_all: taken_by_all, here: RefCell::default() };
         let mut done = Vec::<(Source, Moves)>::new();
         let make = async {
             let started = Stopwatch::start();
-            let (taken, mut moved) = (Taken::default(), Vec::new());
+            let mut moved = Vec::new();
 
             // Writes the used chunks of one volume after the other, until the group is full
             'sources: while let Some(source) = sources.front() {
@@ -249,6 +267,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             Ok(done.iter().all(|(_, moves)| moves.is_whole))
         };
         let result = make.await;
+        for offset in taken.here.take() {
+            taken_by_all.borrow_mut().remove(&offset);
+        }
         if result.is_err() {
             done.into_iter().rev().for_each(|(source, _)| sources.push_front(source));
         }
@@ -319,7 +340,12 @@ pub(crate) struct Restored {
 }
 
 /// The copies of the chunks that a new group has already.
-pub(crate) type Taken = RefCell<HashSet<Offset>>;
+#[derive(Debug)]
+pub(crate) struct Taken<'a> {
+    /// Also those of the groups that are made at the same time.
+    pub(crate) by_all: &'a RefCell<HashSet<Offset>>,
+    pub(crate) here: RefCell<Vec<Offset>>,
+}
 
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Reads the used chunks of a volume, each from any copy that is good, but for those
@@ -328,7 +354,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     pub(crate) fn source_chunks<'a>(
         &'a self,
         source: &'a Source,
-        taken: &'a Taken,
+        taken: &'a Taken<'a>,
     ) -> LocalBoxStream<'a, Result<(UsedChunk, Bytes), Error>> {
         let Some(Restored { group, number, way }) = &source.restored else {
             let chunks = self.used_chunks(source.volume);
@@ -359,11 +385,14 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
 }
 
 /// Takes a chunk with all its copies, unless it is taken already.
-fn take(taken: &Taken, used: UsedChunk) -> Option<UsedChunk> {
-    let mut taken = taken.borrow_mut();
-    let is_new = !taken.contains(&used.listed.offset);
-    taken.extend(&used.chunk.offsets);
-    is_new.then_some(used)
+fn take(taken: &Taken<'_>, used: UsedChunk) -> Option<UsedChunk> {
+    let mut by_all = taken.by_all.borrow_mut();
+    if by_all.contains(&used.listed.offset) {
+        return None;
+    }
+    by_all.extend(&used.chunk.offsets);
+    taken.here.borrow_mut().extend(&used.chunk.offsets);
+    Some(used)
 }
 
 /// How long a volume waits for its next chunk. A node gives up after 60 seconds.
