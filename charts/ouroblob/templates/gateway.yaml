@@ -35,7 +35,7 @@ spec:
     metadata:
       labels: {{- include "ouroblob.podLabels" $part | nindent 8 }}
       annotations:
-        ouroblob/config: {{ print $config $gateway.accessKey $gateway.secretKey | sha256sum }}
+        ouroblob/config: {{ sha256sum $config }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -49,12 +49,6 @@ spec:
           image: {{ include "ouroblob.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: [gateway, /etc/ouroblob/gateway.toml]
-          env:
-            {{- range $variable, $key := dict "ACCESS_KEY" "access-key" "SECRET_KEY" "secret-key" }}
-            - name: {{ $variable }}
-              valueFrom:
-                secretKeyRef: {name: {{ include "ouroblob.keys" $ }}, key: {{ $key }}}
-            {{- end }}
           ports:
             - {name: s3, containerPort: 9000}
             {{- if .Values.metrics.enabled }}
@@ -63,7 +57,7 @@ spec:
           # It listens once it reaches Oxia. There is no check that restarts it: that would end
           # one that waits for Oxia, or has as many connections as it may have
           readinessProbe:
-            httpGet: {path: /-/healthy, port: s3}
+            httpGet: {path: /-/healthy, port: s3, scheme: {{ if $gateway.tlsSecret }}HTTPS{{ else }}HTTP{{ end }}}
             periodSeconds: 5
           lifecycle:
             # Until the service sends nothing new to it
@@ -71,11 +65,26 @@ spec:
           resources: {{- toYaml $gateway.resources | nindent 12 }}
           securityContext: {{- include "ouroblob.containerSecurity" . | nindent 12 }}
           volumeMounts:
-            - {name: config, mountPath: /etc/ouroblob}
-            - {name: cluster, mountPath: /etc/ouroblob-cluster}
+            {{- include "ouroblob.volumeMounts" $part | nindent 12 }}
+            - {name: keys, mountPath: /etc/ouroblob-keys}
+            {{- range $index, $_ := $gateway.moreKeys }}
+            - {name: keys-{{ $index }}, mountPath: /etc/ouroblob-keys-{{ $index }}}
+            {{- end }}
+            {{- if $gateway.tlsSecret }}
+            - {name: gateway-tls, mountPath: /etc/ouroblob-gateway-tls}
+            {{- end }}
       volumes:
-        - name: config
-          configMap: {name: {{ $name }}}
-        - name: cluster
-          secret: {secretName: {{ include "ouroblob.clusterSecret" . }}, defaultMode: 0440}
+        {{- include "ouroblob.volumes" $part | nindent 8 }}
+        - name: keys
+          secret: {secretName: {{ include "ouroblob.keys" . }}, defaultMode: 0440}
+        {{- range $index, $key := $gateway.moreKeys }}
+        - name: keys-{{ $index }}
+          secret:
+            secretName: {{ required "each of `gateway.moreKeys` needs `existingSecret`" $key.existingSecret }}
+            defaultMode: 0440
+        {{- end }}
+        {{- with $gateway.tlsSecret }}
+        - name: gateway-tls
+          secret: {secretName: {{ . }}, defaultMode: 0440}
+        {{- end }}
 {{- end }}

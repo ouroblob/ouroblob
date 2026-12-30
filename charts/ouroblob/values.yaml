@@ -40,6 +40,12 @@ gateway:
   accessKey: ""
   secretKey: ""
   existingSecret: ""
+  # More keys: each has the name of a secret like that, and can have less rights, such as
+  # `{existingSecret: logs, readOnly: true, buckets: ["logs-*"]}`.
+  moreKeys: []
+  # The name of a secret with a certificate for clients as `tls.crt` and `tls.key`, as those of
+  # cert-manager are. Without it, connections are not encrypted.
+  tlsSecret: ""
   # The domain whose subdomains are the buckets, if they are not only in the path.
   domain: ""
   # The region that clients are told. Empty for the one that each of them asks for.
@@ -111,6 +117,10 @@ cluster:
   # Trusts everybody who reaches the nodes. Only for a while, to go on from a version without
   # a secret and repair data meanwhile.
   insecureInternal: false
+  # The name of a secret with `ca.crt`, `tls.crt` and `tls.key`, to encrypt all connections
+  # to the nodes. The certificate is for `*.SERVICE.NAMESPACE.svc`, where SERVICE is that of the
+  # nodes, such as `ouroblob-node`, and it is one for clients, too.
+  tlsSecret: ""
 
 # The state of the cluster.
 oxia:
