@@ -289,6 +289,7 @@ impl From<Error> for StoreError {
                 CatalogError::ConditionFailed { found: None } => Self::NoObject,
                 CatalogError::ConditionFailed { .. } => Self::ConditionFailed,
                 CatalogError::Conflict => Self::Conflict,
+                CatalogError::Busy => Self::Busy,
                 CatalogError::NoSuchUpload { .. } => Self::NoUpload,
                 CatalogError::InvalidPart { .. } => Self::NoPart,
                 CatalogError::Meta(MetaError::Unreachable(_)) => Self::Unavailable(error.into()),

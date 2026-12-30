@@ -107,6 +107,7 @@ pub(crate) enum Code {
     ServerSideEncryptionConfigurationNotFoundError,
     ServiceUnavailable,
     SignatureDoesNotMatch,
+    SlowDown,
     XAmzContentSHA256Mismatch,
 }
 
@@ -139,7 +140,7 @@ impl Code {
             Self::InvalidPartNumber | Self::InvalidRange => StatusCode::RANGE_NOT_SATISFIABLE,
             Self::InternalError => StatusCode::INTERNAL_SERVER_ERROR,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
-            Self::ServiceUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::ServiceUnavailable | Self::SlowDown => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::BAD_REQUEST,
         }
     }
@@ -193,6 +194,9 @@ impl From<StoreError> for S3Error {
                 Code::ConditionalRequestConflict,
                 "Something else has changed the object at the same moment. Please try again.",
             ),
+            StoreError::Busy => {
+                Self::new(Code::SlowDown, "Others change the object all the time. Please try again.")
+            }
             StoreError::Unavailable(source) => {
                 tracing::warn!(%source, "the store is busy or away");
                 Self::new(Code::ServiceUnavailable, "Please try again.")

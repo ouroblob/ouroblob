@@ -36,6 +36,10 @@ pub enum StoreError {
     /// known whether the [`crate::Condition`] was true.
     #[error("the object was changed at the same moment")]
     Conflict,
+    /// Others have changed the object at the same moment, again and again. It isn't known
+    /// whether this was done: the client should try again.
+    #[error("others change the object all the time")]
+    Busy,
     /// It can't do it right now: the client should try again.
     #[error("the store is busy or away")]
     Unavailable(#[source] Box<dyn std::error::Error>),

@@ -12,6 +12,7 @@ fn test_a_change_at_the_same_moment_is_a_conflict_and_no_failed_condition() {
         (error.code.status().as_u16(), error.code)
     };
     assert_eq!(error(ouroblob_catalog::Error::Conflict), (409, Code::ConditionalRequestConflict));
+    assert_eq!(error(ouroblob_catalog::Error::Busy), (503, Code::SlowDown));
     let failed = ouroblob_catalog::Error::ConditionFailed { found: Some("a".into()) };
     assert_eq!(error(failed), (412, Code::PreconditionFailed));
 }
