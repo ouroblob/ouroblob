@@ -137,3 +137,21 @@ async fn test_what_lost_volumes_had_is_restored_into_new_groups() {
     rounds(&compactor, 200).await;
     scene.check(3).await;
 }
+
+#[compio_sim::test]
+async fn test_a_damaged_chunk_is_restored_while_its_group_is_written_anew() {
+    let (scene, compactor) = grouped(40).await;
+    let group = groups(&scene).await.swap_remove(0);
+    let node = |number: usize| {
+        let shelf = group.data[number].shelf;
+        scene.nodes().iter().find(|node| node.shelf_id() == shelf).expect("there is one")
+    };
+    node(0).rot(group.data[0].volume).await;
+    // One that is lost is the reason to write it anew
+    node(1).kill();
+    node(1).end_session();
+    rounds(&compactor, 200).await;
+    // Every copy can be read
+    scene.check(3).await;
+    assert!(!groups(&scene).await.contains(&group));
+}

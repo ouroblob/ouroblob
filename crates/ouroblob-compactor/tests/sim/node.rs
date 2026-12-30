@@ -102,6 +102,15 @@ impl Node {
         Some(left)
     }
 
+    /// Changes some bytes of the first chunk of a volume, as a bad disk does.
+    pub async fn rot(&self, volume: VolumeId) {
+        let path = format!("{}/volumes/{volume}.vol", self.dir());
+        let mut file = compio::fs::OpenOptions::new().write(true).open(path).await.expect("opens it");
+        // After the header of the volume, and that of the chunk with one CRC
+        file.write_all_at(vec![!0], 4096 + 68).await.0.expect("writes it");
+        file.write_all_at(vec![0], 4096 + 69).await.0.expect("writes it");
+    }
+
     /// Lets the store forget the process.
     pub fn end_session(&self) {
         if let Some(session) = self.session.take() {
