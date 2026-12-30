@@ -144,11 +144,80 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// there, and nodes that have failed are not taken again for a while.
     pub(crate) async fn group_make(
         &self,
-        writer: GroupWriter<'_, Watched<N>>,
+        mut writer: GroupWriter<'_, Watched<N>>,
         sources: &mut VecDeque<Source>,
     ) -> Result<bool, Error> {
-        let mut done = Vec::new();
-        let result = self.group_write(writer, sources, &mut done).await;
+        let mut done = Vec::<(Source, Moves)>::new();
+        let make = async {
+            let started = Stopwatch::start();
+            let (taken, mut moved) = (Taken::default(), Vec::new());
+
+            // Writes the used chunks of one volume after the other, until the group is full
+            'sources: while let Some(source) = sources.front() {
+                let mut moves = Moves::default();
+                {
+                    let mut chunks = pin!(self.source_chunks(source, &taken));
+                    loop {
+                        let chunk = match timeout(writer.patience(), chunks.next()).await {
+                            Ok(Some(chunk)) => chunk,
+                            Ok(None) => break,
+                            Err(_) => {
+                                // The node would give up on it. The next chunk gets another volume
+                                writer.volume_close().await?;
+                                continue;
+                            }
+                        };
+                        let (used, data) = match chunk {
+                            Ok(chunk) => chunk,
+                            Err(error) => {
+                                // The others can be saved all the same
+                                self.note_unmoved(source.volume, &error, &mut moves);
+                                continue;
+                            }
+                        };
+                        let written = writer.chunk_write(used.listed.owner, data).await?;
+                        let Some(new) = written else { break 'sources };
+                        let (length, old) = (used.chunk.length, used.chunk.offsets);
+                        moved.push(Moved { owner: used.owner, length, old, new });
+                    }
+                }
+                done.extend(sources.pop_front().map(|source| (source, moves)));
+            }
+
+            if !moved.is_empty() {
+                let group = writer.finish(&self.rate).await?;
+                // One with a hole would be worse than the copies
+                let check = |volume: &GroupVolume| {
+                    self.nodes.volume_read(VolumeKey { shelf: volume.shelf, volume: volume.volume }, 0..1)
+                };
+                try_join_all(group.volumes().map(check)).await?;
+                self.check_is_new(started)?;
+                // Before any chunk is said to be there, so that it can be restored from then on
+                self.again.call(async || self.catalog.group_create(&group).await).await?;
+                self.count(|numbers| numbers.groups_made += 1);
+                tracing::debug!(group = %group.id, chunks = moved.len(), "made a group");
+                self.survey.borrow_mut().add_new_group(group);
+
+                // Tells the catalog that each chunk is in a group now, which takes the place of
+                // all its copies
+                let changes = stream::iter(mem::take(&mut moved)).map(|chunk| async move {
+                    self.check_is_new(started)?;
+                    let Moved { owner, length, old, new } = chunk;
+                    // If it isn't so, the chunk was deleted or changed
+                    let replace = async || self.catalog.chunk_replace(&owner, &old, &[new]).await;
+                    if self.again.call(replace).await? {
+                        self.count(|numbers| numbers.bytes_moved += length);
+                    }
+                    Ok::<_, Error>(())
+                });
+                pin!(changes.buffer_unordered(CHANGES)).try_collect::<()>().await?;
+            }
+            for (source, moves) in &done {
+                self.source_done(source, *moves).await;
+            }
+            Ok(done.iter().all(|(_, moves)| moves.is_whole))
+        };
+        let result = make.await;
         if result.is_err() {
             done.into_iter().rev().for_each(|(source, _)| sources.push_front(source));
         }
@@ -159,43 +228,6 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             self.distrusted.borrow_mut().insert(*node, Instant::now());
         }
         result
-    }
-
-    async fn group_write(
-        &self,
-        mut writer: GroupWriter<'_, Watched<N>>,
-        sources: &mut VecDeque<Source>,
-        done: &mut Vec<(Source, Moves)>,
-    ) -> Result<bool, Error> {
-        let started = Stopwatch::start();
-        let (taken, mut moved) = (Taken::default(), Vec::new());
-        while let Some(source) = sources.front() {
-            let Some(moves) = self.source_write(source, &taken, &mut writer, &mut moved).await? else {
-                break;
-            };
-            done.extend(sources.pop_front().map(|source| (source, moves)));
-        }
-        if !moved.is_empty() {
-            let group = writer.finish(&self.rate).await?;
-            // One with a hole would be worse than the copies
-            let check = |volume: &GroupVolume| {
-                self.nodes.volume_read(VolumeKey { shelf: volume.shelf, volume: volume.volume }, 0..1)
-            };
-            try_join_all(group.volumes().map(check)).await?;
-            self.check_is_new(started)?;
-            // Before any chunk is said to be there, so that it can be restored from then on
-            self.again.call(async || self.catalog.group_create(&group).await).await?;
-            self.count(|numbers| numbers.groups_made += 1);
-            tracing::debug!(group = %group.id, chunks = moved.len(), "made a group");
-            self.survey.borrow_mut().add_new_group(group);
-            let changes = stream::iter(mem::take(&mut moved)).map(|chunk| self.chunk_regroup(chunk, started));
-            pin!(changes.buffer_unordered(CHANGES)).try_collect::<()>().await?;
-        }
-        let is_whole = done.iter().all(|(_, moves)| moves.is_whole);
-        for (source, moves) in done {
-            self.source_done(source, *moves).await;
-        }
-        Ok(is_whole)
     }
 
     /// Notes that all that can be moved out of a volume was moved, and looks whether nothing
@@ -220,60 +252,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         }
     }
 
-    /// Writes the used chunks of a volume. Returns nothing if the group is full.
-    async fn source_write(
-        &self,
-        source: &Source,
-        taken: &Taken,
-        writer: &mut GroupWriter<'_, Watched<N>>,
-        moved: &mut Vec<Moved>,
-    ) -> Result<Option<Moves>, Error> {
-        let mut moves = Moves::default();
-        let mut chunks = pin!(self.source_chunks(source, taken));
-        loop {
-            let chunk = match timeout(writer.patience(), chunks.next()).await {
-                Ok(Some(chunk)) => chunk,
-                Ok(None) => return Ok(Some(moves)),
-                Err(_) => {
-                    // The node would give up on it. The next chunk gets another volume
-                    writer.volume_close().await?;
-                    continue;
-                }
-            };
-            let (used, data) = match chunk {
-                Ok(chunk) => chunk,
-                Err(error) => {
-                    // The others can be saved all the same
-                    self.note_unmoved(source.volume, &error, &mut moves);
-                    continue;
-                }
-            };
-            let Some(new) = writer.chunk_write(used.listed.owner, data).await? else { return Ok(None) };
-            let (length, old) = (used.chunk.length, used.chunk.offsets);
-            moved.push(Moved { owner: used.owner, length, old, new });
-        }
-    }
-
     pub(crate) fn note_unmoved(&self, volume: VolumeKey, error: &Error, moves: &mut Moves) {
         moves.is_whole = false;
         moves.may_pass |= !matches!(error, Error::Damaged { .. } | Error::NotRestored { .. });
         self.note_problem();
         tracing::warn!(%volume, %error, "can't move a chunk out of a volume");
-    }
-
-    /// Tells the catalog that a chunk is in a group now, which takes the place of all its
-    /// copies.
-    async fn chunk_regroup(&self, chunk: Moved, started: Stopwatch) -> Result<(), Error> {
-        self.check_is_new(started)?;
-        // If it isn't so, the chunk was deleted or changed
-        if self
-            .again
-            .call(async || self.catalog.chunk_replace(&chunk.owner, &chunk.old, &[chunk.new]).await)
-            .await?
-        {
-            self.count(|numbers| numbers.bytes_moved += chunk.length);
-        }
-        Ok(())
     }
 }
 
