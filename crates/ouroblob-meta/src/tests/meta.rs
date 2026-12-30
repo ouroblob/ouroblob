@@ -1,5 +1,7 @@
 //! What every implementation must do. `meta_tests!` runs all of it on one.
 
+use std::collections::BTreeSet;
+
 use ouroblob_types::Disk;
 use ouroblob_types::ShelfId;
 
@@ -38,6 +40,8 @@ macro_rules! meta_tests {
     ($cluster:expr, $(#[$attr:meta])+) => {
         crate::meta::tests::meta_tests! { @each $cluster, { $(#[$attr])+ },
             test_a_shelf_keeps_its_id_and_what_was_registered
+            test_clients_that_register_at_once_never_share_an_id
+            test_a_shelf_registered_by_two_at_once_gets_one_id
             test_the_state_changes_and_the_index_still_finds_the_shelf
             test_an_unknown_shelf_has_no_state
             test_a_shelf_is_found_once_it_is_registered
@@ -68,6 +72,43 @@ pub(crate) async fn test_a_shelf_keeps_its_id_and_what_was_registered(cluster: &
     let moved = NewShelf { zone: "b".into(), device: "sdb".into(), ..shelf };
     assert_eq!(second.register_shelf(moved).await.expect("finds it"), registered);
     assert_eq!(cluster.shelf(registered.id).await, Some(registered));
+}
+
+pub(crate) async fn test_clients_that_register_at_once_never_share_an_id(cluster: &impl Cluster) {
+    const TASKS: usize = 8;
+    const SHELVES: usize = 10;
+    let clients = [cluster.join().await, cluster.join().await];
+    let tasks: Vec<_> = (0..TASKS)
+        .map(|task| {
+            let meta = clients[task % clients.len()].clone();
+            let shelves: Vec<_> = (0..SHELVES).map(|_| new_shelf(cluster)).collect();
+            compio::runtime::spawn(async move {
+                let mut ids = Vec::new();
+                for shelf in shelves {
+                    ids.push(meta.register_shelf(shelf).await.expect("registers it").id);
+                }
+                ids
+            })
+        })
+        .collect();
+    let mut ids = BTreeSet::new();
+    for task in tasks {
+        ids.extend(task.await.expect("no panic"));
+    }
+    assert_eq!(ids.len(), TASKS * SHELVES);
+}
+
+pub(crate) async fn test_a_shelf_registered_by_two_at_once_gets_one_id(cluster: &impl Cluster) {
+    let clients = [cluster.join().await, cluster.join().await];
+    for _ in 0..10 {
+        let shelf = new_shelf(cluster);
+        let tasks = clients.clone().map(|meta| {
+            let shelf = shelf.clone();
+            compio::runtime::spawn(async move { meta.register_shelf(shelf).await.expect("registers it") })
+        });
+        let [a, b] = tasks;
+        assert_eq!(a.await.expect("no panic"), b.await.expect("no panic"));
+    }
 }
 
 pub(crate) async fn test_the_state_changes_and_the_index_still_finds_the_shelf(cluster: &impl Cluster) {
