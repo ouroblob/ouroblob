@@ -2234,10 +2234,14 @@ dependencies = [
 name = "ouroblob-cli"
 version = "0.0.1"
 dependencies = [
+ "bytes",
  "compio",
+ "crc32c",
  "futures-util",
+ "grpc-compio",
  "ouroblob-meta",
  "ouroblob-node",
+ "ouroblob-proto",
  "ouroblob-server",
  "ouroblob-shelf",
  "ouroblob-test-oxia",

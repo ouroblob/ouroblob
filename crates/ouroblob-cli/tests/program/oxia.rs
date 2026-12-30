@@ -1,5 +1,6 @@
 //! They need Docker, for an Oxia server.
 
+use std::net::TcpListener;
 use std::path::Path;
 
 use ::oxia::OxiaClient;
@@ -8,6 +9,9 @@ use ouroblob_shelf::FileSystem;
 use ouroblob_test_oxia::address;
 use rustix::process::Signal;
 
+use crate::client::Client;
+use crate::client::assert_stopped;
+use crate::client::free_address;
 use crate::process::Node;
 
 /// Starts a node that needs no mounted disks.
@@ -53,9 +57,12 @@ async fn test_a_disk_keeps_its_id_and_is_free_after_a_clean_stop() {
     let client = OxiaClient::builder().service_address(address()).build().await.expect("connects");
     std::fs::create_dir(temp.path().join("disk1")).expect("creates it");
 
+    let address = free_address();
+    let serve = format!("allow_unmounted = true\nserver.listen = \"{address}\"");
     let mut last = None;
+    let mut chunks = Vec::new();
     for _ in 0..2 {
-        let mut node = start(1, temp.path());
+        let mut node = start_with(1, temp.path(), &serve);
         let id = opened(&node, "disk1");
         assert_eq!(*last.get_or_insert(id), id);
         node.wait_for("the node runs");
@@ -63,7 +70,14 @@ async fn test_a_disk_keeps_its_id_and_is_free_after_a_clean_stop() {
         let (disk, shelf) = (format!("shelf:{uuid}"), format!("shelf:online:{id:020}"));
         let keys = [disk.as_str(), "node:online:00000000000000000001", shelf.as_str()];
         assert_eq!(present(&client, keys).await, [true, true, true]);
+        let user = Client::connect(&address).await;
+        let (chunk, acks) = user.write().await;
+        chunks.push(chunk);
+        for chunk in &chunks {
+            user.check(*chunk).await;
+        }
         node.signal(Signal::TERM);
+        assert_stopped(acks).await;
         assert_eq!(node.exit().code(), Some(0));
         assert_eq!(present(&client, keys).await, [true, false, false]);
     }
@@ -86,6 +100,18 @@ fn test_a_directory_without_a_disk_is_left_alone() {
     std::fs::create_dir(&dir).expect("creates it");
     node.wait_for("disk1 is not a mount point. Is its disk mounted?");
     assert_eq!(std::fs::read_dir(dir).expect("lists it").count(), 0);
+}
+
+#[test]
+fn test_a_node_whose_address_is_taken_ends_and_gives_up_its_id() {
+    let taken = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let serve = format!("server.listen = \"{}\"", taken.local_addr().expect("its address"));
+    let mut node = start_with(6, Path::new("/missing"), &serve);
+    node.wait_for("ouroblob: can't serve the clients");
+    assert_eq!(node.exit().code(), Some(1));
+    let node = start(6, Path::new("/missing"));
+    assert!(!node.wait_for("n").contains("another process"));
+    node.wait_for("the node runs");
 }
 
 #[test]
