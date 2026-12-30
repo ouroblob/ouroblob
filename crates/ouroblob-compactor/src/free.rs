@@ -40,7 +40,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
 
     async fn shelf_free(&self, view: &ClusterView, shelf: ShelfId) -> Result<(), Error> {
         let volumes = self.nodes.volume_list(shelf).await?;
-        self.known.retain(shelf, &volumes.iter().map(|volume| volume.key).collect());
+        let keys: Vec<_> = volumes.iter().map(|volume| volume.key).collect();
+        self.known.retain(shelf, |key| keys.contains(key));
         for volume in volumes {
             if !self.is_old(&volume) || volume.kind != VolumeKind::Data {
                 continue;

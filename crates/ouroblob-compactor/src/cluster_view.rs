@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Error;
@@ -11,7 +11,7 @@ use ouroblob_types::ShelfId;
 pub(crate) struct ClusterView {
     pub(crate) nodes: Vec<Node>,
     /// The shelves that a live node has, with their nodes.
-    pub(crate) shelves: HashMap<ShelfId, NodeId>,
+    pub(crate) shelves: BTreeMap<ShelfId, NodeId>,
 }
 
 impl ClusterView {

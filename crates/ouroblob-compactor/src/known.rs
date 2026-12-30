@@ -1,6 +1,5 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::time::Instant;
 
 use ouroblob_types::ShelfId;
@@ -53,8 +52,8 @@ impl KnownVolumes {
         self.0.borrow_mut().insert(volume, known);
     }
 
-    /// Forgets the volumes that the shelf doesn't have any more.
-    pub(crate) fn retain(&self, shelf: ShelfId, volumes: &HashSet<VolumeKey>) {
-        self.0.borrow_mut().retain(|key, _| key.shelf != shelf || volumes.contains(key));
+    /// Forgets the volumes of a shelf that aren't there any more.
+    pub(crate) fn retain(&self, shelf: ShelfId, is_there: impl Fn(&VolumeKey) -> bool) {
+        self.0.borrow_mut().retain(|key, _| key.shelf != shelf || is_there(key));
     }
 }
