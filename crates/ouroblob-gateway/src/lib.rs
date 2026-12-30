@@ -20,7 +20,6 @@ mod sdk_store;
 mod server;
 mod steady_store;
 mod store;
-mod upload_sum;
 mod uploads;
 mod xml;
 

@@ -17,6 +17,7 @@ use crate::answer::Answer;
 use crate::answer::Code;
 use crate::answer::S3Error;
 use crate::checksum::Algorithm;
+use crate::checksum::Checksum;
 use crate::checksum::Sum;
 use crate::copy::COPY_SOURCE;
 use crate::encoding::hex;
@@ -29,7 +30,6 @@ use crate::object_headers;
 use crate::objects::check_size;
 use crate::objects::receive;
 use crate::objects::write_checksum;
-use crate::upload_sum;
 use crate::xml;
 use crate::xml::CompleteMultipartUpload;
 use crate::xml::CompletedPart;
@@ -54,7 +54,7 @@ impl<S: Store> Gateway<S> {
         let algorithm =
             algorithm.map(|name| Algorithm::parse(name.to_str().unwrap_or_default())).transpose()?;
         let kind = call.headers.get("x-amz-checksum-type").map(|kind| kind.to_str().unwrap_or_default());
-        upload_sum::is_composite(kind, algorithm)?;
+        is_composite(kind, algorithm)?;
         let id = self.store.upload_create(bucket, name, options).await?;
         let mut answer = answer::xml(Xml::document("InitiateMultipartUploadResult", |xml| {
             xml.text("Bucket", bucket);
@@ -151,11 +151,8 @@ impl<S: Store> Gateway<S> {
     ) -> Result<Object, S3Error> {
         let condition = object_headers::write_condition(headers)?;
         let found = self.find_parts(upload, parts).await?;
-        completed
-            .iter()
-            .zip(&found)
-            .try_for_each(|(completed, part)| upload_sum::check_part(completed, part))?;
-        let checksum = upload_sum::of_object(headers, &found)?.as_ref().map(ToString::to_string);
+        completed.iter().zip(&found).try_for_each(|(completed, part)| check_part(completed, part))?;
+        let checksum = of_object(headers, &found)?.as_ref().map(ToString::to_string);
         let size: u64 = found.iter().map(|part| part.size).sum();
         if let Some(expected) = headers.get("x-amz-mp-object-size")
             && expected.as_bytes() != size.to_string().as_bytes()
@@ -189,6 +186,53 @@ fn etag_of_parts(parts: &[PartId]) -> Option<String> {
         hash.update(unhex::<16>(&part.etag)?);
     }
     Some(format!("{}-{}", hex(hash.finalize()), parts.len()))
+}
+
+/// Checks that a part has the checksums that the client says.
+pub(crate) fn check_part(completed: &CompletedPart, part: &Part) -> Result<(), S3Error> {
+    let stored = part.checksum.as_deref().and_then(Sum::parse);
+    if completed.sums().all(|sum| stored.as_ref() == Some(&sum)) {
+        return Ok(());
+    }
+    Err(StoreError::NoPart.into())
+}
+
+/// Makes the checksum of an object from those of its parts, and compares it with the one
+/// that the client gives in the headers. There is none if some part has none.
+pub(crate) fn of_object(headers: &HeaderMap, parts: &[Part]) -> Result<Option<Sum>, S3Error> {
+    let expected = Checksum::in_headers(headers)?;
+    let sums = parts.iter().map(|part| Some((part.checksum.as_deref().and_then(Sum::parse)?, part.size)));
+    let sums: Vec<_> = sums.collect::<Option<_>>().unwrap_or_default();
+    let algorithm = sums.first().map(|(sum, _)| sum.algorithm);
+    let kind = headers.get("x-amz-checksum-type").map(|kind| kind.to_str().unwrap_or_default());
+    let is_composite = match (kind, &expected) {
+        (None, Some(sum)) if sum.kind() == "COMPOSITE" => true,
+        _ => is_composite(kind, algorithm)?,
+    };
+    let sum = Sum::of_parts(&sums, is_composite);
+    let Some(expected) = expected else { return Ok(sum) };
+    let Some(sum) = sum.filter(|sum| sum.algorithm == expected.algorithm) else {
+        let message = "The parts don't have the checksum that the object should have.";
+        return Err(S3Error::new(Code::InvalidRequest, message));
+    };
+    // Some clients leave out the number of parts
+    if expected.value != sum.value && Some(expected.value.as_str()) != sum.value.split('-').next() {
+        let message = format!("The {} does not match the one of the parts.", sum.algorithm.name());
+        return Err(S3Error::new(Code::BadDigest, message));
+    }
+    Ok(Some(sum))
+}
+
+/// Whether the checksum of an object is made of those of its parts, and not of all the
+/// data. `kind` is what the client wants. CRCs can be both, but for one.
+pub(crate) fn is_composite(kind: Option<&str>, algorithm: Option<Algorithm>) -> Result<bool, S3Error> {
+    let is_crc = algorithm.is_some_and(|algorithm| algorithm.crc().is_some());
+    match kind {
+        None => Ok(!is_crc),
+        Some("FULL_OBJECT") if is_crc || algorithm.is_none() => Ok(false),
+        Some("COMPOSITE") if algorithm != Some(Algorithm::Crc64Nvme) => Ok(true),
+        _ => Err(S3Error::new(Code::InvalidRequest, "This checksum can't be of this type.")),
+    }
 }
 
 #[cfg(test)]
