@@ -2337,6 +2337,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ouroblob-sdk"
+version = "0.0.1"
+dependencies = [
+ "ouroblob-catalog",
+ "ouroblob-types",
+]
+
+[[package]]
 name = "ouroblob-server"
 version = "0.0.1"
 dependencies = [
