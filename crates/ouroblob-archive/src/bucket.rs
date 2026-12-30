@@ -1,20 +1,62 @@
+use std::cell::Cell;
 use std::fmt;
+use std::future::poll_fn;
+use std::hash::BuildHasher;
+use std::hash::RandomState;
+use std::ops::Range;
+use std::pin::Pin;
+use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+use std::time::Instant;
+use std::time::SystemTime;
 
+use bytes::Bytes;
+use compio::time::sleep;
+use compio::time::timeout;
 use futures_rustls::rustls;
 use futures_rustls::rustls::ClientConfig;
 use futures_rustls::rustls::RootCertStore;
 use futures_rustls::rustls::pki_types::CertificateDer;
 use futures_rustls::rustls::pki_types::ServerName;
 use futures_rustls::rustls::pki_types::pem::PemObject;
+use futures_util::future::Either;
+use futures_util::future::select;
+use hyper::HeaderMap;
+use hyper::Method;
+use hyper::Request;
+use hyper::StatusCode;
 use hyper::Uri;
+use hyper::body::Body;
+use hyper::header::AUTHORIZATION;
+use hyper::header::CONTENT_LENGTH;
+use hyper::header::CONTENT_RANGE;
+use hyper::header::HOST;
 use hyper::header::HeaderValue;
+use hyper::header::RANGE;
+use ouroblob_signature::ALGORITHM;
+use ouroblob_signature::Query;
+use ouroblob_signature::Signer;
+use ouroblob_signature::basic;
+use ouroblob_signature::encode_path;
+use ouroblob_signature::hash_request;
+use ouroblob_signature::hex;
+use serde::Deserialize;
+use sha2::Digest;
+use sha2::Sha256;
 
 use crate::Error;
 use crate::connection::Connections;
+use crate::connection::RequestBody;
 
+/// The most that is read of an answer without data.
+const MAX_TEXT: u64 = 8 << 20;
+/// How slow the server may be on average, in bytes per second.
+const MIN_RATE: u64 = 64 << 10;
+/// How long to wait before a request is sent again, at most: twice as long each time.
+const FIRST_PAUSE: Duration = Duration::from_millis(100);
+const MAX_PAUSE: Duration = Duration::from_secs(5);
 /// Where Linux has the certificates that it trusts, in the order in which they are tried.
 const SYSTEM_CERTIFICATES: [&str; 4] = [
     "/etc/ssl/certs/ca-certificates.crt",
@@ -108,6 +150,41 @@ impl fmt::Debug for Bucket {
     }
 }
 
+/// What to ask the server for.
+#[derive(Default)]
+pub(crate) struct Call<'a> {
+    pub(crate) method: Method,
+    /// The name of an object, or empty for the bucket.
+    pub(crate) name: &'a str,
+    pub(crate) query: &'a [(&'a str, &'a str)],
+    pub(crate) range: Option<Range<u64>>,
+    pub(crate) body: &'a [Bytes],
+    /// The most that the body of the answer may have.
+    pub(crate) limit: u64,
+    /// Whether to ask again if the object isn't there. Some servers need a while until all
+    /// of them know it.
+    pub(crate) must_exist: bool,
+}
+
+pub(crate) struct Answer {
+    pub(crate) headers: HeaderMap,
+    pub(crate) body: Bytes,
+}
+
+/// Why one attempt has failed, and whether another one can help.
+struct Failure {
+    error: Error,
+    is_final: bool,
+}
+
+/// What the server says about an error.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+struct ErrorBody {
+    pub(crate) code: String,
+    pub(crate) message: String,
+}
+
 impl Bucket {
     /// Makes a client. It connects when it is used first.
     ///
@@ -160,6 +237,228 @@ impl Bucket {
         let connections = Connections::new(host, port.unwrap_or(default), tls, options.connections);
         Ok(Self(Rc::new(Inner { host: header, path, connections: Rc::new(connections), options })))
     }
+
+    /// Reads a range of an object, or less if it ends before.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] when there is no such object. As some servers need a while until
+    /// they know what was just written, this means only that it is not there now.
+    pub async fn read(&self, name: &str, range: Range<u64>) -> Result<Bytes, Error> {
+        let Some(length) = range.end.checked_sub(range.start).filter(|length| *length > 0) else {
+            return Ok(Bytes::new());
+        };
+        let call =
+            Call { name, range: Some(range.clone()), limit: length, must_exist: true, ..Call::default() };
+        match self.send(call).await {
+            Ok(answer) => Ok(answer.body),
+            // It ends before the range
+            Err(Error::Refused { status: 416, .. }) => Ok(Bytes::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Returns the length of an object, or nothing if it isn't there now.
+    ///
+    /// # Errors
+    ///
+    /// When the server refuses it or can't be used.
+    pub async fn length(&self, name: &str) -> Result<Option<u64>, Error> {
+        match self.send(Call { method: Method::HEAD, name, ..Call::default() }).await {
+            Ok(answer) => {
+                let length = answer.headers.get(CONTENT_LENGTH).and_then(|length| length.to_str().ok());
+                let unknown = || Error::Unavailable("the server doesn't say how long it is".to_owned());
+                length.and_then(|length| length.parse().ok()).ok_or_else(unknown).map(Some)
+            }
+            Err(Error::NotFound(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Writes a small object at once.
+    ///
+    /// # Errors
+    ///
+    /// When the server refuses it or can't be used. It may be written all the same, also
+    /// later.
+    pub async fn write(&self, name: &str, data: Bytes) -> Result<(), Error> {
+        let call = Call { method: Method::PUT, name, body: &[data], limit: MAX_TEXT, ..Call::default() };
+        self.send(call).await.map(drop)
+    }
+
+    /// Deletes an object. One that is gone already is fine.
+    ///
+    /// # Errors
+    ///
+    /// When the server refuses it or can't be used. It may be deleted all the same, also
+    /// later.
+    pub async fn delete(&self, name: &str) -> Result<(), Error> {
+        let call = Call { method: Method::DELETE, name, limit: MAX_TEXT, ..Call::default() };
+        match self.send(call).await {
+            Ok(_) | Err(Error::NotFound(_)) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Sends a request until it has an answer that is no error, or another attempt can't
+    /// help.
+    pub(crate) async fn send(&self, call: Call<'_>) -> Result<Answer, Error> {
+        let Inner { options, connections, .. } = &*self.0;
+        let _permit = connections.permit().await;
+        // It covers the body, so damage on the way is noticed there
+        let mut hash = Sha256::new();
+        call.body.iter().for_each(|piece| hash.update(piece));
+        let content = hex(hash.finalize());
+        let mut pause = FIRST_PAUSE;
+        let mut attempt = 1;
+        loop {
+            let failure = match self.attempt(&call, &content).await {
+                Ok(answer) => return Ok(answer),
+                Err(failure) => failure,
+            };
+            if failure.is_final || attempt == options.attempts {
+                return Err(failure.error);
+            }
+            attempt += 1;
+            // Not all clients at the same time
+            sleep(pause.mul_f64(0.5 + fastrand::Rng::with_seed(RandomState::new().hash_one(attempt)).f64()))
+                .await;
+            pause = (pause * 2).min(MAX_PAUSE);
+        }
+    }
+
+    /// Sends a request once, and reads all of the answer.
+    async fn attempt(&self, call: &Call<'_>, content: &str) -> Result<Answer, Failure> {
+        let Inner { options, host, path, connections } = &*self.0;
+        let again = |reason: String| Failure { error: Error::Unavailable(reason), is_final: false };
+
+        // Make the request, and sign it
+        let path = format!("{path}{}", call.name);
+        let query = Query::from_iter(call.query.iter().map(|(name, value)| (*name, *value)));
+        let uri = match call.query {
+            [] => encode_path(&path),
+            _ => format!("{}?{query}", encode_path(&path)),
+        };
+        let time = basic(SystemTime::now());
+        let value = |text: &str| {
+            let wrong = |_| Error::Options("the key has other characters than a header can".to_owned());
+            HeaderValue::try_from(text).map_err(wrong).map_err(|error| Failure { error, is_final: true })
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(HOST, host.clone());
+        headers.insert("x-amz-content-sha256", value(content)?);
+        headers.insert("x-amz-date", value(&time)?);
+        let mut signed = vec!["host", "x-amz-content-sha256", "x-amz-date"];
+        if let Some(range) = &call.range {
+            headers.insert(RANGE, value(&format!("bytes={}-{}", range.start, range.end - 1))?);
+            signed.insert(1, "range");
+        }
+        let hash = hash_request(&call.method, &path, &query, &headers, &signed, content);
+        let signature = Signer::new(&options.secret_key, &time, &options.region).sign(ALGORITHM, &hash);
+        let mut authorization = value(&format!(
+            "{ALGORITHM} Credential={}/{}/{}/s3/aws4_request,SignedHeaders={},Signature={signature}",
+            options.access_key,
+            &time[..8],
+            options.region,
+            signed.join(";"),
+        ))?;
+        authorization.set_sensitive(true);
+        headers.insert(AUTHORIZATION, authorization);
+        let progress = Rc::new(Cell::new(Instant::now()));
+        let body = RequestBody::new(call.body, progress.clone());
+        let wanted = call.range.as_ref().map_or(0, |range| range.end - range.start);
+        let size = body.size_hint().lower() + wanted;
+        let mut request = Request::new(body);
+        *request.method_mut() = call.method.clone();
+        *request.uri_mut() = uri.parse().expect("everything else is encoded");
+        *request.headers_mut() = headers;
+
+        // Send it, and read the answer
+        let exchange = async {
+            let mut connection = connections.connect().await.map_err(|error| error.to_string())?;
+            progress.set(Instant::now());
+            let answer = connection.sender.send_request(request).await.map_err(|error| error.to_string())?;
+            let (head, mut body) = answer.into_parts();
+            let limit = if head.status.is_success() { call.limit } else { MAX_TEXT };
+            let expected = body.size_hint().exact().unwrap_or_default().min(limit);
+            let mut data = Vec::with_capacity(expected as usize);
+            while let Some(frame) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+                progress.set(Instant::now());
+                if let Ok(piece) = frame.map_err(|error| error.to_string())?.into_data() {
+                    if (data.len() + piece.len()) as u64 > limit {
+                        return Err("the server sends more than it was asked for".to_owned());
+                    }
+                    data.extend_from_slice(&piece);
+                }
+            }
+            connections.keep(connection);
+            Ok((head.status, head.headers, Bytes::from(data)))
+        };
+        let stuck = async {
+            while let Some(left) = options.patience.checked_sub(progress.get().elapsed()) {
+                sleep(left.max(Duration::from_millis(1))).await;
+            }
+        };
+        let too_long = options.patience + Duration::from_secs(size / MIN_RATE);
+        let (exchange, stuck) = (pin!(exchange), pin!(stuck));
+        let done = timeout(too_long, select(exchange, stuck)).await;
+        let (status, headers, body) = match done {
+            Ok(Either::Left((result, _))) => result.map_err(again)?,
+            Ok(Either::Right(_)) | Err(_) => return Err(again("the server doesn't answer".to_owned())),
+        };
+
+        // Understand it
+        if !status.is_success() {
+            let ErrorBody { code, message } = parse(&body).unwrap_or_default();
+            let is_missing = status == StatusCode::NOT_FOUND && matches!(&*code, "" | "NoSuchKey");
+            if is_missing {
+                let error = Error::NotFound(call.name.to_owned());
+                return Err(Failure { error, is_final: !call.must_exist });
+            }
+            // It can't read the body, or found damage in it
+            let is_damaged = matches!(
+                &*code,
+                "RequestTimeout" | "BadDigest" | "IncompleteBody" | "XAmzContentSHA256Mismatch"
+            );
+            let is_busy = matches!(status, StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS);
+            if status.is_server_error() && status != StatusCode::NOT_IMPLEMENTED || is_busy || is_damaged {
+                return Err(again(format!("{status} {code}: {message}")));
+            }
+            let error = Error::Refused { status: status.as_u16(), code, message };
+            return Err(Failure { error, is_final: true });
+        }
+        // It can find an error once it has begun to answer
+        if call.method == Method::POST
+            && let Ok(ErrorBody { code, message }) = parse(&body)
+            && !code.is_empty()
+        {
+            return Err(again(format!("{code}: {message}")));
+        }
+        if let Some(range) = &call.range {
+            // Otherwise it is the answer to something else, or only a part of it
+            let is_right = headers.get(CONTENT_RANGE).is_some_and(|value| {
+                let parse = || {
+                    let (found, total) = value.to_str().ok()?.strip_prefix("bytes ")?.split_once('/')?;
+                    let (first, last) = found.split_once('-')?;
+                    let (first, last) = (first.parse::<u64>().ok()?, last.parse::<u64>().ok()?);
+                    let end = last.checked_add(1)?;
+                    let is_all = end == range.end || total.parse() == Ok(end);
+                    Some(first == range.start && is_all && end.checked_sub(first)? == body.len() as u64)
+                };
+                parse().unwrap_or(false)
+            });
+            if status != StatusCode::PARTIAL_CONTENT || !is_right {
+                return Err(again("the server sends another range than it was asked for".to_owned()));
+            }
+        }
+        Ok(Answer { headers, body })
+    }
+}
+
+/// Reads an answer in XML.
+pub(crate) fn parse<T: for<'a> Deserialize<'a>>(body: &Bytes) -> Result<T, Error> {
+    let wrong = |_| Error::Unavailable("the server doesn't answer as S3 does".to_owned());
+    quick_xml::de::from_str(str::from_utf8(body).unwrap_or_default()).map_err(wrong)
 }
 
 /// Returns how to check the certificate of the server.

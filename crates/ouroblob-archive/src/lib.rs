@@ -1,8 +1,8 @@
 //! Keeps old volumes in a bucket of any S3 server.
+//!
+//! [`Bucket`] is a small client of S3, with only what an archive needs.
 
-#[expect(dead_code, reason = "the next patch uses it")]
 mod bucket;
-#[expect(dead_code, reason = "the next patch uses it")]
 mod connection;
 mod error;
 
