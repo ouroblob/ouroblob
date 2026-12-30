@@ -30,11 +30,11 @@ use crate::s3_error::S3Error;
 use crate::sum::Sum;
 use crate::unsupported;
 use crate::upload_sum;
+use crate::xml;
+use crate::xml::CompleteMultipartUpload;
+use crate::xml::CompletedPart;
 use crate::xml::Xml;
-use crate::xml_request;
-use crate::xml_request::CompleteMultipartUpload;
-use crate::xml_request::CompletedPart;
-use crate::xml_request::malformed;
+use crate::xml::malformed;
 
 /// The highest number of a part.
 const MAX_PART: u32 = 10_000;
@@ -101,8 +101,7 @@ impl<S: Store> Gateway<S> {
 
     async fn complete_upload(&self, upload: &Upload, call: Call<'_>) -> Result<Answer, S3Error> {
         // The checksum in the headers is that of the object
-        let CompleteMultipartUpload { parts: completed } =
-            xml_request::read(call.payload.without_checksum()).await?;
+        let CompleteMultipartUpload { parts: completed } = xml::read(call.payload.without_checksum()).await?;
         let trim = |part: &CompletedPart| PartId {
             number: part.part_number,
             etag: part.etag.trim_matches('"').to_ascii_lowercase(),

@@ -9,11 +9,11 @@ use crate::gateway::Gateway;
 use crate::payload::Payload;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
+use crate::xml;
+use crate::xml::Delete;
+use crate::xml::ObjectToDelete;
 use crate::xml::Xml;
-use crate::xml_request;
-use crate::xml_request::Delete;
-use crate::xml_request::ObjectToDelete;
-use crate::xml_request::malformed;
+use crate::xml::malformed;
 
 /// The most objects that one request can delete.
 const MAX_OBJECTS: usize = 1000;
@@ -23,7 +23,7 @@ const AT_ONCE: usize = 16;
 impl<S: Store> Gateway<S> {
     /// Deletes many objects, and tells which of them it couldn't delete.
     pub(crate) async fn delete_objects(&self, bucket: &str, payload: Payload<'_>) -> Result<Answer, S3Error> {
-        let Delete { objects, quiet } = xml_request::read(payload).await?;
+        let Delete { objects, quiet } = xml::read(payload).await?;
         if objects.is_empty()
             || objects.len() > MAX_OBJECTS
             || objects.iter().any(|object| object.key.is_empty())

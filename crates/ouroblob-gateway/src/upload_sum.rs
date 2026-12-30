@@ -7,7 +7,7 @@ use crate::checksum::Checksum;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
 use crate::sum::Sum;
-use crate::xml_request::CompletedPart;
+use crate::xml::CompletedPart;
 
 /// Checks that a part has the checksums that the client says.
 pub(crate) fn check_part(completed: &CompletedPart, part: &Part) -> Result<(), S3Error> {

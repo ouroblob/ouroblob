@@ -16,9 +16,9 @@ use crate::gateway::Gateway;
 use crate::gateway::method_not_allowed;
 use crate::s3_error::S3Error;
 use crate::unsupported;
+use crate::xml;
+use crate::xml::CreateBucketConfiguration;
 use crate::xml::Xml;
-use crate::xml_request;
-use crate::xml_request::CreateBucketConfiguration;
 
 /// Who owns everything, as there is nobody else.
 pub(crate) const OWNER: &str = "ouroblob";
@@ -126,7 +126,7 @@ impl<S: Store> Gateway<S> {
         unsupported::check_query(call.query)?;
         unsupported::check_headers(call.headers)?;
         if call.payload.size() > 0 {
-            xml_request::read::<CreateBucketConfiguration>(call.payload).await?;
+            xml::read::<CreateBucketConfiguration>(call.payload).await?;
         }
         match self.store.bucket_create(bucket).await {
             // Only there, S3 takes this for a success

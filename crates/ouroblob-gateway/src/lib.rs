@@ -45,7 +45,6 @@ mod upload_sum;
 mod uploads;
 mod worker;
 mod xml;
-mod xml_request;
 
 pub use error::Error;
 pub use object::Bucket;
