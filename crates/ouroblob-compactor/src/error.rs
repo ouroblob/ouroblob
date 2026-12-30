@@ -10,6 +10,9 @@ pub enum Error {
     /// The catalog failed.
     #[error(transparent)]
     Catalog(#[from] ouroblob_catalog::Error),
+    /// The state of the cluster can't be read.
+    #[error("can't find the nodes: {0}")]
+    Cluster(#[source] ouroblob_meta::Error),
     /// A node can't be reached, or failed.
     #[error("a node failed: {0}")]
     Node(String),
@@ -34,10 +37,20 @@ pub enum Error {
         /// How many it has.
         found: u64,
     },
+    /// The catalog knows of no copy of a chunk.
+    #[error("the chunk has no copy")]
+    NoCopy,
     /// There is no node for one more copy.
     #[error("no other node has room")]
     NoRoom,
     /// It took too long to tell the catalog about new data, which may be deleted soon.
     #[error("it took too long to write new data")]
     TooSlow,
+}
+
+impl Error {
+    /// Whether it may work already in the next round.
+    pub(crate) fn may_pass(&self) -> bool {
+        matches!(self, Self::Catalog(_) | Self::Cluster(_) | Self::Node(_) | Self::Away(_))
+    }
 }

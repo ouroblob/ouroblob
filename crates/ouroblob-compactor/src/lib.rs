@@ -3,6 +3,7 @@
 #![allow(dead_code, reason = "what uses it is still to come")]
 
 mod error;
+mod node_clients;
 mod nodes;
 mod options;
 mod rate;

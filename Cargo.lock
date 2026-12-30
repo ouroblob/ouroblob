@@ -2299,8 +2299,12 @@ dependencies = [
  "compio",
  "compio-dst",
  "compio-sim",
+ "crc32c",
  "futures-util",
+ "grpc-compio",
  "ouroblob-catalog",
+ "ouroblob-meta",
+ "ouroblob-proto",
  "ouroblob-types",
  "thiserror 2.0.27",
 ]
