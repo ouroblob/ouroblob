@@ -383,6 +383,25 @@ async fn test_a_volume_goes_where_the_others_leave_room_for_it() {
 }
 
 #[compio_sim::test]
+async fn test_a_whole_volume_goes_to_another_shelf_that_has_room_for_all_of_it() {
+    let ctl = start_with_disks(&[1, 2, 3]).await;
+    for (shelf, gib) in ctl.shelves().iter().zip([10, 30, 20]) {
+        shelf.set_free_bytes(gib * GIB);
+    }
+    let place = |len, avoid: &[u64]| {
+        let avoid: Vec<_> = avoid.iter().copied().map(ShelfId::new).collect();
+        Some(ctl.reserve_elsewhere(Disk::Ssd, len, &avoid).ok()?.shelf().info().id.get())
+    };
+    assert_eq!(place(0, &[]), Some(2));
+    assert_eq!(place(256 << 20, &[2]), Some(3));
+    assert_eq!(place(0, &[2, 3]), Some(1));
+    assert_eq!(place(0, &[1, 2, 3]), None);
+    assert_eq!(place(15 * GIB, &[2, 3]), None);
+    assert_eq!(place(15 * GIB, &[2]), Some(3));
+    assert_eq!(place(u64::MAX, &[]), None);
+}
+
+#[compio_sim::test]
 async fn test_a_volume_needs_the_right_kind_of_disk() {
     plug(1).await;
     plug_disk(2, 2, "hdd").await;

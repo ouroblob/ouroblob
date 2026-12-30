@@ -47,6 +47,7 @@ use crate::probe::Found;
 use crate::probe::disk_kind;
 use crate::probe::list;
 use crate::probe::probe;
+use crate::stats::VOLUME;
 use crate::stats::add_up;
 use crate::stats::has_room;
 use crate::stats::measure;
@@ -645,17 +646,30 @@ impl<M: Meta> Ctl<M> {
     ///
     /// When there is no such shelf.
     pub fn reserve(&self, disk: Disk) -> Result<Reservation, Error> {
+        self.reserve_elsewhere(disk, 0, &[])
+    }
+
+    /// Like [`reserve`](Self::reserve), for a volume of about `len` bytes that must not be
+    /// on some shelves.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such shelf.
+    pub fn reserve_elsewhere(&self, disk: Disk, len: u64, avoid: &[ShelfId]) -> Result<Reservation, Error> {
+        // What it needs more than others
+        let extra = len.saturating_sub(VOLUME);
         let slots = self.slots.borrow();
         slots
             .values()
             .filter_map(|slot| slot.shelf.as_ref().ok())
-            .filter(|open| open.shelf.info().disk == disk)
+            .filter(|open| open.shelf.info().disk == disk && !avoid.contains(&open.shelf.info().id))
             .filter(|open| open.active && open.stats.status != ShelfStatus::Failing)
             .map(|open| &open.shelf)
             .filter(|shelf| !self.failed.borrow().contains(&shelf.info().uuid))
             // It may be different from when it was measured
             .map(|shelf| (shelf, shelf.load()))
-            .filter(|(_, load)| !load.failing && !load.full && has_room(load.free_bytes, load.writing))
+            .filter(|(_, load)| !load.failing && !load.full)
+            .filter(|(_, load)| has_room(load.free_bytes.saturating_sub(extra), load.writing))
             .min_by_key(|(_, load)| (load.writing, Reverse(load.free_bytes)))
             .map(|(shelf, _)| shelf.volume_reserve())
             .ok_or(Error::NoShelf { disk })

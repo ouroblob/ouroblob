@@ -12,7 +12,7 @@ use ouroblob_types::Disk;
 /// to work well.
 const RESERVE: u64 = 1 << 30;
 /// About as much space as a volume needs that is still being written.
-const VOLUME: u64 = 256 << 20;
+pub(crate) const VOLUME: u64 = 256 << 20;
 
 /// Measures a shelf.
 pub(crate) async fn measure(shelf: &Shelf) -> Result<ShelfStats, ouroblob_shelf::Error> {
