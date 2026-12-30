@@ -17,6 +17,7 @@ use rcgen::CertificateParams;
 use rcgen::CertifiedIssuer;
 use rcgen::IsCa;
 use rcgen::KeyPair;
+use rcgen::date_time_ymd;
 
 use super::*;
 use crate::Secrets;
@@ -33,8 +34,14 @@ fn ca() -> Ca {
 
 /// Makes a certificate for `name` that `signer` signs, of a part that trusts `trusted`.
 fn certificates(signer: &Ca, trusted: &Ca, name: &str) -> Certificates {
+    certificates_until(signer, trusted, name, 4000)
+}
+
+/// Like [`certificates`], but only until the start of that year.
+fn certificates_until(signer: &Ca, trusted: &Ca, name: &str, year: i32) -> Certificates {
     let key = KeyPair::generate().expect("a key");
-    let params = CertificateParams::new([name.to_owned()]).expect("a name");
+    let mut params = CertificateParams::new([name.to_owned()]).expect("a name");
+    params.not_after = date_time_ymd(year, 1, 1);
     let certificate = params.signed_by(&key, signer).expect("signs it");
     Certificates {
         ca: trusted.pem().into(),
@@ -121,4 +128,18 @@ async fn test_new_certificates_count_at_once() {
 
     ours.set_certificates(certificates(&new, &new, "127.0.0.1")).expect("they are right");
     call(&caller, endpoint()).await.expect("they know each other now");
+}
+
+#[compio::test]
+async fn test_certificates_that_have_expired_are_of_no_use() {
+    let ca = ca();
+    let good = || trust(certificates(&ca, &ca, "127.0.0.1"));
+    let expired = || trust(certificates_until(&ca, &ca, "127.0.0.1", 2020));
+    for (is_right, node_has, caller) in
+        [(true, good(), good()), (false, expired(), good()), (false, good(), expired())]
+    {
+        let (_node, address) = node(node_has).await;
+        let endpoint = caller.endpoint(&address.to_string()).expect("an address");
+        assert_eq!(call(&caller, endpoint).await.is_ok(), is_right);
+    }
 }

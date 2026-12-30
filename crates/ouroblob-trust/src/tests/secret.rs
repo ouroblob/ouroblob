@@ -9,6 +9,8 @@ use grpc_compio::server::Slots;
 use grpc_compio::server::SlotsHandle;
 use ouroblob_proto::replica::VolumeListRequest;
 use ouroblob_proto::replica::replica_client::ReplicaClient;
+use ouroblob_test_random::Random;
+use ouroblob_test_random::run;
 
 use super::*;
 
@@ -209,4 +211,51 @@ fn test_secrets_are_not_shown() {
     let trust = trust(secret('q'), secret('z'));
     let shown = format!("{trust:?}");
     assert!(!shown.contains("qq") && !shown.contains("zz"), "{shown}");
+}
+
+/// Has a call say this about itself, whatever it is.
+fn with_proof(channel: &Channel, values: [String; 3]) -> Channel {
+    channel.clone().interceptor(async move |_: &str, request: &mut Request<()>| {
+        for (name, value) in [TIME, NONCE, PROOF].into_iter().zip(&values) {
+            // Some can't be sent at all
+            if let Ok(value) = value.parse() {
+                request.metadata_mut().insert(name, value);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Returns what a call says that was made then: the time, the nonce and the proof.
+fn said(time: u64, nonce: Uuid) -> [String; 3] {
+    let secret = secret('a').expect("there is one");
+    let mac = call_mac(&secret, "/ouroblob.replica.v1.Replica/VolumeList", NODE, time, nonce);
+    [time.to_string(), nonce.to_string(), encode(mac)]
+}
+
+#[compio::test]
+async fn test_no_call_is_trusted_that_was_changed() {
+    let (_node, channel) = node(trust(secret('a'), None)).await;
+    let mut trusted = 0;
+    run(4 << 20, async |random: &mut Random| {
+        let (time, nonce) = (now_ms(), Uuid::new_v4());
+        let mut values = said(time, nonce);
+        for value in &mut values {
+            if random.once_in(2) {
+                let number = random.number().to_string();
+                *value = random.damage_text(value, &[",", ",,", "=", "+", "-", " ", "{", "0", &number]);
+            }
+        }
+        if list(with_proof(&channel, values.clone()), 2).await.is_ok() {
+            // The same can be written in other ways, but it has to be the same
+            let [said_time, said_nonce, proof] = &values;
+            assert_eq!(said_time.trim().parse(), Ok(time), "{values:?}");
+            assert_eq!(said_nonce.trim().parse(), Ok(nonce), "{values:?}");
+            assert!(proof.contains(&said(time, nonce)[2]), "{values:?}");
+            trusted += 1;
+            list(with_proof(&channel, values), 2).await.expect_err("it was made before");
+        }
+    })
+    .await;
+    assert!(trusted > 0);
 }

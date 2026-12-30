@@ -2686,6 +2686,7 @@ dependencies = [
  "grpc-compio",
  "hmac",
  "ouroblob-proto",
+ "ouroblob-test-random",
  "ouroblob-types",
  "rcgen",
  "sha2",

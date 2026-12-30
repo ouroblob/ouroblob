@@ -25,4 +25,5 @@ compio = { workspace = true, features = ["macros"] }
 
 [dev-dependencies]
 ouroblob-proto.workspace = true
+ouroblob-test-random.workspace = true
 rcgen.workspace = true
