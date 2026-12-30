@@ -33,6 +33,8 @@ pub(crate) enum Placed {
     /// Somebody else has written or deleted an object at the same moment. It counts
     /// as if this one had been there just before that.
     Overtaken,
+    /// Another object that was made from the same upload is there.
+    AlreadyMade,
 }
 
 impl ObjectRecord {
@@ -126,6 +128,16 @@ impl<S: Meta + Records> RecordCatalog<S> {
         let value = encode_object(object);
         let mut current = self.object_find(key).await?;
         let placed = loop {
+            if let Some(upload) = object.upload() {
+                if current.as_ref().is_some_and(|found| found.object.upload() == Some(upload)) {
+                    return Ok(Placed::AlreadyMade);
+                }
+                // Only after reading the object: if the upload is still there now, then
+                // no object from it was there and replaced before
+                if self.upload_find(key, upload).await?.is_none() {
+                    return Err(Error::NoSuchUpload { upload });
+                }
+            }
             condition.check(current.as_ref())?;
             let expected = current.as_ref().map(|found| found.stored.version);
             if let Some(version) = self.store.record_put(key, value.clone(), expected).await? {
@@ -140,6 +152,9 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 }
                 // Only its chunks have moved
                 Some(now) if current.as_ref().map(id) == Some(id(&now)) => current = Some(now),
+                Some(now) if object.upload().is_some() && now.object.upload() == object.upload() => {
+                    return Ok(Placed::AlreadyMade);
+                }
                 _ if condition == Condition::None => break Placed::Overtaken,
                 now => return Err(Error::ConditionFailed { found: now.map(|now| now.object.etag) }),
             }
