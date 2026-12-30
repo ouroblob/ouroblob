@@ -2493,6 +2493,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ouroblob-test-history"
+version = "0.1.0"
+
+[[package]]
 name = "ouroblob-test-oxia"
 version = "0.1.0"
 dependencies = [
