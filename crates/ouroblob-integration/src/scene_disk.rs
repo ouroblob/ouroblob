@@ -128,6 +128,7 @@ impl SceneDisk {
             return;
         }
         // The node may notice before it is done
+        self.disturb(Duration::ZERO);
         self.taken.set(self.taken.get() || missing);
         let plugged = async || plug(self.dir(), self.number.into(), self.kind).await;
         let done = if missing { unplug(self.dir(), self.number.into()).await } else { plugged().await };
