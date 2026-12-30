@@ -17,8 +17,14 @@ crc32c.workspace = true
 ouroblob-types.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [target.'cfg(not(compio_sim))'.dependencies]
 compio.workspace = true
 
 [target.'cfg(compio_sim)'.dependencies]
 compio-dst.workspace = true
+
+[target.'cfg(not(compio_sim))'.dev-dependencies]
+compio = { workspace = true, features = ["macros"] }

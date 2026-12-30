@@ -181,3 +181,7 @@ impl Lock {
         Ok(Self {})
     }
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/shelf.rs"]
+mod tests;
