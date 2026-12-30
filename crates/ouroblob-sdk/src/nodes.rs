@@ -168,7 +168,6 @@ impl<K: Cluster> Nodes<K> {
     }
 
     /// Notes that an answer of a node is late.
-    #[allow(dead_code, reason = "what uses it is still to come")]
     pub(crate) fn note_late(&self, node: NodeId) {
         if self.failures.note_late(node) {
             self.disconnect(node);

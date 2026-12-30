@@ -80,7 +80,6 @@ impl NodeStream {
     }
 
     /// Returns how many chunks are not confirmed yet.
-    #[allow(dead_code, reason = "what uses it is still to come")]
     pub(crate) fn waiting(&self) -> usize {
         self.state.waiting.borrow().len()
     }

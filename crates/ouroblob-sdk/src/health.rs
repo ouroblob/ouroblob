@@ -41,7 +41,6 @@ impl Failures {
 
     /// Notes that an answer is late. After a few of them, the node counts as silent. Returns
     /// whether this was the last one that it takes.
-    #[allow(dead_code, reason = "what uses it is still to come")]
     pub(crate) fn note_late(&self, node: NodeId) -> bool {
         self.forget_old();
         let mut failures = self.0.borrow_mut();

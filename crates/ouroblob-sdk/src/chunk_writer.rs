@@ -1,12 +1,11 @@
+use std::collections::VecDeque;
 use std::mem::replace;
 use std::rc::Rc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use bytes::BytesMut;
-use compio::runtime::JoinHandle;
-use compio::runtime::spawn;
-use futures_util::StreamExt;
-use futures_util::stream::FuturesOrdered;
+use compio::time::timeout;
 use ouroblob_catalog::Chunk;
 use ouroblob_catalog::ChunkOwner;
 use ouroblob_meta::Cluster;
@@ -19,6 +18,7 @@ use ouroblob_types::crc32c;
 use crate::BufferBudget;
 use crate::Error;
 use crate::buffer_budget::Buffers;
+use crate::chunk_write::ChunkWrite;
 use crate::copies::Copies;
 use crate::nodes::Nodes;
 
@@ -26,6 +26,8 @@ use crate::nodes::Nodes;
 const MAX_WRITING: usize = 8;
 /// How long a chunk always may be. While the budget is used up, it is no longer.
 const PIECE: usize = 1 << 20;
+/// How long to wait for the last copies once a majority of the nodes has everything.
+const PATIENCE: Duration = Duration::from_secs(1);
 
 /// Cuts data into chunks, and writes them. If it is dropped, no more is written.
 #[derive(Debug)]
@@ -37,8 +39,11 @@ pub(crate) struct ChunkWriter<K> {
     /// The start of the next chunk, and what is taken for it.
     buffer: BytesMut,
     buffers: Buffers,
-    writing: FuturesOrdered<JoinHandle<Result<Chunk, Error>>>,
+    /// The chunks that no majority has yet.
+    writing: VecDeque<ChunkWrite>,
     written: Vec<Chunk>,
+    /// Those of `written` that may still get copies, with their places in it.
+    copying: Vec<(usize, ChunkWrite)>,
     /// Some data may be missing.
     is_broken: bool,
     started: Stopwatch,
@@ -54,8 +59,9 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
             budget,
             size: 0,
             buffer: BytesMut::new(),
-            writing: FuturesOrdered::new(),
+            writing: VecDeque::new(),
             written: Vec::new(),
+            copying: Vec::new(),
             is_broken: false,
             started: Stopwatch::start(),
         }
@@ -90,8 +96,8 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
         Ok(())
     }
 
-    /// Writes the rest, and waits until everything is confirmed. Returns the number of
-    /// bytes and the chunks.
+    /// Writes the rest, and waits until a majority of the nodes has everything, and a moment
+    /// for the other copies. Returns the number of bytes and the chunks.
     pub(crate) async fn finish(mut self) -> Result<(u64, Vec<Chunk>), Error> {
         if self.is_broken {
             return Err(Error::Broken);
@@ -102,6 +108,14 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
         }
         while self.confirm().await? {}
         self.check_age()?;
+        let copy = async {
+            for (_, chunk) in &mut self.copying {
+                chunk.until_done().await;
+            }
+        };
+        // It is fine if they take longer
+        _ = timeout(PATIENCE, copy).await;
+        self.note_copies();
         Ok((self.size, self.written))
     }
 
@@ -134,23 +148,28 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
         }
         let mut buffers = replace(&mut self.buffers, self.budget.take(0));
         buffers.shrink((buffers.len() - data.len()) as u64);
-        let copies = self.copies.clone();
-        let (length, crc32c) = (data.len() as u64, crc32c(&data));
-        let request = WriteRequest { crc32c, data, owner: self.owner.clone(), sync: false };
-        // As a task, it goes on while the caller gets more data
-        self.writing.push_back(spawn(async move {
-            let offsets = copies.write(request).await?;
-            drop(buffers);
-            Ok(Chunk { length, crc32c, offsets })
-        }));
+        let request = WriteRequest { crc32c: crc32c(&data), data, owner: self.owner.clone(), sync: false };
+        self.writing.push_back(ChunkWrite::start(self.copies.clone(), request, buffers));
         Ok(())
     }
 
-    /// Waits for the next chunk to be confirmed. Returns false if all are.
+    /// Waits until a majority of the nodes has the next chunk. Returns false if there is none.
     async fn confirm(&mut self) -> Result<bool, Error> {
-        let Some(chunk) = self.writing.next().await else { return Ok(false) };
-        self.written.push(chunk.expect("it doesn't panic, and nobody cancels it")?);
+        let Some(chunk) = self.writing.front_mut() else { return Ok(false) };
+        chunk.until_stored().await?;
+        let chunk = self.writing.pop_front().expect("it is there");
+        self.written.push(chunk.chunk());
+        self.copying.push((self.written.len() - 1, chunk));
+        self.note_copies();
         Ok(true)
+    }
+
+    /// Notes the copies that are there by now.
+    fn note_copies(&mut self) {
+        self.copying.retain(|(index, chunk)| {
+            self.written[*index] = chunk.chunk();
+            !chunk.is_done()
+        });
     }
 }
 

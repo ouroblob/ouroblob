@@ -4,6 +4,7 @@ mod buffer_budget;
 mod chunk_reader;
 mod chunk_restore;
 mod chunk_source;
+mod chunk_write;
 mod chunk_writer;
 mod client;
 #[cfg(not(compio_sim))]

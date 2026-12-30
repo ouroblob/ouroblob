@@ -2,9 +2,9 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
-use std::time::Instant;
 
 use compio::time::timeout;
+use futures_channel::oneshot;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use grpc_compio::Code;
@@ -19,8 +19,10 @@ use crate::health::Health;
 use crate::node_stream::NodeStream;
 use crate::nodes::Nodes;
 
-/// How long the other nodes may take once a majority has confirmed a chunk.
-const GRACE: Duration = Duration::from_secs(1);
+/// How long after a majority the other nodes count as late.
+const LATE: Duration = Duration::from_secs(1);
+/// With so many chunks to do, a node is too far behind the others.
+const MAX_BEHIND: usize = 16;
 
 /// Writes several copies of chunks, each to another node. It goes on with the same
 /// nodes until one fails.
@@ -38,40 +40,47 @@ impl<K: Cluster> Copies<K> {
         Self { nodes, count, streams: RefCell::default(), last_number: Cell::default() }
     }
 
-    /// Writes a chunk, and returns where its copies are: on a majority of the nodes at
-    /// least. A node that fails, or takes much longer than the majority, is replaced
-    /// by another one, if there is one.
-    pub(crate) async fn write(&self, request: WriteRequest) -> Result<Vec<Offset>, Error> {
-        self.nodes.refresh().await?;
+    /// Writes a chunk. Adds the places of the copies to `offsets` as they are confirmed,
+    /// and says in `stored` when a majority of the nodes has it, or that it fails.
+    ///
+    /// Before that, each node that fails is replaced by another one, if there is one. Then
+    /// it goes on until all copies are there, but replaces only one more node: one that
+    /// fails, or that takes much longer than the majority.
+    pub(crate) async fn write(
+        &self,
+        request: WriteRequest,
+        offsets: &RefCell<Vec<Offset>>,
+        stored: oneshot::Sender<Result<(), Error>>,
+    ) {
+        if let Err(error) = self.nodes.refresh().await {
+            return drop(stored.send(Err(error.into())));
+        }
         let needed = self.count / 2 + 1;
+        let confirmed = || offsets.borrow().len();
         // The nodes that were tried, and the streams that haven't answered yet
         let (mut used, mut waiting) = (Vec::new(), Vec::new());
         let mut writes = FuturesUnordered::new();
-        let mut offsets = Vec::with_capacity(self.count);
         let mut reason = None;
-        let mut deadline = Instant::now();
-        let mut was_late = false;
+        let mut stored = Some(stored);
+        let mut has_spare = true;
         loop {
-            while offsets.len() + waiting.len() < self.count {
-                let is_needed = offsets.len() + waiting.len() < needed;
+            while confirmed() + waiting.len() < self.count && (stored.is_some() || has_spare) {
+                has_spare = stored.is_some();
+                let is_needed = confirmed() + waiting.len() < needed;
                 let Some((number, write)) = self.write_to_other(&mut used, is_needed, &request) else {
                     break;
                 };
                 waiting.push(number);
                 writes.push(async move { (number, write.await) });
             }
-            let next = if offsets.len() < needed {
+            let next = if stored.is_some() || !has_spare {
                 writes.next().await
             } else {
-                let left = deadline.saturating_duration_since(Instant::now());
-                match timeout(left, writes.next()).await {
+                match timeout(LATE, writes.next()).await {
                     Ok(next) => next,
-                    Err(_) if was_late => None,
                     Err(_) => {
-                        // Their writes fail now, so others replace them
-                        self.drop_late(&waiting);
-                        was_late = true;
-                        deadline = Instant::now() + GRACE;
+                        // It may still answer, if no other one can take its place
+                        has_spare = self.replace_late(&waiting, &used);
                         continue;
                     }
                 }
@@ -79,15 +88,19 @@ impl<K: Cluster> Copies<K> {
             let Some((number, result)) = next else { break };
             waiting.retain(|other| *other != number);
             match result {
-                Ok(offset) => offsets.push(offset),
+                Ok(offset) => offsets.borrow_mut().push(offset),
                 Err(status) => reason = Some(status),
             }
-            if offsets.len() == needed && !was_late {
-                deadline = Instant::now() + GRACE;
+            if confirmed() >= needed
+                && let Some(stored) = stored.take()
+            {
+                // It is fine if nobody waits for it any more
+                _ = stored.send(Ok(()));
             }
         }
-        let confirmed = offsets.len();
-        if confirmed >= needed { Ok(offsets) } else { Err(Error::NotStored { confirmed, needed, reason }) }
+        if let Some(stored) = stored {
+            _ = stored.send(Err(Error::NotStored { confirmed: confirmed(), needed, reason }));
+        }
     }
 
     /// Sends the chunk to a node that isn't in `used`, and adds it there. Unless it is
@@ -118,24 +131,31 @@ impl<K: Cluster> Copies<K> {
         Some((*number, stream.write(request.clone())))
     }
 
-    /// Lets go of the streams that have failed.
+    /// Lets go of the streams that have failed, or are far behind the others.
     fn drop_failed(&self) {
         self.streams.borrow_mut().retain(|(_, stream)| {
-            let Some(failure) = stream.failure() else { return true };
-            let is_silent = failure.code() == Code::DeadlineExceeded;
-            self.nodes.note(stream.node(), if is_silent { Health::Silent } else { Health::Failed });
+            let health = match stream.failure() {
+                Some(failure) if failure.code() == Code::DeadlineExceeded => Health::Silent,
+                Some(_) => Health::Failed,
+                None if stream.waiting() >= MAX_BEHIND => Health::Silent,
+                None => return true,
+            };
+            self.nodes.note(stream.node(), health);
             false
         });
     }
 
-    /// Lets go of streams that take too long.
-    fn drop_late(&self, numbers: &[u64]) {
-        self.streams.borrow_mut().retain(|(number, stream)| {
-            let is_late = numbers.contains(number);
-            if is_late {
-                self.nodes.note(stream.node(), Health::Silent);
-            }
-            !is_late
-        });
+    /// Notes that streams take too long. Lets go of them and returns true if there is another
+    /// node that does better: their writes fail now, so it can replace them.
+    fn replace_late(&self, numbers: &[u64], used: &[NodeId]) -> bool {
+        let mut streams = self.streams.borrow_mut();
+        for (_, stream) in streams.iter().filter(|(number, _)| numbers.contains(number)) {
+            self.nodes.note_late(stream.node());
+        }
+        let has_other = self.nodes.pick(used).is_some_and(|node| self.nodes.health(node.id) == Health::Good);
+        if has_other {
+            streams.retain(|(number, _)| !numbers.contains(number));
+        }
+        has_other
     }
 }
