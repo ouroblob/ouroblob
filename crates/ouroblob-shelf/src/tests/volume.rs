@@ -1,7 +1,9 @@
 use std::fs;
+use std::os::unix::fs::FileExt;
 
 use super::*;
 use crate::chunk::BLOCK;
+use crate::chunk::MAX_DATA;
 use crate::chunk::chunk_size;
 use crate::format::PAGE;
 use crate::volume_footer::VolumeFooter;
@@ -24,8 +26,16 @@ impl Fixture {
         (Self { _dir: dir, path }, Rc::new(volume))
     }
 
+    async fn open(&self) -> Volume {
+        Volume::open(self.path.clone(), SHELF, UUID, ID).await.expect("opens it")
+    }
+
     fn bytes(&self) -> Vec<u8> {
         fs::read(&self.path).expect("reads it")
+    }
+
+    fn file(&self) -> fs::File {
+        fs::OpenOptions::new().read(true).write(true).open(&self.path).expect("opens it")
     }
 }
 
@@ -82,4 +92,84 @@ async fn test_the_bytes_of_a_chunk() {
     let footer = VolumeFooter::decode(&fixture.bytes()[3 * PAGE..]).expect("has a footer");
     assert_eq!((footer.shelf, footer.id, footer.chunks), (UUID, ID, 2));
     assert_eq!(footer.end, 9304 + chunk_size(1, 5) as u64);
+}
+
+#[compio::test]
+async fn test_every_size_is_read_back() {
+    let (fixture, volume) = Fixture::new().await;
+    // Around the ends of the first read and of the blocks
+    let sizes = [
+        0,
+        1,
+        BLOCK - 69,
+        BLOCK - 68,
+        BLOCK - 67,
+        BLOCK - 64,
+        BLOCK - 1,
+        BLOCK,
+        BLOCK + 1,
+        2 * BLOCK - 1,
+        2 * BLOCK,
+        2 * BLOCK + 1,
+        MAX_DATA - 1,
+        MAX_DATA,
+    ];
+    let mut written = Vec::new();
+    for size in sizes {
+        let data = data(size);
+        let offset = write(&volume, &data).await;
+        assert_eq!(volume.read(offset).await.expect("reads it"), data, "{size} bytes");
+        written.push((offset, data));
+    }
+    let reader = fixture.open().await;
+    for (offset, data) in &written {
+        assert_eq!(reader.read(*offset).await.expect("reads it"), data, "{} bytes", data.len());
+    }
+    assert_eq!(reader.len(), volume.len());
+    assert_eq!(volume.len(), fixture.bytes().len() as u64);
+}
+
+#[compio::test]
+async fn test_ranges() {
+    let (_fixture, volume) = Fixture::new().await;
+    for size in [0, 1, 5120, BLOCK, 3 * BLOCK + 5, MAX_DATA] {
+        let data = data(size);
+        let offset = write(&volume, &data).await;
+        let mut ends = vec![0, 1, 100, size / 2, size.saturating_sub(1), size];
+        for block in 1..=3 {
+            ends.extend([block * BLOCK - 65, block * BLOCK - 1, block * BLOCK, block * BLOCK + 1]);
+        }
+        ends.retain(|end| *end <= size);
+        for &start in &ends {
+            for &end in ends.iter().filter(|end| **end >= start) {
+                let range = volume.read_range(offset, start as u64..end as u64).await.expect("reads it");
+                assert_eq!(range, data[start..end], "{start}..{end} of {size}");
+            }
+        }
+        #[expect(clippy::reversed_empty_ranges, reason = "it is wrong on purpose")]
+        for range in [0..size as u64 + 1, size as u64 + 1..size as u64 + 1, 2..1, 0..u64::MAX] {
+            let error = volume.read_range(offset, range.clone()).await.expect_err("isn't in the data");
+            assert!(matches!(error, Error::InvalidArgument { .. }), "{range:?}: {error}");
+        }
+    }
+}
+
+#[compio::test]
+async fn test_a_range_ignores_damage_elsewhere() {
+    let (fixture, volume) = Fixture::new().await;
+    let data = data(3 * BLOCK);
+    let offset = write(&volume, &data).await;
+    // In the second block, after three CRCs
+    fixture.file().write_all_at(&[0xff, 0, 0xff], 4096 + 76 + BLOCK as u64 + 50).expect("damages it");
+
+    let block = BLOCK as u64;
+    for range in [0..block, 2 * block..3 * block, 2 * block + 5..2 * block + 6] {
+        let part = volume.read_range(offset, range.clone()).await.expect("is not damaged");
+        assert_eq!(part, data[range.start as usize..range.end as usize]);
+    }
+    for range in [block..block + 1, 0..block + 1, 2 * block - 1..3 * block] {
+        let error = volume.read_range(offset, range).await.expect_err("is damaged");
+        assert!(matches!(error, Error::Damaged { .. }), "{error}");
+    }
+    assert!(matches!(volume.read(offset).await, Err(Error::Damaged { .. })));
 }
