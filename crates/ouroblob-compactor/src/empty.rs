@@ -35,14 +35,15 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     async fn chunk_move(&self, view: &ClusterView, used: UsedChunk) -> Result<(), Error> {
         let UsedChunk { listed, owner, chunk } = used;
         let from = listed.offset;
-        let others = chunk.offsets.iter().filter(|offset| offset.shelf != from.shelf);
-        let others: Vec<_> = others.filter_map(|offset| view.shelves.get(&offset.shelf).copied()).collect();
+        let others: Vec<_> = chunk.offsets.iter().copied().filter(|offset| *offset != from).collect();
+        let used: Vec<_> =
+            others.iter().filter_map(|offset| view.shelves.get(&offset.shelf).copied()).collect();
         let here = view.shelves.get(&from.shelf).copied();
-        let node = node_pick(&view.nodes, &others, here).ok_or(Error::NoRoom)?;
+        let node = node_pick(&view.nodes, &used, here).ok_or(Error::NoRoom)?;
 
         let data = self.chunk_fetch(&chunk).await?;
         let started = Stopwatch::start();
-        let to = self.nodes.chunk_write(node, listed.owner, data).await?;
+        let to = self.copy_write(node, listed.owner, data, &others).await?;
         let moved: Vec<Offset> =
             chunk.offsets.iter().map(|offset| if *offset == from { to } else { *offset }).collect();
         self.check_is_new(started)?;

@@ -61,6 +61,12 @@ pub enum Error {
         /// Where it was.
         offset: Offset,
     },
+    /// A node has put a new copy where another one of the same chunk is.
+    #[error("a new copy came to {offset}, where the chunk has one already")]
+    SamePlace {
+        /// Where it is.
+        offset: Offset,
+    },
     /// There is no node for one more copy.
     #[error("no other node has room")]
     NoRoom,

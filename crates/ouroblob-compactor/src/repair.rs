@@ -69,9 +69,31 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                 None => data.insert(self.chunk_fetch(chunk).await?).clone(),
             };
             let owner = Bytes::copy_from_slice(owner.as_str().as_bytes());
-            added.push(self.nodes.chunk_write(node, owner, data).await?);
+            // Also not where one is that is lost, as that shelf may come back
+            let others: Vec<_> = chunk.offsets.iter().chain(&added).copied().collect();
+            added.push(self.copy_write(node, owner, data, &others).await?);
             used.push(node);
         }
         Ok(added)
+    }
+
+    /// Writes one more copy of a chunk to a node, and returns where it is. That must be
+    /// neither a shelf nor a node that has one of the `others` now, whatever was known when
+    /// the node was picked.
+    pub(crate) async fn copy_write(
+        &self,
+        node: NodeId,
+        owner: Bytes,
+        data: Bytes,
+        others: &[Offset],
+    ) -> Result<Offset, Error> {
+        let offset = self.nodes.chunk_write(node, owner, data).await?;
+        for other in others {
+            let owner = self.cluster.shelf_owner(other.shelf).await.map_err(Error::Cluster)?;
+            if other.shelf == offset.shelf || owner == Some(node) {
+                return Err(Error::SamePlace { offset });
+            }
+        }
+        Ok(offset)
     }
 }

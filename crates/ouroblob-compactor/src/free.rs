@@ -38,6 +38,15 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             if !usage.is_little(self.options.max_used) {
                 continue;
             }
+            // Its chunks would be safe, but not those of the others
+            match self.volume_is_grouped(volume.key).await {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => {
+                    self.note_unknown(volume, &error);
+                    continue;
+                }
+            }
             match self.volume_empty(view, volume).await {
                 Ok(()) => {
                     self.known.forget(volume.key);
@@ -61,13 +70,18 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     async fn volume_free(&self, volume: &VolumeInfo) -> Result<(), Error> {
         if self.volume_is_over(volume).await {
             // The others of a group may need it, whatever is in it
-            let VolumeKey { shelf, volume: id } = volume.key;
-            if self.catalog.group_find(shelf, id, Read::Fresh).await?.is_some() {
+            if self.volume_is_grouped(volume.key).await? {
                 return Ok(());
             }
             return self.volume_delete(volume).await;
         }
         Ok(())
+    }
+
+    /// Asks again whether a volume is in a group, as whoever has listed the groups may have
+    /// missed one.
+    async fn volume_is_grouped(&self, volume: VolumeKey) -> Result<bool, Error> {
+        Ok(self.catalog.group_find(volume.shelf, volume.volume, Read::Fresh).await?.is_some())
     }
 
     /// Frees parity whose group was never written, or is gone. Nobody reads it.
