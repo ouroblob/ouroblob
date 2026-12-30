@@ -66,3 +66,7 @@ pub async fn restore<S: VolumeSource>(
     let pieces: Vec<&[u8]> = pieces.iter().map(|piece| &piece[..]).collect();
     Restorer::new(scheme, lost, &volumes)?.restore(&pieces, len)
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/restore.rs"]
+mod tests;
