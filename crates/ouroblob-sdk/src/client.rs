@@ -28,9 +28,10 @@ impl<C, K> Clone for Client<C, K> {
 }
 
 impl<C: Catalog, K: Cluster> Client<C, K> {
-    /// Makes a client of this catalog and these nodes.
-    pub fn new(catalog: C, cluster: K) -> Self {
-        Self { catalog: Rc::new(catalog), nodes: Rc::new(Nodes::new(cluster)) }
+    /// Makes a client of this catalog and these nodes. It reads from nodes in `zone` if it
+    /// can, unless that is empty.
+    pub fn new(catalog: C, cluster: K, zone: &str) -> Self {
+        Self { catalog: Rc::new(catalog), nodes: Rc::new(Nodes::new(cluster, zone.to_owned())) }
     }
 
     /// Creates a bucket.

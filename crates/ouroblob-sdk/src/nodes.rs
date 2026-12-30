@@ -6,6 +6,7 @@ use std::hash::RandomState;
 use std::time::Duration;
 use std::time::Instant;
 
+use futures_util::future::join_all;
 use grpc_compio::client::Channel;
 use grpc_compio::client::Endpoint;
 use ouroblob_meta::Cluster;
@@ -14,6 +15,7 @@ use ouroblob_meta::Node;
 use ouroblob_proto::MAX_MESSAGE;
 use ouroblob_proto::ouroblob_client::OuroblobClient;
 use ouroblob_types::NodeId;
+use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 
 use crate::health::Failures;
@@ -29,6 +31,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Debug)]
 pub(crate) struct Nodes<K> {
     cluster: K,
+    zone: String,
     list: RefCell<Vec<Node>>,
     listed: Cell<Option<Instant>>,
     connections: RefCell<HashMap<String, OuroblobClient<Channel>>>,
@@ -45,10 +48,11 @@ pub(crate) struct NodeClient {
 }
 
 impl<K: Cluster> Nodes<K> {
-    pub(crate) fn new(cluster: K) -> Self {
+    pub(crate) fn new(cluster: K, zone: String) -> Self {
         let seed = RandomState::new().hash_one(());
         Self {
             cluster,
+            zone,
             list: RefCell::default(),
             listed: Cell::default(),
             connections: RefCell::default(),
@@ -99,9 +103,33 @@ impl<K: Cluster> Nodes<K> {
         }
     }
 
-    /// Finds the node that has the shelf now.
-    pub(crate) async fn find(&self, shelf: ShelfId) -> Result<Option<NodeClient>, Error> {
+    /// Finds the nodes that have copies at these offsets now. Those that are likely to
+    /// answer come first, then those in the zone of this client, and the others in a
+    /// random order.
+    pub(crate) async fn copies(&self, offsets: &[Offset]) -> Result<Vec<(NodeClient, Offset)>, Error> {
         self.refresh().await?;
+        let found = join_all(offsets.iter().map(|offset| self.find(offset.shelf))).await;
+        let mut copies = Vec::new();
+        let mut failure = None;
+        for (found, offset) in found.into_iter().zip(offsets) {
+            match found {
+                Ok(Some(node)) => {
+                    let is_far = node.zone != self.zone;
+                    let rank = (self.health(node.id), is_far, self.rng.borrow_mut().u64(..));
+                    copies.push((rank, (node, *offset)));
+                }
+                Ok(None) => {}
+                Err(error) => failure = Some(error),
+            }
+        }
+        copies.sort_by_key(|(rank, _)| *rank);
+        match failure {
+            Some(error) if copies.is_empty() => Err(error),
+            _ => Ok(copies.into_iter().map(|(_, copy)| copy).collect()),
+        }
+    }
+
+    async fn find(&self, shelf: ShelfId) -> Result<Option<NodeClient>, Error> {
         let Some(owner) = self.cluster.shelf_owner(shelf).await? else { return Ok(None) };
         let node = self.list.borrow().iter().find(|node| node.id == owner).cloned();
         if node.is_none() {
@@ -121,11 +149,6 @@ impl<K: Cluster> Nodes<K> {
 
     pub(crate) fn health(&self, node: NodeId) -> Health {
         self.failures.health(node)
-    }
-
-    /// Returns a random number, to put things in a random order.
-    pub(crate) fn random(&self) -> u64 {
-        self.rng.borrow_mut().u64(..)
     }
 
     fn client(&self, node: &Node) -> Option<NodeClient> {
