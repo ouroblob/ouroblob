@@ -542,3 +542,17 @@ async fn test_everything_is_reported_again_after_a_claim_was_lost() {
         assert_eq!((store.node_stats(NODE), store.shelf_stats(ShelfId::new(1))), before);
     }
 }
+
+#[compio_sim::test]
+async fn test_a_disk_that_hangs_gets_no_volumes_until_it_answers() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1, 2]).await;
+    simulated_disk().pause_at(1, Duration::from_secs(100), OpFilter::any().under("/disk1"));
+    sleep(MEASURED + PATIENCE).await;
+    assert_reported(&store, 1, ShelfStatus::Failing, 1 << 40);
+    let mut reserved = Vec::new();
+    assert_eq!(reserve(&process.ctl, &mut reserved, 3), [2, 2, 2]);
+    sleep(Duration::from_secs(100)).await;
+    assert_reported(&store, 1, ShelfStatus::Online, 1 << 40);
+    assert_eq!(reserve(&process.ctl, &mut reserved, 1), [1]);
+}
