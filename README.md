@@ -103,6 +103,7 @@ listen = "127.0.0.1:9000"
 # region = "us-east-1"         # what clients are told: the one that they ask for if left out
 # threads = 4                  # one for each core if left out
 # max_connections = 4096
+# buffer_mib = 1024            # for what is read ahead or not stored yet: a quarter of the memory if left out
 
 [[gateway.keys]]               # there can be more
 access_key = "me"

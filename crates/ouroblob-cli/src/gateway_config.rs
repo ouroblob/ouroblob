@@ -1,11 +1,13 @@
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
+use std::num::NonZeroU32;
 use std::num::NonZeroUsize;
 use std::path::Path;
 
 use ouroblob_gateway::AccessKey;
 use ouroblob_gateway::ServerOptions;
 use ouroblob_meta::OxiaOptions;
+use ouroblob_sdk::BufferBudget;
 use serde::Deserialize;
 
 use crate::config_file;
@@ -33,6 +35,8 @@ struct Gateway {
     region: Option<String>,
     threads: Option<NonZeroUsize>,
     max_connections: Option<NonZeroUsize>,
+    /// How many MiB all threads together keep in memory of what is read and written.
+    buffer_mib: Option<NonZeroU32>,
     keys: Vec<Key>,
 }
 
@@ -64,8 +68,14 @@ impl GatewayConfig {
         &self.zone
     }
 
+    /// What all threads share for what they read and write.
+    pub(crate) fn buffers(&self) -> BufferBudget {
+        let mib = self.gateway.buffer_mib.map(|mib| u64::from(mib.get()));
+        mib.map_or_else(BufferBudget::default, |mib| BufferBudget::new(mib << 20))
+    }
+
     pub(crate) fn server(&self) -> ServerOptions {
-        let Gateway { listen, domain, region, threads, max_connections, keys } = &self.gateway;
+        let Gateway { listen, domain, region, threads, max_connections, keys, .. } = &self.gateway;
         let keys = keys.iter().map(|Key { access_key, secret_key }| AccessKey {
             access_key: access_key.clone(),
             secret_key: secret_key.clone(),

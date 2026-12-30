@@ -40,6 +40,9 @@ gateway:
   threads: ""
   # How many connections each pod has at most. Empty for the default of the program.
   maxConnections: ""
+  # How many MiB each pod keeps in memory of what it reads and writes. Empty for a
+  # quarter of its memory.
+  bufferMib: ""
   service:
     type: ClusterIP
     port: 9000

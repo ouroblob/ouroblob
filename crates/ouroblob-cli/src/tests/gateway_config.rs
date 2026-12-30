@@ -32,7 +32,7 @@ fn test_what_may_be_left_out() {
 fn test_a_config_with_everything() {
     let listen = "listen = \"0.0.0.0:9000\"";
     let more = format!(
-        "{listen}\ndomain = \"s3.example.com\"\nregion = \"home\"\nthreads = 3\nmax_connections = 100"
+        "{listen}\ndomain = \"s3.example.com\"\nregion = \"home\"\nthreads = 3\nmax_connections = 100\nbuffer_mib = 64"
     );
     // Cargo sets it for each test
     let second = "[[gateway.keys]]\naccess_key = \"c\"\nsecret_key = \"${CARGO_PKG_NAME}\"\n";
@@ -42,6 +42,7 @@ fn test_a_config_with_everything() {
     let server = config.server();
     assert_eq!((server.domain.as_deref(), server.region.as_deref()), (Some("s3.example.com"), Some("home")));
     assert_eq!((server.threads.map(NonZeroUsize::get), server.max_connections), (Some(3), 100));
+    assert_eq!(config.buffers().limit(), 64 << 20);
     assert_eq!(server.keys[1].secret_key, "ouroblob-cli");
 }
 

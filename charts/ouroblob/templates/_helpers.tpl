@@ -106,6 +106,9 @@ threads = {{ int . }}
 {{- with .Values.gateway.maxConnections }}
 max_connections = {{ int . }}
 {{- end }}
+{{- with .Values.gateway.bufferMib }}
+buffer_mib = {{ int . }}
+{{- end }}
 
 [[gateway.keys]]
 access_key = "${ACCESS_KEY}"
