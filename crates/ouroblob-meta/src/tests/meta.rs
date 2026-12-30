@@ -65,6 +65,8 @@ macro_rules! meta_tests {
             test_a_shelf_registered_by_two_at_once_gets_one_id
             test_the_state_changes_and_the_index_still_finds_the_shelf
             test_an_unknown_shelf_has_no_state
+            test_a_state_changes_only_from_the_expected_one
+            test_one_of_two_that_race_to_change_a_state_wins
             test_a_claimed_shelf_is_refused_to_others
             test_a_claimed_node_is_refused_to_others
             test_one_of_two_that_race_for_a_claim_wins
@@ -155,6 +157,39 @@ pub(crate) async fn test_an_unknown_shelf_has_no_state(cluster: &impl Cluster) {
     let meta = cluster.join().await;
     let result = meta.set_shelf_state(uuid, ShelfState::Registered, ShelfState::Active).await;
     assert!(matches!(result, Err(Error::UnknownShelf { uuid: unknown }) if unknown == uuid), "{result:?}");
+}
+
+fn assert_state(result: Result<(), Error>, expected: ShelfState) {
+    assert!(matches!(result, Err(Error::UnexpectedState { found, .. }) if found == expected), "{result:?}");
+}
+
+pub(crate) async fn test_a_state_changes_only_from_the_expected_one(cluster: &impl Cluster) {
+    let (node, other) = (cluster.join().await, cluster.join().await);
+    for state in [ShelfState::Draining, ShelfState::Removed] {
+        let shelf = node.register_shelf(new_shelf(cluster)).await.expect("registers it");
+        let uuid = shelf.shelf.uuid;
+        other.set_shelf_state(uuid, ShelfState::Registered, state).await.expect("changes it");
+        assert_state(node.set_shelf_state(uuid, shelf.state, ShelfState::Active).await, state);
+        // As after a reply that was lost
+        other.set_shelf_state(uuid, ShelfState::Registered, state).await.expect("is there already");
+        assert_eq!(cluster.shelf(shelf.id).await, Some(ShelfRecord { state, ..shelf }));
+    }
+}
+
+pub(crate) async fn test_one_of_two_that_race_to_change_a_state_wins(cluster: &impl Cluster) {
+    let clients = [(cluster.join().await, ShelfState::Active), (cluster.join().await, ShelfState::Removed)];
+    for _ in 0..10 {
+        let shelf = clients[0].0.register_shelf(new_shelf(cluster)).await.expect("registers it");
+        let uuid = shelf.shelf.uuid;
+        let tasks = clients.clone().map(|(meta, state)| {
+            compio::runtime::spawn(async move { meta.set_shelf_state(uuid, shelf.state, state).await })
+        });
+        let [active, removed] = tasks;
+        let (active, removed) = (active.await.expect("no panic"), removed.await.expect("no panic"));
+        let state = cluster.shelf(shelf.id).await.expect("is registered").state;
+        let refused = if active.is_ok() { removed } else { active };
+        assert_state(refused, state);
+    }
 }
 
 pub(crate) async fn test_a_claimed_shelf_is_refused_to_others(cluster: &impl Cluster) {
