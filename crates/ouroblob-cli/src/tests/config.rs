@@ -198,7 +198,7 @@ fn test_other_nodes_are_served_only_with_a_secret() {
         (&format!("{SECRET}cluster.old_secret = \"{}\"\n", "b".repeat(32)), false),
     ] {
         let config = read(&format!("{SMALLEST}{cluster}{server}")).expect(cluster);
-        assert_eq!(config.trust().secrets().insecure, is_insecure);
+        assert_eq!(config.trust().expect("it is right").secrets().insecure, is_insecure);
         assert!(!format!("{config:?}").contains("1234567890"), "{config:?}");
     }
     for (cluster, reason) in [
@@ -239,6 +239,6 @@ fn test_a_file_with_a_secret() {
     let error = read(&text).expect_err("it is missing");
     assert!(error.contains("or a file"), "{error}");
     fs::write(&path, format!("{}\n", "s".repeat(32))).expect("writes it");
-    let secrets = read(&text).expect("reads it").trust().secrets();
+    let secrets = read(&text).expect("reads it").trust().expect("it is right").secrets();
     assert_eq!(secrets.secret, Some("s".repeat(32)));
 }

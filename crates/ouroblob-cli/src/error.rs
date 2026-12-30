@@ -19,6 +19,9 @@ pub(crate) enum Error {
     /// The config file names a variable that the environment doesn't have, or a file that can't be read.
     #[error("wrong config in {}: `${{{name}}}` must name a variable of the environment, or a file as in `${{file:/path}}`", path.display())]
     Variable { path: PathBuf, name: String },
+    /// The certificates make no sense, or don't belong together.
+    #[error("wrong certificates in the config: {0}")]
+    Certificates(#[source] ouroblob_trust::TlsError),
     /// `RUST_LOG` makes no sense.
     #[error("wrong RUST_LOG: {0}")]
     LogFilter(#[source] ParseError),

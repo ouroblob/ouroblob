@@ -37,7 +37,7 @@ pub(crate) fn run(runtime: &Runtime, config: &GatewayConfig) -> Result<(), Error
         config.oxia(),
         cache,
         config.zone().to_owned(),
-        config.trust(),
+        config.trust()?,
         config.buffers(),
         config.server(),
         &shown,

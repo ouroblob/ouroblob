@@ -33,7 +33,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// Runs a node until a signal stops it. An error is why it can't go on.
 pub(crate) fn run(runtime: &Runtime, config: &Config) -> Result<(), Error> {
     let shown = Shown::new();
-    let node = run_node(config.oxia(), config.node(), config.trust(), config.server(), &shown);
+    let node = run_node(config.oxia(), config.node(), config.trust()?, config.server(), &shown);
     runtime.block_on(logs::write_while(shown.serve_while(config.metrics(), node)))
 }
 
