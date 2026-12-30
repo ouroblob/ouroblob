@@ -556,3 +556,34 @@ async fn test_a_disk_that_hangs_gets_no_volumes_until_it_answers() {
     assert_reported(&store, 1, ShelfStatus::Online, 1 << 40);
     assert_eq!(reserve(&process.ctl, &mut reserved, 1), [1]);
 }
+
+/// Stops a process as the program does.
+async fn stop(process: Process) -> Result<(), Error> {
+    process.task.cancel().await;
+    let result = process.ctl.stop().await;
+    assert_eq!(ids(&process.ctl), [0; 0]);
+    result
+}
+
+#[compio_sim::test]
+async fn test_the_next_process_can_start_right_after_a_clean_stop() {
+    let store = MemoryStore::new();
+    for _ in 0..3 {
+        let process = run(&store, &[1, 2]).await;
+        assert_claimed(&store, &[1, 2]);
+        assert_eq!(ids(&process.ctl), [1, 2]);
+        sleep(Duration::from_millis(compio_sim::rand::below(40_000))).await;
+        stop(process).await.expect("stops");
+        assert_eq!((store.node(NODE), store.shelf_owner(ShelfId::new(1))), (None, None));
+    }
+}
+
+#[compio_sim::test]
+async fn test_a_stop_while_the_store_is_away_leaves_the_claims() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1]).await;
+    store.set_away(true);
+    let error = stop(process).await.expect_err("the store is away");
+    assert!(matches!(error, Error::Meta(ouroblob_meta::Error::Store(_))), "{error}");
+    assert_claimed(&store, &[1]);
+}
