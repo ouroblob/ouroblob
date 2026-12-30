@@ -781,6 +781,22 @@ async fn test_a_disk_that_moves_with_its_directory_is_used_there() {
 }
 
 #[compio_sim::test]
+async fn test_a_disk_that_moves_is_used_there_while_its_last_place_hangs() {
+    let process = run(&MemoryStore::new(), &[1, 2]).await;
+    simulated_disk().pause_at(1, Duration::from_secs(600), OpFilter::any().under(dir(1)));
+    sleep(MEASURED).await;
+    unplug(1).await;
+    sleep(SOON).await;
+    // Another one comes there, but nobody looks at it yet
+    plug(4).await;
+    compio::fs::rename(dir(4), dir(1)).await.expect("moves it");
+    compio::fs::rename("/ouroblob/disk4.uuid", "/ouroblob/disk1.uuid").await.expect("moves it");
+    plug_as(3, 1).await;
+    sleep(SOON * 2).await;
+    assert_eq!(ids(&process.ctl), [2, 1]);
+}
+
+#[compio_sim::test]
 async fn test_a_directory_that_is_gone_is_no_problem() {
     let store = MemoryStore::new();
     create_directory(1).await;
