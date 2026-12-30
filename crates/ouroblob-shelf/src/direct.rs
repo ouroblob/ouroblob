@@ -8,6 +8,7 @@ use compio::fs::OpenOptions;
 
 use crate::directory::Directory;
 use crate::error::Error;
+use crate::format::PAGE;
 
 /// Opens a file past the page cache, or through it if its file system can't do
 /// without.
@@ -31,4 +32,18 @@ fn past_cache(options: &OpenOptions) -> OpenOptions {
 #[cfg(compio_sim)]
 fn past_cache(options: &OpenOptions) -> OpenOptions {
     options.clone()
+}
+
+/// Returns a buffer for `len` bytes, with some that are not used before its first page.
+/// What is written goes after them. It must not grow.
+pub(crate) fn buffer(len: usize) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(len + PAGE);
+    buf.resize(start_of(&buf), 0);
+    buf
+}
+
+/// Returns where the first page of a buffer starts.
+pub(crate) fn start_of(buf: &[u8]) -> usize {
+    let address = buf.as_ptr().addr();
+    address.next_multiple_of(PAGE) - address
 }

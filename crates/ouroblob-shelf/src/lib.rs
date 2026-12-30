@@ -19,6 +19,8 @@ mod lock;
 mod new_chunk;
 #[expect(dead_code, reason = "the next patch uses it")]
 mod new_file;
+#[expect(dead_code, reason = "the next patch uses it")]
+mod piece_writer;
 mod shelf;
 mod shelf_meta;
 mod shelf_uuid;
