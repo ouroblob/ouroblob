@@ -8,6 +8,7 @@
 mod blocking;
 mod chunk;
 mod clock;
+mod data_writer;
 mod direct;
 mod directory;
 mod error;
@@ -17,9 +18,7 @@ mod format;
 mod health;
 mod lock;
 mod new_chunk;
-#[expect(dead_code, reason = "the next patch uses it")]
 mod new_file;
-#[expect(dead_code, reason = "the next patch uses it")]
 mod piece_writer;
 mod shelf;
 mod shelf_meta;
@@ -32,6 +31,7 @@ mod volume_header;
 mod volume_reader;
 mod volume_writer;
 
+pub use data_writer::DataWriter;
 pub use error::Error;
 #[cfg(not(compio_sim))]
 pub use file_system::FileSystem;

@@ -14,12 +14,14 @@ use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
 
 use crate::clock::now_ms;
+use crate::data_writer::DataWriter;
 use crate::directory::Directory;
 use crate::error::Error;
 use crate::health::Health;
 use crate::health::is_no_room;
 use crate::lock::LOCK;
 use crate::lock::Lock;
+use crate::new_file::NewFile;
 use crate::shelf_meta::ShelfMeta;
 use crate::shelf_uuid;
 use crate::shelf_uuid::NEW_UUID;
@@ -540,6 +542,17 @@ impl Reservation {
         // Counts as being written until its error is noted
         let volume = self.shelf.create(self.lock.clone()).await;
         volume.inspect_err(|error| self.shelf.note(error))
+    }
+
+    /// Starts a volume with chunks that is written from its start to its end, past the
+    /// page cache of the system.
+    ///
+    /// # Errors
+    ///
+    /// When the file can't be created.
+    pub async fn data_writer(self) -> Result<DataWriter, Error> {
+        let file = NewFile::create(self.shelf.clone(), self.lock.clone()).await;
+        DataWriter::new(file.inspect_err(|error| self.shelf.note(error))?).await
     }
 }
 
