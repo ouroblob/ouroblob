@@ -11,6 +11,7 @@ use ouroblob_shelf::Shelf;
 use ouroblob_shelf::Volume;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
+use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
 
 /// The volumes that stay open: those that were read last.
@@ -20,7 +21,9 @@ const OPEN_VOLUMES: NonZeroUsize = NonZeroUsize::new(64).expect("it isn't zero")
 #[derive(Debug)]
 pub(crate) struct SlotReader {
     shelves: RefCell<HashMap<ShelfId, Shelf>>,
-    volumes: RefCell<LruCache<(ShelfId, VolumeId), Rc<Volume>>>,
+    /// By the UUID of their shelf: another one can have its id if the cluster has lost its
+    /// data.
+    volumes: RefCell<LruCache<(Uuid, VolumeId), Rc<Volume>>>,
 }
 
 impl SlotReader {
@@ -32,7 +35,8 @@ impl SlotReader {
     pub(crate) fn set_shelves(&self, shelves: Vec<Shelf>) {
         let shelves: HashMap<_, _> = shelves.into_iter().map(|shelf| (shelf.info().id, shelf)).collect();
         let mut volumes = self.volumes.borrow_mut();
-        let gone = volumes.iter().map(|(key, _)| *key).filter(|(shelf, _)| !shelves.contains_key(shelf));
+        let is_gone = |uuid: Uuid| shelves.values().all(|shelf: &Shelf| shelf.info().uuid != uuid);
+        let gone = volumes.iter().map(|(key, _)| *key).filter(|(uuid, _)| is_gone(*uuid));
         for key in gone.collect::<Vec<_>>() {
             volumes.pop(&key);
         }
@@ -64,17 +68,18 @@ impl SlotReader {
 
     async fn volume(&self, offset: Offset) -> Result<Rc<Volume>, Status> {
         let Offset { shelf: id, volume, .. } = offset;
-        if let Some(open) = self.volumes.borrow_mut().get(&(id, volume)) {
-            return Ok(open.clone());
-        }
         let shelf = self.shelves.borrow().get(&id).cloned();
         let shelf =
             shelf.ok_or_else(|| Status::failed_precondition(format!("shelf {id} is not on this node")))?;
+        let uuid = shelf.info().uuid;
+        if let Some(open) = self.volumes.borrow_mut().get(&(uuid, volume)) {
+            return Ok(open.clone());
+        }
         let open = shelf.volume_open(volume).await.map_err(|error| read_status(&error))?;
         let open = Rc::new(open);
         // The node may have let go of the shelf in the meantime
-        if self.shelves.borrow().contains_key(&id) {
-            self.volumes.borrow_mut().put((id, volume), open.clone());
+        if self.shelves.borrow().get(&id).is_some_and(|shelf| shelf.info().uuid == uuid) {
+            self.volumes.borrow_mut().put((uuid, volume), open.clone());
         }
         Ok(open)
     }
