@@ -14,9 +14,11 @@ use ouroblob_types::Stopwatch;
 use super::*;
 use crate::Contents;
 use crate::Headers;
+use crate::catalog::tests::chunk;
 use crate::catalog::tests::object;
 use crate::object::FirstTry;
 use crate::upload::tests::complete;
+use crate::upload::tests::part;
 use crate::upload::tests::read;
 use crate::upload::tests::start;
 
@@ -182,4 +184,33 @@ fn test_an_object_is_not_written_once_its_upload_may_be_cleaned_up() {
     let result = place(Stopwatch::started_before(MAX_WRITE_TIME));
     assert!(matches!(result, Err(Error::TooSlow)), "{result:?}");
     assert!(place(Stopwatch::start()).is_ok());
+}
+
+#[test]
+fn test_an_upload_is_never_completed_with_other_parts_than_those_asked_for() {
+    let mut made = 0;
+    for count in 0.. {
+        let (catalog, upload) = upload();
+        let mut old = pin!(complete(&catalog, BUCKET, "a", upload, &PARTS));
+        if steps(old.as_mut(), count).is_some() {
+            break;
+        }
+        // The client has given up, but the gateway goes on after a while
+        let written = all(catalog.part_commit(BUCKET, "a", upload, 1, part(11)));
+        let parts = [(1, 11), PARTS[1]];
+        for (parts, data) in [(&parts[..], [11, 20].as_slice()), (&PARTS[1..], &[20])] {
+            let result = all(complete(&catalog, BUCKET, "a", upload, parts));
+            let found = all(read(&catalog, BUCKET, "a"));
+            let expected = data.iter().map(|data| chunk(*data)).collect::<Vec<_>>();
+            assert_eq!(result.is_ok(), found == Some(expected), "{count}: {result:?} {found:?}");
+            if found.is_some() && result.is_err() {
+                assert!(matches!(result, Err(Error::NoSuchUpload { .. })), "{count}: {result:?}");
+                made += 1;
+            }
+        }
+        _ = written;
+        let result = all(old);
+        assert_eq!(result.is_ok(), all(read(&catalog, BUCKET, "a")) == Some(vec![chunk(10), chunk(20)]));
+    }
+    assert!(made > 0);
 }
