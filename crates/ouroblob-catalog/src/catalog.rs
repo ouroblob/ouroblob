@@ -1,7 +1,19 @@
+use std::time::Duration;
+
+use ouroblob_types::Offset;
+use ouroblob_types::Uuid;
+
 use crate::BucketRecord;
+use crate::ChunkOwner;
 use crate::Error;
 use crate::NewObject;
+use crate::NewPart;
+use crate::NewUpload;
 use crate::ObjectRecord;
+use crate::PartRecord;
+use crate::PartRef;
+use crate::Upload;
+use crate::UploadRecord;
 
 /// How new a record has to be that is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,4 +145,133 @@ pub trait Catalog {
         start_after: &str,
         limit: usize,
     ) -> Result<ObjectPage, Error>;
+
+    /// Starts an upload of an object in parts, and returns its id.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such bucket, the name is not allowed, or the store fails.
+    async fn upload_create(&self, bucket: &str, name: &str, upload: NewUpload) -> Result<Uuid, Error>;
+
+    /// Returns an upload, if it is neither completed nor aborted.
+    ///
+    /// # Errors
+    ///
+    /// When a name is not allowed, or the store fails.
+    async fn upload_get(&self, bucket: &str, name: &str, upload: Uuid)
+    -> Result<Option<UploadRecord>, Error>;
+
+    /// Returns up to `limit` uploads of the names that start with `prefix`, after
+    /// the upload `start_after`. The order is always the same, but where one name
+    /// starts with another, it isn't that of the names.
+    ///
+    /// # Errors
+    ///
+    /// When a name is not allowed, or the store fails.
+    async fn upload_list(
+        &self,
+        bucket: &str,
+        prefix: &str,
+        start_after: Option<(&str, Uuid)>,
+        limit: usize,
+    ) -> Result<Vec<Upload>, Error>;
+
+    /// Writes a part of an upload. It replaces the one with the same number, but an
+    /// object that already has that one keeps it.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such upload, the number is not allowed, or the store fails.
+    async fn part_commit(
+        &self,
+        bucket: &str,
+        name: &str,
+        upload: Uuid,
+        number: u32,
+        part: NewPart,
+    ) -> Result<(), Error>;
+
+    /// Returns up to `limit` parts of an upload with their numbers, in order, after
+    /// the number `start_after`.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such upload, or the store fails.
+    async fn part_list(
+        &self,
+        bucket: &str,
+        name: &str,
+        upload: Uuid,
+        start_after: u32,
+        limit: usize,
+    ) -> Result<Vec<(u32, PartRecord)>, Error>;
+
+    /// Returns a part that an object refers to. It is gone once the object is.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    async fn part_get(&self, upload: Uuid, part: &PartRef, read: Read) -> Result<Option<PartRecord>, Error>;
+
+    /// Makes an object from the parts with these numbers and etags, and returns the
+    /// one that it has replaced, as [`Self::object_commit`] does. `etag` is that of
+    /// the object. The upload is gone then, and so are its other parts.
+    ///
+    /// If the object was already made from this upload, that is fine, and it returns
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such upload, a part isn't there or has another etag, they
+    /// aren't in order, the condition isn't met, or the store fails. Unless the
+    /// store failed, the upload stays as it is.
+    async fn upload_complete(
+        &self,
+        bucket: &str,
+        name: &str,
+        upload: Uuid,
+        parts: &[(u32, String)],
+        etag: String,
+        condition: Condition<'_>,
+    ) -> Result<Option<ObjectRecord>, Error>;
+
+    /// Ends an upload, and deletes its parts. One that is committed at the same
+    /// moment can stay until [`Self::part_clean`].
+    ///
+    /// # Errors
+    ///
+    /// When there is no such upload, or the store fails.
+    async fn upload_abort(&self, bucket: &str, name: &str, upload: Uuid) -> Result<(), Error>;
+
+    /// Deletes the parts that belong to no upload and no object and are older than
+    /// `min_age`, and returns how many. Processes that stop at the wrong moment
+    /// leave them. It reads all parts there are.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    async fn part_clean(&self, min_age: Duration) -> Result<usize, Error>;
+
+    /// Tells whether an object or upload has a chunk with a copy at `offset`. An
+    /// error doesn't mean that none has.
+    ///
+    /// A chunk is written before the record that lists it, so nothing has a new one
+    /// yet. Whoever wants to delete it has to wait until it is old enough that no
+    /// commit can still come.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    async fn chunk_is_used(&self, owner: &ChunkOwner, offset: Offset) -> Result<bool, Error>;
+
+    /// Changes where the copies of a chunk are, from `old` to `new`. Returns whether
+    /// the owner has a chunk with exactly the copies `new` now. If not, it has none
+    /// with exactly the copies `old` any more, and nothing has changed.
+    ///
+    /// Others may remember the old copies for a while: see [`Read::Cached`].
+    ///
+    /// # Errors
+    ///
+    /// When the store fails. It may be changed all the same.
+    async fn chunk_replace(&self, owner: &ChunkOwner, old: &[Offset], new: &[Offset]) -> Result<bool, Error>;
 }
