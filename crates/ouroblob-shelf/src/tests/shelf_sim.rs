@@ -143,3 +143,16 @@ async fn test_a_shelf_opens_after_a_power_cut_during_stats() {
         shelf.stats().await.expect("has some");
     }
 }
+
+#[compio_sim::test]
+async fn test_a_disk_that_fails_while_it_is_full_is_failing() {
+    let shelf = Shelf::open("/shelf", OPTIONS).await.expect("creates it");
+    let disk = compio_sim::fs::Disk::current();
+    // There is no room to write the probe, and then it can't be removed
+    let probe = OpFilter::any().under("/shelf/probe");
+    disk.fail_at(2, ENOSPC, probe.clone());
+    disk.fail_at(3, EIO, probe);
+    let result = shelf.stats().await;
+    assert!(matches!(result, Err(Error::Io { .. })), "{result:?}");
+    assert!(shelf.full() && shelf.failing());
+}
