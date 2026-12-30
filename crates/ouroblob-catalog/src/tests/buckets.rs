@@ -1,6 +1,7 @@
 //! Buckets that are deleted and created again while objects are written.
 
 use std::pin::Pin;
+use std::pin::pin;
 use std::task::Context;
 use std::task::Poll;
 use std::task::Waker;
@@ -48,7 +49,7 @@ fn test_an_object_stays_if_its_bucket_is_deleted_and_created_again() {
                 drop(running.swap_remove(index));
             }
         }
-        let mut get = Box::pin(catalog.object_get(BUCKET, "a", Read::Fresh));
+        let mut get = pin!(catalog.object_get(BUCKET, "a", Read::Fresh));
         let found = loop {
             if let Poll::Ready(found) = get.as_mut().poll(&mut context) {
                 break found.expect("reads it");
