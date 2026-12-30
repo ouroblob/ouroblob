@@ -7,6 +7,7 @@ use crate::chunk::MAX_DATA;
 use crate::chunk::MAX_OWNER;
 use crate::chunk::chunk_size;
 use crate::format::PAGE;
+use crate::format::seal;
 use crate::format::u16_at;
 use crate::volume_footer::VolumeFooter;
 
@@ -269,5 +270,111 @@ async fn test_an_offset_without_a_chunk() {
             let error = result.expect_err("no chunk starts there");
             assert!(matches!(error, Error::NoChunk { .. }), "at {position}: {error}");
         }
+    }
+}
+
+#[compio::test]
+async fn test_every_damaged_byte_is_found() {
+    let (fixture, volume) = Fixture::new().await;
+    let file = fixture.file();
+    for (size, step) in [(300, 1), (2 * BLOCK + 10, 97)] {
+        let data = data(size);
+        let start = write(&volume, &data).await.position;
+        let bytes = fixture.bytes();
+        // The header, the data and its CRCs
+        let needed = (crate::chunk::data_start(size) + size) as u64;
+        for position in (start..start + chunk_size(size, 5) as u64).step_by(step) {
+            let good = bytes[position as usize];
+            for bad in [good ^ 1, good ^ 0x80, !good] {
+                file.write_all_at(&[bad], position).expect("damages it");
+                match volume.read(at(start)).await {
+                    Err(Error::NoChunk { .. }) => assert!(position < start + 4, "at {position}"),
+                    Err(Error::Damaged { .. }) => assert!((start + 4..start + needed).contains(&position)),
+                    Err(error) => panic!("at {position}: {error}"),
+                    // Nobody asked for the owner, or the zeros after it
+                    Ok(read) => {
+                        assert!(position >= start + needed, "at {position}");
+                        assert_eq!(read, data);
+                    }
+                }
+            }
+            file.write_all_at(&[good], position).expect("repairs it");
+        }
+        assert_eq!(volume.read(at(start)).await.expect("is repaired"), data);
+    }
+}
+
+#[compio::test]
+async fn test_a_chunk_that_is_cut_off() {
+    let (fixture, volume) = Fixture::new().await;
+    let data = data(BLOCK + 10);
+    let start = write(&volume, &data).await.position;
+    let needed = (crate::chunk::data_start(data.len()) + data.len()) as u64;
+    let bytes = fixture.bytes();
+    let file = fixture.file();
+    for len in (1..needed).step_by(61).chain([needed - 1, needed - 4, needed - 5, 64]) {
+        file.write_all_at(&bytes, 0).expect("repairs it");
+        file.set_len(start + len).expect("cuts it");
+        let error = fixture.open().await.read(at(start)).await.expect_err("is cut off");
+        match error {
+            Error::NoChunk { .. } => assert!(len < 4),
+            Error::Damaged { .. } => {}
+            _ => panic!("{len} bytes: {error}"),
+        }
+        // Zeros, as a crash may leave them
+        file.set_len(start + needed).expect("extends it");
+        let result = volume.read(at(start)).await;
+        assert!(matches!(result, Err(Error::Damaged { .. } | Error::NoChunk { .. })), "{len} bytes");
+    }
+}
+
+#[compio::test]
+async fn test_a_far_range_of_a_damaged_chunk() {
+    let (fixture, volume) = Fixture::new().await;
+    let data = data(5 * BLOCK);
+    let start = write(&volume, &data).await.position;
+    let bytes = fixture.bytes();
+    let file = fixture.file();
+    let range = 4 * BLOCK as u64 + 10..4 * BLOCK as u64 + 20;
+    let data_start = start + 64 + 5 * 4;
+    // The header, the CRC of the block, and the block, but not the rest
+    let needed = (0..64).chain(80..84).map(|at| start + at).chain([data_start + 4 * BLOCK as u64]);
+    for position in needed {
+        let good = bytes[position as usize];
+        file.write_all_at(&[!good], position).expect("damages it");
+        let error = volume.read_range(at(start), range.clone()).await.expect_err("is damaged");
+        assert!(matches!(error, Error::Damaged { .. } | Error::NoChunk { .. }), "{error}");
+        file.write_all_at(&[good], position).expect("repairs it");
+    }
+    let part = volume.read_range(at(start), range.clone()).await.expect("is repaired");
+    assert_eq!(part, data[range.start as usize..range.end as usize]);
+
+    for end in [data_start + 5 * BLOCK as u64 - 1, data_start + 4 * BLOCK as u64, data_start - 1] {
+        file.set_len(end).expect("cuts it");
+        let error = volume.read_range(at(start), range.clone()).await.expect_err("is cut off");
+        assert!(matches!(error, Error::Damaged { .. }), "{error}");
+    }
+}
+
+#[compio::test]
+async fn test_a_misplaced_chunk_is_not_returned() {
+    let (fixture, volume) = Fixture::new().await;
+    let first = write(&volume, &data(100)).await.position;
+    let second = write(&volume, &data(200)).await.position;
+    let bytes = fixture.bytes();
+    let file = fixture.file();
+    let chunk = &bytes[first as usize..second as usize];
+    file.write_all_at(chunk, second).expect("misplaces it");
+    let error = volume.read(at(second)).await.expect_err("is the first one");
+    assert!(matches!(error, Error::Damaged { .. }), "{error}");
+
+    // The same place in another shelf or volume
+    for field in [8, 24] {
+        let mut other = chunk.to_vec();
+        other[field] ^= 1;
+        seal(&mut other[..64]);
+        file.write_all_at(&other, first).expect("replaces it");
+        let error = volume.read(at(first)).await.expect_err("is from elsewhere");
+        assert!(matches!(error, Error::Damaged { .. }), "{error}");
     }
 }
