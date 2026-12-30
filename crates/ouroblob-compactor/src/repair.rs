@@ -255,13 +255,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                 let offset = self.nodes.chunk_write(node, owner.clone(), data.clone()).await?;
                 self.survey.borrow_mut().written.insert(offset.into());
                 // Whatever was known when the node was picked
-                for other in &others {
-                    let owner = self.cluster.shelf_owner(other.shelf).await.map_err(Error::Cluster)?;
-                    if other.shelf == offset.shelf || owner == Some(node) {
-                        return Err(Error::SamePlace { offset });
-                    }
-                }
-                Ok(offset)
+                self.place_check(offset, &others).await?;
+                Ok::<_, Error>(offset)
             };
             match write.await {
                 Ok(offset) => {
@@ -277,6 +272,19 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             }
         }
         added
+    }
+
+    /// Fails unless a new copy is at a good place next to the `others` of its chunk: on another
+    /// node than each of them. If the others have changed since, it must be checked again.
+    pub(crate) async fn place_check(&self, offset: Offset, others: &[Offset]) -> Result<(), Error> {
+        let owner = async |shelf| self.cluster.shelf_owner(shelf).await.map_err(Error::Cluster);
+        let node = owner(offset.shelf).await?;
+        for other in others {
+            if other.shelf == offset.shelf || node.is_none() || owner(other.shelf).await? == node {
+                return Err(Error::SamePlace { offset });
+            }
+        }
+        Ok(())
     }
 }
 

@@ -172,12 +172,14 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                         self.count(|numbers| numbers.bytes_moved += chunk.length);
                         return Ok::<_, Error>(());
                     }
-                    // It was deleted, or another copy was moved at the same time, but not to
-                    // where this one is now
-                    match self.again.call(async || self.catalog.chunk_find(&owner, from).await).await? {
-                        Some(now) if now.offsets.iter().all(|offset| offset.shelf != to.shelf) => chunk = now,
-                        _ => return Ok(()),
-                    }
+                    // It was deleted, or another copy was moved at the same time, maybe to where
+                    // this one should be now. Then it stays where it is
+                    let find = async || self.catalog.chunk_find(&owner, from).await;
+                    let Some(now) = self.again.call(find).await? else { return Ok(()) };
+                    let others: Vec<_> =
+                        now.offsets.iter().copied().filter(|offset| *offset != from).collect();
+                    self.place_check(to, &others).await?;
+                    chunk = now;
                 }
             });
             match pin!(moves.buffer_unordered(MOVES)).try_collect::<()>().await {
