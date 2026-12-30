@@ -61,15 +61,15 @@ pub(crate) async fn create_file(path: &Path, content: Vec<u8>) -> io::Result<Fil
     Ok(file)
 }
 
-/// Creates a small file, writes it to disk, and removes it again.
+/// Creates a small file, writes it to disk, and removes it again. Returns how the
+/// first two went, and the last one.
 ///
 /// So the disk has to work, and there must be room for one more file. It doesn't
 /// matter if others do the same at once, or if a crash left the file.
-pub(crate) async fn probe(path: &Path) -> io::Result<()> {
-    let result = write_probe(path).await;
+pub(crate) async fn probe(path: &Path) -> [io::Result<()>; 2] {
+    let written = write_probe(path).await;
     // Also after an error: the next one must need a new file again
-    let removed = remove_file(path).await;
-    result.and(removed)
+    [written, remove_file(path).await]
 }
 
 async fn write_probe(path: &Path) -> io::Result<()> {

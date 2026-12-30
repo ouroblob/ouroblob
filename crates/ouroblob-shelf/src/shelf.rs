@@ -196,13 +196,16 @@ impl Shelf {
     /// memory, also when the disk hangs or is gone.
     async fn probe(&self) -> Result<(), Error> {
         let path = self.0.dir.join(PROBE);
-        let Err(error) = directory::probe(&path).await else {
+        let errors: Vec<_> = directory::probe(&path).await.into_iter().filter_map(Result::err).collect();
+        if errors.is_empty() {
             self.0.health.clear_full();
-            return Ok(());
-        };
-        self.0.health.note(&error);
-        // The disk works, and `full` tells the rest
-        if is_no_room(&error) { Ok(()) } else { Err(Error::io(path)(error)) }
+        }
+        errors.iter().for_each(|error| self.0.health.note(error));
+        // If there is just no room, the disk works, and `full` tells the rest
+        match errors.into_iter().find(|error| !is_no_room(error)) {
+            Some(error) => Err(Error::io(path)(error)),
+            None => Ok(()),
+        }
     }
 
     /// Returns the space that is left, as in [`stats`](Self::stats), but doesn't
