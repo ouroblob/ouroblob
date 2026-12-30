@@ -12,6 +12,7 @@ mod object;
 mod owner;
 mod record;
 mod record_catalog;
+mod upload;
 
 pub use catalog::Catalog;
 pub use catalog::Condition;

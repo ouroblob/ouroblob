@@ -34,6 +34,14 @@ impl<S: Meta + Records> RecordCatalog<S> {
     pub(crate) fn pages(&self, prefix: &str) -> Pages<'_, S> {
         Pages { store: &self.store, start: Some(prefix.to_owned()), end: key::after(prefix) }
     }
+
+    /// Deletes a record, whatever is in it.
+    pub(crate) async fn record_remove(&self, key: &str) -> Result<(), Error> {
+        while let Some(found) = self.store.record_get(key).await? {
+            self.store.record_delete(key, found.version).await?;
+        }
+        Ok(())
+    }
 }
 
 /// Reads a range of records in several steps.
