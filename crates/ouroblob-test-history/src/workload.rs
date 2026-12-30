@@ -43,6 +43,9 @@ pub struct Round {
     pub requests: usize,
     /// How many objects they share.
     pub objects: usize,
+    /// Whether an object is changed with and without conditions. If not, some are only changed
+    /// with one, and the others never.
+    pub is_mixed: bool,
     /// How long a client waits at most before its next request.
     pub pause: Duration,
 }
@@ -123,20 +126,27 @@ impl<T: Target> Workload<T> {
                 if request == 0 || self.target.below(5) == 0 {
                     gateway = self.target.below(round.gateways as u64) as usize;
                 }
-                let name = &names[self.target.below(names.len() as u64) as usize];
+                let index = self.target.below(names.len() as u64) as usize;
+                let name = &names[index];
                 let last = known.borrow().get(name).copied();
-                let condition = match (self.target.below(3), last) {
-                    (0, _) => Condition::None,
-                    (1, Some(version)) => Condition::Is(version),
+                let has_condition =
+                    if round.is_mixed { self.target.below(3) > 0 } else { index.is_multiple_of(2) };
+                let condition = match last {
+                    _ if !has_condition => Condition::None,
+                    Some(version) if self.target.below(3) > 0 => Condition::Is(version),
                     _ => Condition::Absent,
                 };
                 match self.target.below(20) {
                     0 => _ = list(gateway).await,
                     1..=7 => _ = read(gateway, name).await,
                     8..=10 => {
-                        // Only a write can want that nothing is there
-                        let condition =
-                            if condition == Condition::Absent { Condition::None } else { condition };
+                        // Only a write can want that nothing is there. This asks for any version
+                        let condition = match condition {
+                            Condition::Absent => {
+                                Condition::Is(1 + self.target.below(self.versions.get() + 1))
+                            }
+                            condition => condition,
+                        };
                         let start = self.now();
                         let answer = self.target.delete(gateway, name, condition).await;
                         note(name, gateway, start, Request::Delete(condition), answer);

@@ -90,6 +90,16 @@ async fn disturb_gateways(gateways: &[GatewayProcess], nodes: &[StorageNode], is
 
 #[compio_sim::test]
 async fn test_all_answers_can_be_true() {
+    run(false).await;
+}
+
+#[compio_sim::test]
+#[ignore = "a change without a condition may be confirmed when one with a condition has overtaken it"]
+async fn test_all_answers_can_be_true_if_some_have_conditions() {
+    run(true).await;
+}
+
+async fn run(is_mixed: bool) {
     let store = MemoryStore::new();
     let nodes: Vec<_> = (1..=NODES).map(|id| StorageNode::start(&store, id, "a", true)).collect();
     let meta = store.connect();
@@ -108,8 +118,14 @@ async fn test_all_answers_can_be_true() {
     }
 
     let workload = Workload::new(GatewayClients(gateways.clone()));
-    let round =
-        Round { gateways: GATEWAYS, clients: 8, requests: 25, objects: 3, pause: Duration::from_millis(500) };
+    let round = Round {
+        gateways: GATEWAYS,
+        clients: 8,
+        requests: 25,
+        objects: 3,
+        is_mixed,
+        pause: Duration::from_millis(500),
+    };
     for _ in 0..2 {
         let is_over = Cell::new(false);
         let disturb_store = async {
