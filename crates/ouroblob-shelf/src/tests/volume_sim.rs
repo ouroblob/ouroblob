@@ -549,3 +549,64 @@ async fn test_when_a_flush_fails_all_is_over_at_once() {
         disk.stop_failing();
     }
 }
+
+#[compio_sim::test]
+async fn test_writes_wait_when_the_disk_is_behind() {
+    const SIZE: usize = 8 << 20;
+    let disk = Disk::current();
+    let volume = create("/volume").await.expect("creates it");
+    let syncs = OpFilter::any().under("/volume").kinds([DiskOp::DataSync]);
+    let data = Bytes::from(vec![7; SIZE]);
+    let write = async || volume.write(Bytes::new(), data.clone(), crc32c::crc32c(&data)).await;
+    // The first sync starts without being asked for, and takes long
+    let minute = Duration::from_secs(60);
+    disk.pause_at(1, minute, syncs.clone());
+    for _ in 0..4 {
+        give_up_after(minute / 2, write()).await.expect("doesn't wait").expect("writes it");
+    }
+    let start = std::time::Instant::now();
+    write().await.expect("writes it, once there is room");
+    assert!(start.elapsed() > minute / 2, "it took {:?}", start.elapsed());
+    // Everybody hears of a sync that fails
+    disk.fail_at(1, EIO, syncs);
+    let mut failed = false;
+    for _ in 0..8 {
+        failed |= give_up_after(minute, write()).await.expect("nobody waits forever").is_err();
+    }
+    assert!(failed);
+}
+
+#[compio_sim::test]
+async fn test_a_disk_that_hangs_keeps_no_data_of_those_who_gave_up() {
+    let disk = Disk::current();
+    let volume = create("/volume").await.expect("creates it");
+    let hour = Duration::from_secs(60 * 60);
+    disk.pause_at(1, hour, OpFilter::any().under("/volume").kinds([DiskOp::DataSync]));
+    let mut waiting = Vec::new();
+    for number in 0..20 {
+        let data = Bytes::from(vec![number; 8 << 20]);
+        let write = volume.write(Bytes::new(), data.clone(), crc32c::crc32c(&data));
+        if give_up_after(Duration::from_secs(1), write).await.is_none() {
+            waiting.push(data);
+        }
+    }
+    assert!(waiting.len() > 10, "only {} had to wait", waiting.len());
+    let last = waiting.pop().expect("it is there");
+    assert!(waiting.iter().all(Bytes::is_unique));
+    // Nobody has come after the last one
+    assert!(!last.is_unique());
+}
+
+#[compio_sim::test]
+async fn test_a_sync_that_somebody_waits_for_is_the_only_one() {
+    let disk = Disk::current();
+    let volume = create("/volume").await.expect("creates it");
+    let syncs = OpFilter::any().under("/volume").kinds([DiskOp::DataSync]);
+    let before = disk.ops(&syncs);
+    let data = Bytes::from(vec![7; 8 << 20]);
+    let write = volume.write(Bytes::new(), data.clone(), crc32c::crc32c(&data));
+    let (written, synced) = future::join(write, volume.sync()).await;
+    written.expect("writes it");
+    synced.expect("syncs it");
+    assert_eq!(disk.ops(&syncs) - before, 1);
+}
