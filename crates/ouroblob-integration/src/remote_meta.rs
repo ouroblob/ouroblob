@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -37,6 +38,8 @@ pub struct RemoteMeta {
     slow_release: Rc<Cell<bool>>,
     /// How much later the claims of shelves arrive.
     claim_delay: Rc<Cell<Option<Duration>>>,
+    /// The records of shelves that it remembers.
+    remembered: Rc<RefCell<HashMap<Uuid, ShelfRecord>>>,
 }
 
 impl RemoteMeta {
@@ -49,6 +52,7 @@ impl RemoteMeta {
             unanswered: Rc::default(),
             slow_release: Rc::default(),
             claim_delay: Rc::default(),
+            remembered: Rc::default(),
         }
     }
 
@@ -68,6 +72,11 @@ impl RemoteMeta {
     /// any more. It is the same for all clones.
     pub fn delay_claims(&self, delay: Option<Duration>) {
         self.claim_delay.set(delay);
+    }
+
+    /// Remembers a record of a shelf, also when it changes. It is the same for all clones.
+    pub fn remember(&self, record: ShelfRecord) {
+        self.remembered.borrow_mut().insert(record.shelf.uuid, record);
     }
 
     async fn ask<T>(&self, answer: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
@@ -91,7 +100,11 @@ impl Meta for RemoteMeta {
     }
 
     async fn shelf_find(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error> {
-        self.ask(self.meta.shelf_find(uuid)).await
+        let remembered = self.remembered.borrow().get(&uuid).cloned();
+        match remembered {
+            Some(record) => Ok(Some(record)),
+            None => self.ask(self.meta.shelf_find(uuid)).await,
+        }
     }
 
     async fn shelf_find_fresh(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error> {
