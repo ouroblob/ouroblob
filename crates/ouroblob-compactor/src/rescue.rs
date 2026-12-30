@@ -16,6 +16,7 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::group_source::Source;
+use crate::walk::Aim;
 
 /// How often to try with other nodes if one damages the new group.
 const ATTEMPTS: u32 = 3;
@@ -60,6 +61,13 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 }
             }
             self.group_tend(&group).await;
+            // Or no old group could go before all are rescued, for which there may be no room
+            if self.is_list_due()
+                && let Err(error) = self.walk(Aim::List, shelves).await
+            {
+                self.note_problem();
+                tracing::warn!(%error, "can't look at all records");
+            }
         }
         true
     }

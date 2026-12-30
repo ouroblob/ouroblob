@@ -31,6 +31,8 @@ const PAGE: usize = 1000;
 pub(crate) enum Aim {
     /// Repair those with only one copy left.
     LastCopies,
+    /// Repair nothing, and only find out what the damaged volumes have.
+    List,
     /// Repair all that need it, and find out what the damaged volumes have.
     All,
 }
@@ -55,6 +57,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     pub(crate) async fn walk(&self, aim: Aim, lost: &BTreeSet<ShelfId>) -> Result<bool, Error> {
         let listed = match aim {
             Aim::LastCopies => ListedVolumes::default(),
+            Aim::List => ListedVolumes::new(self.known.damaged()),
             Aim::All => {
                 self.catalog.part_clean(self.options.min_age).await?;
                 ListedVolumes::new(self.known.damaged())
@@ -71,11 +74,14 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 replicas: record.replicas as usize,
             };
             // First, as an upload can become an object in the meantime
-            if !self.uploads_repair(walk).await? || !self.objects_repair(walk).await? {
+            let is_done = aim == Aim::List || self.uploads_repair(walk).await?;
+            if !is_done || !self.objects_repair(walk).await? {
                 return Ok(false);
             }
         }
-        self.note_listed(listed);
+        if aim != Aim::LastCopies {
+            self.note_listed(listed);
+        }
         Ok(true)
     }
 
@@ -169,6 +175,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 self.chunks_repair(walk, owner, chunks, object.created_ms).await;
                 return Ok(true);
             }
+            // The parts are noted already
+            Contents::Parts { .. } if walk.aim == Aim::List => return Ok(true),
             Contents::Parts { upload, parts } => (*upload, parts),
         };
         let mut has_any = false;
@@ -193,7 +201,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Repairs the chunks of a record. One that fails doesn't stop the others.
     async fn chunks_repair(&self, walk: Walk<'_>, owner: &ChunkOwner, chunks: &[Chunk], created_ms: u64) {
         walk.listed.note(chunks);
-        if !self.is_settled(created_ms) {
+        if walk.aim == Aim::List || !self.is_settled(created_ms) {
             return;
         }
         // Those in groups are restored, so they need no copies

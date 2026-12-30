@@ -61,6 +61,8 @@ pub struct Compactor<C, M, N> {
     /// When it was last looked for what can't wait.
     pub(crate) paused: Cell<Option<Instant>>,
     pub(crate) mended: RefCell<Option<Mended>>,
+    /// When it was last known of all damaged volumes whether the catalog lists them.
+    pub(crate) listed: Cell<Option<Instant>>,
     /// What was done in this round.
     numbers: Cell<Numbers>,
 }
@@ -93,6 +95,7 @@ impl<C, M, N> Compactor<C, M, N> {
             paused: Cell::default(),
             shelves: Shelves::new(options.repair_after),
             mended: RefCell::default(),
+            listed: Cell::default(),
             numbers: Cell::default(),
         })
     }
