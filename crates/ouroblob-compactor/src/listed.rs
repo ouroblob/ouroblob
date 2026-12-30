@@ -14,14 +14,18 @@ use crate::known::Known;
 /// Finds out which of some volumes no record of the catalog lists.
 ///
 /// They must have been old enough before it begins that no new record can list them. A
-/// chunk that a record lists goes to no other record, but for one of an upload that is
-/// completed: so the uploads must come before the objects.
+/// chunk that a record lists goes to no other record, so each record must be seen once.
 #[derive(Debug)]
 pub(crate) struct ListedVolumes(RefCell<BTreeMap<VolumeKey, bool>>);
 
 impl ListedVolumes {
     pub(crate) fn new(volumes: Vec<VolumeKey>) -> Self {
         Self(RefCell::new(volumes.into_iter().map(|volume| (volume, false)).collect()))
+    }
+
+    /// Whether nobody wants to know anything.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.borrow().is_empty()
     }
 
     /// Notes the chunks of a record.

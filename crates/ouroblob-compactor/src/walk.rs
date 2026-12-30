@@ -50,6 +50,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         }
         self.catalog.part_clean(self.options.min_age).await?;
         let listed = ListedVolumes::new(self.known.damaged());
+        self.parts_note(&listed).await?;
         for (bucket, record) in self.catalog.bucket_list().await? {
             let walk =
                 Walk { view, survey, listed: &listed, bucket: &bucket, replicas: record.replicas as usize };
@@ -59,6 +60,21 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         }
         self.note_listed(listed);
         self.walked.replace(Some((now, lost)));
+        Ok(())
+    }
+
+    /// Notes the chunks of all parts. A list of uploads leaves out those that somebody has
+    /// begun to complete, and may go on with.
+    async fn parts_note(&self, listed: &ListedVolumes) -> Result<(), Error> {
+        let mut last = None;
+        while !listed.is_empty() {
+            let page = self.catalog.part_chunks(last, PAGE).await?;
+            page.iter().for_each(|(.., chunks)| listed.note(chunks));
+            match page.last() {
+                Some((upload, number, _)) if page.len() == PAGE => last = Some((*upload, *number)),
+                _ => return Ok(()),
+            }
+        }
         Ok(())
     }
 
@@ -101,34 +117,43 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         while let Some(start) = after {
             let page = self.catalog.object_list(walk.bucket, "", "", &start, PAGE).await?;
             for (name, object) in &page.objects {
-                self.object_repair(walk, &ChunkOwner::object(walk.bucket, name)?, object).await?;
+                let owner = ChunkOwner::object(walk.bucket, name)?;
+                if !self.object_repair(walk, &owner, object).await?
+                    && self.catalog.object_drop_empty(walk.bucket, name, self.options.min_age).await?
+                {
+                    let (bucket, id) = (walk.bucket, object.id);
+                    tracing::warn!(bucket, name, %id, "deleted an object that had lost all its parts");
+                }
             }
             after = page.next;
         }
         Ok(())
     }
 
+    /// Repairs the chunks of an object. Returns whether it has any part.
     async fn object_repair(
         &self,
         walk: Walk<'_>,
         owner: &ChunkOwner,
         object: &ObjectRecord,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let (upload, parts) = match &object.contents {
             Contents::Chunks(chunks) => {
                 self.chunks_repair(walk, owner, chunks, object.created_ms).await;
-                return Ok(());
+                return Ok(true);
             }
             Contents::Parts { upload, parts } => (*upload, parts),
         };
+        let mut has_any = false;
         for part in parts {
             // It is gone if the object is
             if let Some(record) = self.catalog.part_get(upload, part, Read::Fresh).await? {
+                has_any = true;
                 let owner = ChunkOwner::part(upload, part.number)?;
                 self.chunks_repair(walk, &owner, &record.part.chunks, record.created_ms).await;
             }
         }
-        Ok(())
+        Ok(has_any)
     }
 
     /// Whether a record is so old that its writer knows about it, and doesn't look for
