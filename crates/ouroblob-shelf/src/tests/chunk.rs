@@ -162,3 +162,65 @@ fn test_a_chunk_of_a_newer_version_is_refused() {
     seal(&mut buf);
     assert_eq!(ChunkHeader::decode(&buf), Err(NEWER));
 }
+
+/// Reads a range of the chunk of [`chunk_bytes`], from its bytes.
+fn read(bytes: &Bytes, len: usize, crc: u32, range: Range<u64>) -> Result<Bytes, Error> {
+    let part = ChunkRange::new(len as u64, range).expect("the chunk has it");
+    let get = |range: Range<u64>| bytes.slice(range.start as usize..range.end as usize);
+    part.check(offset(), crc, &get(part.head()), &get(part.data()))
+}
+
+#[test]
+fn test_any_range_can_be_read() {
+    for len in [0, 1, BLOCK, BLOCK + 1, 300_000, MAX_DATA] {
+        let (bytes, data) = chunk_bytes(len);
+        let (bytes, crc) = (Bytes::from(bytes).slice(100..), crc32c(&data));
+        for (start, end) in
+            [(0, len), (0, 1), (len / 2, len), (len / 3, len / 2), (len, len), (len / 2, len / 2)]
+        {
+            let end = end.min(len);
+            let found = read(&bytes, len, crc, start as u64..end as u64).expect("it is as it was written");
+            assert!(found == data.slice(start..end), "{start}..{end} of {len}");
+        }
+    }
+    let far = ChunkRange::new(300_000, 200_000..200_001).expect("the chunk has it");
+    assert_eq!(far.data().end - far.data().start, BLOCK as u64, "no more than it takes");
+}
+
+#[test]
+fn test_what_no_chunk_has_is_refused() {
+    for (len, range) in
+        [(5, 0..6), (5, 6..6), (MAX_DATA as u64 + 1, 0..1), (u64::MAX, 0..1), (5, 0..u64::MAX)]
+    {
+        assert!(ChunkRange::new(len, range.clone()).is_none(), "{range:?} of {len}");
+    }
+    #[allow(clippy::reversed_empty_ranges, reason = "it is wrong")]
+    let reversed = 3..2;
+    assert!(ChunkRange::new(5, reversed).is_none());
+}
+
+#[test]
+fn test_damage_and_other_chunks_are_noticed() {
+    const LEN: usize = 200_000;
+    let (bytes, data) = chunk_bytes(LEN);
+    let (bytes, crc) = (Bytes::from(bytes).slice(100..), crc32c(&data));
+    let range = 70_000..80_000;
+    // The header, the CRC of the second block, and that block
+    for at in [0, 10, 63, HEADER + CRC, data_start(LEN) + BLOCK, data_start(LEN) + 2 * BLOCK - 1] {
+        let mut damaged = bytes.to_vec();
+        damaged[at] ^= 1;
+        let result = read(&damaged.into(), LEN, crc, range.clone());
+        assert!(matches!(result, Err(Error::Damaged { .. })), "{at}");
+    }
+    assert!(matches!(read(&bytes, LEN, crc ^ 1, range.clone()), Err(Error::OtherChunk { .. })));
+    let part = ChunkRange::new(LEN as u64, range).expect("the chunk has it");
+    let head = &bytes[..part.head().end as usize];
+    let data = bytes.slice(part.data().start as usize..part.data().end as usize);
+    for (head, data) in
+        [(&head[..70], &data), (&head[..20], &data), (&[][..], &data), (head, &data.slice(1..))]
+    {
+        assert!(part.check(offset(), crc, head, data).is_err());
+    }
+    let elsewhere = Offset { position: 4096, ..offset() };
+    assert!(part.check(elsewhere, crc, head, &data).is_err());
+}
