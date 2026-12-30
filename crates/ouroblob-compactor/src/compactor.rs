@@ -104,6 +104,7 @@ impl<C: Catalog + Groups, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
 
     async fn round_with(&self, view: &ClusterView) -> Result<(), Error> {
         let mut survey = self.survey(view.shelves.keys().copied()).await?;
+        self.free_all(&survey).await;
         let sources = self.groups_look(&survey).await;
         // What a group leaves that fails takes space until it is old
         let may_make = self.group_failed.get().is_none_or(|at| at.elapsed() >= self.options.repair_interval);
@@ -114,7 +115,8 @@ impl<C: Catalog + Groups, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
             self.note_problem();
             tracing::warn!(%error, "can't make a group");
         }
-        self.free_all(view, &survey).await;
+        // What fills no group stays as copies
+        self.empty_all(view, &survey).await;
         self.repair_all(view, &survey).await
     }
 

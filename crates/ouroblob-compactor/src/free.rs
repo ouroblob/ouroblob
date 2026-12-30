@@ -20,15 +20,10 @@ use crate::survey::Survey;
 impl<C: Catalog + Groups, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Frees what it can of the volumes that are in no group. One that fails doesn't stop
     /// the others.
-    pub(crate) async fn free_all(&self, view: &ClusterView, survey: &Survey) {
-        for volume in survey.volumes.values().flat_map(|volumes| volumes.values()) {
-            if survey.grouped.contains_key(&volume.key)
-                || !volume.closed_ms.is_some_and(|closed_ms| self.is_old(closed_ms))
-            {
-                continue;
-            }
+    pub(crate) async fn free_all(&self, survey: &Survey) {
+        for volume in self.old_volumes(survey) {
             let freed = match volume.kind {
-                VolumeKind::Data => self.volume_free(view, volume).await,
+                VolumeKind::Data => self.volume_free(volume).await,
                 VolumeKind::Parity => self.parity_free(volume).await,
             };
             if let Err(error) = freed {
@@ -37,8 +32,34 @@ impl<C: Catalog + Groups, M: Cluster, N: Nodes> Compactor<C, M, N> {
         }
     }
 
+    /// Moves what is used out of the volumes that hold little of it, and are in no group.
+    pub(crate) async fn empty_all(&self, view: &ClusterView, survey: &Survey) {
+        for volume in self.old_volumes(survey) {
+            let Some(Known::Used { usage, .. }) = self.known.get(volume.key) else { continue };
+            if (usage.bytes as f64) >= self.options.max_used * volume.length as f64 {
+                continue;
+            }
+            match self.volume_empty(view, volume).await {
+                Ok(()) => {
+                    self.known.forget(volume.key);
+                    self.volume_is_over(volume).await;
+                }
+                Err(error) => self.note_unknown(volume, &error),
+            }
+        }
+    }
+
+    /// Returns the old volumes that are in no group.
+    pub(crate) fn old_volumes<'a>(&self, survey: &'a Survey) -> impl Iterator<Item = &'a VolumeInfo> {
+        let volumes = survey.volumes.values().flat_map(|volumes| volumes.values());
+        volumes.filter(|volume| {
+            let is_old = volume.closed_ms.is_some_and(|closed_ms| self.is_old(closed_ms));
+            is_old && !survey.grouped.contains_key(&volume.key)
+        })
+    }
+
     /// Does the next step to free an old volume. An error leaves it as it is.
-    async fn volume_free(&self, view: &ClusterView, volume: &VolumeInfo) -> Result<(), Error> {
+    async fn volume_free(&self, volume: &VolumeInfo) -> Result<(), Error> {
         if self.volume_is_over(volume).await {
             // The others of a group may need it, whatever is in it
             let VolumeKey { shelf, volume: id } = volume.key;
@@ -46,14 +67,6 @@ impl<C: Catalog + Groups, M: Cluster, N: Nodes> Compactor<C, M, N> {
                 return Ok(());
             }
             return self.volume_delete(volume).await;
-        }
-        let is_little = |bytes: u64| (bytes as f64) < self.options.max_used * volume.length as f64;
-        if let Some(Known::Used { usage, .. }) = self.known.get(volume.key)
-            && is_little(usage.bytes)
-        {
-            self.volume_empty(view, volume).await?;
-            self.known.forget(volume.key);
-            self.volume_is_over(volume).await;
         }
         Ok(())
     }

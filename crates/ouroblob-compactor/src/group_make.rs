@@ -52,7 +52,7 @@ impl<C: Catalog + Groups, M: Cluster, N: Nodes> Compactor<C, M, N> {
         scheme: Scheme,
         mut sources: VecDeque<Source>,
     ) -> Result<(), Error> {
-        sources.extend(self.old_volumes(survey));
+        sources.extend(self.old_sources(survey));
         let full = self.options.group_volume * scheme.data() as u64;
         loop {
             let bytes = sources.iter().map(|source| source.bytes).sum::<u64>();
@@ -70,13 +70,9 @@ impl<C: Catalog + Groups, M: Cluster, N: Nodes> Compactor<C, M, N> {
     }
 
     /// The old volumes in no group that have something that is used.
-    fn old_volumes(&self, survey: &Survey) -> Vec<Source> {
-        let volumes = survey.volumes.values().flat_map(|volumes| volumes.values());
-        let old = volumes.filter(|volume| {
-            let is_old = volume.closed_ms.is_some_and(|closed_ms| self.is_old(closed_ms));
-            is_old && volume.kind == VolumeKind::Data && !survey.grouped.contains_key(&volume.key)
-        });
-        let sources = old.filter_map(|volume| {
+    fn old_sources(&self, survey: &Survey) -> Vec<Source> {
+        let volumes = self.old_volumes(survey).filter(|volume| volume.kind == VolumeKind::Data);
+        let sources = volumes.filter_map(|volume| {
             let bytes = match self.known.get(volume.key)? {
                 Known::Used { usage, .. } => usage.unique,
                 // Some of it may be readable
