@@ -173,5 +173,6 @@ fn volume_info(volume: &replica::Volume) -> Option<VolumeInfo> {
         kind,
         length: volume.length,
         closed_ms: (is_known && volume.closed).then_some(volume.closed_ms),
+        is_abandoned: volume.abandoned,
     })
 }

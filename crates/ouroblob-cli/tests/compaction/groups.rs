@@ -118,6 +118,7 @@ async fn takes_less_space_and_survives_a_lost_node() {
         look_again: SECOND,
         repair_interval: SECOND,
         repair_after: 3 * SECOND,
+        settle_time: 3 * SECOND,
         group_volume: 16 * MIB as u64,
         max_rate: 10 << 30,
         ..CompactorOptions::default()

@@ -43,7 +43,13 @@ impl Survey {
         for (number, volume) in group.volumes().enumerate() {
             let key = VolumeKey { shelf: volume.shelf, volume: volume.volume };
             let kind = if number < group.data.len() { VolumeKind::Data } else { VolumeKind::Parity };
-            let info = VolumeInfo { key, kind, length: volume.length, closed_ms: Some(group.created_ms) };
+            let info = VolumeInfo {
+                key,
+                kind,
+                length: volume.length,
+                closed_ms: Some(group.created_ms),
+                is_abandoned: false,
+            };
             if let Some(volumes) = self.volumes.get_mut(&key.shelf) {
                 volumes.insert(key, info);
             }

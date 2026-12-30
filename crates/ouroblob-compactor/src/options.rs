@@ -29,6 +29,9 @@ pub struct CompactorOptions {
     pub repair_interval: Duration,
     /// How long a shelf must be away until what it has is copied from others.
     pub repair_after: Duration,
+    /// How old a record must be before its chunks get more copies. A writer adds the last ones
+    /// itself, after it was told that the others are there.
+    pub settle_time: Duration,
     /// How often it reads all old data to find what is damaged.
     pub check_interval: Duration,
 }
@@ -47,6 +50,7 @@ impl Default for CompactorOptions {
             look_again: 6 * HOUR,
             repair_interval: HOUR,
             repair_after: HOUR,
+            settle_time: HOUR / 12,
             check_interval: 30 * 24 * HOUR,
         }
     }

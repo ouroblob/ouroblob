@@ -52,6 +52,7 @@ pub fn options() -> CompactorOptions {
         look_again: 30 * SECOND,
         repair_interval: 30 * SECOND,
         repair_after: 30 * SECOND,
+        settle_time: 10 * SECOND,
         ..CompactorOptions::default()
     }
 }

@@ -171,6 +171,7 @@ impl Node {
                 },
                 length: volume.len,
                 closed_ms: (!volume.in_use).then_some(start_ms + volume.closed_ms),
+                is_abandoned: !volume.in_use && !volume.closed,
             });
         }
         Ok(volumes)

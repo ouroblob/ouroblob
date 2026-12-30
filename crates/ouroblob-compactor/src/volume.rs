@@ -47,6 +47,9 @@ pub struct VolumeInfo {
     /// Since when nobody writes to it any more, in milliseconds since 1970. Nothing if
     /// somebody still may.
     pub closed_ms: Option<u64>,
+    /// Whether nobody has ended it properly, as after a crash. Chunks that were confirmed can
+    /// be missing then.
+    pub is_abandoned: bool,
 }
 
 /// A chunk that a node has found in a volume.

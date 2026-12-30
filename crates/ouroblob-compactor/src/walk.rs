@@ -270,11 +270,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         Ok(has_any)
     }
 
-    /// Whether a record is so old that its writer knows about it, and doesn't look for
-    /// what it has written any more.
+    /// Whether a record is so old that its writer knows about it, and has written all copies
+    /// that it is going to.
     fn is_settled(&self, created_ms: u64) -> bool {
         let age = Duration::from_millis(now_ms().saturating_sub(created_ms));
-        age >= self.options.repair_after
+        age >= self.options.settle_time
     }
 
     /// Repairs the chunks of a record. One that fails doesn't stop the others.
