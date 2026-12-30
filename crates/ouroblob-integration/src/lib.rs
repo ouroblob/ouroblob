@@ -9,6 +9,8 @@ mod node;
 #[cfg(compio_sim)]
 mod node_process;
 #[cfg(compio_sim)]
+mod object_scene;
+#[cfg(compio_sim)]
 mod process;
 #[cfg(compio_sim)]
 mod remote_meta;
@@ -41,6 +43,10 @@ pub use node::plug_unknown;
 pub use node::unplug;
 #[cfg(compio_sim)]
 pub use node_process::NodeProcess;
+#[cfg(compio_sim)]
+pub use object_scene::BUCKET;
+#[cfg(compio_sim)]
+pub use object_scene::ObjectScene;
 #[cfg(compio_sim)]
 pub use process::until_dead;
 #[cfg(compio_sim)]

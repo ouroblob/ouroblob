@@ -1,3 +1,4 @@
+use std::iter;
 use std::ops::Range;
 
 use bytes::Bytes;
@@ -38,6 +39,16 @@ impl Content {
         let mut bytes: Vec<u8> = words.collect();
         bytes.truncate(skip + (range.end - range.start) as usize);
         Bytes::from(bytes).slice(skip..)
+    }
+
+    /// Cuts some of its bytes into pieces of random sizes.
+    pub fn pieces(self, range: Range<u64>) -> impl Iterator<Item = Bytes> {
+        let mut at = range.start;
+        iter::from_fn(move || {
+            let start = at;
+            at = range.end.min(at + 1 + below(1 << below(25)));
+            (start < range.end).then(|| self.bytes(start..at))
+        })
     }
 
     /// Reads all that the reader has, and compares it with these bytes.
