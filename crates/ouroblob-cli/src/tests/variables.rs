@@ -29,6 +29,16 @@ fn test_variables_get_their_values() {
 }
 
 #[test]
+fn test_another_value_for_a_variable_that_is_missing_or_empty() {
+    for (text, expected) in
+        [("${A:-x}", "1"), ("${B:-x}", "x"), ("${D:-x y}-", "x y-"), ("${D:-}", ""), ("${D:-\"}", "\\\"")]
+    {
+        assert_eq!(filled(text).as_deref(), Ok(expected));
+    }
+    assert_eq!(filled("${A:-x"), Err("A".to_owned()), "it has no end");
+}
+
+#[test]
 fn test_any_value_can_be_in_a_string() {
     let table: toml::Table = filled("key = \"${C}\"").expect("fills it").parse().expect("reads it");
     assert_eq!(table["key"].as_str(), Some("\"\\\n${A}"));
