@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use bytes::Bytes;
 use ouroblob_catalog::Catalog;
 use ouroblob_meta::Cluster;
+use ouroblob_sdk::BucketChange;
 use ouroblob_sdk::ByteRange;
 use ouroblob_sdk::CatalogError;
 use ouroblob_sdk::Client;
@@ -54,6 +55,10 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
 
     async fn bucket_delete(&self, bucket: &str) -> Result<(), StoreError> {
         Ok(self.bucket_delete(bucket).await?)
+    }
+
+    async fn bucket_configure(&self, bucket: &str, change: BucketChange) -> Result<(), StoreError> {
+        Ok(self.bucket_configure(bucket, change).await?)
     }
 
     async fn object_writer(
@@ -229,7 +234,7 @@ fn numbers_and_etags(parts: &[PartId]) -> Vec<(u32, String)> {
 
 impl From<ouroblob_sdk::Bucket> for Bucket {
     fn from(bucket: ouroblob_sdk::Bucket) -> Self {
-        Self { name: bucket.name, created: bucket.created }
+        Self { name: bucket.name, created: bucket.created, cors: bucket.cors }
     }
 }
 

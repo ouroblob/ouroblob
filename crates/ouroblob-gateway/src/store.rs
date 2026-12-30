@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use bytes::Bytes;
+use ouroblob_sdk::BucketChange;
+use ouroblob_sdk::CorsRule;
 
 /// Why a store can't do what it was asked for.
 #[must_use]
@@ -67,6 +69,9 @@ pub trait Store: 'static {
     async fn bucket_list(&self) -> Result<Vec<Bucket>, StoreError>;
     /// Removes a bucket, which must be empty.
     async fn bucket_delete(&self, bucket: &str) -> Result<(), StoreError>;
+
+    /// Replaces the settings of one kind of a bucket.
+    async fn bucket_configure(&self, bucket: &str, change: BucketChange) -> Result<(), StoreError>;
 
     /// Starts to write an object. The bucket must be there.
     async fn object_writer(
@@ -185,6 +190,8 @@ pub struct Bucket {
     pub name: String,
     /// When it was made.
     pub created: SystemTime,
+    /// Which pages of other origins may use it.
+    pub cors: Vec<CorsRule>,
 }
 
 /// What is known about an object.
