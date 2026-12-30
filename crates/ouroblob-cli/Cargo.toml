@@ -47,3 +47,7 @@ ouroblob-test-oxia.workspace = true
 ouroblob-test-s3.workspace = true
 oxia-client.workspace = true
 tempfile.workspace = true
+
+[[bench]]
+name = "objects"
+harness = false
