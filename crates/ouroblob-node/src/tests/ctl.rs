@@ -6,6 +6,7 @@ use compio::time::sleep;
 use compio_sim::fs::CrashPoint;
 use compio_sim::fs::DiskOp;
 use compio_sim::fs::OpFilter;
+use compio_sim::fs::TraceEntry;
 use ouroblob_meta::DiskStats;
 use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MemoryStore;
@@ -619,7 +620,10 @@ async fn test_each_directory_is_a_shelf_and_nothing_else() {
 /// The operations that write in `/ouroblob/disk1`.
 fn writes() -> u64 {
     let kinds = [DiskOp::Open, DiskOp::Write, DiskOp::Mkdir, DiskOp::Unlink, DiskOp::Sync];
-    simulated_disk().ops(&OpFilter::any().under(dir(1)).kinds(kinds))
+    // Opening the directory itself is only a look
+    let is_look = |op: &TraceEntry| op.kind == DiskOp::Open && op.paths == [dir(1)];
+    let trace = simulated_disk().trace(dir(1));
+    trace.iter().filter(|op| kinds.contains(&op.kind) && !is_look(op)).count() as u64
 }
 
 #[compio_sim::test]
@@ -1087,15 +1091,16 @@ async fn test_a_shelf_is_measured_again_and_again() {
 async fn test_a_shelf_that_cant_create_files_gets_no_volumes_until_it_can() {
     let process = run(&MemoryStore::new(), &[1, 2]).await;
     let shelf = process.ctl.shelves().remove(0);
-    let next_file_fails = |errno| {
-        simulated_disk().fail_at(1, errno, OpFilter::any().under("/ouroblob/disk1").kinds([DiskOp::Open]));
+    let next_fails = |file, errno| {
+        let file = OpFilter::any().under(dir(1).join(file)).kinds([DiskOp::Open]);
+        simulated_disk().fail_at(1, errno, file);
     };
-    next_file_fails(ENOSPC);
+    next_fails("volumes", ENOSPC);
     assert!(shelf.volume_create().await.is_err(), "it is full");
     let mut reserved = Vec::new();
     assert_eq!(reserve(&process.ctl, &mut reserved, 3), [2, 2, 2]);
     // The measurement finds no room either
-    next_file_fails(ENOSPC);
+    next_fails("probe", ENOSPC);
     sleep(MEASURED).await;
     assert_eq!(measured(&process, 0), ShelfStats { status: ShelfStatus::Full, ..measured(&process, 1) });
     assert_eq!(reserve(&process.ctl, &mut reserved, 1), [2]);
@@ -1104,9 +1109,9 @@ async fn test_a_shelf_that_cant_create_files_gets_no_volumes_until_it_can() {
     assert_eq!(reserve(&process.ctl, &mut reserved, 1), [1]);
 
     // Failing is worse than full
-    next_file_fails(EIO);
+    next_fails("volumes", EIO);
     assert!(shelf.volume_create().await.is_err(), "the disk fails");
-    next_file_fails(ENOSPC);
+    next_fails("probe", ENOSPC);
     sleep(MEASURED).await;
     assert!(shelf.load().full);
     assert_eq!(measured(&process, 0).status, ShelfStatus::Failing);
