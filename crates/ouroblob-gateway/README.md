@@ -1,0 +1,31 @@
+# ouroblob-gateway
+
+An HTTP server that speaks S3, on top of any `Store`. Clients need its address and their keys, and nothing else.
+
+## What works
+
+| | Works | Different from S3, or not there |
+|---|---|---|
+| **Buckets** | create, head, list, delete, location | all keys own all buckets; any region is fine |
+| **Settings of buckets** | GET says that nothing is configured | none can be set: no versioning, policies, lifecycle, CORS, website, replication, logging, notifications or tags |
+| **Objects** | put, get, head, delete, copy, DeleteObjects, GetObjectAttributes | no append, restore, select, torrent, rename or HTML forms |
+| **Headers of objects** | `Content-Type`, `Cache-Control`, `Content-Disposition`, `Content-Encoding`, `Content-Language`, `Expires`, metadata of the user up to 2 KB, `response-*` in the query | the only storage class is `STANDARD`; no redirects, tags, object lock or encryption with keys |
+| **Lists** | ListObjects, ListObjectsV2, ListObjectVersions, with prefix, delimiter, pages and `encoding-type=url` | each object has one version, `null` |
+| **Ranges** | one range, `If-Range` | of several ranges at once, all are ignored; `partNumber` sees each object as one part |
+| **Conditions** | `If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since` for reads and for the source of a copy; `If-Match` and `If-None-Match: *` for writes | none for deletes |
+| **Uploads in parts** | create, UploadPart, UploadPartCopy, complete, abort, ListParts, ListMultipartUploads | no delimiter for ListMultipartUploads |
+| **Checksums** | CRC32, CRC32C, CRC64NVME, SHA1, SHA256 and `Content-MD5`; in headers or trailers; checked, stored and returned | one that the client doesn't send isn't made; not in lists of objects |
+| **Checksums of uploads** | of the whole object for CRCs, of those of the parts for the others | for CRC32 and CRC32C of the parts, CompleteMultipartUpload must say `x-amz-checksum-type: COMPOSITE`, not only CreateMultipartUpload |
+| **Bodies** | `Content-Length`, `aws-chunked` with and without signatures, `Expect: 100-continue` | up to 5 GiB for one request |
+| **Signatures** | version 4, in headers and in URLs | no version 2 or 4A, no temporary keys, nothing without a signature |
+| **Access** | a list of keys, all with full rights | no ACLs: `private` and `bucket-owner-full-control` are fine, others are refused |
+| **Addresses** | the bucket in the path, or in the host if a domain is configured | no TLS: put a proxy in front |
+
+What isn't there is refused, mostly with `NotImplemented`: also a write with a query parameter that isn't known, or with one of the headers above that don't work.
+
+`GET /-/healthy` answers `ok` to everybody.
+
+## Tried with
+
+- The AWS command line, in the tests: `cargo test -p ouroblob-gateway --test aws`. They need Docker.
+- By hand: boto3, the AWS SDKs for Java and JavaScript, minio-go, rclone and s5cmd. boto3 signs URLs with version 2 unless it is told `signature_version='s3v4'`.
