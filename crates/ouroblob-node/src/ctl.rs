@@ -142,6 +142,9 @@ struct Open {
     stats: ShelfStats,
     /// What the cluster was told since it was claimed.
     reported: Option<ShelfStats>,
+    /// Whether its record was read since it was claimed. With a claim that is new, the store
+    /// may be new, too, and know nothing of the shelf.
+    checked: bool,
 }
 
 impl<M: Meta> Ctl<M> {
@@ -418,29 +421,28 @@ impl<M: Meta> Ctl<M> {
     /// store, nothing changes.
     async fn read_state(&self, dir: &Path, shelf: &Shelf) {
         let (shelf, uuid) = (shelf.info().id, shelf.info().uuid);
-        let state = match compio::time::timeout(PATIENCE, self.meta.shelf_find(uuid)).await {
-            Ok(Ok(record)) => record.map(|record| record.state),
-            unknown => {
-                tracing::debug!(%shelf, ?unknown, "can't read the state of the shelf");
-                return;
-            }
-        };
-        // Another node may have taken it in the meantime
-        if self.shelf(dir).is_none() {
-            return;
+        match compio::time::timeout(PATIENCE, self.meta.shelf_find_fresh(uuid)).await {
+            Ok(Ok(record)) => self.note_record(dir, uuid, record.as_ref()),
+            unknown => tracing::debug!(%shelf, ?unknown, "can't read the state of the shelf"),
         }
-        let state = match state {
-            None => return self.note(dir, Err(Error::UnknownShelf { shelf, dir: dir.into() })),
-            Some(ShelfState::Removed) => return self.note(dir, Err(Error::Removed { shelf })),
-            Some(state) => state,
+    }
+
+    /// Notes what the cluster knows of a disk, and lets go of its shelf if that isn't what
+    /// it was.
+    fn note_record(&self, dir: &Path, uuid: Uuid, record: Option<&ShelfRecord>) {
+        // Another node may have taken it in the meantime, or another disk may be there
+        let Some(shelf) = self.shelf(dir).filter(|shelf| shelf.info().uuid == uuid) else { return };
+        let shelf = shelf.info().id;
+        let active = match check_record(dir, shelf, record) {
+            Ok(active) => active,
+            Err(error) => return self.note(dir, Err(error)),
         };
         let mut slots = self.slots.borrow_mut();
         let Some(open) = open_at(&mut slots, dir) else { return };
-        let active = state != ShelfState::Draining;
         if open.active != active {
-            tracing::info!(%shelf, ?state, "the state of the shelf has changed");
+            tracing::info!(%shelf, active, "the state of the shelf has changed");
         }
-        open.active = active;
+        (open.active, open.checked) = (active, true);
     }
 
     /// Notes how a shelf is, unless another node has taken it in the meantime.
@@ -532,6 +534,7 @@ impl<M: Meta> Ctl<M> {
         let node = match self.meta.node_claim(self.options.id, self.record()).await {
             Ok(Claim::New) => {
                 tracing::warn!("claimed the node again");
+                self.dirs().iter().for_each(|dir| self.doubt_claim(dir));
                 self.reported.set(None);
                 Ok(())
             }
@@ -539,6 +542,7 @@ impl<M: Meta> Ctl<M> {
             Err(error @ ouroblob_meta::Error::NodeClaimed { .. }) => return Err(error),
             Err(error) => {
                 // The claim may be new all the same, if only the answer got lost
+                self.dirs().iter().for_each(|dir| self.doubt_claim(dir));
                 self.reported.set(None);
                 Err(error)
             }
@@ -590,13 +594,15 @@ impl<M: Meta> Ctl<M> {
         claim
     }
 
-    /// Claims a shelf again, or lets go of it if another node has it.
+    /// Claims a shelf again, or lets go of it if another node has it, or if the store that
+    /// it is claimed from doesn't know it.
     async fn claim_shelf_again(&self, dir: &Path) -> Result<(), ouroblob_meta::Error> {
-        let Some(shelf) = self.shelf(dir).map(|shelf| shelf.info().id) else { return Ok(()) };
+        let Some(shelf) = self.shelf(dir) else { return Ok(()) };
+        let (shelf, uuid) = (shelf.info().id, shelf.info().uuid);
         match self.meta.shelf_claim(shelf, self.options.id).await {
             Ok(Claim::New) => {
                 tracing::warn!(%shelf, "claimed the shelf again");
-                self.forget_report(dir);
+                self.doubt_claim(dir);
             }
             Ok(Claim::Kept) => {}
             Err(error @ ouroblob_meta::Error::ShelfClaimed { .. }) => {
@@ -604,13 +610,27 @@ impl<M: Meta> Ctl<M> {
                 if self.shelf(dir).is_some_and(|now| now.info().id == shelf) {
                     self.note(dir, Err(error.into()));
                 }
+                return Ok(());
             }
             Err(error) => {
-                self.forget_report(dir);
+                // It may be new all the same, if only the answer got lost
+                self.doubt_claim(dir);
                 return Err(error);
             }
         }
+        if open_at(&mut self.slots.borrow_mut(), dir).is_some_and(|open| !open.checked) {
+            let record = self.meta.shelf_find_fresh(uuid).await?;
+            self.note_record(dir, uuid, record.as_ref());
+        }
         Ok(())
+    }
+
+    /// Makes the record of a shelf be read again, and its next report go out, as the store
+    /// may have forgotten both.
+    fn doubt_claim(&self, dir: &Path) {
+        if let Some(open) = open_at(&mut self.slots.borrow_mut(), dir) {
+            (open.reported, open.checked) = (None, false);
+        }
     }
 
     /// The directories of the shelves.
@@ -806,7 +826,9 @@ impl<M: Meta> Ctl<M> {
         // Before it is claimed, as that may be done also if there is no answer
         let claim = self.need_claim(id).await;
         self.meta.shelf_claim(id, self.options.id).await?;
-        Ok(Open { shelf, claim, active: record.state != ShelfState::Draining, stats, reported: None })
+        // The store may have lost its data since it was read, or got an older one
+        let active = check_record(dir, id, self.meta.shelf_find_fresh(uuid).await?.as_ref())?;
+        Ok(Open { shelf, claim, active, stats, reported: None, checked: true })
     }
 
     /// Notes which shelf is about to be opened, unless another disk has the same id.
@@ -869,6 +891,20 @@ async fn clean_trash(shelf: &Shelf) {
         Ok(Ok(volumes)) => tracing::info!(shelf = %id, volumes, "emptied the trash"),
         Ok(Err(error)) => tracing::debug!(shelf = %id, %error, "can't empty the trash"),
         Err(_) => tracing::debug!(shelf = %id, "can't empty the trash: no answer"),
+    }
+}
+
+/// Returns whether a shelf may get new volumes, by what the cluster knows of its disk. Fails
+/// if that isn't the shelf that the disk has.
+fn check_record(dir: &Path, shelf: ShelfId, record: Option<&ShelfRecord>) -> Result<bool, Error> {
+    let Some(record) = record else { return Err(Error::UnknownShelf { shelf, dir: dir.into() }) };
+    match record.state {
+        ShelfState::Active | ShelfState::Draining if record.id == shelf => {
+            Ok(record.state == ShelfState::Active)
+        }
+        ShelfState::Removed if record.id == shelf => Err(Error::Removed { shelf }),
+        // It was active before
+        _ => Err(Error::OtherRecord { shelf, dir: dir.into() }),
     }
 }
 

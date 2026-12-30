@@ -86,6 +86,15 @@ pub enum Error {
         /// Its directory.
         dir: PathBuf,
     },
+    /// The cluster has a record of the disk that isn't the one that the node has used it with,
+    /// as after an old backup of its data was restored.
+    #[error("the cluster has another record of shelf {shelf} of {} now. Was an old backup restored?", dir.display())]
+    OtherRecord {
+        /// The shelf, as its disk says.
+        shelf: ShelfId,
+        /// Its directory.
+        dir: PathBuf,
+    },
     /// The shelf was removed from the cluster.
     #[error("shelf {shelf} was removed from the cluster")]
     Removed {

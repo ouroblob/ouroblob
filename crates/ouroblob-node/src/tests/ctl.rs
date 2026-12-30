@@ -1503,18 +1503,18 @@ async fn test_no_two_shelves_have_the_same_id_when_the_store_has_lost_its_data()
         store.lose_data();
         plug(2).await;
         sleep(SOON).await;
-        assert_eq!(ids(&process.ctl), [1]);
-        let (place, error) = only_problem(&process.ctl);
-        assert!(place == dir(2) && matches!(*error, Error::SameShelf { .. }), "{error}");
-        assert!(is_empty(2).await, "it was used");
-
-        sleep(MEASURED).await;
+        // The node has claimed it again by now, from a store that doesn't know it
+        assert!(process.ctl.shelves().iter().all(|shelf| shelf.info().uuid != Uuid::from_u128(1)));
         if written {
-            // Also as long as somebody writes to the first one
-            assert_eq!(ids(&process.ctl), [0; 0]);
-            drop(volume);
+            // As long as somebody writes to the first one, no other takes its place
             sleep(MEASURED).await;
+            assert_eq!(ids(&process.ctl), [0; 0]);
+            let problems = process.ctl.problems();
+            assert!(matches!(*problems[1].1, Error::SameShelf { .. }), "{problems:?}");
+            assert!(is_empty(2).await, "it was used");
+            drop(volume);
         }
+        sleep(MEASURED).await;
         let shelves = process.ctl.shelves();
         assert_eq!((shelves.len(), shelves[0].info().uuid), (1, Uuid::from_u128(2)));
         let (place, error) = only_problem(&process.ctl);
@@ -1526,5 +1526,28 @@ async fn test_no_two_shelves_have_the_same_id_when_the_store_has_lost_its_data()
             wipe(number).await;
         }
         unplug(2).await;
+    }
+}
+
+#[compio_sim::test]
+async fn test_a_shelf_with_another_record_than_before_is_let_go() {
+    for others in [0, 1] {
+        let store = MemoryStore::new();
+        let process = run(&store, &[1]).await;
+        let shelf = process.ctl.shelves().remove(0);
+        shelf.volume_create().await.expect("creates it").close().await.expect("closes it");
+        drop(shelf);
+        store.lose_data();
+        // As new, with the same id or another one
+        for uuid in [7, 1].into_iter().skip(1 - others) {
+            assert_eq!(register(&store, uuid).await.state, ShelfState::Registered);
+        }
+        sleep(SOON).await;
+        assert_eq!(ids(&process.ctl), [0; 0]);
+        // Also when it is tried again, as it has data
+        sleep(MEASURED).await;
+        assert_eq!(ids(&process.ctl), [0; 0]);
+        stop(process).await.expect("stops");
+        wipe(1).await;
     }
 }
