@@ -203,3 +203,93 @@ async fn test_a_disk_with_data_of_another_cluster_is_refused() {
     let error = refused(&MemoryStore::new(), shelf(2)).await;
     assert!(matches!(*error, Error::Shelf(ouroblob_shelf::Error::Mismatch { .. })), "{error}");
 }
+
+const GIB: u64 = 1 << 30;
+
+/// Reserves volumes on SSDs, and returns the ids of their shelves.
+fn reserve(ctl: &Ctl<MemoryMeta>, reserved: &mut Vec<Reservation>, count: usize) -> Vec<u64> {
+    let new = (0..count).map(|_| ctl.reserve(Disk::Ssd).expect("has room"));
+    reserved.extend(new);
+    reserved[reserved.len() - count..].iter().map(|new| new.shelf().info().id.get()).collect()
+}
+
+fn assert_no_shelf(ctl: &Ctl<MemoryMeta>, disk: Disk) {
+    let result = ctl.reserve(disk);
+    assert!(matches!(result, Err(Error::NoShelf { disk: kind }) if kind == disk), "{result:?}");
+}
+
+async fn start_with_disks(disks: &[u32]) -> Ctl<MemoryMeta> {
+    for number in disks {
+        plug(*number).await;
+    }
+    start(&MemoryStore::new(), disks).await.1
+}
+
+#[compio_sim::test]
+async fn test_a_volume_goes_where_the_fewest_are_written_then_where_most_is_free() {
+    let ctl = start_with_disks(&[1, 2, 3]).await;
+    for (shelf, gib) in ctl.shelves().iter().zip([10, 30, 20]) {
+        shelf.set_free_bytes(gib * GIB);
+    }
+    let mut reserved = Vec::new();
+    assert_eq!(reserve(&ctl, &mut reserved, 7), [2, 3, 1, 2, 3, 1, 2]);
+    // One is given up, and another one is created and then closed
+    drop(reserved.remove(1));
+    let volume = reserved.remove(1).new_volume().await.expect("creates it");
+    assert_eq!(reserve(&ctl, &mut reserved, 1), [3]);
+    volume.close().await.expect("closes it");
+    assert_eq!(reserve(&ctl, &mut reserved, 1), [1]);
+}
+
+#[compio_sim::test]
+async fn test_a_volume_goes_where_the_others_leave_room_for_it() {
+    let ctl = start_with_disks(&[1, 2]).await;
+    let shelves = ctl.shelves();
+    shelves[0].set_free_bytes(GIB - 1);
+    shelves[1].set_free_bytes(GIB + GIB / 2);
+    let mut reserved = Vec::new();
+    assert_eq!(reserve(&ctl, &mut reserved, 3), [2, 2, 2]);
+    assert_no_shelf(&ctl, Disk::Ssd);
+    reserved.pop();
+    assert_eq!(reserve(&ctl, &mut reserved, 1), [2]);
+    shelves[0].set_free_bytes(GIB);
+    assert_eq!(reserve(&ctl, &mut reserved, 1), [1]);
+    assert_no_shelf(&ctl, Disk::Ssd);
+}
+
+#[compio_sim::test]
+async fn test_a_volume_needs_the_right_kind_of_disk() {
+    plug(1).await;
+    plug(2).await;
+    let mut options = options(&[1, 2]);
+    options.shelves[1].disk = Disk::Hdd;
+    let ctl = Ctl::start(MemoryStore::new().connect(), options).await.expect("starts");
+    let mut reserved = Vec::new();
+    assert_eq!(reserve(&ctl, &mut reserved, 3), [1, 1, 1]);
+    assert_eq!(ctl.reserve(Disk::Hdd).expect("has one").shelf().info().id.get(), 2);
+}
+
+#[compio_sim::test]
+async fn test_no_volume_goes_to_a_disk_that_fails() {
+    let ctl = start_with_disks(&[1, 2]).await;
+    let mut reserved = Vec::new();
+    assert_eq!(reserve(&ctl, &mut reserved, 1), [1]);
+    compio_sim::fs::Disk::current().fail_at(1, 5, compio_sim::fs::OpFilter::any());
+    assert!(reserved.remove(0).new_volume().await.is_err(), "the disk fails");
+    assert_eq!(reserve(&ctl, &mut reserved, 3), [2, 2, 2]);
+    assert_no_shelf(&ctl, Disk::Hdd);
+}
+
+#[compio_sim::test]
+async fn test_no_volume_goes_to_a_shelf_that_is_being_emptied() {
+    let store = MemoryStore::new();
+    plug(1).await;
+    let (meta, _) = start(&store, &[1]).await;
+    meta.set_shelf_state(Uuid::from_u128(1), ShelfState::Draining).await.expect("changes it");
+    meta.end_session();
+    let (meta, ctl) = start(&store, &[1]).await;
+    assert_eq!(ids(&ctl), [1]);
+    assert_no_shelf(&ctl, Disk::Ssd);
+    let record = meta.find_shelf(Uuid::from_u128(1)).await.expect("reads it").expect("is there");
+    assert_eq!(record.state, ShelfState::Draining);
+}
