@@ -50,3 +50,7 @@ impl VolumeFooter {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "tests/volume_footer.rs"]
+mod tests;
