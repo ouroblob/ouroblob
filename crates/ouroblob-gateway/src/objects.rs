@@ -77,7 +77,8 @@ impl<S: Store> Gateway<S> {
     }
 
     async fn delete_object(&self, bucket: &str, name: &str, call: &Call<'_>) -> Result<Answer, S3Error> {
-        if call.headers.contains_key("if-match") {
+        let conditions = ["if-match", "x-amz-if-match-last-modified-time", "x-amz-if-match-size"];
+        if conditions.iter().any(|condition| call.headers.contains_key(*condition)) {
             return Err(S3Error::not_implemented("A condition of a delete"));
         }
         self.store.object_delete(bucket, name).await?;

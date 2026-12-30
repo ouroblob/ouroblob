@@ -33,6 +33,8 @@ pub(crate) struct ObjectToDelete {
     pub(crate) version_id: Option<String>,
     #[serde(rename = "ETag")]
     pub(crate) etag: Option<String>,
+    pub(crate) last_modified_time: Option<String>,
+    pub(crate) size: Option<String>,
 }
 
 /// The parts to make an object of.

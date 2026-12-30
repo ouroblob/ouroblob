@@ -53,7 +53,7 @@ impl<S: Store> Gateway<S> {
         if object.version_id.as_ref().is_some_and(|version| version != "null") {
             return Err(S3Error::new(Code::NoSuchVersion, "The version does not exist."));
         }
-        if object.etag.is_some() {
+        if object.etag.is_some() || object.last_modified_time.is_some() || object.size.is_some() {
             return Err(S3Error::not_implemented("A condition of a delete"));
         }
         check_name(&object.key)?;
