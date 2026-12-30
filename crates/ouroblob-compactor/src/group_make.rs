@@ -87,7 +87,20 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         scheme: Scheme,
         mut sources: VecDeque<Source>,
     ) -> Result<(), Error> {
-        sources.extend(self.old_sources());
+        // The old volumes in no group that have something that is used
+        for volume in self.old_volumes().into_iter().filter(|volume| volume.kind == VolumeKind::Data) {
+            let usage = match self.known.get(volume.key) {
+                Some(Known::Used { usage, .. }) => usage,
+                // Some of it may be readable
+                Some(Known::Damaged { is_unused: false, .. }) if !self.is_saved(volume.key) => {
+                    Usage::default()
+                }
+                _ => continue,
+            };
+            let Usage { unique: bytes, largest, .. } = usage;
+            sources.push_back(Source { volume: volume.key, bytes, largest, restored: None });
+        }
+
         let full = self.options.group_volume * scheme.data() as u64;
         loop {
             self.step().await;
@@ -109,26 +122,21 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         }
     }
 
-    /// Finds nodes for a new group whose volumes get about so many bytes, if there are enough
-    /// with room.
+    /// Finds another node for each volume of a new group, which get about so many bytes, if
+    /// there are enough with room. One whose disk has damaged a new volume isn't used for a
+    /// while.
     pub(crate) fn group_begin(&self, scheme: Scheme, limit: u64) -> Option<GroupWriter<'_, Watched<N>>> {
-        Some(GroupWriter::new(&self.nodes, scheme, self.pick_places(scheme, limit)?, limit))
-    }
-
-    /// The old volumes in no group that have something that is used.
-    fn old_sources(&self) -> Vec<Source> {
-        let volumes = self.old_volumes().into_iter().filter(|volume| volume.kind == VolumeKind::Data);
-        let sources = volumes.filter_map(|volume| {
-            let usage = match self.known.get(volume.key)? {
-                Known::Used { usage, .. } => usage,
-                // Some of it may be readable
-                Known::Damaged { is_unused: false, .. } if !self.is_saved(volume.key) => Usage::default(),
-                _ => return None,
-            };
-            let Usage { unique: bytes, largest, .. } = usage;
-            Some(Source { volume: volume.key, bytes, largest, restored: None })
-        });
-        sources.collect()
+        let mut distrusted = self.distrusted.borrow_mut();
+        distrusted.retain(|_, at| at.elapsed() < DISTRUST);
+        // A node that others can't reach takes no whole volumes
+        let is_fit =
+            |node: &&Node| !node.record.replica_address.is_empty() && !distrusted.contains_key(&node.id);
+        let nodes: Vec<_> = self.good_nodes().iter().filter(is_fit).cloned().collect();
+        let mut places = Vec::new();
+        while places.len() < scheme.volumes() {
+            places.push(node_pick(&nodes, &places, None, limit)?);
+        }
+        Some(GroupWriter::new(&self.nodes, scheme, places, limit))
     }
 
     /// Makes one group of what the first sources have, and removes those that are done.
@@ -266,22 +274,6 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             self.count(|numbers| numbers.bytes_moved += chunk.length);
         }
         Ok(())
-    }
-
-    /// Returns a node for each volume of a group, all of them different, if there are enough
-    /// with room. One whose disk has damaged a new volume isn't used for a while.
-    fn pick_places(&self, scheme: Scheme, volume: u64) -> Option<Vec<NodeId>> {
-        let mut distrusted = self.distrusted.borrow_mut();
-        distrusted.retain(|_, at| at.elapsed() < DISTRUST);
-        // A node that others can't reach takes no whole volumes
-        let is_fit =
-            |node: &&Node| !node.record.replica_address.is_empty() && !distrusted.contains_key(&node.id);
-        let nodes: Vec<_> = self.good_nodes().iter().filter(is_fit).cloned().collect();
-        let mut places = Vec::new();
-        while places.len() < scheme.volumes() {
-            places.push(node_pick(&nodes, &places, None, volume)?);
-        }
-        Some(places)
     }
 }
 
