@@ -12,7 +12,9 @@ use compio_sim::rand::chance;
 use futures_util::StreamExt;
 use futures_util::stream;
 use futures_util::stream::LocalBoxStream;
+use ouroblob_compactor::CopyState;
 use ouroblob_compactor::Error;
+use ouroblob_compactor::ExpectedCopy;
 use ouroblob_compactor::ListedChunk;
 use ouroblob_compactor::Nodes;
 use ouroblob_compactor::VolumeKey;
@@ -256,5 +258,37 @@ impl Nodes for RemoteNodes {
             raw.read(range).await.map_err(damaged(volume))
         };
         self.call(read).await
+    }
+
+    async fn chunk_check(&self, shelf: ShelfId, copies: &[ExpectedCopy]) -> Result<Vec<CopyState>, Error> {
+        self.reach(self.at(shelf), false).await?;
+        let check = async {
+            let running = self.at(shelf).running()?;
+            let mut states = vec![CopyState::NotChecked; copies.len()];
+            if self.at(shelf).sick.get() == Sick::HasJustStarted {
+                return Ok(states);
+            }
+            // It may stop early
+            let count = if chance(0.1) { 1 + below(copies.len() as u64) as usize } else { copies.len() };
+            for (state, copy) in states.iter_mut().zip(copies).take(count) {
+                let read = async {
+                    let volume = running.shelf.volume_open(copy.offset.volume).await?;
+                    volume.read_expected(copy.offset, copy.crc32c, Some(0..0)).await
+                };
+                use ouroblob_shelf::Error::*;
+                *state = match read.await {
+                    Ok(_) => CopyState::Same,
+                    Err(OtherChunk { .. }) => CopyState::Other,
+                    Err(Damaged { .. } | Invalid { .. }) => CopyState::Damaged,
+                    Err(NoVolume { .. } | NoChunk { .. }) => CopyState::Missing,
+                    Err(Newer { .. }) => CopyState::NotChecked,
+                    Err(_) => CopyState::Unreadable,
+                };
+            }
+            Ok(states)
+        };
+        let states = self.call(check).await;
+        self.after.call("chunk_check", shelf).await;
+        states
     }
 }

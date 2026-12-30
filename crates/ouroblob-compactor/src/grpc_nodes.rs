@@ -42,7 +42,9 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::VolumeId;
 use ouroblob_types::crc32c;
 
+use crate::CopyState;
 use crate::Error;
+use crate::ExpectedCopy;
 use crate::ListedChunk;
 use crate::Nodes;
 use crate::VolumeInfo;
@@ -191,6 +193,44 @@ impl<K: Cluster> Nodes for GrpcNodes<K> {
             return Err(Error::Node("it has sent less than it should".to_owned()));
         }
         Ok(data.freeze())
+    }
+
+    async fn chunk_check(&self, shelf: ShelfId, copies: &[ExpectedCopy]) -> Result<Vec<CopyState>, Error> {
+        let chunk = |copy: &ExpectedCopy| replica::ExpectedChunk {
+            volume: copy.offset.volume.get(),
+            position: copy.offset.position,
+            crc32c: copy.crc32c,
+        };
+        let request =
+            replica::ChunkCheckRequest { shelf: shelf.get(), chunks: copies.iter().map(chunk).collect() };
+        let client = self.clients.replica_of(VolumeKey { shelf, volume: VolumeId::new(0) }).await?;
+        let check = async {
+            match client.chunk_check(request).await {
+                // It has just started and doesn't have the shelf yet, or it is an older version
+                Err(status) if [Code::FailedPrecondition, Code::Unimplemented].contains(&status.code()) => {
+                    Ok(vec![CopyState::NotChecked; copies.len()])
+                }
+                answer => Ok(answer?.into_inner().states().map(CopyState::from).collect()),
+            }
+        };
+        let states: Vec<_> = in_time(check).await?;
+        if states.len() != copies.len() {
+            return Err(Error::Node("it has compared something else".to_owned()));
+        }
+        Ok(states)
+    }
+}
+
+impl From<replica::ChunkState> for CopyState {
+    fn from(state: replica::ChunkState) -> Self {
+        match state {
+            replica::ChunkState::NotChecked => Self::NotChecked,
+            replica::ChunkState::Same => Self::Same,
+            replica::ChunkState::Damaged => Self::Damaged,
+            replica::ChunkState::Other => Self::Other,
+            replica::ChunkState::Missing => Self::Missing,
+            replica::ChunkState::Unreadable => Self::Unreadable,
+        }
     }
 }
 

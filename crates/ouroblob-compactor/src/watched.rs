@@ -19,7 +19,9 @@ use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
+use crate::CopyState;
 use crate::Error;
+use crate::ExpectedCopy;
 use crate::ListedChunk;
 use crate::Nodes;
 use crate::VolumeKey;
@@ -263,6 +265,11 @@ impl<N: Nodes> Nodes for Watched<N> {
     async fn volume_read(&self, volume: VolumeKey, range: Range<u64>) -> Result<Bytes, Error> {
         let read = Box::pin(self.nodes.volume_read(volume, range));
         self.call(self.owner(volume.shelf), Purpose::Read, QUICK, read).await
+    }
+
+    async fn chunk_check(&self, shelf: ShelfId, copies: &[ExpectedCopy]) -> Result<Vec<CopyState>, Error> {
+        let check = Box::pin(self.nodes.chunk_check(shelf, copies));
+        self.call(self.owner(shelf), Purpose::Read, CHUNK, check).await
     }
 }
 

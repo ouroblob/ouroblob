@@ -68,6 +68,45 @@ pub trait Nodes {
     ///
     /// When no node has the shelf, or its node fails.
     async fn volume_read(&self, volume: VolumeKey, range: Range<u64>) -> Result<Bytes, Error>;
+
+    /// Compares up to [`MAX_CHECKS`] copies on a shelf with what they should be, without reading
+    /// their data. Returns the state of each. It may stop early, and then the others are
+    /// [`CopyState::NotChecked`].
+    ///
+    /// # Errors
+    ///
+    /// When no node has the shelf, or its node fails.
+    async fn chunk_check(&self, shelf: ShelfId, copies: &[ExpectedCopy]) -> Result<Vec<CopyState>, Error>;
+}
+
+/// The most copies that a node compares for one call.
+pub const MAX_CHECKS: usize = 1024;
+
+/// A copy of a chunk, as the catalog lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExpectedCopy {
+    /// Where it should be.
+    pub offset: Offset,
+    /// The CRC32C of its data.
+    pub crc32c: u32,
+}
+
+/// What a node has found where a copy should be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CopyState {
+    /// Nobody knows.
+    #[default]
+    NotChecked,
+    /// Its header is what it should be.
+    Same,
+    /// Its header is damaged.
+    Damaged,
+    /// Another chunk is there.
+    Other,
+    /// No chunk is there, or the volume is gone, although the disk works.
+    Missing,
+    /// The disk can't read it.
+    Unreadable,
 }
 
 /// Writes a volume, which is there only once it is closed. If this is dropped before,

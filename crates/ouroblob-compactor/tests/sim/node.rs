@@ -77,6 +77,8 @@ pub enum Sick {
     /// It never answers.
     Hangs,
     FailsWrites,
+    /// It can't tell yet what is on its shelf.
+    HasJustStarted,
 }
 
 #[derive(Debug)]
