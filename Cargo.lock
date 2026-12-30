@@ -2402,6 +2402,7 @@ dependencies = [
  "fastrand",
  "futures-util",
  "grpc-compio",
+ "ouroblob-archive",
  "ouroblob-catalog",
  "ouroblob-compactor",
  "ouroblob-gateway",

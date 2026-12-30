@@ -3,6 +3,7 @@
 
 #![allow(clippy::disallowed_methods, reason = "a test may block its thread")]
 
+mod archive;
 mod cluster;
 #[path = "../program/process.rs"]
 #[allow(dead_code, reason = "the tests of the program use the rest")]
