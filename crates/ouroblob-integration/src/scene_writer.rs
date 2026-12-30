@@ -55,7 +55,8 @@ impl Scene {
         assert_eq!(disk.kind, kind);
         assert!(!disk.bad.get(), "a volume goes to {}, which had an error", disk.dir);
         assert!(!disk.hangs(), "a volume goes to {}, which hangs", disk.dir);
-        assert!(shelf.free_bytes().expect("is known") >= GIB, "a volume goes to {}, which is full", disk.dir);
+        let has_room = shelf.free_bytes().expect("is known") >= GIB && !shelf.full();
+        assert!(has_room, "a volume goes to {}, which is full", disk.dir);
         for other in ctl.shelves() {
             if let Some(other_disk) = self.fine_disk(kind, &other) {
                 // One is the new one
