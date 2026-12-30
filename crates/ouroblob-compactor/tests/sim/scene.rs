@@ -73,6 +73,7 @@ impl Scene {
                 faults: Rc::default(),
                 after: Default::default(),
                 is_compactor: false,
+                moved: Rc::default(),
             },
             is_lazy: Rc::default(),
         };
