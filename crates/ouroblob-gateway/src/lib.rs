@@ -1,4 +1,6 @@
 //! The S3 interface of ouroblob: an HTTP server, on top of any [`Store`].
+#[allow(dead_code, reason = "what uses it is still to come")]
+mod auth;
 mod body;
 #[allow(dead_code, reason = "what uses it is still to come")]
 mod clock;
