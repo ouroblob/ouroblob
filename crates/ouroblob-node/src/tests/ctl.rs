@@ -608,6 +608,79 @@ async fn cover(covered: bool) {
 }
 
 #[compio_sim::test]
+async fn test_a_shelf_is_let_go_when_another_disk_is_mounted_over_it() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1, 2]).await;
+    plug_as(1, 9).await;
+    let before = writes();
+    sleep(MEASURED).await;
+    assert_eq!(ids(&process.ctl), [2]);
+    let error = only_problem(&process.ctl).1;
+    assert!(matches!(*error, Error::OtherDisk { shelf, .. } if shelf.get() == 1), "{error}");
+    assert!(writes() == before && is_empty(1).await, "the other disk was used");
+    sleep(SOON).await;
+    assert_eq!(ids(&process.ctl), [3, 2]);
+}
+
+#[compio_sim::test]
+async fn test_a_shelf_is_let_go_when_its_disk_is_unmounted() {
+    let store = MemoryStore::new();
+    for has_uuid in [true, false] {
+        let process = run(&store, &[1, 2]).await;
+        plug_disk(1, 9, "ssd false").await;
+        if !has_uuid {
+            compio::fs::remove_file("/ouroblob/disk1.uuid").await.expect("removes it");
+        }
+        let before = writes();
+        sleep(MEASURED + SOON).await;
+        assert_eq!((ids(&process.ctl), writable(&store)), (vec![2], 1));
+        let error = only_problem(&process.ctl).1;
+        assert!(matches!(*error, Error::NotMounted { .. }), "{error}");
+        assert_eq!(writes(), before, "something was written");
+        plug(1).await;
+        sleep(SOON * 2).await;
+        assert_eq!((ids(&process.ctl), writable(&store)), (vec![1, 2], 2));
+        stop(process).await.expect("stops");
+    }
+}
+
+#[compio_sim::test]
+async fn test_a_shelf_stays_while_nobody_can_tell_which_disk_it_is_on() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1, 2]).await;
+    let looks = OpFilter::any().under("/ouroblob/disk1.uuid").kinds([DiskOp::Read]);
+    let before = (writes(), simulated_disk().ops(&looks));
+    for nth in 1..=3 {
+        simulated_disk().fail_at(nth, EIO, looks.clone());
+    }
+    for _ in 0..3 {
+        sleep(MEASURED).await;
+        assert_eq!((ids(&process.ctl), measured(&process, 0).status), (vec![1, 2], ShelfStatus::Online));
+    }
+    assert_eq!(simulated_disk().ops(&looks), before.1 + 3);
+    assert!(writes() > before.0, "it was not measured");
+}
+
+#[compio_sim::test]
+async fn test_a_shelf_is_not_blamed_for_a_directory_that_is_gone() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1, 2]).await;
+    sleep(Duration::from_secs(25)).await;
+    // It is measured 5 seconds later, before the next search is done
+    let search = OpFilter::any().under("/ouroblob").kinds([DiskOp::ReadDir]);
+    simulated_disk().pause_at(1, SOON, search);
+    cover(true).await;
+    sleep(SOON).await;
+    assert_eq!(ids(&process.ctl), [1, 2]);
+    assert_eq!(measured(&process, 0).status, ShelfStatus::Online);
+    sleep(SOON).await;
+    assert_eq!(ids(&process.ctl), [0; 0]);
+    cover(false).await;
+    sleep(MEASURED + SOON).await;
+    assert_eq!((ids(&process.ctl), writable(&store)), (vec![1, 2], 2));
+}
+
+#[compio_sim::test]
 async fn test_a_disk_that_moves_with_its_directory_is_used_there() {
     let store = MemoryStore::new();
     let process = run(&store, &[1, 2]).await;
