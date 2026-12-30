@@ -67,6 +67,8 @@ macro_rules! catalog_tests {
         crate::catalog::tests::catalog_tests! { @each record_catalog, $store, { $(#[$attr])+ },
             test_a_commit_whose_answer_is_lost_has_worked
             test_a_commit_never_comes_back_over_a_later_one
+            test_a_change_that_is_overtaken_is_done_after_that
+            test_nobody_is_told_what_nobody_can_know
             test_a_commit_does_not_bring_back_what_was_deleted
             test_an_object_from_an_upload_never_comes_back_either
             test_a_part_never_comes_back_over_a_later_one

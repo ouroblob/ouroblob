@@ -16,6 +16,7 @@ use crate::Contents;
 use crate::Headers;
 use crate::catalog::tests::chunk;
 use crate::catalog::tests::object;
+use crate::key;
 use crate::object::FirstTry;
 use crate::upload::tests::complete;
 use crate::upload::tests::part;
@@ -246,4 +247,66 @@ fn test_an_upload_is_not_thrown_away_if_the_object_has_changed_since_it_stopped(
         }
     }
     assert!(conflicts > 0);
+}
+
+/// Makes an object that has lost all its parts, as the compactor finds it, and an upload.
+fn empty_object() -> (MemoryCatalog, Uuid) {
+    let (catalog, gone) = upload();
+    all(complete(&catalog, BUCKET, "a", gone, &PARTS)).expect("completes it");
+    for (number, _) in PARTS {
+        all(catalog.record_remove(&key::part(gone, number).expect("a good number"))).expect("deletes it");
+    }
+    let upload = all(start(&catalog, BUCKET, "a", &PARTS));
+    (catalog, upload)
+}
+
+#[test]
+fn test_nothing_is_confirmed_that_the_compactor_has_deleted() {
+    // Each is stopped after each of its steps, while the other one does all of its own
+    for is_compactor_first in [false, true] {
+        for change in 0..4 {
+            let (mut done, mut unsure) = (0, 0);
+            for count in 0.. {
+                let (catalog, upload) = empty_object();
+                let mut user = pin!(async {
+                    let condition = if change == 1 { Condition::IfMatch("whole") } else { Condition::None };
+                    match change {
+                        0 | 1 => catalog.object_commit(BUCKET, "a", object(1), condition).await.map(|_| ()),
+                        2 => complete(&catalog, BUCKET, "a", upload, &PARTS).await.map(|_| ()),
+                        _ => catalog.object_delete(BUCKET, "a", None).await.map(|_| ()),
+                    }
+                });
+                let mut compactor = pin!(catalog.object_drop_empty(BUCKET, "a", Duration::ZERO));
+                let (result, dropped, is_over) = if is_compactor_first {
+                    let dropped = steps(compactor.as_mut(), count);
+                    let is_over = dropped.is_some();
+                    (all(user), dropped.unwrap_or_else(|| all(compactor)), is_over)
+                } else {
+                    let result = steps(user.as_mut(), count);
+                    let is_over = result.is_some();
+                    let dropped = all(compactor);
+                    (result.unwrap_or_else(|| all(user)), dropped, is_over)
+                };
+                dropped.expect("the store works");
+                let found = all(catalog.object_get(BUCKET, "a", Read::Fresh)).expect("reads it");
+                match (&result, change) {
+                    (Ok(()), 3) => assert_eq!(found, None, "{count}"),
+                    (Ok(()), 2) => assert_eq!(all(read(&catalog, BUCKET, "a")).map(|all| all.len()), Some(2)),
+                    (Ok(()), _) => assert_eq!(found.expect("it is confirmed").etag, "1", "{count}"),
+                    // Then the user knows that it isn't sure, and a client asks again
+                    (Err(Error::Busy), 0 | 2) => unsure += 1,
+                    (Err(Error::Conflict | Error::ConditionFailed { .. }), 1) => unsure += 1,
+                    (Err(error), _) => panic!("{change} {count}: {error:?}"),
+                }
+                done += u32::from(result.is_ok());
+                if is_over {
+                    break;
+                }
+            }
+            assert!(done > 0, "{change}");
+            // A condition also fails once the compactor is done
+            let is_unsure = if is_compactor_first { change == 1 } else { change < 3 };
+            assert_eq!(unsure > 0, is_unsure, "{change} {is_compactor_first} {unsure}");
+        }
+    }
 }

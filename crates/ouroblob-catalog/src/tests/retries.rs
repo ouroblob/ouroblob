@@ -18,6 +18,7 @@ use crate::NewUpload;
 use crate::ObjectRecord;
 use crate::catalog::tests::Store;
 use crate::catalog::tests::chunk;
+use crate::catalog::tests::etag;
 use crate::catalog::tests::etag_of;
 use crate::catalog::tests::new_bucket;
 use crate::catalog::tests::object;
@@ -93,6 +94,83 @@ pub(crate) async fn test_a_commit_does_not_bring_back_what_was_deleted<S: Store>
             _ => assert!(matches!(result, Err(Error::Conflict)), "{lost:?} {condition:?}: {result:?}"),
         }
         assert_eq!(found, None, "{lost:?} {condition:?}");
+    }
+}
+
+/// The object at "a" in a bucket, which another process changes at the next write of the first.
+async fn overtake<S: Store>(
+    store: &S,
+    meanwhile: impl AsyncFnOnce(RecordCatalog<S::Records>, String) + 'static,
+) -> (RecordCatalog<Lossy<S::Records>>, RecordCatalog<S::Records>, String) {
+    let (lossy, other) = (Lossy::new(store.records().await), store.join().await);
+    let bucket = new_bucket(store, &other).await;
+    other.object_commit(&bucket, "a", object(0), Condition::None).await.expect("writes it");
+    let (process, of) = (other.clone(), bucket.clone());
+    lossy.lose("object:", Lost::Overtaken, async move { meanwhile(process, of).await });
+    (RecordCatalog::new(lossy), other, bucket)
+}
+
+pub(crate) async fn test_a_change_that_is_overtaken_is_done_after_that<S: Store>(store: &S) {
+    for others in [1, 3] {
+        let replace = async move |other: RecordCatalog<S::Records>, bucket: String| {
+            for number in 0..others {
+                let (new, last) = (object(10 * number + 10), (10 * number).to_string());
+                let commit = other.object_commit(&bucket, "a", new, Condition::IfMatch(&last));
+                commit.await.expect("nobody else was there");
+            }
+        };
+        let (catalog, other, bucket) = overtake(store, replace).await;
+        let replaced = catalog.object_commit(&bucket, "a", object(1), Condition::None).await;
+        assert_eq!(etag(replaced.expect("writes it")), Some((10 * others).to_string()));
+        assert_eq!(etag_of(&other, &bucket, "a", Read::Fresh).await, text("1"));
+
+        let (catalog, other, bucket) = overtake(store, replace).await;
+        let deleted = catalog.object_delete(&bucket, "a", None).await;
+        assert_eq!(etag(deleted.expect("deletes it")), Some((10 * others).to_string()));
+        assert_eq!(etag_of(&other, &bucket, "a", Read::Fresh).await, None);
+
+        let (catalog, other, bucket) = overtake(store, replace).await;
+        let upload = start(&other, &bucket, "a", &[(1, 10)]).await;
+        let parts = [(1, "10".to_owned())];
+        let complete =
+            catalog.upload_complete(&bucket, "a", upload, &parts, "all".into(), None, Condition::None);
+        complete.await.expect("completes it");
+        assert_eq!(etag_of(&other, &bucket, "a", Read::Fresh).await, text("all"));
+    }
+}
+
+pub(crate) async fn test_nobody_is_told_what_nobody_can_know<S: Store>(store: &S) {
+    // More objects than a record remembers, or a new one after the old was deleted
+    for is_deleted in [false, true] {
+        let replace = async move |other: RecordCatalog<S::Records>, bucket: String| {
+            if is_deleted {
+                other.object_delete(&bucket, "a", None).await.expect("deletes it");
+            }
+            for _ in 0..if is_deleted { 1 } else { 9 } {
+                other.object_commit(&bucket, "a", object(2), Condition::None).await.expect("writes it");
+            }
+        };
+        let (catalog, other, bucket) = overtake(store, replace).await;
+        let result = catalog.object_commit(&bucket, "a", object(1), Condition::None).await;
+        assert!(matches!(result, Err(Error::Busy)), "{result:?}");
+        assert_eq!(etag_of(&other, &bucket, "a", Read::Fresh).await, text("2"));
+
+        let (catalog, other, bucket) = overtake(store, replace).await;
+        let result = catalog.object_delete(&bucket, "a", None).await;
+        // For a moment there was none, and that is all that a delete promises
+        assert!(if is_deleted { result.is_ok() } else { matches!(result, Err(Error::Busy)) }, "{result:?}");
+        assert_eq!(etag_of(&other, &bucket, "a", Read::Fresh).await, text("2"));
+
+        let (catalog, other, bucket) = overtake(store, replace).await;
+        let upload = start(&other, &bucket, "a", &[(1, 10)]).await;
+        let parts = [(1, "10".to_owned())];
+        let complete = async || {
+            catalog.upload_complete(&bucket, "a", upload, &parts, "all".into(), None, Condition::None).await
+        };
+        // The upload stays, so the client can ask again until it is sure
+        let results = [complete().await, complete().await, complete().await];
+        assert!(matches!(results, [Err(Error::Busy), Err(Error::Busy), Ok(_)]), "{results:?}");
+        assert_eq!(etag_of(&other, &bucket, "a", Read::Fresh).await, text("all"));
     }
 }
 
