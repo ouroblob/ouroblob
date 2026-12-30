@@ -2,7 +2,6 @@
 
 use std::collections::BTreeSet;
 use std::time::Duration;
-use std::time::Instant;
 
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Chunk;
@@ -13,7 +12,9 @@ use ouroblob_catalog::ObjectRecord;
 use ouroblob_catalog::Read;
 use ouroblob_catalog::Upload;
 use ouroblob_meta::Cluster;
+use ouroblob_meta::Meta;
 use ouroblob_meta::now_ms;
+use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
 use crate::Compactor;
@@ -28,6 +29,8 @@ const PAGE: usize = 1000;
 /// What is the same for all that is found in a bucket.
 #[derive(Clone, Copy, Debug)]
 struct Walk<'a> {
+    /// The shelves that were lost when it began.
+    lost: &'a BTreeSet<ShelfId>,
     listed: &'a ListedVolumes,
     bucket: &'a str,
     bucket_id: Uuid,
@@ -35,34 +38,35 @@ struct Walk<'a> {
     replicas: usize,
 }
 
-impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
-    /// Looks at the copies of all chunks if that was a while ago or more shelves are gone,
-    /// and repairs them. Also deletes the parts that belong to nothing.
-    pub(crate) async fn repair_all(&self) -> Result<(), Error> {
-        let (now, lost) = (Instant::now(), self.shelves.lost());
-        let is_done = |(at, known): &(Instant, BTreeSet<_>)| {
-            at.elapsed() < self.options.repair_interval && lost.is_subset(known)
-        };
-        if self.walked.borrow().as_ref().is_some_and(is_done) {
-            return Ok(());
-        }
+impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
+    /// Looks at the copies of all chunks, and repairs them. Also deletes the parts that belong
+    /// to nothing. Returns whether it got to the end before more shelves than these were
+    /// `lost`.
+    pub(crate) async fn walk(&self, lost: &BTreeSet<ShelfId>) -> Result<bool, Error> {
         self.catalog.part_clean(self.options.min_age).await?;
         let listed = ListedVolumes::new(self.known.damaged());
         self.parts_note(&listed).await?;
         for (bucket, record) in self.catalog.bucket_list().await? {
             let walk = Walk {
+                lost,
                 listed: &listed,
                 bucket: &bucket,
                 bucket_id: record.id,
                 replicas: record.replicas as usize,
             };
             // First, as an upload can become an object in the meantime
-            self.uploads_repair(walk).await?;
-            self.objects_repair(walk).await?;
+            if !self.uploads_repair(walk).await? || !self.objects_repair(walk).await? {
+                return Ok(false);
+            }
         }
         self.note_listed(listed);
-        self.walked.replace(Some((now, lost)));
-        Ok(())
+        Ok(true)
+    }
+
+    /// Does what can't wait. Returns whether to go on with the next page.
+    async fn may_go_on(&self, walk: Walk<'_>) -> bool {
+        self.pause().await;
+        !self.are_more_lost(walk.lost)
     }
 
     /// Notes the chunks of all parts. A list of uploads leaves out those that somebody has
@@ -80,9 +84,9 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         Ok(())
     }
 
-    async fn uploads_repair(&self, walk: Walk<'_>) -> Result<(), Error> {
+    async fn uploads_repair(&self, walk: Walk<'_>) -> Result<bool, Error> {
         let mut last: Option<Upload> = None;
-        loop {
+        while self.may_go_on(walk).await {
             let after = last.as_ref().map(|upload| (upload.name.as_str(), Some(upload.id)));
             let mut page = self.catalog.upload_list(walk.bucket, "", after, PAGE).await?;
             for upload in &page {
@@ -93,10 +97,11 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                 }
             }
             if page.len() < PAGE {
-                return Ok(());
+                return Ok(true);
             }
             last = page.pop();
         }
+        Ok(false)
     }
 
     async fn upload_repair(&self, walk: Walk<'_>, upload: &Upload) -> Result<(), Error> {
@@ -114,9 +119,12 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         }
     }
 
-    async fn objects_repair(&self, walk: Walk<'_>) -> Result<(), Error> {
+    async fn objects_repair(&self, walk: Walk<'_>) -> Result<bool, Error> {
         let mut after = Some(String::new());
         while let Some(start) = after {
+            if !self.may_go_on(walk).await {
+                return Ok(false);
+            }
             let page = self.catalog.object_list(walk.bucket, "", "", &start, PAGE).await?;
             for (name, object) in &page.objects {
                 let owner = ChunkOwner::object(walk.bucket_id, name)?;
@@ -129,7 +137,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             }
             after = page.next;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Repairs the chunks of an object. Returns whether it has any part.

@@ -16,6 +16,7 @@ mod grpc_writer;
 mod known;
 mod listed;
 mod look;
+mod mend;
 mod node_clients;
 mod nodes;
 mod numbers;

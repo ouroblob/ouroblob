@@ -8,6 +8,7 @@ use ouroblob_catalog::Catalog;
 use ouroblob_catalog::GroupRecord;
 use ouroblob_catalog::GroupVolume;
 use ouroblob_meta::Cluster;
+use ouroblob_meta::Meta;
 
 use crate::Compactor;
 use crate::Error;
@@ -33,14 +34,14 @@ enum State {
     Lost,
 }
 
-impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
+impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Deletes the groups that nothing uses, and returns the volumes of those that are hardly
     /// used. Their chunks should go into new groups.
     pub(crate) async fn groups_look(&self) -> VecDeque<Source> {
         let mut sources = VecDeque::new();
         let groups = self.survey.borrow().all_groups();
         for group in &groups {
-            self.pause().await;
+            self.step().await;
             if !self.survey.borrow().groups.contains_key(&group.id) {
                 continue;
             }

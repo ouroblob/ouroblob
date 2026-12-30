@@ -24,6 +24,15 @@ use crate::volume_chunks::UsedChunk;
 const WRITES: usize = 8;
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
+    /// Writes what is used of groups as copies, one volume after the other.
+    pub(crate) async fn groups_scatter(&self, sources: VecDeque<Source>) -> Result<(), Error> {
+        for source in sources {
+            self.step().await;
+            self.sources_scatter(&mut [source].into()).await?;
+        }
+        Ok(())
+    }
+
     /// Writes the used chunks of these volumes as copies. Returns whether these were all.
     pub(crate) async fn sources_scatter(&self, sources: &mut VecDeque<Source>) -> Result<bool, Error> {
         let replicas = self.cluster.config_get(BUCKET_REPLICAS).await.map_err(Error::Cluster)?;

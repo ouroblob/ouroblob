@@ -6,6 +6,7 @@ use std::time::Instant;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::GroupRecord;
 use ouroblob_meta::Cluster;
+use ouroblob_meta::Meta;
 
 use crate::Compactor;
 use crate::Nodes;
@@ -16,7 +17,7 @@ use crate::presence::Presence;
 /// How often to look which nodes there are, and what can be deleted.
 const PAUSE_EVERY: Duration = Duration::from_secs(5);
 
-impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
+impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Looks which nodes and shelves there are now, and frees the space of what nothing has
     /// used for a while, if that was not done a moment ago. All that takes long calls this
     /// again and again.

@@ -1,6 +1,7 @@
 //! How groups are saved that have lost volumes, or have damaged ones.
 
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::collections::VecDeque;
 
 use ouroblob_catalog::Catalog;
@@ -9,6 +10,7 @@ use ouroblob_meta::Cluster;
 use ouroblob_meta::GROUP_DATA;
 use ouroblob_meta::GROUP_PARITY;
 use ouroblob_meta::Meta;
+use ouroblob_types::ShelfId;
 
 use crate::Compactor;
 use crate::Error;
@@ -21,8 +23,9 @@ const ATTEMPTS: u32 = 3;
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Writes anew what is used of the groups that have lost or damaged volumes, first of
     /// those with the fewest volumes left. One that fails doesn't stop the others, and is
-    /// tried again later and later.
-    pub(crate) async fn groups_rescue(&self) {
+    /// tried again later and later. Returns whether it got to the end before more shelves
+    /// were lost.
+    pub(crate) async fn groups_rescue(&self, shelves: &BTreeSet<ShelfId>) -> bool {
         let mut damaged = Vec::new();
         let groups = self.survey.borrow().all_groups();
         for group in &groups {
@@ -33,6 +36,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         }
         damaged.sort_by_key(|(lost, _)| Reverse(*lost));
         for (lost, group) in damaged {
+            self.pause().await;
+            if self.are_more_lost(shelves) {
+                return false;
+            }
             let sources = self.group_sources(&group, true);
             // Without any, it only waits to be deleted
             if sources.is_empty() {
@@ -51,7 +58,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     tracing::error!(group = %group.id, lost, ?error, "can't save all that a group has");
                 }
             }
+            self.group_tend(&group).await;
         }
+        true
     }
 
     /// Moves what is used in these volumes of a group. Returns whether that was all.

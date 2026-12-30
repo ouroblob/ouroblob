@@ -1,6 +1,5 @@
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::pin::pin;
 use std::rc::Rc;
@@ -17,7 +16,6 @@ use ouroblob_meta::Cluster;
 
 use ouroblob_meta::Meta;
 use ouroblob_types::NodeId;
-use ouroblob_types::ShelfId;
 
 use crate::CompactorOptions;
 use crate::Error;
@@ -26,6 +24,7 @@ use crate::Numbers;
 use crate::VolumeKey;
 use crate::cluster_view::ClusterView;
 use crate::known::KnownVolumes;
+use crate::mend::Mended;
 use crate::presence::Shelves;
 use crate::rate::Rate;
 use crate::survey::Survey;
@@ -61,8 +60,7 @@ pub struct Compactor<C, M, N> {
     pub(crate) survey: RefCell<Survey>,
     /// When it was last looked for what can't wait.
     pub(crate) paused: Cell<Option<Instant>>,
-    /// When the copies of all chunks were last looked at, and which shelves were gone.
-    pub(crate) walked: RefCell<Option<(Instant, BTreeSet<ShelfId>)>>,
+    pub(crate) mended: RefCell<Option<Mended>>,
     /// What was done in this round.
     numbers: Cell<Numbers>,
 }
@@ -94,7 +92,7 @@ impl<C, M, N> Compactor<C, M, N> {
             survey: RefCell::default(),
             paused: Cell::default(),
             shelves: Shelves::new(options.repair_after),
-            walked: RefCell::default(),
+            mended: RefCell::default(),
             numbers: Cell::default(),
         })
     }
@@ -118,16 +116,16 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
 
     async fn round_with(&self) -> Result<(), Error> {
         self.survey_take().await?;
+        self.step().await;
         self.free_all().await;
-        let mut sources = self.groups_look().await;
-        self.groups_rescue().await;
+        let sources = self.groups_look().await;
         // What a group leaves that fails takes space until it is old
         let may_make = self.group_failed.get().is_none_or(|at| at.elapsed() >= self.options.repair_interval);
         let made = match self.scheme().await? {
             Some(scheme) if may_make => self.groups_make(scheme, sources).await,
             Some(_) => Ok(()),
             // There should be no groups any more
-            None => self.sources_scatter(&mut sources).await.map(drop),
+            None => self.groups_scatter(sources).await,
         };
         if let Err(error) = made {
             self.group_failed.set(Some(Instant::now()));
@@ -136,7 +134,7 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
         }
         // What fills no group stays as copies
         self.empty_all().await;
-        self.repair_all().await
+        Ok(())
     }
 }
 

@@ -5,6 +5,7 @@ use std::time::Instant;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
+use ouroblob_meta::Meta;
 
 use crate::Compactor;
 use crate::Error;
@@ -14,12 +15,12 @@ use crate::VolumeKey;
 use crate::VolumeKind;
 use crate::known::Known;
 
-impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
+impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Frees what it can of the volumes that are in no group. One that fails doesn't stop
     /// the others.
     pub(crate) async fn free_all(&self) {
         for volume in &self.old_volumes() {
-            self.pause().await;
+            self.step().await;
             if self.survey.borrow().is_free(volume.key) {
                 self.volume_tend(volume).await;
             }
@@ -41,7 +42,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Moves what is used out of the volumes that hold little of it, and are in no group.
     pub(crate) async fn empty_all(&self) {
         for volume in &self.old_volumes() {
-            self.pause().await;
+            self.step().await;
             if !self.survey.borrow().is_free(volume.key) {
                 continue;
             }

@@ -16,6 +16,7 @@ use ouroblob_catalog::ChunkOwner;
 use ouroblob_catalog::GroupVolume;
 use ouroblob_group::Scheme;
 use ouroblob_meta::Cluster;
+use ouroblob_meta::Meta;
 use ouroblob_meta::Node;
 use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
@@ -60,7 +61,7 @@ impl Default for Moves {
     }
 }
 
-impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
+impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Makes groups of the sources and of the old volumes that are in none, as long as
     /// there is enough for a full one.
     pub(crate) async fn groups_make(
@@ -71,7 +72,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         sources.extend(self.old_sources());
         let full = self.options.group_volume * scheme.data() as u64;
         loop {
-            self.pause().await;
+            self.step().await;
             if sources.iter().map(|source| source.bytes).sum::<u64>() < full {
                 return Ok(());
             }
