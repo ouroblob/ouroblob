@@ -29,7 +29,7 @@ const SECRET_KEY: &str = "secret";
 
 /// A server with a store in memory, and a client that signs its requests.
 pub(crate) struct Client {
-    server: Server,
+    pub(crate) server: Server,
 }
 
 /// What the server answers.

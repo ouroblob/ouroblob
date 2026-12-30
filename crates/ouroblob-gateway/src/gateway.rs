@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
+use std::sync::PoisonError;
 use std::sync::RwLock;
 use std::time::Instant;
 use std::time::SystemTime;
@@ -76,7 +77,7 @@ pub fn metrics(page: &mut Page) {
 /// What all threads need to know to understand a request.
 #[derive(Debug)]
 pub(crate) struct Settings {
-    pub(crate) keys: Keys,
+    pub(crate) keys: RwLock<Arc<Keys>>,
     pub(crate) domain: Option<String>,
     pub(crate) region: Option<String>,
     /// How connections are encrypted, if they are.
@@ -124,7 +125,8 @@ impl<S: Store> Gateway<S> {
             let decoded_path = decode_path(path).ok_or_else(wrong_uri)?;
             let mut query = Query::parse(head.uri.query().unwrap_or_default()).ok_or_else(wrong_uri)?;
             let now = SystemTime::now();
-            let access = self.settings.keys.check(method, &decoded_path, &query, &head.headers, now)?;
+            let keys = self.settings.keys.read().unwrap_or_else(PoisonError::into_inner).clone();
+            let access = keys.check(method, &decoded_path, &query, &head.headers, now)?;
             let mut headers = head.headers.clone();
             if access.is_presigned {
                 auth::take_headers(&mut query, &mut headers)?;
