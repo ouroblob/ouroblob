@@ -342,3 +342,7 @@ impl Drop for Listening {
         self.0.lock().has_listener = false;
     }
 }
+
+#[cfg(test)]
+#[path = "tests/meta_cache.rs"]
+pub(crate) mod tests;
