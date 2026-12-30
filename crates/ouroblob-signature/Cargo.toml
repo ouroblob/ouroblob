@@ -1,0 +1,19 @@
+[package]
+name = "ouroblob-signature"
+description = "The signatures of S3 requests, for those who make them and those who check them"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+hmac.workspace = true
+hyper.workspace = true
+percent-encoding.workspace = true
+sha2.workspace = true
+time.workspace = true

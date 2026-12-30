@@ -20,7 +20,6 @@ cyper-core.workspace = true
 futures-channel.workspace = true
 futures-rustls.workspace = true
 futures-util = { workspace = true, features = ["io", "std"] }
-hmac.workspace = true
 httpdate.workspace = true
 hyper.workspace = true
 md-5.workspace = true
@@ -28,7 +27,7 @@ ouroblob-catalog.workspace = true
 ouroblob-meta.workspace = true
 ouroblob-metrics.workspace = true
 ouroblob-sdk.workspace = true
-percent-encoding.workspace = true
+ouroblob-signature.workspace = true
 quick-xml.workspace = true
 rustix = { workspace = true, features = ["net"] }
 serde.workspace = true
