@@ -13,7 +13,6 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeInfo;
-use crate::cluster_view::ClusterView;
 use crate::placement::node_pick;
 use crate::volume_chunks::UsedChunk;
 use crate::volume_chunks::used_chunks;
@@ -24,17 +23,18 @@ const MOVES: usize = 8;
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Moves the used chunks of a volume to others. If it stops early, those that were
     /// moved aren't used in this one any more.
-    pub(crate) async fn volume_empty(&self, view: &ClusterView, volume: &VolumeInfo) -> Result<(), Error> {
+    pub(crate) async fn volume_empty(&self, volume: &VolumeInfo) -> Result<(), Error> {
         let chunks = used_chunks(&self.catalog, &self.nodes, &self.rate, volume.key);
-        let moves = chunks.map(move |used| async move { self.chunk_move(view, used?).await });
+        let moves = chunks.map(move |used| async move { self.chunk_move(used?).await });
         pin!(moves.buffer_unordered(MOVES)).try_collect().await
     }
 
     /// Writes one more copy of a chunk, and puts it in the place of the one in the
     /// volume that is emptied.
-    async fn chunk_move(&self, view: &ClusterView, used: UsedChunk) -> Result<(), Error> {
+    async fn chunk_move(&self, used: UsedChunk) -> Result<(), Error> {
         let UsedChunk { listed, owner, chunk } = used;
         let from = listed.offset;
+        let view = self.view();
         let others: Vec<_> = chunk.offsets.iter().copied().filter(|offset| *offset != from).collect();
         let used: Vec<_> =
             others.iter().filter_map(|offset| view.shelves.get(&offset.shelf).copied()).collect();

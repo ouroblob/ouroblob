@@ -12,7 +12,6 @@ use crate::Nodes;
 use crate::VolumeInfo;
 use crate::VolumeKey;
 use crate::VolumeKind;
-use crate::cluster_view::ClusterView;
 use crate::known::Known;
 use crate::survey::Survey;
 
@@ -32,7 +31,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     }
 
     /// Moves what is used out of the volumes that hold little of it, and are in no group.
-    pub(crate) async fn empty_all(&self, view: &ClusterView, survey: &Survey) {
+    pub(crate) async fn empty_all(&self, survey: &Survey) {
         for volume in self.old_volumes(survey) {
             let Some(Known::Used { usage, .. }) = self.known.get(volume.key) else { continue };
             if !usage.is_little(self.options.max_used) {
@@ -47,7 +46,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                     continue;
                 }
             }
-            match self.volume_empty(view, volume).await {
+            match self.volume_empty(volume).await {
                 Ok(()) => {
                     self.known.forget(volume.key);
                     self.volume_is_over(volume).await;

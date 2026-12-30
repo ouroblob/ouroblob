@@ -35,9 +35,9 @@ impl Survey {
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Finds out which volumes and groups there are. A shelf that fails is left out, but
     /// without the groups nothing can be done.
-    pub(crate) async fn survey(&self, shelves: impl Iterator<Item = ShelfId>) -> Result<Survey, Error> {
+    pub(crate) async fn survey(&self) -> Result<Survey, Error> {
         let mut survey = Survey::default();
-        for shelf in shelves {
+        for shelf in self.view().shelves.keys().copied() {
             match self.nodes.volume_list(shelf).await {
                 Ok(volumes) => {
                     let volumes = volumes.into_iter().map(|volume| (volume.key, volume)).collect();

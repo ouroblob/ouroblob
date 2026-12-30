@@ -12,7 +12,6 @@ use ouroblob_types::Stopwatch;
 use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
-use crate::cluster_view::ClusterView;
 use crate::placement::node_pick;
 use crate::presence::Presence;
 
@@ -21,7 +20,6 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// lost once there are enough others.
     pub(crate) async fn chunk_repair(
         &self,
-        view: &ClusterView,
         owner: &ChunkOwner,
         chunk: &Chunk,
         replicas: usize,
@@ -32,7 +30,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             return Ok(());
         }
         let started = Stopwatch::start();
-        let added = self.copies_add(view, owner, chunk, &kept, replicas).await?;
+        let added = self.copies_add(owner, chunk, &kept, replicas).await?;
         kept.extend(&added);
         if kept.len() < replicas {
             if added.is_empty() {
@@ -53,12 +51,12 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// nodes for them, and returns where they are.
     async fn copies_add(
         &self,
-        view: &ClusterView,
         owner: &ChunkOwner,
         chunk: &Chunk,
         kept: &[Offset],
         replicas: usize,
     ) -> Result<Vec<Offset>, Error> {
+        let view = self.view();
         let mut used: Vec<NodeId> =
             kept.iter().filter_map(|offset| view.shelves.get(&offset.shelf).copied()).collect();
         let (mut added, mut data) = (Vec::new(), None);

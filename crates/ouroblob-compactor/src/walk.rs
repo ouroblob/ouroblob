@@ -20,7 +20,6 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
-use crate::cluster_view::ClusterView;
 use crate::listed::ListedVolumes;
 use crate::survey::Survey;
 
@@ -30,7 +29,6 @@ const PAGE: usize = 1000;
 /// What is the same for all that is found in a bucket.
 #[derive(Clone, Copy, Debug)]
 struct Walk<'a> {
-    view: &'a ClusterView,
     survey: &'a Survey,
     listed: &'a ListedVolumes,
     bucket: &'a str,
@@ -42,7 +40,7 @@ struct Walk<'a> {
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Looks at the copies of all chunks if that was a while ago or more shelves are gone,
     /// and repairs them. Also deletes the parts that belong to nothing.
-    pub(crate) async fn repair_all(&self, view: &ClusterView, survey: &Survey) -> Result<(), Error> {
+    pub(crate) async fn repair_all(&self, survey: &Survey) -> Result<(), Error> {
         let (now, lost) = (Instant::now(), self.shelves.lost());
         let is_done = |(at, known): &(Instant, BTreeSet<_>)| {
             at.elapsed() < self.options.repair_interval && lost.is_subset(known)
@@ -55,7 +53,6 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         self.parts_note(&listed).await?;
         for (bucket, record) in self.catalog.bucket_list().await? {
             let walk = Walk {
-                view,
                 survey,
                 listed: &listed,
                 bucket: &bucket,
@@ -182,7 +179,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             chunk.offsets.iter().any(|offset| walk.survey.grouped.contains_key(&VolumeKey::from(*offset)))
         };
         for chunk in chunks.iter().filter(|chunk| !is_grouped(chunk)) {
-            if let Err(error) = self.chunk_repair(walk.view, owner, chunk, walk.replicas).await {
+            if let Err(error) = self.chunk_repair(owner, chunk, walk.replicas).await {
                 self.note_problem();
                 tracing::warn!(%owner, %error, "can't repair a chunk");
             }

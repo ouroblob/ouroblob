@@ -26,7 +26,6 @@ use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
 use crate::VolumeKind;
-use crate::cluster_view::ClusterView;
 use crate::group_source::Source;
 use crate::group_source::Taken;
 use crate::group_writer::GroupWriter;
@@ -52,7 +51,6 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// there is enough for a full one, or something is urgent.
     pub(crate) async fn groups_make(
         &self,
-        view: &ClusterView,
         survey: &mut Survey,
         scheme: Scheme,
         mut sources: VecDeque<Source>,
@@ -64,7 +62,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             if bytes < full && !sources.iter().any(|source| source.is_urgent) {
                 return Ok(());
             }
-            let Some(places) = self.pick_places(view, scheme) else { return Ok(()) };
+            let Some(places) = self.pick_places(scheme) else { return Ok(()) };
             // Smaller volumes rather than empty ones
             let limit = (bytes / scheme.data() as u64).clamp(full / 1024, self.options.group_volume);
             let writer = GroupWriter::new(&self.nodes, scheme, places, limit);
@@ -73,7 +71,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                 Ok(false) => return Ok(()),
                 Err(error) => {
                     if let Error::Damaged { volume, .. } = &error
-                        && let Some(node) = view.shelves.get(&volume.shelf)
+                        && let Some(node) = self.view().shelves.get(&volume.shelf)
                     {
                         self.distrusted.borrow_mut().insert(*node, Instant::now());
                     }
@@ -194,13 +192,13 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
 
     /// Returns a node for each volume of a group, all of them different, if there are enough
     /// with room. One whose disk has damaged a new volume isn't used for a while.
-    fn pick_places(&self, view: &ClusterView, scheme: Scheme) -> Option<Vec<NodeId>> {
+    fn pick_places(&self, scheme: Scheme) -> Option<Vec<NodeId>> {
         let mut distrusted = self.distrusted.borrow_mut();
         distrusted.retain(|_, at| at.elapsed() < DISTRUST);
         // A node that others can't reach takes no whole volumes
         let is_fit =
             |node: &&Node| !node.record.replica_address.is_empty() && !distrusted.contains_key(&node.id);
-        let nodes: Vec<_> = view.nodes.iter().filter(is_fit).cloned().collect();
+        let nodes: Vec<_> = self.view().nodes.iter().filter(is_fit).cloned().collect();
         let mut places = Vec::new();
         while places.len() < scheme.volumes() {
             places.push(node_pick(&nodes, &places, None)?);

@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::pin::pin;
+use std::rc::Rc;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -52,6 +53,8 @@ pub struct Compactor<C, M, N> {
     group_failed: Cell<Option<Instant>>,
     /// The nodes that have damaged a new volume of a group, and when.
     pub(crate) distrusted: RefCell<HashMap<NodeId, Instant>>,
+    /// The nodes and shelves as they were a moment ago.
+    pub(crate) view: RefCell<Rc<ClusterView>>,
     pub(crate) shelves: Shelves,
     /// When the copies of all chunks were last looked at, and which shelves were gone.
     pub(crate) walked: RefCell<Option<(Instant, BTreeSet<ShelfId>)>>,
@@ -81,6 +84,7 @@ impl<C, M, N> Compactor<C, M, N> {
             saved: RefCell::default(),
             group_failed: Cell::default(),
             distrusted: RefCell::default(),
+            view: RefCell::default(),
             shelves: Shelves::new(options.repair_after),
             walked: RefCell::default(),
             numbers: Cell::default(),
@@ -96,31 +100,30 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
     /// When it can't find out which nodes there are.
     pub async fn round(&self) -> Result<Numbers, ouroblob_meta::Error> {
         self.numbers.take();
-        let view = ClusterView::read(&self.cluster).await?;
-        self.shelves.update(&view);
-        if let Err(error) = self.round_with(&view).await {
+        self.look_around().await?;
+        if let Err(error) = self.round_with().await {
             self.note_problem();
             tracing::warn!(%error, "a round has stopped early");
         }
         Ok(self.numbers.get())
     }
 
-    async fn round_with(&self, view: &ClusterView) -> Result<(), Error> {
-        let mut survey = self.survey(view.shelves.keys().copied()).await?;
+    async fn round_with(&self) -> Result<(), Error> {
+        let mut survey = self.survey().await?;
         self.free_all(&survey).await;
         let sources = self.groups_look(&survey).await;
         // What a group leaves that fails takes space until it is old
         let may_make = self.group_failed.get().is_none_or(|at| at.elapsed() >= self.options.repair_interval);
         if let Some(scheme) = self.scheme().await?.filter(|_| may_make)
-            && let Err(error) = self.groups_make(view, &mut survey, scheme, sources).await
+            && let Err(error) = self.groups_make(&mut survey, scheme, sources).await
         {
             self.group_failed.set(Some(Instant::now()));
             self.note_problem();
             tracing::warn!(%error, "can't make a group");
         }
         // What fills no group stays as copies
-        self.empty_all(view, &survey).await;
-        self.repair_all(view, &survey).await
+        self.empty_all(&survey).await;
+        self.repair_all(&survey).await
     }
 
     /// Returns what the config says about groups, if there should be any.
