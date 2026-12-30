@@ -42,6 +42,8 @@ use ouroblob_shelf::ShelfOptions;
 use ouroblob_shelf::VolumeInfo;
 use ouroblob_types::Disk::Ssd;
 use ouroblob_types::NodeId;
+use ouroblob_types::ShelfId;
+use ouroblob_types::Uuid;
 
 type Client = OuroblobClient<Channel>;
 
@@ -339,5 +341,58 @@ async fn write_while_old() {
     let last = offsets.partition_point(|offset| offset.volume == 1);
     for offset in &offsets[last - 20..last + 20] {
         read(&client, *offset, &data).await.expect("the chunk is there");
+    }
+}
+
+#[compio_sim::test]
+async fn test_nothing_more_is_confirmed_on_a_shelf_that_the_store_has_forgotten() {
+    let store = MemoryStore::new();
+    let node = ServerProcess::spawn(store.clone(), 1);
+    let clients = join_all((0..4).map(|_| node.client())).await;
+    // Slow enough that there are always chunks being written
+    Disk::from_machine(node.machine()).set_faults(DiskFaults::new().slow(1.0, Duration::from_millis(300)));
+    let (acked, stopped) = (Acked::default(), Cell::new(false));
+    let write = join_all(clients.iter().map(|client| async {
+        while !stopped.get() {
+            // It fails while there is no shelf
+            _ = acked.write(client, 5).await;
+            sleep(Duration::from_millis(below(2000))).await;
+        }
+    }));
+    let forget = async {
+        sleep(Duration::from_secs(5)).await;
+        store.lose_data();
+        while store.shelf_owner(ShelfId::new(1)).is_none() {
+            sleep(Duration::from_millis(1)).await;
+        }
+        // Until those that were on their way are there
+        sleep(Duration::from_millis(100)).await;
+        let before = acked.count();
+        sleep(MINUTE / 2).await;
+        assert_eq!(acked.count(), before);
+
+        // Another disk gets the same id, and writes go on
+        node.beside(async { plug("/ouroblob/disk2", 2, Ssd).await.expect("plugs it in") }).await;
+        sleep(MINUTE / 2).await;
+        let shelves = node.ctl().expect("it serves").shelves();
+        let found: Vec<_> =
+            shelves.iter().map(|shelf| shelf.info()).map(|info| (info.id, info.uuid)).collect();
+        assert_eq!(found, [(ShelfId::new(1), Uuid::from_u128(2))]);
+        stopped.set(true);
+        before
+    };
+    let (_, before) = join(write, forget).await;
+    let chunks = acked.0.take();
+    assert!(before > 0 && chunks.len() > before, "{before} and {}", chunks.len());
+    for (index, (offset, data)) in chunks.into_iter().enumerate() {
+        let read = read(&clients[0], offset, &data).await;
+        if index < before {
+            assert!(
+                read.as_ref().is_err_and(|status| status.code() == Code::NotFound),
+                "{offset:?}: {read:?}"
+            );
+        } else {
+            assert!(read.as_ref().is_ok_and(|read| *read == data), "{offset:?}: {read:?}");
+        }
     }
 }
