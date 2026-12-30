@@ -2449,7 +2449,6 @@ dependencies = [
  "futures-channel",
  "futures-rustls",
  "futures-util",
- "hmac",
  "httpdate",
  "hyper",
  "md-5",
@@ -2457,8 +2456,8 @@ dependencies = [
  "ouroblob-meta",
  "ouroblob-metrics",
  "ouroblob-sdk",
+ "ouroblob-signature",
  "ouroblob-test-random",
- "percent-encoding",
  "quick-xml",
  "rcgen",
  "rustix",
@@ -2637,6 +2636,17 @@ dependencies = [
  "thiserror 2.0.27",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "ouroblob-signature"
+version = "0.1.0"
+dependencies = [
+ "hmac",
+ "hyper",
+ "percent-encoding",
+ "sha2",
+ "time",
 ]
 
 [[package]]
