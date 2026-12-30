@@ -1,0 +1,81 @@
+use bytes::Bytes;
+use futures_util::StreamExt;
+use futures_util::future::join_all;
+use futures_util::stream;
+use grpc_compio::Code;
+use grpc_compio::Status;
+use grpc_compio::client::Channel;
+use ouroblob_proto::MAX_CHUNK;
+use ouroblob_proto::Offset;
+use ouroblob_proto::ReadRequest;
+use ouroblob_proto::WriteRequest;
+use ouroblob_proto::ouroblob_client::OuroblobClient;
+
+use crate::node::Node;
+
+fn chunk(seed: usize, len: usize) -> WriteRequest {
+    let data: Bytes = (0..len).map(|index| (index / 7 + seed) as u8).collect();
+    WriteRequest { crc32c: crc32c::crc32c(&data), data, owner: Bytes::from_static(b"owner") }
+}
+
+/// Writes chunks in one stream. Returns where they are, and how it has ended.
+async fn write(
+    client: &OuroblobClient<Channel>,
+    chunks: Vec<WriteRequest>,
+) -> (Vec<Offset>, Result<(), Status>) {
+    let mut acks = client.write(stream::iter(chunks)).await.expect("starts it").into_inner();
+    let mut offsets = Vec::new();
+    loop {
+        match acks.message().await {
+            Ok(Some(ack)) => offsets.push(ack.offset.expect("every ack has one")),
+            Ok(None) => return (offsets, Ok(())),
+            Err(status) => return (offsets, Err(status)),
+        }
+    }
+}
+
+async fn read(client: &OuroblobClient<Channel>, offset: Offset) -> Bytes {
+    let request = ReadRequest { offset: Some(offset), ..ReadRequest::default() };
+    let pieces = client.read(request).await.expect("the chunk is there").into_inner();
+    let pieces = pieces.map(|piece| piece.expect("reads it").data);
+    pieces.collect::<Vec<_>>().await.concat().into()
+}
+
+#[compio::test]
+async fn test_chunks_of_any_size_are_read_as_they_were_written() {
+    let Some(node) = Node::start(2).await else { return };
+    let client = node.client().await;
+    let sizes = [0, 1, 4096, 100_000, MAX_CHUNK, 7, MAX_CHUNK - 1];
+    let chunks: Vec<_> = sizes.iter().enumerate().map(|(seed, len)| chunk(seed, *len)).collect();
+    let (offsets, ended) = write(&client, chunks.clone()).await;
+    ended.expect("writes them");
+    // One stream has one volume, and the acks come in its order
+    assert_eq!(offsets.len(), chunks.len());
+    assert!(offsets.is_sorted_by_key(|offset| (offset.volume, offset.position)), "{offsets:?}");
+    for (offset, chunk) in offsets.into_iter().zip(chunks) {
+        assert_eq!(read(&client, offset).await, chunk.data);
+    }
+    node.stop().await;
+}
+
+#[compio::test]
+async fn test_a_wrong_chunk_ends_its_stream_only() {
+    let Some(node) = Node::start(1).await else { return };
+    let client = node.client().await;
+    let wrong_crc = WriteRequest { crc32c: 1, ..chunk(2, 100) };
+    let long_owner = WriteRequest { owner: vec![0; 4097].into(), ..chunk(2, 100) };
+    for wrong in [wrong_crc, long_owner, chunk(2, MAX_CHUNK + 1)] {
+        let bad = write(&client, vec![chunk(0, 10), chunk(1, 10), wrong, chunk(3, 10)]);
+        let good = join_all((0..5).map(|seed| write(&client, vec![chunk(seed, 1000); 5])));
+        let ((offsets, ended), others) = futures_util::join!(bad, good);
+        assert_eq!(ended.expect_err("one is wrong").code(), Code::InvalidArgument);
+        // The acks of those before it come first
+        assert_eq!(offsets.len(), 2);
+        assert_eq!(read(&client, offsets[1]).await, chunk(1, 10).data);
+        for (offsets, ended) in others {
+            ended.expect("they are right");
+            assert_eq!(offsets.len(), 5);
+        }
+    }
+    node.stop().await;
+}
