@@ -38,11 +38,15 @@ pub struct Chunks<'a> {
     reader: &'a Reader,
     /// Where the last chunk ends, or the file if it has no footer.
     end: u64,
+    /// Whether there is a footer.
+    closed: bool,
     /// Where the last chunk that was found ends, or where a batch starts.
     position: u64,
     /// The last bytes that were read, from `window_start` on in the file.
     window: Bytes,
     window_start: u64,
+    /// Up to here, something in the file can't be read, so nothing is read ahead.
+    careful_until: u64,
 }
 
 impl<'a> Chunks<'a> {
@@ -53,16 +57,19 @@ impl<'a> Chunks<'a> {
         Self {
             reader,
             end: closed_end.unwrap_or(len),
+            closed: closed_end.is_some(),
             position: PAGE as u64,
             window: Bytes::new(),
             window_start: 0,
+            careful_until: 0,
         }
     }
 
     /// Returns the next chunk, or nothing after the last one.
     ///
-    /// After an error, the next call goes on with the next chunk, or ends if nobody
-    /// knows where that is.
+    /// An error doesn't end it: the next call goes on after what is damaged. That
+    /// is at the next chunk if the length of the damaged one is known, and else at
+    /// the next batch, which is what was written together.
     ///
     /// # Errors
     ///
@@ -71,14 +78,22 @@ impl<'a> Chunks<'a> {
     pub async fn next(&mut self) -> Option<Result<Chunk, Error>> {
         // `position` changes only at the end, so that nothing is left out if the
         // future is dropped
-        let at = self.skip_zeros(self.position).await;
+        let before = self.position;
+        let at = self.skip_zeros(before).await;
+        let missing = Error::Damaged { offset: self.reader.offset(before), reason: "a chunk is missing" };
         if at >= self.end {
-            return None;
+            self.position = self.end;
+            // A footer knows about a chunk that ends there
+            return (self.closed && at > before).then_some(Err(missing));
         }
         let header = match self.header(at).await {
+            Ok(header) if at > before && !header.first_of_batch => {
+                self.position = at;
+                return Some(Err(missing));
+            }
             Ok(header) => header,
             Err(error) => {
-                self.position = self.end;
+                self.position = self.next_batch(at).await;
                 return Some(Err(error));
             }
         };
@@ -115,6 +130,18 @@ impl<'a> Chunks<'a> {
         Ok(header)
     }
 
+    /// Returns where the next batch after `at` starts, or the end.
+    async fn next_batch(&mut self, at: u64) -> u64 {
+        let mut page = (at + 1).next_multiple_of(PAGE as u64);
+        while page < self.end {
+            if self.header(page).await.is_ok_and(|header| header.first_of_batch) {
+                return page;
+            }
+            page += PAGE as u64;
+        }
+        self.end
+    }
+
     async fn chunk(&mut self, at: u64, header: &ChunkHeader) -> Result<Chunk, Error> {
         let offset = self.reader.offset(at);
         let len = header.data_len as usize;
@@ -148,7 +175,7 @@ impl<'a> Chunks<'a> {
 
     /// Reads what is `wanted` and what follows. The start of it is `kept` from the
     /// last time.
-    async fn read(&self, kept: Bytes, wanted: &Range<u64>) -> io::Result<Vec<u8>> {
+    async fn read(&mut self, kept: Bytes, wanted: &Range<u64>) -> io::Result<Vec<u8>> {
         let from = wanted.start + kept.len() as u64;
         let needed = (wanted.end - from) as usize;
         let ahead = needed.max((self.end - from).min(WINDOW as u64) as usize);
@@ -157,11 +184,14 @@ impl<'a> Chunks<'a> {
             buf.extend_from_slice(&kept);
             read_at(&self.reader.file, buf, from, len).await
         };
-        match read(ahead).await {
+        if from >= self.careful_until {
+            if let Ok(buf) = read(ahead).await {
+                return Ok(buf);
+            }
             // It may have failed for bytes that aren't needed
-            Err(_) if ahead > needed => read(needed).await,
-            result => result,
+            self.careful_until = from + ahead as u64;
         }
+        read(needed).await
     }
 }
 
