@@ -29,6 +29,7 @@ use crate::VolumeKey;
 use crate::VolumeKind;
 use crate::survey::Known;
 use crate::survey::Usage;
+use crate::view::Others;
 use crate::view::Presence;
 use crate::view::node_pick;
 
@@ -151,13 +152,16 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 let _slot = self.chunk_slots.take().await;
                 let from = listed.offset;
                 let others: Vec<_> = chunk.offsets.iter().copied().filter(|offset| *offset != from).collect();
-                let nodes = (self.nodes_of(&others), self.view().shelves.get(&from.shelf).copied());
-                node_pick(&self.good_nodes(), &nodes.0, nodes.1, chunk.length, &self.nodes.rates)
+                // In a zone with at most as many of the others as where it is now
+                let (view, places) = (self.view(), self.places_of(&others));
+                let most = view.zones.get(from.shelf).map(|zone| places.count_in(zone));
+                let places = Others { preferred: view.shelves.get(&from.shelf).copied(), most, ..places };
+                node_pick(&self.good_nodes(), &places, chunk.length, &self.nodes.rates)
                     .ok_or(Error::NoRoom)?;
 
                 let data = self.chunk_fetch(&chunk).await?;
                 let started = Stopwatch::start();
-                let written = self.copies_write((listed.owner, data), 1, nodes, others).await.pop();
+                let written = self.copies_write((listed.owner, data), 1, places, others).await.pop();
                 let to = written.ok_or(Error::NoRoom)?;
                 loop {
                     let new = |offset: &Offset| if *offset == from { to } else { *offset };

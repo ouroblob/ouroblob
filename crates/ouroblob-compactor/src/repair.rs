@@ -11,7 +11,6 @@ use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Meta;
 use ouroblob_meta::Node;
-use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Stopwatch;
@@ -23,6 +22,7 @@ use crate::Nodes;
 use crate::VolumeKey;
 use crate::restore::Way;
 use crate::survey::Known;
+use crate::view::Others;
 use crate::view::Presence;
 use crate::view::node_pick;
 use crate::walk::Aim;
@@ -159,15 +159,13 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         }
         let started = Stopwatch::start();
         let mut added = Vec::new();
-        let (used, missing) = (self.nodes_of(&kept), replicas.saturating_sub(kept.len()));
-        if missing > 0
-            && node_pick(&self.good_nodes(), &used, None, chunk.length, &self.nodes.rates).is_some()
-        {
+        let (places, missing) = (self.places_of(&kept), replicas.saturating_sub(kept.len()));
+        if missing > 0 && node_pick(&self.good_nodes(), &places, chunk.length, &self.nodes.rates).is_some() {
             let data = self.chunk_fetch(chunk).await?;
             let owner = Bytes::copy_from_slice(owner.as_str().as_bytes());
             // Also not where one is that is lost, as that shelf may come back
             let others = chunk.offsets.iter().copied().filter(|offset| !self.is_broken(offset, written_ms));
-            added = self.copies_write((owner, data), missing, (used, None), others.collect()).await;
+            added = self.copies_write((owner, data), missing, places, others.collect()).await;
         }
         kept.extend(&added);
         let is_enough = kept.len() >= replicas;
@@ -211,10 +209,12 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             || matches!(self.known.get(volume), Some(Known::Damaged { .. }))
     }
 
-    /// Returns the nodes that have these copies.
-    pub(crate) fn nodes_of(&self, offsets: &[Offset]) -> Vec<NodeId> {
+    /// Returns where these copies are.
+    pub(crate) fn places_of(&self, offsets: &[Offset]) -> Others {
         let view = self.view();
-        offsets.iter().filter_map(|offset| view.shelves.get(&offset.shelf).copied()).collect()
+        let nodes = offsets.iter().filter_map(|offset| view.shelves.get(&offset.shelf).copied()).collect();
+        let zones = offsets.iter().filter_map(|offset| view.zones.get(offset.shelf).map(str::to_owned));
+        Others { nodes, zones: zones.collect(), ..Others::default() }
     }
 
     /// Returns the nodes that can be expected to take new data.
@@ -225,22 +225,21 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         self.view().nodes.iter().filter(is_good).cloned().collect()
     }
 
-    /// Writes up to `count` copies of a chunk, with its owner, each to another node but those
-    /// that are `used`, and returns where they are. It takes the node `first` if it can, and
-    /// goes on with the next one if one fails. None comes to a shelf or node that has one of
-    /// the `others`.
+    /// Writes up to `count` copies of a chunk, with its owner, each to another node next to
+    /// those that are in `places`, and returns where they are. It goes on with the next node if
+    /// one fails. None comes to a shelf or node that has one of the `others`.
     pub(crate) async fn copies_write(
         &self,
         (owner, data): (Bytes, Bytes),
         count: usize,
-        (mut used, first): (Vec<NodeId>, Option<NodeId>),
+        mut places: Others,
         mut others: Vec<Offset>,
     ) -> Vec<Offset> {
         let (mut added, mut failed) = (Vec::new(), Vec::new());
         while added.len() < count {
             let mut nodes = self.good_nodes();
             nodes.retain(|node| !failed.contains(&node.id));
-            let Some(node) = node_pick(&nodes, &used, first, data.len() as u64, &self.nodes.rates) else {
+            let Some(node) = node_pick(&nodes, &places, data.len() as u64, &self.nodes.rates) else {
                 break;
             };
             let write = async {
@@ -254,7 +253,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                 Ok(offset) => {
                     added.push(offset);
                     others.push(offset);
-                    used.push(node);
+                    places.add(&nodes, node);
                 }
                 Err(error) => {
                     self.note_problem();

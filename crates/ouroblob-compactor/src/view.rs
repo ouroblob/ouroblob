@@ -15,6 +15,7 @@ use ouroblob_meta::Meta;
 use ouroblob_meta::Node;
 use ouroblob_meta::RecordVersion;
 use ouroblob_meta::ShelfState;
+use ouroblob_meta::Zones;
 use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
@@ -30,6 +31,8 @@ pub(crate) struct ClusterView {
     pub(crate) shelves: BTreeMap<ShelfId, NodeId>,
     /// The shelves that should become empty, or are gone, whether a node has them or not.
     pub(crate) leaving: BTreeMap<ShelfId, Leaving>,
+    /// Also those of the shelves that no node has now.
+    pub(crate) zones: Zones,
 }
 
 /// A shelf that should become empty, so that its disk can be taken away.
@@ -55,12 +58,14 @@ impl<C, M: Cluster + Meta, N> Compactor<C, M, N> {
     /// Looks which nodes and shelves there are now.
     pub(crate) async fn look_around(&self) -> Result<(), Error> {
         let nodes = self.cluster.node_list().await?;
-        let shelves = self.cluster.shelf_list().await?.into_iter();
-        let shelves: BTreeMap<_, _> =
-            shelves.filter(|(_, owner)| nodes.iter().any(|node| node.id == *owner)).collect();
-        let last = self.view().leaving.clone();
-        let leaving = match self.cluster.shelf_records().await {
+        let mut owned = self.cluster.shelf_list().await?;
+        owned.retain(|(_, owner)| nodes.iter().any(|node| node.id == *owner));
+        let shelves: BTreeMap<_, _> = owned.iter().copied().collect();
+        let view = self.view();
+        let last = view.leaving.clone();
+        let (leaving, zones) = match self.cluster.shelf_records().await {
             Ok(records) => {
+                let zones = Zones::new(records.iter().map(|(record, _)| record), &nodes, &owned, &view.zones);
                 let leaving = records.into_iter().filter_map(|(record, version)| {
                     let is_drained = match record.state {
                         ShelfState::Draining => false,
@@ -72,13 +77,13 @@ impl<C, M: Cluster + Meta, N> Compactor<C, M, N> {
                     let since = last.map_or_else(Instant::now, |last| last.since);
                     Some((record.id, Leaving { uuid: record.shelf.uuid, version, is_drained, since }))
                 });
-                leaving.collect()
+                (leaving.collect(), zones)
             }
             // Everything else can go on
             Err(error) => {
                 self.note_problem();
                 tracing::warn!(%error, "can't find out which shelves should become empty");
-                last
+                (last, view.zones.clone())
             }
         };
 
@@ -94,7 +99,7 @@ impl<C, M: Cluster + Meta, N> Compactor<C, M, N> {
                 self.shelves.are_back.set(true);
             }
         }
-        self.view.replace(Rc::new(ClusterView { nodes, shelves, leaving }));
+        self.view.replace(Rc::new(ClusterView { nodes, shelves, leaving, zones }));
         Ok(())
     }
 }
@@ -160,23 +165,44 @@ pub(crate) fn free_bytes(node: &Node) -> u64 {
     writable.map(|disks| disks.free_bytes).sum()
 }
 
-/// Picks a node for `bytes` more, of what has copies on `used`, or nothing if none has
-/// room. It takes `preferred` if it can, and then a node in a zone with as few copies as
-/// possible. Of those, one with more room is more likely.
-pub(crate) fn node_pick(
-    nodes: &[Node],
-    used: &[NodeId],
-    preferred: Option<NodeId>,
-    bytes: u64,
-    rates: &Rates,
-) -> Option<NodeId> {
-    let in_zone =
-        |zone: &str| nodes.iter().filter(|node| used.contains(&node.id) && node.record.zone == zone).count();
+/// Where the other copies of a chunk are, or the other volumes of a group.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Others {
+    /// The nodes that can't get one more.
+    pub(crate) nodes: Vec<NodeId>,
+    /// The zone of each of the others, also of one that no node has now.
+    pub(crate) zones: Vec<String>,
+    /// The node to take if no zone has fewer others than its own.
+    pub(crate) preferred: Option<NodeId>,
+    /// How many others there may be in the zone of the new one, if not any number.
+    pub(crate) most: Option<usize>,
+}
+
+impl Others {
+    /// Notes that a node gets one of them.
+    pub(crate) fn add(&mut self, nodes: &[Node], node: NodeId) {
+        self.nodes.push(node);
+        let record = nodes.iter().find(|other| other.id == node).map(|node| &node.record);
+        self.zones.extend(record.map(|record| record.zone.clone()));
+    }
+
+    /// Returns how many of them are in a zone.
+    pub(crate) fn count_in(&self, zone: &str) -> usize {
+        self.zones.iter().filter(|other| *other == zone).count()
+    }
+}
+
+/// Picks a node for `bytes` more, or nothing if none has room. It is in a zone with as few of
+/// the others as possible. Of those, one with more room is more likely.
+pub(crate) fn node_pick(nodes: &[Node], others: &Others, bytes: u64, rates: &Rates) -> Option<NodeId> {
     let usable = nodes.iter().filter(|node| {
-        !used.contains(&node.id) && !node.record.data_address.is_empty() && free_bytes(node) > RESERVE + bytes
+        !others.nodes.contains(&node.id)
+            && !node.record.data_address.is_empty()
+            && free_bytes(node) > RESERVE + bytes
     });
-    let rank = |node: &Node| (Some(node.id) != preferred, in_zone(&node.record.zone));
+    let rank = |node: &Node| (others.count_in(&node.record.zone), Some(node.id) != others.preferred);
     let mut ranked: Vec<_> = usable.map(|node| (rank(node), node)).collect();
+    ranked.retain(|((in_zone, _), _)| others.most.is_none_or(|most| *in_zone <= most));
     let best = ranked.iter().map(|(rank, _)| *rank).min()?;
     ranked.retain(|(rank, _)| *rank == best);
     let room = |node: &Node| (free_bytes(node) - RESERVE) >> 20;

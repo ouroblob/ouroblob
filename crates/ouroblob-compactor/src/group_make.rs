@@ -47,6 +47,7 @@ use crate::restore::PIECE;
 use crate::restore::Way;
 use crate::survey::Known;
 use crate::survey::Usage;
+use crate::view::Others;
 use crate::view::node_pick;
 use crate::watched::Watched;
 
@@ -149,10 +150,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let is_fit =
             |node: &&Node| !node.record.replica_address.is_empty() && !distrusted.contains_key(&node.id);
         let nodes: Vec<_> = self.good_nodes().iter().filter(is_fit).cloned().collect();
-        let mut places = Vec::new();
-        while places.len() < scheme.volumes() {
-            places.push(node_pick(&nodes, &places, None, limit, &self.nodes.rates)?);
+        let mut places = Others::default();
+        while places.nodes.len() < scheme.volumes() {
+            places.add(&nodes, node_pick(&nodes, &places, limit, &self.nodes.rates)?);
         }
+        let places = places.nodes;
         let (data, written) = (Vec::new(), Vec::new());
         Some(GroupWriter { nodes: &self.nodes, scheme, places, limit, open: None, data, written })
     }
