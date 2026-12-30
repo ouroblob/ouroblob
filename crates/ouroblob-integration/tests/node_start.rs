@@ -124,14 +124,15 @@ impl Cluster {
         }
     }
 
-    /// Checks that a node has told the cluster that all is well.
-    fn check_reports(&self) {
+    /// Checks that a node has told the cluster that all is well, and how much
+    /// space each shelf has.
+    fn check_reports(&self, free_bytes: u64) {
         for shelf in self.ids.values() {
             let stats = self.store.shelf_stats(*shelf).expect("the shelf is reported");
-            assert_eq!(stats.status, ShelfStatus::Online);
+            assert_eq!((stats.status, stats.free_bytes), (ShelfStatus::Online, free_bytes));
         }
         let stats = self.store.node_stats(NodeId::new(1)).expect("the node is reported").ssd;
-        assert_eq!((stats.shelves, stats.writable), (3, 3));
+        assert_eq!((stats.shelves, stats.writable, stats.free_bytes), (3, 3, 3 * free_bytes));
     }
 
     /// Checks that the next process can go on and write, and that its data is
@@ -176,7 +177,7 @@ async fn check_a_failure_in_the_start(fail: impl Fn(&FaultyMeta)) {
     run(&ctl, SOON).await;
     cluster.write_to_all(&ctl).await;
     cluster.check(&ctl).await;
-    cluster.check_reports();
+    cluster.check_reports(1 << 40);
     drop(ctl);
     meta.end_session();
     power_loss();
@@ -265,10 +266,16 @@ async fn check_a_failure_later(fail: impl Fn(&FaultyMeta)) {
     let meta = cluster.connect();
     let ctl = Ctl::start(meta.clone(), options()).await.expect("starts");
     fail(&meta);
-    run(&ctl, ROUND * 2).await;
+    run(&ctl, ROUND).await;
     assert!(!meta.is_armed(), "nothing failed");
+    // The cluster must also hear of what changes after that
+    for shelf in ctl.shelves() {
+        shelf.set_free_bytes(1 << 39);
+    }
+    // It is measured after 30 seconds, and added up 10 seconds later
+    run(&ctl, Duration::from_secs(45)).await;
     cluster.check(&ctl).await;
-    cluster.check_reports();
+    cluster.check_reports(1 << 39);
 }
 
 #[compio_sim::test]
