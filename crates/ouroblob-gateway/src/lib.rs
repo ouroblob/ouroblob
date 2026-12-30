@@ -25,6 +25,7 @@ pub use sdk_store::SdkObjectReader;
 pub use server::AccessKey;
 pub use server::Error;
 pub use server::Server;
+pub use server::ServerCertificate;
 pub use server::ServerOptions;
 pub use store::Bucket;
 pub use store::Condition;

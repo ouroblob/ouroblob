@@ -18,6 +18,7 @@ compio = { workspace = true, features = ["io-compat", "net", "time"] }
 crc-fast.workspace = true
 cyper-core.workspace = true
 futures-channel.workspace = true
+futures-rustls.workspace = true
 futures-util = { workspace = true, features = ["io", "std"] }
 hmac.workspace = true
 httpdate.workspace = true

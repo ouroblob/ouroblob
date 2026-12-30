@@ -210,7 +210,7 @@ impl<S: Store> Gateway<S> {
 
         let host = call.headers.get(HOST).and_then(|host| host.to_str().ok()).unwrap_or_default();
         Ok(answer::xml(Xml::document("CompleteMultipartUploadResult", |xml| {
-            xml.text("Location", format_args!("http://{host}{}", call.path));
+            xml.text("Location", format_args!("{}://{host}{}", call.scheme, call.path));
             xml.text("Bucket", &upload.bucket);
             xml.text("Key", &upload.name);
             xml.text("ETag", format_args!("\"{}\"", object.etag));

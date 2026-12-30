@@ -31,6 +31,13 @@ const MAX_EXPIRES: u64 = 7 * 24 * 60 * 60;
 /// The secret keys, by their access keys.
 pub(crate) struct Keys(HashMap<String, String>);
 
+/// Without the secrets.
+impl fmt::Debug for Keys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Keys").finish_non_exhaustive()
+    }
+}
+
 /// What the signature of a request says.
 #[derive(Debug)]
 pub(crate) struct Access {

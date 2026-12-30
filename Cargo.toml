@@ -43,6 +43,7 @@ crc32c = "0.6"
 cyper-core = "0.9"
 fastrand = "2"
 futures-channel = "0.3"
+futures-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 futures-util = { version = "0.3", default-features = false }
 grpc-compio = "0.14"
 grpc-compio-build = "0.14"
