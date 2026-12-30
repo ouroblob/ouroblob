@@ -13,6 +13,7 @@ use crate::Condition;
 use crate::Object;
 use crate::ObjectEntry;
 use crate::ObjectList;
+use crate::ObjectPart;
 use crate::ObjectReader;
 use crate::Part;
 use crate::PartId;
@@ -103,12 +104,13 @@ impl MemoryBucket {
         name: &str,
         options: WriterOptions,
         data: Vec<Bytes>,
+        parts: Vec<ObjectPart>,
         etag: String,
         checksum: Option<String>,
     ) -> Object {
         let WriterOptions { headers, metadata, condition: _ } = options;
-        let object =
-            Object { size: length(&data), etag, checksum, modified: SystemTime::now(), headers, metadata };
+        let (size, modified) = (length(&data), SystemTime::now());
+        let object = Object { size, etag, checksum, modified, headers, metadata, parts };
         self.objects.insert(name.to_owned(), MemoryObject { object: object.clone(), data });
         object
     }
@@ -264,10 +266,14 @@ impl Store for MemoryStore {
     ) -> Result<Object, StoreError> {
         let mut state = self.lock();
         let found = state.upload(upload)?;
-        let mut data = Vec::new();
+        let (mut data, mut made_of) = (Vec::new(), Vec::new());
         for part in parts {
             match found.parts.get(&part.number) {
-                Some((found, pieces)) if found.etag == part.etag => data.extend_from_slice(pieces),
+                Some((found, pieces)) if found.etag == part.etag => {
+                    data.extend_from_slice(pieces);
+                    let Part { number, size, checksum, .. } = found.clone();
+                    made_of.push(ObjectPart { number, size, checksum });
+                }
                 _ => return Err(StoreError::NoPart),
             }
         }
@@ -275,7 +281,7 @@ impl Store for MemoryStore {
         let bucket = state.bucket(&upload.bucket)?;
         bucket.check(&upload.name, condition.as_ref())?;
         bucket.uploads.remove(&(upload.name.clone(), upload.id.clone()));
-        Ok(bucket.put(&upload.name, options, data, etag, checksum))
+        Ok(bucket.put(&upload.name, options, data, made_of, etag, checksum))
     }
 
     async fn upload_abort(&self, upload: &Upload) -> Result<(), StoreError> {
@@ -338,7 +344,7 @@ impl Writer for MemoryObjectWriter {
         let mut state = self.store.lock();
         let bucket = state.bucket(&self.bucket)?;
         bucket.check(&self.name, self.options.condition.as_ref())?;
-        Ok(bucket.put(&self.name, self.options, self.data, etag, checksum))
+        Ok(bucket.put(&self.name, self.options, self.data, Vec::new(), etag, checksum))
     }
 }
 

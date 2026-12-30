@@ -4,12 +4,14 @@ use ouroblob_sdk::ByteRange;
 use ouroblob_sdk::CatalogError;
 use ouroblob_sdk::Error;
 use ouroblob_sdk::MetaError;
+use ouroblob_sdk::PartRef;
 
 use crate::Bucket;
 use crate::Condition;
 use crate::Object;
 use crate::ObjectEntry;
 use crate::ObjectList;
+use crate::ObjectPart;
 use crate::Part;
 use crate::Range;
 use crate::StoreError;
@@ -24,8 +26,16 @@ impl From<ouroblob_sdk::Bucket> for Bucket {
 
 impl From<ouroblob_sdk::Object> for Object {
     fn from(object: ouroblob_sdk::Object) -> Self {
-        let ouroblob_sdk::Object { size, etag, checksum, created, headers, metadata, .. } = object;
-        Self { size, etag, checksum, modified: created, headers, metadata }
+        let ouroblob_sdk::Object { size, etag, checksum, created, headers, metadata, parts } = object;
+        let parts = parts.into_iter().map(ObjectPart::from).collect();
+        Self { size, etag, checksum, modified: created, headers, metadata, parts }
+    }
+}
+
+impl From<PartRef> for ObjectPart {
+    fn from(part: PartRef) -> Self {
+        let PartRef { number, size, checksum, .. } = part;
+        Self { number, size, checksum }
     }
 }
 

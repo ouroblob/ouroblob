@@ -52,6 +52,7 @@ pub use object::Condition;
 pub use object::Object;
 pub use object::ObjectEntry;
 pub use object::ObjectList;
+pub use object::ObjectPart;
 pub use object::Part;
 pub use object::PartId;
 pub use object::PartList;

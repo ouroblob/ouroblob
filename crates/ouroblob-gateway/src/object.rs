@@ -25,6 +25,19 @@ pub struct Object {
     pub headers: BTreeMap<String, String>,
     /// The metadata of the user. The names are in lower case, without `x-amz-meta-`.
     pub metadata: BTreeMap<String, String>,
+    /// The parts that it was made of, or none if it was written at once.
+    pub parts: Vec<ObjectPart>,
+}
+
+/// A part that an object was made of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectPart {
+    /// Its number in the upload.
+    pub number: u32,
+    /// How many bytes it has.
+    pub size: u64,
+    /// The checksum that its writer gave.
+    pub checksum: Option<String>,
 }
 
 /// What to store with an object, and when.
