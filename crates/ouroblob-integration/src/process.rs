@@ -16,3 +16,7 @@ pub async fn until_dead<T>(process: impl Future<Output = T>, dead: impl Fn() -> 
     })
     .await
 }
+
+#[cfg(test)]
+#[path = "tests/process.rs"]
+mod tests;
