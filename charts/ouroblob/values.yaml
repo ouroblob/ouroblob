@@ -46,6 +46,27 @@ gateway:
   resources:
     requests: {cpu: 500m, memory: 512Mi}
 
+# The compactor, which frees the space of deleted objects and repairs copies.
+compactor:
+  enabled: true
+  # One works at a time. More of them take over faster when its machine fails.
+  replicas: 1
+  # What is empty is the default of the program.
+  # How often it looks for something to do, such as `10m`.
+  interval: ""
+  # How old data must be at least that is moved or deleted: `24h` or more.
+  minAge: ""
+  # How long data stays that nothing uses any more, for those who still read it.
+  deleteDelay: ""
+  # Volumes of which less is used than this part, from 0 to 1, are emptied.
+  maxUsed: ""
+  # How many MiB it reads in a second.
+  maxRate: ""
+  # How long a disk must be away until its data is copied from others.
+  repairAfter: ""
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+
 # The state of the cluster.
 oxia:
   # Where an Oxia runs, such as `oxia:6648`, and the namespace to use in it. Without an

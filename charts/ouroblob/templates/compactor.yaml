@@ -1,0 +1,47 @@
+{{- if .Values.compactor.enabled }}
+{{- $part := dict "root" . "part" "compactor" }}
+{{- $name := include "ouroblob.name" $part }}
+{{- $compactor := .Values.compactor }}
+{{- $config := include "ouroblob.compactorConfig" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels: {{- include "ouroblob.labels" $part | nindent 4 }}
+data:
+  compactor.toml: | {{- $config | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "ouroblob.labels" $part | nindent 4 }}
+spec:
+  replicas: {{ $compactor.replicas }}
+  selector:
+    matchLabels: {{- include "ouroblob.selector" $part | nindent 6 }}
+  template:
+    metadata:
+      # The nodes let it in by these labels
+      labels: {{- include "ouroblob.selector" $part | nindent 8 }}
+      annotations:
+        ouroblob/config: {{ sha256sum $config }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {{- include "ouroblob.podSecurity" . | nindent 8 }}
+      affinity: {{- include "ouroblob.apart" $part | nindent 8 }}
+      containers:
+        # Nobody connects to it, so there is nothing to check
+        - name: compactor
+          image: {{ include "ouroblob.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [compactor, /etc/ouroblob/compactor.toml]
+          resources: {{- toYaml $compactor.resources | nindent 12 }}
+          securityContext: {{- include "ouroblob.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - {name: config, mountPath: /etc/ouroblob}
+      volumes:
+        - name: config
+          configMap: {name: {{ $name }}}
+{{- end }}

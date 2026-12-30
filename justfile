@@ -54,7 +54,8 @@ chart:
     #!/bin/sh
     set -eu
     if ! command -v helm > /dev/null; then echo "skipped: no helm"; exit; fi
-    for values in "" oxia.address=oxia:6648 gateway.enabled=false \
+    for values in "" oxia.address=oxia:6648 gateway.enabled=false,compactor.enabled=false \
+        compactor.interval=1m,compactor.minAge=48h,compactor.deleteDelay=1h,compactor.repairAfter=1h,compactor.maxUsed=0,compactor.maxRate=9 \
         gateway.domain=s3.test,gateway.region=a,gateway.threads=2,gateway.maxConnections=9; do
         helm lint --strict --quiet charts/ouroblob --set "$values"
         helm template ouroblob charts/ouroblob --set "$values" > /dev/null

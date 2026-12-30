@@ -111,3 +111,19 @@ max_connections = {{ int . }}
 access_key = "${ACCESS_KEY}"
 secret_key = "${SECRET_KEY}"
 {{- end }}
+
+{{- define "ouroblob.compactorConfig" -}}
+{{- $compactor := .Values.compactor -}}
+{{- range $key, $value := dict "interval" $compactor.interval "min_age" $compactor.minAge "delete_delay" $compactor.deleteDelay "repair_after" $compactor.repairAfter }}
+{{- with $value }}
+{{ $key }} = {{ quote . }}
+{{- end }}
+{{- end }}
+{{- range $key, $value := dict "max_used" $compactor.maxUsed "max_rate" $compactor.maxRate }}
+{{- if ne (toString $value) "" }}
+{{ $key }} = {{ $value }}
+{{- end }}
+{{- end }}
+
+{{ include "ouroblob.oxiaConfig" . }}
+{{- end }}
