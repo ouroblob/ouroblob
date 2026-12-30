@@ -44,6 +44,7 @@ macro_rules! catalog_tests {
             test_an_object_is_there_until_it_is_replaced_or_deleted
             test_an_object_is_written_only_if_the_condition_is_met
             test_one_of_many_that_race_to_create_an_object_does
+            test_only_one_of_many_changes_finds_the_same_etag
             test_no_change_is_lost_when_all_match_the_etag
             test_a_fresh_read_sees_what_others_have_written_before
             test_a_bucket_deleted_during_a_commit_takes_no_object_along
@@ -276,6 +277,32 @@ pub(crate) async fn test_one_of_many_that_race_to_create_an_object_does(store: &
         assert_eq!(created.len(), 1);
         let found = catalogs[0].object_get(&bucket, name, Read::Fresh).await.expect("reads it");
         assert_eq!(etag(found), Some(created[0].clone()));
+    }
+}
+
+pub(crate) async fn test_only_one_of_many_changes_finds_the_same_etag(store: &impl Store) {
+    let catalogs = [store.join().await, store.join().await];
+    let bucket = new_bucket(store, &catalogs[0]).await;
+    for name in ["a", "b", "c"] {
+        catalogs[0].object_commit(&bucket, name, object(0), Condition::None).await.expect("writes it");
+        let of = bucket.clone();
+        let changed = race(&catalogs, 8, async move |catalog, number| {
+            let changed = if number % 4 < 2 {
+                catalog.object_delete(&of, name, Some("0")).await.map(|_| None)
+            } else {
+                let commit = catalog.object_commit(&of, name, object(number), Condition::IfMatch("0"));
+                commit.await.map(|_| Some(number.to_string()))
+            };
+            match changed {
+                Ok(left) => Some(left),
+                Err(Error::ConditionFailed { .. } | Error::Conflict) => None,
+                Err(error) => panic!("another error: {error}"),
+            }
+        });
+        let left: Vec<_> = changed.await.into_iter().flatten().collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+        let found = catalogs[0].object_get(&bucket, name, Read::Fresh).await.expect("reads it");
+        assert_eq!(etag(found), left[0]);
     }
 }
 
