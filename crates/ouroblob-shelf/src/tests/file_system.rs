@@ -41,8 +41,13 @@ fn test_the_kernel_and_the_links_agree() {
 
 #[compio::test]
 async fn test_a_file_system_without_a_uuid_is_an_error() {
-    let error = FileSystem::of("/proc").await.expect_err("it has none");
-    assert!(matches!(error, Error::NoUuid { .. }), "{error}");
+    // The kernel may be too old to tell what is a mount point
+    let known = is_mount_point(&File::open("/proc").expect("opens it")).is_some();
+    for (dir, mounted) in [("/proc", true), ("/proc/self", false)] {
+        let error = FileSystem::of(dir).await.expect_err("it has none");
+        let Error::NoUuid { mount_point, .. } = error else { panic!("{error}") };
+        assert_eq!(mount_point, known.then_some(mounted), "{dir}");
+    }
 }
 
 #[compio::test]
