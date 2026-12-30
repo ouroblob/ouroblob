@@ -5,6 +5,7 @@
 //! from.
 
 use std::time::Duration;
+use std::time::Instant;
 
 use futures_util::future::join_all;
 use ouroblob_meta::Meta;
@@ -60,20 +61,29 @@ impl<S: Meta + Records> RecordCatalog<S> {
         let object = key::object(bucket, name)?;
         let key = key::part(upload, number)?;
         let new = PartVersion { record: PartRecord { created_ms: now_ms(), part }, sealed: false };
+        // Its chunks can move
+        let identity = |version: &PartVersion| (version.record.created_ms, version.record.part.etag.clone());
+        let end = Instant::now() + self.patience;
+        let mut first = None;
         loop {
-            self.upload_find_open(&object, upload).await?;
-            let found = self.part_find(&key).await?;
+            self.until(end, async || self.upload_find_open(&object, upload).await).await?;
+            let found = self.until(end, async || self.part_find(&key).await).await?;
             let expected = found.as_ref().map(|(_, stored)| stored.version);
             let mut versions = found.map(|(part, _)| part.versions).unwrap_or_default();
-            if versions.last() == Some(&new) {
-                // It was our own write, and its reply was lost
+            let last = versions.last().map(identity);
+            // It was our own write and its reply was lost, or somebody else has written
+            // one since the first try, which counts as if ours had been there before
+            if last == Some(identity(&new)) || first.as_ref().is_some_and(|first| *first != last) {
                 return Ok(());
             }
+            first = Some(last);
             versions.retain(|version| version.sealed);
             versions.push(new.clone());
             let value = encode_part(&Part { object: object.clone(), versions });
-            if self.store.record_put(&key, value, expected).await?.is_some() {
-                return Ok(());
+            match self.store.record_put(&key, value, expected).await.map_err(Error::from) {
+                Ok(Some(_)) => return Ok(()),
+                Err(error) if !self.wait(&error, end).await => return Err(error),
+                _ => {}
             }
         }
     }

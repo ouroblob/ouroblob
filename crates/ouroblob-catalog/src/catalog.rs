@@ -190,6 +190,9 @@ pub trait Catalog {
     /// Writes a part of an upload. It replaces the one with the same number, but an
     /// object that already has that one keeps it.
     ///
+    /// While the store fails, it tries again for a while, but never writes over a part
+    /// that has come after its first try.
+    ///
     /// # Errors
     ///
     /// When there is no such upload, the number is not allowed, or the store fails.
