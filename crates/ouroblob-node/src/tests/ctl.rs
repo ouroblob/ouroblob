@@ -246,6 +246,25 @@ async fn test_an_unknown_disk_is_left_alone_if_the_cluster_says_so() {
 }
 
 #[compio_sim::test]
+async fn test_a_disk_with_other_files_gets_no_id_until_they_are_gone() {
+    let store = MemoryStore::new();
+    plug(1).await;
+    let notes = dir(1).join("notes.txt");
+    compio::fs::write(&notes, "mine").await.0.expect("writes it");
+    let process = run(&store, &[2]).await;
+    sleep(SOON).await;
+    let error = only_problem(&process.ctl).1;
+    assert!(matches!(*error, Error::Shelf(ouroblob_shelf::Error::NotAShelf { .. })), "{error}");
+    assert_eq!(process.meta.shelf_find(Uuid::from_u128(1)).await.expect("looks"), None);
+    // The first id went to the other one
+    assert_eq!(ids(&process.ctl), [1]);
+
+    compio::fs::remove_file(notes).await.expect("removes it");
+    sleep(SOON).await;
+    assert_eq!(ids(&process.ctl), [2, 1]);
+}
+
+#[compio_sim::test]
 async fn test_a_removed_disk_is_refused() {
     let store = MemoryStore::new();
     plug(1).await;
