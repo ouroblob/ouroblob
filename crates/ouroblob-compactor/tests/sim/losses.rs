@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use compio::time::sleep;
+use ouroblob_compactor::CompactorOptions;
 use ouroblob_compactor::Numbers;
 use ouroblob_meta::GROUP_PARITY;
 use ouroblob_meta::Meta;
@@ -101,4 +102,23 @@ async fn test_a_group_that_can_not_be_saved_makes_no_new_groups_forever() {
     for turn in 0..15 {
         scene.read_once(&format!("new{turn}"), Duration::ZERO).await;
     }
+}
+
+#[compio_sim::test]
+async fn test_a_group_that_waits_to_be_deleted_is_not_read_again_and_again() {
+    let (scene, _) = grouped_on(8, 60).await;
+    let hour = 3600 * SECOND;
+    // For that long, nobody can tell whether the lost volume was used
+    let rare = CompactorOptions { repair_interval: hour, look_again: hour, ..options() };
+    let (_, compactor) = scene.compactor(rare, 0.0);
+    rounds(&compactor, 20).await;
+    let shelf = groups(&scene).await[0].data[3].shelf;
+    let node = scene.nodes().iter().find(|node| node.shelf_id() == shelf).expect("there is one");
+    node.kill();
+    node.end_session();
+    rounds(&compactor, 100).await;
+    let numbers = rounds(&compactor, 50).await;
+    assert_eq!(sum(&numbers, |round| round.volumes_read), 0);
+    assert!(groups(&scene).await.iter().any(|group| group.data[3].shelf == shelf), "none has waited");
+    scene.check(3).await;
 }
