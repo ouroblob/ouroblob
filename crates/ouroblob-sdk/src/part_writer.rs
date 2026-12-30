@@ -36,7 +36,7 @@ impl<C: Catalog, K: Cluster + 'static> Client<C, K> {
             return Err(ouroblob_catalog::Error::NoSuchUpload { upload: upload.id }.into());
         }
         let replicas = self.bucket_record(&upload.bucket).await?.replicas;
-        let chunks = ChunkWriter::new(self.nodes.clone(), replicas, &owner);
+        let chunks = ChunkWriter::new(self.nodes.clone(), self.buffers.clone(), replicas, &owner);
         Ok(PartWriter { client: self.clone(), upload: upload.clone(), number: part, chunks })
     }
 }

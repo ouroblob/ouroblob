@@ -16,21 +16,27 @@ use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::Stopwatch;
 use ouroblob_types::crc32c;
 
+use crate::BufferBudget;
 use crate::Error;
+use crate::buffer_budget::Buffers;
 use crate::copies::Copies;
 use crate::nodes::Nodes;
 
 /// How many chunks may be on their way at once.
 const MAX_WRITING: usize = 8;
+/// How long a chunk always may be. While the budget is used up, it is no longer.
+const PIECE: usize = 1 << 20;
 
 /// Cuts data into chunks, and writes them. If it is dropped, no more is written.
 #[derive(Debug)]
 pub(crate) struct ChunkWriter<K> {
     copies: Rc<Copies<K>>,
     owner: Bytes,
+    budget: BufferBudget,
     size: u64,
-    /// The start of the next chunk.
+    /// The start of the next chunk, and what is taken for it.
     buffer: BytesMut,
+    buffers: Buffers,
     writing: FuturesOrdered<JoinHandle<Result<Chunk, Error>>>,
     written: Vec<Chunk>,
     /// Some data may be missing.
@@ -39,11 +45,13 @@ pub(crate) struct ChunkWriter<K> {
 }
 
 impl<K: Cluster + 'static> ChunkWriter<K> {
-    pub(crate) fn new(nodes: Rc<Nodes<K>>, replicas: u32, owner: &ChunkOwner) -> Self {
+    pub(crate) fn new(nodes: Rc<Nodes<K>>, budget: BufferBudget, replicas: u32, owner: &ChunkOwner) -> Self {
         let replicas = usize::try_from(replicas).unwrap_or(usize::MAX);
         Self {
             copies: Rc::new(Copies::new(nodes, replicas)),
             owner: Bytes::copy_from_slice(owner.as_str().as_bytes()),
+            buffers: budget.take(0),
+            budget,
             size: 0,
             buffer: BytesMut::new(),
             writing: FuturesOrdered::new(),
@@ -61,16 +69,19 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
         }
         self.size += data.len() as u64;
         while !data.is_empty() {
-            if self.buffer.is_empty() && data.len() >= MAX_CHUNK {
-                self.send(data.split_to(MAX_CHUNK)).await?;
-                continue;
+            if self.buffer.is_empty() {
+                self.start_chunk().await?;
+                if self.buffers.len() == MAX_CHUNK && data.len() >= MAX_CHUNK {
+                    self.send(data.split_to(MAX_CHUNK)).await?;
+                    continue;
+                }
             }
-            let piece = data.split_to(data.len().min(MAX_CHUNK - self.buffer.len()));
-            if self.buffer.is_empty() && self.size > MAX_CHUNK as u64 {
-                self.buffer.reserve(MAX_CHUNK);
-            }
+            let piece = data.split_to(data.len().min(self.buffers.len() - self.buffer.len()));
             self.buffer.extend_from_slice(&piece);
-            if self.buffer.len() == MAX_CHUNK {
+            let length = self.buffer.len();
+            if length == self.buffers.len()
+                && (length == MAX_CHUNK || !self.buffers.try_grow((MAX_CHUNK - length) as u64))
+            {
                 let chunk = self.buffer.split().freeze();
                 self.send(chunk).await?;
             }
@@ -94,6 +105,24 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
         Ok((self.size, self.written))
     }
 
+    /// Takes what the next chunk needs from the budget. If that is used up, it waits for
+    /// the chunks of this writer that are on their way, and goes on with a small one if
+    /// there are none.
+    async fn start_chunk(&mut self) -> Result<(), Error> {
+        let length = if self.size > MAX_CHUNK as u64 { MAX_CHUNK } else { PIECE };
+        self.buffers = loop {
+            if let Some(buffers) = self.budget.try_take(length as u64) {
+                break buffers;
+            }
+            if self.writing.is_empty() {
+                break self.budget.take(PIECE as u64);
+            }
+            self.confirm().await?;
+        };
+        self.buffer.reserve(if self.buffers.len() == MAX_CHUNK { MAX_CHUNK } else { 0 });
+        Ok(())
+    }
+
     fn check_age(&self) -> Result<(), Error> {
         if self.started.elapsed() < MAX_WRITE_TIME { Ok(()) } else { Err(Error::TooSlow) }
     }
@@ -103,12 +132,15 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
         while self.writing.len() >= MAX_WRITING {
             self.confirm().await?;
         }
+        let mut buffers = replace(&mut self.buffers, self.budget.take(0));
+        buffers.shrink((buffers.len() - data.len()) as u64);
         let copies = self.copies.clone();
         let (length, crc32c) = (data.len() as u64, crc32c(&data));
         let request = WriteRequest { crc32c, data, owner: self.owner.clone() };
         // As a task, it goes on while the caller gets more data
         self.writing.push_back(spawn(async move {
             let offsets = copies.write(request).await?;
+            drop(buffers);
             Ok(Chunk { length, crc32c, offsets })
         }));
         Ok(())

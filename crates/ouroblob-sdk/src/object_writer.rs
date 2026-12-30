@@ -42,7 +42,7 @@ impl<C: Catalog, K: Cluster + 'static> Client<C, K> {
     ) -> Result<ObjectWriter<C, K>, Error> {
         let record = self.bucket_record(bucket).await?;
         let owner = ChunkOwner::object(record.id, name)?;
-        let chunks = ChunkWriter::new(self.nodes.clone(), record.replicas, &owner);
+        let chunks = ChunkWriter::new(self.nodes.clone(), self.buffers.clone(), record.replicas, &owner);
         Ok(ObjectWriter {
             client: self.clone(),
             bucket: bucket.to_owned(),
