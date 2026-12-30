@@ -1,11 +1,14 @@
 //! How all chunks are found that the catalog lists.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::pin::pin;
 use std::time::Duration;
 
+use compio::time::sleep;
 use futures_util::StreamExt;
 use futures_util::TryStreamExt;
+use futures_util::future::select;
 use futures_util::stream;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Chunk;
@@ -14,8 +17,8 @@ use ouroblob_catalog::Contents;
 use ouroblob_catalog::Error as CatalogError;
 use ouroblob_catalog::ObjectRecord;
 use ouroblob_catalog::Read;
-use ouroblob_catalog::Upload;
 use ouroblob_meta::Cluster;
+use ouroblob_meta::Error as MetaError;
 use ouroblob_meta::Meta;
 use ouroblob_meta::now_ms;
 use ouroblob_types::ShelfId;
@@ -25,7 +28,9 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
+use crate::again::again;
 use crate::listed::ListedVolumes;
+use crate::pause::PAUSE_EVERY;
 
 /// How many records are listed at once.
 const PAGE: usize = 1000;
@@ -50,6 +55,8 @@ struct Walk<'a> {
     /// The shelves that were lost when it began.
     lost: &'a BTreeSet<ShelfId>,
     listed: &'a ListedVolumes,
+    /// Whether all records could be read so far.
+    is_complete: &'a Cell<bool>,
     bucket: &'a str,
     bucket_id: Uuid,
     /// How many copies its chunks should have.
@@ -65,16 +72,17 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             Aim::LastCopies => ListedVolumes::default(),
             Aim::List => ListedVolumes::new(self.known.damaged()),
             Aim::All => {
-                self.records_clean().await;
+                self.records_clean(lost).await;
                 ListedVolumes::new(self.known.damaged())
             }
         };
-        self.parts_note(&listed).await?;
-        for (bucket, record) in self.catalog.bucket_list().await? {
+        let is_complete = Cell::new(self.parts_note(&listed).await?);
+        for (bucket, record) in again(async || self.catalog.bucket_list().await).await? {
             let walk = Walk {
                 aim,
                 lost,
                 listed: &listed,
+                is_complete: &is_complete,
                 bucket: &bucket,
                 bucket_id: record.id,
                 replicas: record.replicas as usize,
@@ -85,20 +93,49 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 return Ok(false);
             }
         }
-        if aim != Aim::LastCopies {
+        // One that can't be read may list anything
+        if aim != Aim::LastCopies && is_complete.get() {
             self.note_listed(listed);
         }
         Ok(true)
     }
 
     /// Deletes the records that nobody can find any more. If it fails, all others are still
-    /// looked at.
-    async fn records_clean(&self) {
-        let age = self.options.min_age;
-        let results = [self.catalog.bucket_clean(age).await, self.catalog.part_clean(age).await];
-        for error in results.into_iter().filter_map(Result::err) {
-            self.note_problem();
-            tracing::warn!(%error, "can't delete the records that belong to nothing");
+    /// looked at. It stops when more shelves than these are `lost`.
+    async fn records_clean(&self, lost: &BTreeSet<ShelfId>) {
+        let clean = async {
+            let age = self.options.min_age;
+            let results = [self.catalog.bucket_clean(age).await, self.catalog.part_clean(age).await];
+            for error in results.into_iter().filter_map(Result::err) {
+                self.note_problem();
+                tracing::warn!(%error, "can't delete the records that belong to nothing");
+            }
+        };
+        let watch = async {
+            while !self.are_more_lost(lost) {
+                sleep(PAUSE_EVERY).await;
+                self.pause().await;
+            }
+        };
+        select(pin!(clean), pin!(watch)).await;
+    }
+
+    /// Notes that a record can't be read. The others are still looked at.
+    fn note_unread(&self, walk: Walk<'_>, error: &CatalogError) {
+        walk.is_complete.set(false);
+        self.note_problem();
+        tracing::error!(bucket = walk.bucket, %error, "can't read a record, so nobody looks after its data");
+    }
+
+    /// Returns nothing if a record can't be read, which is noted. Other errors stop a walk.
+    fn unless_unread<T>(&self, walk: Walk<'_>, read: Result<T, CatalogError>) -> Result<Option<T>, Error> {
+        match read {
+            Ok(found) => Ok(Some(found)),
+            Err(error @ CatalogError::Meta(MetaError::Invalid { .. })) => {
+                self.note_unread(walk, &error);
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
         }
     }
 
@@ -109,77 +146,91 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     }
 
     /// Notes the chunks of all parts. A list of uploads leaves out those that somebody has
-    /// begun to complete, and may go on with.
-    async fn parts_note(&self, listed: &ListedVolumes) -> Result<(), Error> {
+    /// begun to complete, and may go on with. Returns whether all could be read.
+    async fn parts_note(&self, listed: &ListedVolumes) -> Result<bool, Error> {
         let mut last = None;
         while !listed.is_empty() {
-            let page = self.catalog.part_chunks(last, PAGE).await?;
+            self.pause().await;
+            let page = match again(async || self.catalog.part_chunks(last, PAGE).await).await {
+                Ok(page) => page,
+                Err(error @ CatalogError::Meta(MetaError::Invalid { .. })) => {
+                    self.note_problem();
+                    tracing::error!(%error, "can't read a part, so nobody knows what is used");
+                    return Ok(false);
+                }
+                Err(error) => return Err(error.into()),
+            };
             page.iter().for_each(|(.., chunks)| listed.note(chunks));
             match page.last() {
                 Some((upload, number, _)) if page.len() == PAGE => last = Some((*upload, *number)),
-                _ => return Ok(()),
+                _ => break,
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     async fn uploads_repair(&self, walk: Walk<'_>) -> Result<bool, Error> {
-        let mut last: Option<Upload> = None;
+        let mut start = None;
         while self.may_go_on(walk).await {
-            let after = last.as_ref().map(|upload| (upload.name.as_str(), Some(upload.id)));
-            let mut page = self.catalog.upload_list(walk.bucket, "", after, PAGE).await?;
-            for upload in &page {
-                match self.upload_repair(walk, upload).await {
-                    // It was completed or aborted
-                    Ok(()) | Err(Error::Catalog(CatalogError::NoSuchUpload { .. })) => {}
-                    Err(error) => return Err(error),
-                }
+            let list = async || self.catalog.upload_walk(walk.bucket_id, start.as_deref(), PAGE).await;
+            let page = again(list).await?;
+            page.damaged.iter().for_each(|error| self.note_unread(walk, error));
+            for upload in &page.found {
+                self.upload_repair(walk, upload.id).await?;
             }
-            if page.len() < PAGE {
+            if page.next.is_none() {
                 return Ok(true);
             }
-            last = page.pop();
+            start = page.next;
         }
         Ok(false)
     }
 
-    async fn upload_repair(&self, walk: Walk<'_>, upload: &Upload) -> Result<(), Error> {
-        let mut last = 0;
+    async fn upload_repair(&self, walk: Walk<'_>, upload: Uuid) -> Result<(), Error> {
+        let mut start = None;
         loop {
-            let page = self.catalog.part_list(walk.bucket, &upload.name, upload.id, last, PAGE).await?;
-            for (number, record) in &page {
-                let owner = ChunkOwner::part(upload.id, *number)?;
+            let list = async || self.catalog.part_walk(upload, start.as_deref(), PAGE).await;
+            let page = again(list).await?;
+            page.damaged.iter().for_each(|error| self.note_unread(walk, error));
+            for (number, record) in &page.found {
+                let owner = ChunkOwner::part(upload, *number)?;
                 self.chunks_repair(walk, &owner, &record.part.chunks, record.created_ms).await;
             }
-            match page.last() {
-                Some((number, _)) if page.len() == PAGE => last = *number,
-                _ => return Ok(()),
+            if page.next.is_none() {
+                return Ok(());
             }
+            start = page.next;
         }
     }
 
     async fn objects_repair(&self, walk: Walk<'_>) -> Result<bool, Error> {
-        let mut after = Some(String::new());
-        while let Some(start) = after {
+        let mut start = None;
+        loop {
             if !self.may_go_on(walk).await {
                 return Ok(false);
             }
-            let page = self.catalog.object_list(walk.bucket, "", "", &start, PAGE).await?;
-            let repairs = page.objects.iter().map(|(name, object)| async move {
+            let list = async || self.catalog.object_walk(walk.bucket_id, start.as_deref(), PAGE).await;
+            let page = again(list).await?;
+            page.damaged.iter().for_each(|error| self.note_unread(walk, error));
+            let repairs = page.found.iter().map(|(name, object)| async move {
                 let owner = ChunkOwner::object(walk.bucket_id, name)?;
-                if !self.object_repair(walk, &owner, object).await?
-                    && walk.aim == Aim::All
-                    && self.catalog.object_drop_empty(walk.bucket, name, self.options.min_age).await?
-                {
+                if self.object_repair(walk, &owner, object).await? || walk.aim != Aim::All {
+                    return Ok(());
+                }
+                let age = self.options.min_age;
+                let drop = async || self.catalog.object_drop_empty(walk.bucket, name, age).await;
+                if self.unless_unread(walk, again(drop).await)?.unwrap_or(false) {
                     let (bucket, id) = (walk.bucket, object.id);
                     tracing::warn!(bucket, name, %id, "deleted an object that had lost all its parts");
                 }
                 Ok::<_, Error>(())
             });
             pin!(stream::iter(repairs).buffer_unordered(OBJECTS)).try_collect::<()>().await?;
-            after = page.next;
+            if page.next.is_none() {
+                return Ok(true);
+            }
+            start = page.next;
         }
-        Ok(true)
     }
 
     /// Repairs the chunks of an object. Returns whether it has any part.
@@ -200,9 +251,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         };
         let mut has_any = false;
         for part in parts {
+            let get = async || self.catalog.part_get(upload, part, Read::Fresh).await;
+            let found = self.unless_unread(walk, again(get).await)?;
             // It is gone if the object is
-            if let Some(record) = self.catalog.part_get(upload, part, Read::Fresh).await? {
-                has_any = true;
+            has_any |= !matches!(found, Some(None));
+            if let Some(Some(record)) = found {
                 let owner = ChunkOwner::part(upload, part.number)?;
                 self.chunks_repair(walk, &owner, &record.part.chunks, record.created_ms).await;
             }

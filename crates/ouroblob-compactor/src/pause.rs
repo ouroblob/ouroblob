@@ -16,7 +16,7 @@ use crate::known::Known;
 use crate::presence::Presence;
 
 /// How often to look which nodes there are, and what can be deleted.
-const PAUSE_EVERY: Duration = Duration::from_secs(5);
+pub(crate) const PAUSE_EVERY: Duration = Duration::from_secs(5);
 /// About how long it may take at most. The rest is for the next time.
 const PAUSE_LIMIT: Duration = Duration::from_secs(5);
 
