@@ -454,7 +454,7 @@ impl<N: Nodes> GroupWriter<'_, N> {
                 let left = usize::try_from(volume.length.saturating_sub(start)).unwrap_or(usize::MAX);
                 parsers[number].push(&data[number][..left.min(data[number].len())]);
                 let next = |parser: &mut VolumeParser| {
-                    parser.next_chunk().map_err(|error| damaged(volume, error.to_string()))
+                    parser.next_chunk().map_err(|error| Error::of_bytes(key(volume), &error))
                 };
                 while let Some(chunk) = next(&mut parsers[number])? {
                     if written[number].next() != Some((chunk.offset.position, chunk.crc)) {

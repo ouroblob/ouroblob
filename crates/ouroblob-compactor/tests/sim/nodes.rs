@@ -104,7 +104,7 @@ impl RemoteNodes {
         while let Some(chunk) = chunks.next().await {
             listed.push(match chunk {
                 Ok(chunk) => Ok(ListedChunk { offset: chunk.offset, length: chunk.len, owner: chunk.owner }),
-                Err(error) => Err(Error::Damaged { volume, reason: error.to_string() }),
+                Err(error) => Err(damaged(volume)(error)),
             });
             if chance(self.faults.get()) {
                 listed.push(Err(Error::Node("the connection is lost".into())));

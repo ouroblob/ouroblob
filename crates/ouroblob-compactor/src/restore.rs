@@ -164,8 +164,8 @@ struct Restoration<'a, C, M, N> {
 }
 
 impl<C: Catalog, M: Cluster, N: Nodes> Restoration<'_, C, M, N> {
-    /// Returns the next chunk, or nothing after the last one. After [`Error::Damaged`] it
-    /// goes on after what nobody can restore. Another error is the end.
+    /// Returns the next chunk, or nothing after the last one. After [`Error::Damaged`] or
+    /// [`Error::Unknown`] it goes on after what nobody can restore. Another error is the end.
     async fn next(&mut self) -> Result<Option<Chunk>, Error> {
         let lost = self.group.data[self.number];
         let error = loop {
@@ -196,7 +196,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Restoration<'_, C, M, N> {
         // Looks at what is at the position in all ways, and goes on after it
         let position = self.parser.position();
         let offset = Offset { shelf: lost.shelf, volume: lost.volume, position };
-        let damaged = Error::Damaged { volume: offset.into(), reason: error.to_string() };
+        let damaged = Error::of_bytes(offset.into(), &error);
         if position >= self.parser.end() {
             // Only the footer, which says that these were all
             self.is_over = true;
@@ -263,7 +263,9 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                     Some((Ok((listed, data.unwrap_or_default())), Some(restoration)))
                 }
                 Ok(None) => None,
-                Err(error @ Error::Damaged { .. }) => Some((Err(error), Some(restoration))),
+                Err(error @ (Error::Damaged { .. } | Error::Unknown { .. })) => {
+                    Some((Err(error), Some(restoration)))
+                }
                 Err(error) => Some((Err(error), None)),
             }
         })

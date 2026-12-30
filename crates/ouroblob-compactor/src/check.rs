@@ -101,7 +101,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     // The node checks parity itself
                     if kind == VolumeKind::Data {
                         parser.push(&bytes);
-                        while parser.next_chunk().map_err(|error| damaged(error.to_string()))?.is_some() {}
+                        while parser.next_chunk().map_err(|error| Error::of_bytes(key, &error))?.is_some() {}
                     }
                 }
                 if kind == VolumeKind::Data && !parser.is_done() {
@@ -112,6 +112,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             match read_all.await {
                 Ok(()) => {}
                 Err(error @ Error::Damaged { .. }) => self.note_unknown(&volume, &error),
+                // Not before its next turn, as it would be the same
+                Err(error @ Error::Unknown { .. }) => {
+                    self.note_problem();
+                    tracing::warn!(volume = %key, %error, "a volume can't be checked, and is left alone");
+                }
                 Err(error) => {
                     self.note_problem();
                     tracing::warn!(volume = %key, %error, "can't check a volume");

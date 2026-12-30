@@ -24,6 +24,7 @@ use ouroblob_types::NodeId;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
+use crate::groups::MAX_WAIT;
 use crate::groups::Troubles;
 use crate::repair::Mended;
 use crate::survey::KnownVolumes;
@@ -53,8 +54,8 @@ pub struct Compactor<C, M, N> {
     /// The damaged and lost volumes whose used chunks were moved, and when.
     pub(crate) saved: RefCell<HashMap<VolumeKey, Instant>>,
     pub(crate) troubles: Troubles,
-    /// When a group could not be made.
-    group_failed: Cell<Option<Instant>>,
+    /// When a group could not be made, and how long to wait then.
+    group_failed: Cell<Option<(Instant, Duration)>>,
     /// The nodes that have damaged a new volume of a group, and when.
     pub(crate) distrusted: RefCell<HashMap<NodeId, Instant>>,
     /// The nodes and shelves as they were a moment ago.
@@ -129,8 +130,7 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
             let scheme = self.scheme().await?;
             let sources = self.groups_look(scheme.is_some()).await;
             // What a group leaves that fails takes space until it is old
-            let may_make =
-                self.group_failed.get().is_none_or(|at| at.elapsed() >= self.options.repair_interval);
+            let may_make = self.group_failed.get().is_none_or(|(at, wait)| at.elapsed() >= wait);
             let made = match scheme {
                 Some(scheme) if may_make => self.groups_make(scheme, sources).await,
                 Some(_) => Ok(()),
@@ -138,7 +138,10 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
                 None => self.groups_scatter(sources).await,
             };
             if let Err(error) = made {
-                self.group_failed.set(Some(Instant::now()));
+                // Nodes of a newer version write what nobody here can check, and will go on so
+                let is_newer = matches!(error, Error::Unknown { .. });
+                let wait = if is_newer { MAX_WAIT } else { self.options.repair_interval };
+                self.group_failed.set(Some((Instant::now(), wait)));
                 self.note_problem();
                 tracing::warn!(%error, "can't make a group");
             }

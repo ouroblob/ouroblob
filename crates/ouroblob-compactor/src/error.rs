@@ -76,6 +76,16 @@ pub enum Error {
 }
 
 impl Error {
+    /// Says that the bytes of a volume can't be understood. What a newer version has written isn't
+    /// damaged: it must stay as it is, and so must the records that list it.
+    pub(crate) fn of_bytes(volume: VolumeKey, error: &ouroblob_shelf::Error) -> Self {
+        let reason = error.to_string();
+        match error {
+            ouroblob_shelf::Error::Newer { .. } => Self::Unknown { volume, reason },
+            _ => Self::Damaged { volume, reason },
+        }
+    }
+
     /// Whether another node may do it better.
     pub(crate) fn is_of_node(&self) -> bool {
         matches!(self, Self::Damaged { .. } | Self::Node(_))

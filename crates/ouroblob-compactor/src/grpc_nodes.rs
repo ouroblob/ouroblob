@@ -108,7 +108,10 @@ impl<K: Cluster> Nodes for GrpcNodes<K> {
                     Ok(ListedChunk { offset, length: chunk.length.into(), owner: chunk.owner })
                 }
                 Some(Found::Damaged(reason)) => Err(Error::Damaged { volume, reason }),
-                None => Err(Error::Unknown { volume, reason: "the node says it in a new way".to_owned() }),
+                None => Err(Error::Unknown {
+                    volume,
+                    reason: "its node doesn't know a chunk either, or says it in a new way".to_owned(),
+                }),
             };
             Some((chunk, Some(chunks)))
         };
@@ -344,6 +347,7 @@ pub(crate) async fn in_volume<T>(
     let too_slow = |_| Err(Status::deadline_exceeded("no answer"));
     timeout(PATIENCE, answer).await.unwrap_or_else(too_slow).map_err(|status| match status.code() {
         Code::DataLoss | Code::NotFound => Error::Damaged { volume, reason: status.to_string() },
+        Code::Unimplemented => Error::Unknown { volume, reason: status.to_string() },
         _ => Error::Node(status.to_string()),
     })
 }

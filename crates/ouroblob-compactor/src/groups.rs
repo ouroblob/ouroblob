@@ -177,8 +177,12 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 (Presence::Lost, _) => State::Lost,
                 // Those of a group are always closed, so one that isn't has lost its footer
                 (Presence::Here, Some(volumes)) => {
-                    let volume = volumes.get(&key(volume)).filter(|volume| volume.closed_ms.is_some());
-                    volume.map_or(State::Lost, |volume| State::Here(*volume))
+                    match volumes.get(&key(volume)) {
+                        Some(volume) if volume.closed_ms.is_some() => State::Here(*volume),
+                        // A newer version has written it, and nobody here knows what it is
+                        Some(volume) if !volume.is_abandoned => State::Away,
+                        _ => State::Lost,
+                    }
                 }
                 _ => State::Away,
             }
@@ -439,7 +443,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
 }
 
 /// The longest time until a group is tried again.
-const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+pub(crate) const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The groups that could not be saved as a whole, and when to try each of them again.
 #[derive(Debug, Default)]
