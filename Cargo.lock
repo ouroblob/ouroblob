@@ -974,6 +974,7 @@ dependencies = [
  "compio-sim",
  "crc32c",
  "futures-util",
+ "ouroblob-meta",
  "ouroblob-shelf",
  "ouroblob-types",
 ]

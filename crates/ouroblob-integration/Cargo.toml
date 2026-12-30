@@ -15,6 +15,7 @@ workspace = true
 bytes.workspace = true
 crc32c.workspace = true
 futures-util.workspace = true
+ouroblob-meta.workspace = true
 ouroblob-shelf.workspace = true
 ouroblob-types.workspace = true
 
