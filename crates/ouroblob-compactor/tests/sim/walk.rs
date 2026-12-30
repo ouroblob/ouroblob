@@ -9,6 +9,7 @@ use ouroblob_catalog::Condition;
 use ouroblob_catalog::Contents;
 use ouroblob_catalog::NewPart;
 use ouroblob_catalog::NewUpload;
+use ouroblob_catalog::Read;
 use ouroblob_compactor::Nodes;
 use ouroblob_compactor::VolumeKey;
 use ouroblob_meta::Records;
@@ -42,6 +43,35 @@ async fn test_an_object_without_any_part_is_deleted() {
     for name in ["whole", "simple"] {
         scene.read_once(name, Duration::ZERO).await;
     }
+}
+
+/// A client that stops at the wrong moment can write an object to a bucket that was just
+/// deleted.
+#[compio_sim::test]
+async fn test_what_is_left_of_a_deleted_bucket_is_freed() {
+    let scene = Scene::new(3).await;
+    scene.put("left", Duration::ZERO).await;
+    let catalog = &scene.client.catalog;
+    let bucket = catalog.bucket_get(BUCKET, Read::Fresh).await.expect("works").expect("it is there");
+    let key = ChunkOwner::object(bucket.id, "left").expect("the name is fine").to_string();
+    let store = scene.store.connect();
+    let record = store.record_get(&key).await.expect("works").expect("it is there");
+    scene.delete("left").await;
+    catalog.bucket_delete(BUCKET).await.expect("it is empty");
+    store.record_put(&key, record.value.to_vec(), None).await.expect("works").expect("it is gone");
+    catalog.bucket_create(BUCKET).await.expect("works");
+    // Each in volumes of its own
+    for node in scene.nodes() {
+        node.close().await;
+    }
+    scene.put("new", Duration::ZERO).await;
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    rounds(&compactor, 40).await;
+    assert!(store.record_get(&key).await.expect("works").is_some(), "it is too young");
+    let numbers = rounds(&compactor, 200).await;
+    assert!(store.record_get(&key).await.expect("works").is_none());
+    assert_eq!(numbers.iter().map(|numbers| numbers.volumes_freed).sum::<u64>(), 3);
+    scene.check(3).await;
 }
 
 #[compio_sim::test]
