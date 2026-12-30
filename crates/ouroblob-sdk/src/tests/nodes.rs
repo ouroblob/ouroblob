@@ -33,7 +33,7 @@ fn picks(nodes: &[Node], copies: usize, failed: &[u64]) -> BTreeSet<BTreeSet<u64
     for _ in 0..1000 {
         let mut used = Vec::new();
         while used.len() < copies
-            && let Some(node) = nodes.pick(&used)
+            && let Some(node) = nodes.pick(&used, &[])
         {
             assert!(!used.contains(&node.id), "{} is used twice", node.id);
             used.push(node.id);
@@ -83,7 +83,7 @@ fn test_a_node_with_more_room_is_picked_more_often() {
     let nodes = new(&[node(1, "", 100 * GIB), node(2, "", 300 * GIB)]);
     let mut first = 0;
     for _ in 0..10_000 {
-        let picked = nodes.pick(&[]).expect("there are some");
+        let picked = nodes.pick(&[], &[]).expect("there are some");
         first += u32::from(picked.id.get() == 1);
     }
     assert!((2300..2700).contains(&first), "{first}");
@@ -99,7 +99,7 @@ fn test_a_node_that_is_late_three_times_counts_as_silent() {
     }
     nodes.note_late(late);
     assert_eq!(nodes.health(late), Health::Silent);
-    assert_eq!(nodes.pick(&[]).expect("there is another one").id, NodeId::new(2));
+    assert_eq!(nodes.pick(&[], &[]).expect("there is another one").id, NodeId::new(2));
 }
 
 #[test]

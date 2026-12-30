@@ -100,8 +100,8 @@ impl<K: Cluster> Copies<K> {
         }
         let needed = self.count / 2 + 1;
         let confirmed = || offsets.borrow().len();
-        // The nodes that were tried, and the streams that haven't answered yet
-        let (mut used, mut waiting, mut waiting_late) = (Vec::new(), Vec::new(), Vec::new());
+        // The nodes that were tried, those that have it, and the streams that haven't answered yet
+        let (mut used, mut stored_on, mut waiting) = (Vec::new(), Vec::new(), Vec::<(u64, NodeId)>::new());
         let mut writes = FuturesUnordered::new();
         let mut reason = None;
         let mut stored = Some(stored);
@@ -133,7 +133,8 @@ impl<K: Cluster> Copies<K> {
                 let index = match open {
                     Some(index) => index,
                     None => {
-                        let Some(node) = self.nodes.pick(&used) else { break };
+                        let copies = stored_on.iter().copied().chain(waiting.iter().map(|(_, node)| *node));
+                        let Some(node) = self.nodes.pick(&copies.collect::<Vec<_>>(), &used) else { break };
                         // Unless it is needed, one that is expected not to answer is no help
                         let is_needed = confirmed() + waiting.len() < needed;
                         if !is_needed && self.nodes.health(node.id) == Health::Silent {
@@ -146,8 +147,8 @@ impl<K: Cluster> Copies<K> {
                 };
                 let (number, stream) = &streams[index];
                 used.push(stream.node);
-                waiting.push(*number);
-                let (number, node, state) = (*number, stream.node, stream.state.clone());
+                waiting.push((*number, stream.node));
+                let (number, state) = (*number, stream.state.clone());
                 let (confirmed, receiver) = oneshot::channel();
                 let turn_end = state.turns.take();
                 state.waiting.borrow_mut().push_back(Waiting {
@@ -162,9 +163,10 @@ impl<K: Cluster> Copies<K> {
                 writes.push(async move {
                     let failure = || state.failure.borrow().clone();
                     let dropped = || Status::cancelled("it was dropped");
-                    (number, node, receiver.await.map_err(|_| failure().unwrap_or_else(dropped)))
+                    (number, receiver.await.map_err(|_| failure().unwrap_or_else(dropped)))
                 });
             }
+            let is_open = |number: &u64| waiting.iter().any(|(other, _)| other == number);
             let next = if stored.is_some() {
                 writes.next().await
             } else {
@@ -174,7 +176,7 @@ impl<K: Cluster> Copies<K> {
                     loop {
                         sleep(LOOK_FOR_STUCK).await;
                         let streams = self.streams.borrow();
-                        let mut last = streams.iter().filter(|(number, _)| waiting.contains(number));
+                        let mut last = streams.iter().filter(|(number, _)| is_open(number));
                         if is_wanted() && last.all(|(_, stream)| stream.state.turns.is_idle(STUCK)) {
                             break;
                         }
@@ -186,7 +188,7 @@ impl<K: Cluster> Copies<K> {
                     Either::Left((next, _)) => next,
                     Either::Right((Either::Right(_), _)) => {
                         let streams = self.streams.borrow();
-                        for (_, stream) in streams.iter().filter(|(number, _)| waiting.contains(number)) {
+                        for (_, stream) in streams.iter().filter(|(number, _)| is_open(number)) {
                             self.nodes.note_stuck(stream.node, &stream.state.turns);
                         }
                         break;
@@ -195,23 +197,20 @@ impl<K: Cluster> Copies<K> {
                         let mut streams = self.streams.borrow_mut();
                         // One that is busy with what came before isn't late, and a copy elsewhere
                         // would only be more work for all
-                        waiting_late.clear();
-                        for (number, stream) in streams.iter().filter(|(number, _)| waiting.contains(number))
-                        {
-                            if !stream.state.goes_on(late_after) {
-                                waiting_late.push(*number);
-                            }
-                        }
-                        if waiting_late.is_empty() {
+                        let late = streams
+                            .iter()
+                            .filter(|(number, stream)| is_open(number) && !stream.state.goes_on(late_after));
+                        let late: Vec<_> = late.map(|(number, _)| *number).collect();
+                        if late.is_empty() {
                             continue;
                         }
                         // It may still answer, if no other one can take its place
-                        let other = self.nodes.pick(&used);
+                        let other = self.nodes.pick(&stored_on, &used);
                         has_spare = other.is_some_and(|node| self.nodes.health(node.id) == Health::Good);
                         if has_spare {
                             // Its write fails now
                             streams.retain(|(number, stream)| {
-                                let is_late = waiting_late.contains(number);
+                                let is_late = late.contains(number);
                                 if is_late {
                                     self.nodes.note_late(stream.node);
                                 }
@@ -222,10 +221,14 @@ impl<K: Cluster> Copies<K> {
                     }
                 }
             };
-            let Some((number, node, result)) = next else { break };
-            waiting.retain(|other| *other != number);
+            let Some((number, result)) = next else { break };
+            let index = waiting.iter().position(|(other, _)| *other == number);
+            let (_, node) = waiting.remove(index.expect("each answers once"));
             match result {
-                Ok(offset) => offsets.borrow_mut().push(offset),
+                Ok(offset) => {
+                    offsets.borrow_mut().push(offset);
+                    stored_on.push(node);
+                }
                 Err(status) => {
                     // The last copies have time, and are more work later. Others hear of it
                     if stored.is_none() && status.code() == Code::Aborted && started.elapsed() < PATIENCE {
