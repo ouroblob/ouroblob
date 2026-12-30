@@ -257,7 +257,11 @@ pub(crate) async fn test_an_object_has_all_its_parts_whatever_happens_at_once(st
         let found = read(&catalogs[1], &bucket, "a").await;
         let made = vec![chunk(10), chunk(20)];
         match round % 4 {
-            0 => assert!(done[2].is_ok() != found.is_some(), "{done:?} {found:?}"),
+            // Both can work if the object is written just when the upload is aborted
+            0 => {
+                assert_eq!(found.is_some(), done[..2].iter().any(Result::is_ok), "{done:?} {found:?}");
+                assert!(done[2].is_ok() || found.is_some(), "{done:?}");
+            }
             1 if done[0].is_ok() || done[1].is_ok() => assert_eq!(found, Some(made)),
             3 => assert!(found == Some(made) || found == Some(object(1).chunks), "{found:?}"),
             _ => {}
