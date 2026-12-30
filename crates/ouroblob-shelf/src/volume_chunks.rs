@@ -225,3 +225,7 @@ impl<'a> Chunks<'a> {
 fn size(header: &ChunkHeader) -> u64 {
     chunk::chunk_size(header.data_len as usize, usize::from(header.owner_len)) as u64
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/volume_chunks.rs"]
+mod tests;
