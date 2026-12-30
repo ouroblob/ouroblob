@@ -3,7 +3,6 @@ mod answer;
 mod auth;
 mod buckets;
 mod checksum;
-mod conditions;
 mod encoding;
 mod gateway;
 #[cfg(test)]

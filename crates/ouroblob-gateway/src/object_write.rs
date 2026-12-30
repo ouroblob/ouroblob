@@ -23,8 +23,6 @@ use crate::answer::S3Error;
 use crate::checksum::Algorithm;
 use crate::checksum::Checksum;
 use crate::checksum::Sum;
-use crate::conditions;
-use crate::conditions::Verdict;
 use crate::encoding::decode_path;
 use crate::encoding::hex;
 use crate::encoding::iso8601;
@@ -32,6 +30,8 @@ use crate::gateway;
 use crate::gateway::Address;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
+use crate::object_read;
+use crate::object_read::Verdict;
 use crate::object_read::parse_range;
 use crate::payload::Digests;
 use crate::payload::Payload;
@@ -210,7 +210,7 @@ impl<S: Store> Gateway<S> {
         headers: &HeaderMap,
     ) -> Result<S::ObjectReader, S3Error> {
         let reader = self.store.object_reader(bucket, name, range).await?;
-        if conditions::check(headers, "x-amz-copy-source-", reader.object()) != Verdict::Read {
+        if object_read::check_conditions(headers, "x-amz-copy-source-", reader.object()) != Verdict::Read {
             return Err(StoreError::ConditionFailed.into());
         }
         let size = reader.object().size;
