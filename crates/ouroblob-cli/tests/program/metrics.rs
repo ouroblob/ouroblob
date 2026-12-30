@@ -54,7 +54,7 @@ fn test_nodes_and_gateways_show_how_they_are() {
         assert_eq!(get(&listen, "/-/ready").0, if is_ready { 200 } else { 503 }, "{started}");
         let (status, page) = get(&listen, "/metrics");
         assert_eq!(status, 200);
-        for line in ["ouroblob_info{version=", line] {
+        for line in ["ouroblob_info{version=", "ouroblob_io_uring ", line] {
             assert!(page.lines().any(|found| found.starts_with(line)), "{line} is not in\n{page}");
         }
     }

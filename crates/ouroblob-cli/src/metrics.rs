@@ -3,6 +3,7 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::pin::pin;
 
+use compio::runtime::Runtime;
 use futures_util::future::Either;
 use futures_util::future::select;
 use ouroblob_metrics::Listener;
@@ -58,6 +59,16 @@ impl Shown {
         metrics: Option<Metrics>,
         work: impl Future<Output = Result<T, Error>>,
     ) -> Result<T, Error> {
+        let has_io_uring = Runtime::with_current(|runtime| runtime.driver_type().is_iouring());
+        if has_io_uring {
+            tracing::info!("uses io_uring");
+        } else {
+            tracing::warn!(
+                "can't use io_uring, so a pool of threads reads and writes the files, which is slower. The \
+                 container or the system forbids it: see `seccompProfile` of the Helm chart, or the sysctl \
+                 kernel.io_uring_disabled"
+            );
+        }
         let Some(Metrics { listen }) = metrics else { return work.await };
         let failed = |source| Error::Metrics { address: listen, source };
         let listener = Listener::bind(listen).await.map_err(failed)?;
@@ -65,6 +76,8 @@ impl Shown {
             let mut page = Page::default();
             let version = Page::label("version", env!("CARGO_PKG_VERSION"));
             page.gauge("ouroblob_info", "The version that runs.", [(version, 1.0)]);
+            let help = "1 if it uses io_uring, and 0 if a pool of threads reads and writes the files.";
+            page.gauge("ouroblob_io_uring", help, [(String::new(), f64::from(u8::from(has_io_uring)))]);
             let help = "How many lines of the logs were left out, as nobody has read them in time.";
             page.counter("ouroblob_log_lines_left_out_total", help, [("", logs::left_out())]);
             (self.0.borrow().0)(&mut page);
