@@ -975,6 +975,7 @@ dependencies = [
  "crc32c",
  "futures-util",
  "ouroblob-meta",
+ "ouroblob-node",
  "ouroblob-shelf",
  "ouroblob-types",
 ]

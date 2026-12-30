@@ -1,1 +1,9 @@
-//! Simulated tests of ouroblob, in `tests/`: `just sim-test`.
+//! What the simulated tests of ouroblob in `tests/` share: `just sim-test`.
+
+#[cfg(compio_sim)]
+mod node;
+
+#[cfg(compio_sim)]
+pub use node::node_options;
+#[cfg(compio_sim)]
+pub use node::plug;

@@ -13,6 +13,7 @@ repository = "https://github.com/ouroblob/ouroblob"
 # members inherit it with `{ workspace = true }`.
 [workspace.dependencies]
 ouroblob-meta = { path = "crates/ouroblob-meta" }
+ouroblob-node = { path = "crates/ouroblob-node" }
 ouroblob-shelf = { path = "crates/ouroblob-shelf" }
 ouroblob-types = { path = "crates/ouroblob-types" }
 
