@@ -3,19 +3,24 @@
 #![allow(dead_code, reason = "what uses it is still to come")]
 
 mod cluster_view;
+mod compactor;
 mod error;
 mod grpc_nodes;
+mod known;
 mod node_clients;
 mod nodes;
+mod numbers;
 mod options;
 mod placement;
 mod rate;
 mod volume;
 mod volume_chunks;
 
+pub use compactor::Compactor;
 pub use error::Error;
 pub use grpc_nodes::GrpcNodes;
 pub use nodes::Nodes;
+pub use numbers::Numbers;
 pub use options::CompactorOptions;
 pub use volume::ListedChunk;
 pub use volume::VolumeInfo;
