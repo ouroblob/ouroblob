@@ -11,7 +11,7 @@ An HTTP server that speaks S3, on top of any `Store`. The program runs it as `ou
 | **Objects** | put, get, head, delete, copy, DeleteObjects, GetObjectAttributes | no append, restore, select, torrent, rename or HTML forms |
 | **Headers of objects** | `Content-Type`, `Cache-Control`, `Content-Disposition`, `Content-Encoding`, `Content-Language`, `Expires`, metadata of the user up to 2 KB, `response-*` in the query | the only storage class is `STANDARD`; no redirects, tags, object lock or encryption with keys |
 | **Lists** | ListObjects, ListObjectsV2, ListObjectVersions, with prefix, delimiter, pages and `encoding-type=url` | each object has one version, `null` |
-| **Ranges** | one range, `If-Range` | of several ranges at once, all are ignored; `partNumber` sees each object as one part |
+| **Ranges** | one range, `If-Range`, one part with `partNumber` | of several ranges at once, all are ignored |
 | **Conditions** | `If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since` for reads and for the source of a copy; `If-Match` and `If-None-Match: *` for writes | `If-Match` for deletes, but not the others that S3 has only for directory buckets |
 | **Uploads in parts** | create, UploadPart, UploadPartCopy, complete, abort, ListParts, ListMultipartUploads | no delimiter for ListMultipartUploads |
 | **Checksums** | CRC32, CRC32C, CRC64NVME, SHA1, SHA256 and `Content-MD5`; in headers or trailers; checked, stored and returned | one that the client doesn't send isn't made; not in lists of objects |
