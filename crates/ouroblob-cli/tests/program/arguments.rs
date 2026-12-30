@@ -35,3 +35,23 @@ fn test_wrong_arguments_are_an_error() {
         assert!(error.contains("--help"), "{error}");
     }
 }
+
+/// It needs Docker, for an Oxia server.
+#[test]
+fn test_the_status_of_a_cluster_is_for_people_or_programs() {
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let path = temp.path().join("gateway.toml");
+    let oxia = ouroblob_test_oxia::address();
+    // What only one of the programs needs is left alone
+    let config =
+        format!("zone = \"a\"\noxia = {{ address = \"{oxia}\", namespace = \"default\" }}\n[gateway]\n");
+    std::fs::write(&path, config).expect("writes it");
+    for (more, start) in [(None, ""), (Some("--json"), "{\n  \"nodes\": [")] {
+        let output = program().arg("status").arg(&path).args(more).output().expect("runs it");
+        let (text, error) =
+            (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success(), "{error}");
+        assert!(text.starts_with(start), "{text}");
+        assert_eq!(text.contains(" free\n"), more.is_none(), "{text}");
+    }
+}

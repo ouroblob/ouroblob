@@ -57,6 +57,7 @@ quick-xml = { version = "0.41", features = ["serialize"] }
 rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
 rusty_erasure = "0.4.5"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sha1 = { version = "0.10", features = ["asm"] }
 # Without `asm`, it is six times slower on ARM
 sha2 = { version = "0.10", features = ["asm"] }

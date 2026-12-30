@@ -49,6 +49,9 @@ pub(crate) enum Error {
     /// Nobody can ask how the program is.
     #[error("can't listen at {address} for the metrics: {source}")]
     Metrics { address: SocketAddr, source: io::Error },
+    /// The catalog can't be read.
+    #[error("can't read the catalog: {0}")]
+    Catalog(#[source] ouroblob_catalog::Error),
     /// The output can't be written.
     #[error("can't write the output: {0}")]
     Output(#[source] io::Error),
