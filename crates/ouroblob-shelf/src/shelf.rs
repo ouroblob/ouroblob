@@ -119,7 +119,7 @@ impl Shelf {
             }
             directory::create(dir).await.map_err(Error::io(dir))?;
         }
-        let lock = Lock::take(dir)?;
+        let lock = Lock::take(dir).await?;
         let meta = if exists || find_meta(dir).await? {
             read_meta(dir, options).await?
         } else {
@@ -408,18 +408,23 @@ struct Lock {
 
 impl Lock {
     #[cfg(not(compio_sim))]
-    fn take(dir: &Path) -> Result<Self, Error> {
-        let path = dir.join(LOCK);
-        let file = std::fs::File::create(&path).map_err(Error::io(&path))?;
-        match file.try_lock() {
-            Ok(()) => Ok(Self { _file: file }),
-            Err(std::fs::TryLockError::WouldBlock) => Err(Error::Locked { dir: dir.into() }),
-            Err(std::fs::TryLockError::Error(error)) => Err(Error::io(&path)(error)),
-        }
+    async fn take(dir: &Path) -> Result<Self, Error> {
+        let dir = dir.to_path_buf();
+        // A disk that hangs must not hold up the thread
+        crate::blocking::run(move || {
+            let path = dir.join(LOCK);
+            let file = std::fs::File::create(&path).map_err(Error::io(&path))?;
+            match file.try_lock() {
+                Ok(()) => Ok(Self { _file: file }),
+                Err(std::fs::TryLockError::WouldBlock) => Err(Error::Locked { dir }),
+                Err(std::fs::TryLockError::Error(error)) => Err(Error::io(&path)(error)),
+            }
+        })
+        .await
     }
 
     #[cfg(compio_sim)]
-    fn take(_dir: &Path) -> Result<Self, Error> {
+    async fn take(_dir: &Path) -> Result<Self, Error> {
         Ok(Self {})
     }
 }
