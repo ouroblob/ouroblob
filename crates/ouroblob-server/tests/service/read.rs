@@ -117,7 +117,8 @@ async fn test_only_some_volumes_stay_open() {
     let files = std::fs::read_dir("/proc/self/fd").expect("lists them");
     let paths = files.filter_map(|file| std::fs::read_link(file.ok()?.path()).ok());
     let volumes = node.shelf().join("volumes");
-    assert_eq!(paths.filter(|path| path.starts_with(&volumes)).count(), 64);
+    // The shelf itself has the directory open
+    assert_eq!(paths.filter(|path| path.parent() == Some(&volumes)).count(), 64);
     drop(shelf);
     node.stop().await;
 }

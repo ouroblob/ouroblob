@@ -185,7 +185,8 @@ impl Shelf {
             sub.sync().await?;
         }
 
-        Ok(Self(Arc::new(Inner {
+        #[cfg_attr(compio_sim, allow(clippy::arc_with_non_send_sync, reason = "a simulation has one thread"))]
+        let inner = Arc::new(Inner {
             dir: dir.to_path_buf(),
             volumes,
             trash,
@@ -194,7 +195,8 @@ impl Shelf {
             next_volume: AtomicU64::new(highest + 1),
             health: Health::default(),
             lock: Arc::new(lock),
-        })))
+        });
+        Ok(Self(inner))
     }
 
     /// Returns the shelf in `dir`, or nothing if one could be created there. It
