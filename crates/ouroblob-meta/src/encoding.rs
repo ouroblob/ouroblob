@@ -136,3 +136,7 @@ pub(crate) fn decode_shelf(key: &str, uuid: Uuid, value: &[u8]) -> Result<ShelfR
         },
     })
 }
+
+#[cfg(test)]
+#[path = "tests/encoding.rs"]
+mod tests;

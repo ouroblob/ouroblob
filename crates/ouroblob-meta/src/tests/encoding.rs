@@ -1,0 +1,76 @@
+use super::*;
+
+const KEY: &str = "the:key";
+const UUID: Uuid = Uuid::from_u128(7);
+
+fn shelf() -> ShelfRecord {
+    ShelfRecord {
+        id: ShelfId::new(5),
+        state: ShelfState::Active,
+        created_ms: 6,
+        shelf: NewShelf {
+            uuid: UUID,
+            disk: Disk::Hdd,
+            zone: "a".into(),
+            capacity_bytes: 300,
+            filesystem: "xfs".into(),
+            device: "vda2".into(),
+            serial: "s1".into(),
+        },
+    }
+}
+
+fn reason(error: Error) -> String {
+    match error {
+        Error::Invalid { key, reason } => {
+            assert_eq!(key, KEY);
+            reason
+        }
+        error => panic!("another error: {error}"),
+    }
+}
+
+#[test]
+fn test_the_bytes_of_the_records_do_not_change() {
+    assert_eq!(encode_sequence(ShelfId::new(5)), b"\x08\x05");
+    assert_eq!(
+        encode_shelf(&shelf()),
+        b"\x08\x05\x10\x02\x18\x02\x22\x01a\x28\xac\x02\x30\x06\x3a\x03xfs\x42\x04vda2\x4a\x02s1"
+    );
+}
+
+#[test]
+fn test_records_are_read_as_they_were_written() {
+    for state in [ShelfState::Registered, ShelfState::Active, ShelfState::Draining, ShelfState::Removed] {
+        let shelf = ShelfRecord { state, ..shelf() };
+        assert_eq!(decode_shelf(KEY, UUID, &encode_shelf(&shelf)).expect("a shelf"), shelf);
+    }
+}
+
+#[test]
+fn test_enum_values_that_are_unknown_or_not_set_are_refused() {
+    let good = Shelf { id: 5, disk: 1, state: 1, ..Shelf::default() };
+    let read = |shelf: Shelf| decode_shelf(KEY, UUID, &shelf.encode_to_vec());
+    read(good.clone()).expect("a good one");
+    let refused = |shelf| reason(read(shelf).expect_err("a bad one"));
+    assert_eq!(refused(Shelf { disk: 0, ..good.clone() }), "disk type is not set");
+    assert_eq!(refused(Shelf { disk: 3, ..good.clone() }), "unknown disk type 3");
+    assert_eq!(refused(Shelf { state: 0, ..good.clone() }), "shelf state is not set");
+    assert_eq!(refused(Shelf { state: 5, ..good.clone() }), "unknown shelf state 5");
+    assert_eq!(refused(Shelf { id: 0, ..good }), "shelf id is not set");
+}
+
+#[test]
+fn test_damaged_records_are_refused() {
+    let shelf = encode_shelf(&shelf());
+    reason(decode_shelf(KEY, UUID, &shelf[..shelf.len() - 1]).expect_err("cut off"));
+    reason(next_shelf_id(KEY, Some(b"")).expect_err("empty"));
+}
+
+#[test]
+fn test_shelf_ids_start_at_one_and_run_out() {
+    assert_eq!(next_shelf_id(KEY, None).expect("the first"), ShelfId::new(1));
+    let after = |id| next_shelf_id(KEY, Some(&encode_sequence(ShelfId::new(id))));
+    assert_eq!(after(1).expect("the second"), ShelfId::new(2));
+    assert_eq!(reason(after(u64::MAX).expect_err("none left")), "no ids are left");
+}
