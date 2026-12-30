@@ -1,0 +1,159 @@
+# Publishes the image, the Helm chart and the programs of a version when its tag is pushed.
+# See skills/releasing/SKILL.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release-${{ github.ref }}
+
+permissions:
+  contents: read
+
+# Also fails if only the first program of a pipe does
+defaults:
+  run:
+    shell: bash
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+  CHARTS: ghcr.io/${{ github.repository_owner }}/charts
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.40.0
+      - run: just release-check "$GITHUB_REF_NAME"
+      - id: version
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+  # The program is built once for each platform: the one in the image is also the one to
+  # download. The image has no tag yet, so nobody gets it before both platforms work.
+  build:
+    needs: check
+    strategy:
+      matrix:
+        include:
+          - {arch: x86_64, runner: ubuntu-24.04}
+          - {arch: aarch64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    env:
+      ARCH: ${{ matrix.arch }}
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the image
+        run: |
+          docker buildx create --use
+          docker buildx build --load --tag ouroblob:release .
+          test "$(docker run --rm ouroblob:release --version)" = "ouroblob $VERSION"
+      - name: Pack the program
+        run: |
+          mkdir -p "dist/ouroblob-linux-$ARCH"
+          container=$(docker create ouroblob:release)
+          docker cp "$container:/usr/local/bin/ouroblob" "dist/ouroblob-linux-$ARCH/"
+          docker rm "$container"
+          cp LICENSE "dist/ouroblob-linux-$ARCH/"
+          # The oldest glibc that it must run with
+          docker run --rm --volume "$PWD/dist/ouroblob-linux-$ARCH:/dist:ro" almalinux:9 /dist/ouroblob --version
+          tar --create --gzip --owner 0 --group 0 --directory dist --file "dist/ouroblob-linux-$ARCH.tar.gz" "ouroblob-linux-$ARCH"
+      - name: Log in
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+      - name: Push the image without a tag
+        run: |
+          docker buildx build --metadata-file metadata.json \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true" .
+          jq --raw-output '."containerimage.digest"' metadata.json > "dist/$ARCH.digest"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.digest
+          if-no-files-found: error
+
+  image:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Log in
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+      - name: Tag the image of both platforms
+        run: |
+          docker buildx imagetools create --tag "$IMAGE:$VERSION" \
+            "$IMAGE@$(cat dist/x86_64.digest)" "$IMAGE@$(cat dist/aarch64.digest)"
+          docker buildx imagetools inspect "$IMAGE:$VERSION"
+
+  # After the image, which it installs
+  chart:
+    needs: [check, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Log in
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+      - name: Push the chart
+        run: |
+          helm package charts/ouroblob
+          helm push "ouroblob-$VERSION.tgz" "oci://$CHARTS"
+
+  programs:
+    needs: [check, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Attach the programs to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          sha256sum -- *.tar.gz | tee SHA256SUMS
+          # The notes of a release that is already there stay as they are
+          if ! gh release view "$GITHUB_REF_NAME" > /dev/null; then
+            prerelease=false
+            case "$VERSION" in *-*) prerelease=true ;; esac
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --prerelease="$prerelease"
+          fi
+          gh release upload "$GITHUB_REF_NAME" --clobber -- *.tar.gz SHA256SUMS
