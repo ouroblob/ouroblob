@@ -153,3 +153,7 @@ impl VolumeParser {
         Error::Damaged { offset: self.offset(), reason }
     }
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/volume_parser.rs"]
+mod tests;
