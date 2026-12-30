@@ -15,6 +15,12 @@ pub enum Error {
     /// The shelf can't be opened.
     #[error(transparent)]
     Shelf(#[from] ouroblob_shelf::Error),
+    /// The node hasn't tried it yet.
+    #[error("{} is not open yet", dir.display())]
+    NotOpenYet {
+        /// The directory of the shelf.
+        dir: PathBuf,
+    },
     /// Two shelves of the node are on the same file system.
     #[error("{} is on the same file system as {}", dir.display(), other.display())]
     SameDisk {

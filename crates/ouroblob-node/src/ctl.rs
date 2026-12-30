@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -24,18 +26,17 @@ pub struct Ctl<M> {
     meta: M,
     options: NodeOptions,
     started_ms: u64,
-    /// In the order of the options.
-    slots: Vec<Slot>,
+    /// One for each shelf of the options. Never borrowed across an await.
+    slots: RefCell<Vec<Slot>>,
 }
 
 /// The place of a shelf, whether it could be opened or not.
 #[derive(Debug)]
 struct Slot {
-    options: ShelfOptions,
     /// The file system, once it was found.
     uuid: Option<Uuid>,
     /// Open and claimed, or why not.
-    shelf: Result<Shelf, Error>,
+    shelf: Result<Shelf, Arc<Error>>,
 }
 
 impl<M: Meta> Ctl<M> {
@@ -52,45 +53,60 @@ impl<M: Meta> Ctl<M> {
     pub async fn start(meta: M, options: NodeOptions) -> Result<Self, Error> {
         let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let started_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
-        let mut ctl = Self { meta, options, started_ms, slots: Vec::new() };
+        let slot = |shelf: &ShelfOptions| {
+            let error = Error::NotOpenYet { dir: shelf.dir.clone() };
+            Slot { uuid: None, shelf: Err(Arc::new(error)) }
+        };
+        let slots = RefCell::new(options.shelves.iter().map(slot).collect());
+        let ctl = Self { meta, options, started_ms, slots };
         ctl.meta.claim_node(ctl.options.id, ctl.record()).await?;
         ctl.meta.init().await?;
-        for options in ctl.options.shelves.clone() {
-            let (uuid, shelf) = ctl.open(&options).await;
-            match &shelf {
-                Ok(shelf) => {
-                    tracing::info!(dir = %options.dir.display(), shelf = %shelf.info().id, "opened")
-                }
-                Err(error) => tracing::error!(dir = %options.dir.display(), %error, "can't use the shelf"),
-            }
-            ctl.slots.push(Slot { options, uuid, shelf });
+        for index in 0..ctl.options.shelves.len() {
+            ctl.open(index).await;
         }
         Ok(ctl)
     }
 
     /// Returns the shelves that can be used.
-    pub fn shelves(&self) -> impl Iterator<Item = &Shelf> {
-        self.slots.iter().filter_map(|slot| slot.shelf.as_ref().ok())
+    pub fn shelves(&self) -> Vec<Shelf> {
+        self.slots.borrow().iter().filter_map(|slot| slot.shelf.clone().ok()).collect()
     }
 
     /// Returns the directories of the shelves that can't be used, and why.
-    pub fn problems(&self) -> impl Iterator<Item = (&PathBuf, &Error)> {
-        self.slots.iter().filter_map(|slot| Some((&slot.options.dir, slot.shelf.as_ref().err()?)))
+    pub fn problems(&self) -> Vec<(PathBuf, Arc<Error>)> {
+        let slots = self.slots.borrow();
+        let shelves = self.options.shelves.iter().zip(slots.iter());
+        shelves.filter_map(|(options, slot)| Some((options.dir.clone(), slot.shelf.clone().err()?))).collect()
     }
 
-    /// Finds the file system of a shelf, and opens it.
-    async fn open(&self, options: &ShelfOptions) -> (Option<Uuid>, Result<Shelf, Error>) {
-        let found = match probe(&options.dir, options.disk, &self.options.zone).await {
-            Ok(found) => found,
-            Err(error) => return (None, Err(error.into())),
+    /// Opens a shelf, and notes whether it can be used.
+    async fn open(&self, index: usize) {
+        let options = &self.options.shelves[index];
+        let shelf = match self.find(index).await {
+            Ok(found) => self.open_found(options, found).await,
+            Err(error) => Err(error),
         };
-        let uuid = found.uuid;
-        let other = self.slots.iter().find(|slot| slot.uuid == Some(uuid) && slot.options.dir != options.dir);
-        if let Some(other) = other {
-            let (dir, other) = (options.dir.clone(), other.options.dir.clone());
-            return (None, Err(Error::SameDisk { dir, other }));
+        match &shelf {
+            Ok(shelf) => tracing::info!(dir = %options.dir.display(), shelf = %shelf.info().id, "opened"),
+            Err(error) => tracing::error!(dir = %options.dir.display(), %error, "can't use the shelf"),
         }
-        (Some(uuid), self.open_found(options, found).await)
+        self.slots.borrow_mut()[index].shelf = shelf.map_err(Arc::new);
+    }
+
+    /// Finds the file system of a shelf, which no other shelf may be on.
+    async fn find(&self, index: usize) -> Result<NewShelf, Error> {
+        let ShelfOptions { dir, disk } = &self.options.shelves[index];
+        let found = probe(dir, *disk, &self.options.zone).await;
+        // Without an await until it is noted, as others may look at the same time
+        let mut slots = self.slots.borrow_mut();
+        slots[index].uuid = None;
+        let found = found?;
+        if let Some(other) = slots.iter().position(|slot| slot.uuid == Some(found.uuid)) {
+            let other = self.options.shelves[other].dir.clone();
+            return Err(Error::SameDisk { dir: dir.clone(), other });
+        }
+        slots[index].uuid = Some(found.uuid);
+        Ok(found)
     }
 
     /// Registers, opens and claims a shelf. A crash at any point is fine: the
