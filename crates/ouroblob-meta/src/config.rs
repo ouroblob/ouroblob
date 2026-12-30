@@ -1,4 +1,5 @@
 use std::fmt::Display;
+use std::num::NonZeroU32;
 use std::str::FromStr;
 
 use crate::Error;
@@ -8,6 +9,19 @@ use crate::key;
 /// Whether a disk that the cluster doesn't know is registered when a node finds
 /// it. If not, the node refuses it.
 pub const AUTO_REGISTER_SHELVES: ConfigKey<bool> = ConfigKey { name: "shelf:auto_register", default: true };
+
+/// How many copies the chunks of a new bucket have. Buckets that are there
+/// already keep theirs.
+pub const BUCKET_REPLICAS: ConfigKey<NonZeroU32> =
+    ConfigKey { name: "bucket:replicas", default: NonZeroU32::new(3).expect("not zero") };
+
+/// Returns the keys of all configs with their defaults.
+pub(crate) fn defaults() -> [(String, String); 2] {
+    [
+        (AUTO_REGISTER_SHELVES.key(), AUTO_REGISTER_SHELVES.encode_default()),
+        (BUCKET_REPLICAS.key(), BUCKET_REPLICAS.encode_default()),
+    ]
+}
 
 /// A config of the whole cluster. Each has a key of its own, with its value as
 /// text, so that people can read and change it.

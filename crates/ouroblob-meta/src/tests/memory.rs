@@ -1,6 +1,7 @@
 use std::cell::Cell;
 
 use super::*;
+use crate::AUTO_REGISTER_SHELVES;
 use crate::meta::tests::Cluster;
 use crate::meta::tests::meta_tests;
 

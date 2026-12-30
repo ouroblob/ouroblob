@@ -17,7 +17,6 @@ use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
-use crate::AUTO_REGISTER_SHELVES;
 use crate::Claim;
 use crate::ConfigKey;
 use crate::ConfigValue;
@@ -31,6 +30,7 @@ use crate::ShelfState;
 use crate::ShelfStats;
 use crate::cache::Cache;
 use crate::clock::now_ms;
+use crate::config;
 use crate::encoding;
 use crate::key;
 use crate::listener::listen;
@@ -110,11 +110,12 @@ impl OxiaMeta {
             .build()
             .await
             .map_err(store)?;
-        let key = AUTO_REGISTER_SHELVES;
-        match client.put(key.key(), key.encode_default()).expected_record_not_exists().await {
-            // Somebody has set it already
-            Ok(_) | Err(OxiaError::UnexpectedVersionId) => {}
-            Err(error) => return Err(store(error)),
+        for (key, value) in config::defaults() {
+            match client.put(key, value).expected_record_not_exists().await {
+                // Somebody has set it already
+                Ok(_) | Err(OxiaError::UnexpectedVersionId) => {}
+                Err(error) => return Err(store(error)),
+            }
         }
         let cache = Rc::new(RefCell::new(Cache::new(CACHE_LIMIT, CACHE_MAX_AGE)));
         let listener = spawn(listen(client.clone(), Rc::clone(&cache)));

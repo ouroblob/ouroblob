@@ -17,6 +17,7 @@ mod oxia;
 mod record;
 
 pub use config::AUTO_REGISTER_SHELVES;
+pub use config::BUCKET_REPLICAS;
 pub use config::ConfigKey;
 pub use config::ConfigValue;
 pub use error::Error;

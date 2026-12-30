@@ -91,8 +91,9 @@ meta_tests! {
 #[compio::test]
 async fn test_connecting_writes_the_defaults_of_the_config() {
     let cluster = OxiaCluster::connect().await;
-    let found = cluster.reader.get(&AUTO_REGISTER_SHELVES.key()).await.expect("reads it");
-    assert!(found.is_some());
+    for (key, _) in config::defaults() {
+        assert!(cluster.reader.get(&key).await.expect("reads it").is_some());
+    }
 }
 
 #[compio::test]

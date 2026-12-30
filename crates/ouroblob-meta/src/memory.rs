@@ -8,7 +8,6 @@ use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
-use crate::AUTO_REGISTER_SHELVES;
 use crate::Claim;
 use crate::ConfigKey;
 use crate::ConfigValue;
@@ -21,6 +20,7 @@ use crate::ShelfRecord;
 use crate::ShelfState;
 use crate::ShelfStats;
 use crate::clock::now_ms;
+use crate::config;
 use crate::encoding;
 use crate::key;
 
@@ -56,9 +56,10 @@ impl MemoryStore {
         let mut state = self.lock();
         state.sessions += 1;
         let session = state.sessions;
-        let key = AUTO_REGISTER_SHELVES;
-        if state.value(&key.key()).is_none() {
-            state.put(key.key(), key.encode_default().into_bytes(), None);
+        for (key, value) in config::defaults() {
+            if state.value(&key).is_none() {
+                state.put(key, value.into_bytes(), None);
+            }
         }
         MemoryMeta { store: self.clone(), session }
     }

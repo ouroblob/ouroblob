@@ -17,3 +17,10 @@ fn test_a_config_has_a_default_but_a_wrong_value_is_an_error() {
         assert!(matches!(error, Error::Invalid { .. }), "{error}");
     }
 }
+
+#[test]
+fn test_a_bucket_has_three_replicas_by_default_and_never_none() {
+    assert_eq!(BUCKET_REPLICAS.key(), "config:bucket:replicas");
+    assert_eq!(BUCKET_REPLICAS.decode(None).expect("has a default").get(), 3);
+    assert!(BUCKET_REPLICAS.decode(Some(b"0")).is_err());
+}
