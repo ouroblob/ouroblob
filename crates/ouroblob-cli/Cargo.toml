@@ -16,7 +16,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-compio = { workspace = true, features = ["signal", "time"] }
+compio = { workspace = true, features = ["net", "signal", "time"] }
 futures-util.workspace = true
 ouroblob-catalog.workspace = true
 ouroblob-compactor.workspace = true
@@ -29,6 +29,7 @@ ouroblob-server.workspace = true
 ouroblob-types.workspace = true
 rustix = { workspace = true, features = ["process", "system"] }
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tikv-jemallocator.workspace = true
 toml.workspace = true

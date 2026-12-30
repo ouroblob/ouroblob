@@ -19,6 +19,7 @@ use crate::node;
 use crate::shelves;
 use crate::shelves::Task;
 use crate::shelves::Which;
+use crate::status;
 
 const HELP: &str = "\
 Usage:
@@ -26,6 +27,9 @@ Usage:
   ouroblob gateway <config file>      Run a gateway, which speaks S3
   ouroblob compactor <config file>    Free the space of deleted objects, and repair
                                       copies. One works at a time, however many run
+  ouroblob status <config file> [--json]
+                                      Show the nodes, the disks, and whether data has
+                                      too few copies. It takes the config of any program
   ouroblob --help                     Print this help
   ouroblob --version                  Print the version
 
@@ -48,6 +52,7 @@ pub(crate) enum Command {
     Gateway { config: PathBuf },
     Compactor { config: PathBuf },
     Shelves { config: PathBuf, task: Task },
+    Status { config: PathBuf, is_json: bool },
 }
 
 impl Command {
@@ -59,6 +64,12 @@ impl Command {
             [node, config] if node == "node" => Ok(Self::Node { config: config.into() }),
             [gateway, config] if gateway == "gateway" => Ok(Self::Gateway { config: config.into() }),
             [compactor, config] if compactor == "compactor" => Ok(Self::Compactor { config: config.into() }),
+            [status, config] if status == "status" => {
+                Ok(Self::Status { config: config.into(), is_json: false })
+            }
+            [status, config, json] | [status, json, config] if status == "status" && json == "--json" => {
+                Ok(Self::Status { config: config.into(), is_json: true })
+            }
             [shelves, config] if shelves == "shelves" => {
                 Ok(Self::Shelves { config: config.into(), task: Task::List })
             }
@@ -86,6 +97,7 @@ impl Command {
         match self {
             Self::Help => print(HELP),
             Self::Version => print(VERSION),
+            Self::Status { config, is_json } => print(&status::run(&config, is_json)?),
             Self::Node { config } => {
                 let config = Config::read(&config)?;
                 logs::init()?;

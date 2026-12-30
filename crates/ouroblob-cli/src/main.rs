@@ -17,6 +17,7 @@ mod logs;
 mod metrics;
 mod node;
 mod shelves;
+mod status;
 mod stop;
 mod variables;
 mod wait;
