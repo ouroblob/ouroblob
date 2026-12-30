@@ -34,6 +34,8 @@ use ouroblob_integration::ServerProcess;
 use ouroblob_integration::plug;
 use ouroblob_integration::unplug;
 use ouroblob_meta::MemoryStore;
+use ouroblob_meta::Meta;
+use ouroblob_meta::ShelfState;
 use ouroblob_proto::Offset;
 use ouroblob_proto::ReadRequest;
 use ouroblob_proto::WriteRequest;
@@ -235,6 +237,39 @@ async fn test_a_disk_that_is_unplugged_is_used_again_when_it_is_back() {
     };
     join(write, replug).await;
     acked.check(&client).await;
+}
+
+#[compio_sim::test]
+async fn test_a_shelf_that_is_being_emptied_gets_nothing_new() {
+    let store = MemoryStore::new();
+    let node = ServerProcess::spawn(store.clone(), 2);
+    let (acked, client) = (Acked::default(), node.client().await);
+    acked.write(&client, 3).await.expect("works");
+    let first = acked.0.borrow()[0].0.shelf;
+
+    // Not even to the volume that is open
+    let meta = store.connect();
+    let uuid = Uuid::from_u128(first.into());
+    meta.shelf_set_state(uuid, ShelfState::Active, ShelfState::Draining).await.expect("it is active");
+    sleep(NOTICED).await;
+    let before = acked.count();
+    for _ in 0..5 {
+        acked.write(&node.client().await, 3).await.expect("there is another disk");
+    }
+    assert!(acked.0.borrow()[before..].iter().all(|(offset, _)| offset.shelf != first));
+    let shelf = node.ctl().expect("it serves").shelves().remove(first as usize - 1);
+    let volumes = shelf.volume_list().await.expect("lists them");
+    assert!(volumes.iter().all(|volume| volume.closed), "{volumes:?}");
+    acked.check(&client).await;
+
+    // And again once it may
+    meta.shelf_set_state(uuid, ShelfState::Draining, ShelfState::Active).await.expect("it is draining");
+    let other = Uuid::from_u128(3 - u128::from(first));
+    meta.shelf_set_state(other, ShelfState::Active, ShelfState::Draining).await.expect("it is active");
+    sleep(NOTICED).await;
+    let before = acked.count();
+    acked.write(&node.client().await, 3).await.expect("there is another disk");
+    assert!(acked.0.borrow()[before..].iter().all(|(offset, _)| offset.shelf == first));
 }
 
 /// The volumes of a disk that no node uses.
