@@ -20,7 +20,7 @@ pub(crate) struct OpenVolume {
     volume: Option<Volume>,
     /// Where it goes then.
     closer: UnboundedSender<Volume>,
-    /// The bytes of the chunks that wait to be written.
+    /// The bytes of the chunks that are not on disk yet.
     waiting: Cell<u64>,
 }
 
@@ -51,11 +51,8 @@ impl OpenVolume {
     /// Writes a chunk. It is on disk when this returns. Those that are written at the same
     /// time share a sync.
     pub(crate) async fn write(&self, chunk: WriteRequest) -> Result<Offset, Error> {
-        let waiting = Waiting::new(self, size(&chunk));
-        let offset = self.volume().write(chunk.owner, chunk.data, chunk.crc32c).await?;
-        drop(waiting);
-        self.volume().sync().await?;
-        Ok(offset)
+        let _waiting = Waiting::new(self, size(&chunk));
+        self.volume().write_synced(chunk.owner, chunk.data, chunk.crc32c).await
     }
 }
 
