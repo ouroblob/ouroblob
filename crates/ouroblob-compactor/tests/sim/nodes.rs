@@ -24,6 +24,7 @@ use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 
 use crate::node::Node;
+use crate::node::damaged;
 use crate::node::failed;
 
 /// The nodes as they are reached over a network, where each call takes a while.
@@ -82,7 +83,7 @@ impl RemoteNodes {
 
     async fn chunks(&self, volume: VolumeKey) -> Result<Vec<Result<ListedChunk, Error>>, Error> {
         let running = self.at(volume.shelf).running()?;
-        let open = running.shelf.volume_open(volume.volume).await.map_err(failed)?;
+        let open = running.shelf.volume_open(volume.volume).await.map_err(damaged(volume))?;
         let mut chunks = open.chunks().await;
         let mut listed = Vec::new();
         while let Some(chunk) = chunks.next().await {
@@ -177,8 +178,8 @@ impl Nodes for RemoteNodes {
     async fn chunk_read(&self, offset: Offset, crc32c: u32) -> Result<Bytes, Error> {
         let read = async {
             let running = self.at(offset.shelf).running()?;
-            let volume = running.shelf.volume_open(offset.volume).await.map_err(failed)?;
-            volume.read_expected(offset, crc32c, None).await.map_err(failed)
+            let volume = running.shelf.volume_open(offset.volume).await.map_err(damaged(offset.into()))?;
+            volume.read_expected(offset, crc32c, None).await.map_err(damaged(offset.into()))
         };
         self.call(read).await
     }
@@ -208,8 +209,8 @@ impl Nodes for RemoteNodes {
     async fn volume_read(&self, volume: VolumeKey, range: Range<u64>) -> Result<Bytes, Error> {
         let read = async {
             let running = self.at(volume.shelf).running()?;
-            let raw = running.shelf.volume_open_raw(volume.volume).await.map_err(failed)?;
-            raw.read(range).await.map_err(failed)
+            let raw = running.shelf.volume_open_raw(volume.volume).await.map_err(damaged(volume))?;
+            raw.read(range).await.map_err(damaged(volume))
         };
         self.call(read).await
     }

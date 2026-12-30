@@ -27,6 +27,7 @@ use crate::VolumeKind;
 use crate::grpc_writer::GrpcWriter;
 use crate::node_clients::NodeClients;
 use crate::node_clients::in_time;
+use crate::node_clients::in_volume;
 
 /// The nodes of the cluster, over the network.
 #[derive(Debug)]
@@ -42,7 +43,7 @@ impl<K: Cluster> GrpcNodes<K> {
 
     async fn chunks(&self, volume: VolumeKey) -> Result<Streaming<replica::Chunk>, Error> {
         let request = replica::ChunkListRequest { id: Some(volume_id(volume)) };
-        Ok(in_time(self.clients.replica_of(volume).await?.chunk_list(request)).await?.into_inner())
+        Ok(in_volume(volume, self.clients.replica_of(volume).await?.chunk_list(request)).await?.into_inner())
     }
 }
 
@@ -76,13 +77,14 @@ impl<K: Cluster> Nodes for GrpcNodes<K> {
     }
 
     async fn chunk_read(&self, offset: Offset, crc32c: u32) -> Result<Bytes, Error> {
-        let client = self.clients.users_of(offset.into()).await?;
-        let (shelf, volume) = (offset.shelf.get(), offset.volume.get());
-        let offset = ouroblob_proto::Offset { shelf, volume, position: offset.position };
+        let volume = VolumeKey::from(offset);
+        let client = self.clients.users_of(volume).await?;
+        let replica::VolumeId { shelf, volume: id } = volume_id(volume);
+        let offset = ouroblob_proto::Offset { shelf, volume: id, position: offset.position };
         let request = ReadRequest { offset: Some(offset), crc32c, ..ReadRequest::default() };
-        let mut pieces = in_time(client.read(request)).await?.into_inner();
+        let mut pieces = in_volume(volume, client.read(request)).await?.into_inner();
         let mut data = BytesMut::new();
-        while let Some(piece) = in_time(pieces.message()).await? {
+        while let Some(piece) = in_volume(volume, pieces.message()).await? {
             if ouroblob_types::crc32c(&piece.data) != piece.crc32c {
                 return Err(Error::Node("it has sent something else than it has read".to_owned()));
             }
@@ -113,10 +115,11 @@ impl<K: Cluster> Nodes for GrpcNodes<K> {
     async fn volume_read(&self, volume: VolumeKey, range: Range<u64>) -> Result<Bytes, Error> {
         let (start, length) = (range.start, range.end.saturating_sub(range.start));
         let request = replica::VolumeReadRequest { id: Some(volume_id(volume)), start, length };
-        let mut pieces =
-            in_time(self.clients.replica_of(volume).await?.volume_read(request)).await?.into_inner();
+        let mut pieces = in_volume(volume, self.clients.replica_of(volume).await?.volume_read(request))
+            .await?
+            .into_inner();
         let mut data = BytesMut::new();
-        while let Some(piece) = in_time(pieces.message()).await? {
+        while let Some(piece) = in_volume(volume, pieces.message()).await? {
             if crc32c(&piece.data) != piece.crc32c {
                 return Err(Error::Node("it has sent something else than it has read".to_owned()));
             }
@@ -136,7 +139,7 @@ async fn next_chunk(
     chunks: Option<Streaming<replica::Chunk>>,
 ) -> Option<(Result<ListedChunk, Error>, Option<Streaming<replica::Chunk>>)> {
     let mut chunks = chunks?;
-    let chunk = match in_time(chunks.message()).await {
+    let chunk = match in_volume(volume, chunks.message()).await {
         Ok(chunk) => chunk?,
         Err(error) => return Some((Err(error), None)),
     };

@@ -180,3 +180,14 @@ impl Node {
 pub fn failed(error: ouroblob_shelf::Error) -> Error {
     Error::Node(error.to_string())
 }
+
+/// Like [`failed`], but tells when the disk has something else than it should.
+pub fn damaged(volume: VolumeKey) -> impl Fn(ouroblob_shelf::Error) -> Error {
+    use ouroblob_shelf::Error::*;
+    move |error| match error {
+        Damaged { .. } | Invalid { .. } | NoVolume { .. } | NoChunk { .. } => {
+            Error::Damaged { volume, reason: error.to_string() }
+        }
+        error => failed(error),
+    }
+}

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use compio::time::timeout;
+use grpc_compio::Code;
 use grpc_compio::Status;
 use grpc_compio::client::Channel;
 use grpc_compio::client::Endpoint;
@@ -84,8 +85,20 @@ impl<K: Cluster> NodeClients<K> {
 
 /// Waits for the next message of a node, but not forever.
 pub(crate) async fn in_time<T>(answer: impl Future<Output = Result<T, Status>>) -> Result<T, Error> {
-    match timeout(PATIENCE, answer).await {
-        Ok(answer) => answer.map_err(|status| Error::Node(status.to_string())),
-        Err(_) => Err(Error::Node("no answer".to_owned())),
-    }
+    let too_slow = |_| Err(Status::deadline_exceeded("no answer"));
+    let answer = timeout(PATIENCE, answer).await.unwrap_or_else(too_slow);
+    answer.map_err(|status| Error::Node(status.to_string()))
+}
+
+/// Like [`in_time`], but tells when a volume, or what should be in it, isn't what it was. To
+/// try again doesn't help then.
+pub(crate) async fn in_volume<T>(
+    volume: VolumeKey,
+    answer: impl Future<Output = Result<T, Status>>,
+) -> Result<T, Error> {
+    let too_slow = |_| Err(Status::deadline_exceeded("no answer"));
+    timeout(PATIENCE, answer).await.unwrap_or_else(too_slow).map_err(|status| match status.code() {
+        Code::DataLoss | Code::NotFound => Error::Damaged { volume, reason: status.to_string() },
+        _ => Error::Node(status.to_string()),
+    })
 }
