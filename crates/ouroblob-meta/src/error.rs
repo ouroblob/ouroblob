@@ -1,3 +1,5 @@
+use ouroblob_types::NodeId;
+use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
 /// Why an operation on the cluster state failed.
@@ -5,6 +7,20 @@ use ouroblob_types::Uuid;
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// Another live node has the shelf.
+    #[error("shelf {shelf} belongs to node {node}")]
+    ShelfClaimed {
+        /// The shelf.
+        shelf: ShelfId,
+        /// The node that has it.
+        node: NodeId,
+    },
+    /// Another live process has the id of this node.
+    #[error("another process runs as node {node}")]
+    NodeClaimed {
+        /// The id.
+        node: NodeId,
+    },
     /// No shelf is registered with the uuid.
     #[error("no shelf is registered as {uuid}")]
     UnknownShelf {

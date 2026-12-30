@@ -4,11 +4,14 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
 
+use ouroblob_types::NodeId;
+use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
 use crate::Error;
 use crate::Meta;
 use crate::NewShelf;
+use crate::NodeRecord;
 use crate::ShelfRecord;
 use crate::ShelfState;
 use crate::clock::now_ms;
@@ -80,6 +83,20 @@ impl MemoryMeta {
     pub fn end_session(&self) {
         self.store.lock().records.retain(|_, record| record.session != Some(self.session));
     }
+
+    /// Writes a record that goes away with the session. Returns the value of
+    /// the other process instead, if one has the key.
+    fn claim(&self, key: String, value: Vec<u8>) -> Result<(), Vec<u8>> {
+        let mut state = self.store.lock();
+        match state.records.get(&key) {
+            Some(record) if record.session != Some(self.session) => Err(record.value.clone()),
+            Some(_) => Ok(()),
+            None => {
+                state.put(key, value, Some(self.session));
+                Ok(())
+            }
+        }
+    }
 }
 
 impl Meta for MemoryMeta {
@@ -109,6 +126,22 @@ impl Meta for MemoryMeta {
         let record = encoding::decode_shelf(&key, uuid, value)?;
         store.put(key, encoding::encode_shelf(&ShelfRecord { state, ..record }), None);
         Ok(())
+    }
+
+    async fn claim_shelf(&self, shelf: ShelfId, node: NodeId) -> Result<(), Error> {
+        let key = key::shelf_online(shelf);
+        match self.claim(key.clone(), encoding::encode_shelf_online(node)) {
+            Ok(()) => Ok(()),
+            Err(other) => {
+                let node = encoding::decode_shelf_online(&key, &other)?;
+                Err(Error::ShelfClaimed { shelf, node })
+            }
+        }
+    }
+
+    async fn claim_node(&self, node: NodeId, record: NodeRecord) -> Result<(), Error> {
+        self.claim(key::node_online(node), encoding::encode_node(record))
+            .map_err(|_| Error::NodeClaimed { node })
     }
 }
 

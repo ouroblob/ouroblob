@@ -1,14 +1,18 @@
 use std::time::Duration;
+use std::time::Instant;
 
+use ::oxia::Bytes;
 use ::oxia::GetResult;
 use ::oxia::OxiaClient;
 use ::oxia::OxiaError;
+use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
 use crate::Error;
 use crate::Meta;
 use crate::NewShelf;
+use crate::NodeRecord;
 use crate::ShelfRecord;
 use crate::ShelfState;
 use crate::clock::now_ms;
@@ -43,10 +47,16 @@ impl OxiaOptions {
 
 /// The cluster state in Oxia. Clones are the same process.
 ///
-/// It needs a compio runtime.
+/// It needs a compio runtime. When a process ends without [`Self::close`], its
+/// claims stay until the session times out, and until then a new process with
+/// the same node id is refused.
 #[derive(Clone, Debug)]
 pub struct OxiaMeta {
     client: OxiaClient,
+    /// Oxia keeps it with every record that goes away with a session. It is
+    /// new for each connection, so it tells our own claims from others.
+    identity: String,
+    session_timeout: Duration,
 }
 
 impl OxiaMeta {
@@ -56,14 +66,16 @@ impl OxiaMeta {
     ///
     /// When Oxia can't be reached or doesn't have the namespace.
     pub async fn connect(options: OxiaOptions) -> Result<Self, Error> {
+        let identity = Uuid::new_v4().to_string();
         let client = OxiaClient::builder()
             .service_address(options.address)
             .namespace(options.namespace)
             .session_timeout(options.session_timeout)
+            .identity(identity.clone())
             .build()
             .await
             .map_err(store)?;
-        Ok(Self { client })
+        Ok(Self { client, identity, session_timeout: options.session_timeout })
     }
 
     /// Ends the connection, and with it everything the process has claimed.
@@ -83,6 +95,10 @@ impl OxiaMeta {
         }
     }
 
+    fn is_ours(&self, record: &GetResult) -> bool {
+        record.version.client_identity.as_ref() == Some(&self.identity)
+    }
+
     /// Gives out the next shelf id.
     ///
     /// If the reply to the write is lost, the client may send it again and see
@@ -100,6 +116,35 @@ impl OxiaMeta {
             match put.await {
                 Ok(_) => return Ok(next),
                 Err(OxiaError::UnexpectedVersionId) => {}
+                Err(error) => return Err(store(error)),
+            }
+        }
+    }
+
+    /// Writes a record that goes away with the session, unless it is there.
+    /// Returns the record of the other process instead, if one has the key.
+    ///
+    /// Our own record may belong to a session that is about to end. Whoever needs
+    /// the claim to last has to claim again from time to time.
+    async fn claim(&self, key: &str, value: Vec<u8>) -> Result<Option<GetResult>, Error> {
+        let value = Bytes::from(value);
+        let started = Instant::now();
+        loop {
+            match self.get(key).await? {
+                Some(record) if self.is_ours(&record) => return Ok(None),
+                Some(record) => return Ok(Some(record)),
+                None => {}
+            }
+            let put = self.client.put(key, value.clone()).ephemeral().expected_record_not_exists();
+            match put.await {
+                Ok(_) => return Ok(None),
+                // Somebody was faster, or our own write was and its reply was lost
+                Err(OxiaError::UnexpectedVersionId) => {}
+                // The client starts a new session once its next heartbeat has
+                // found out as well.
+                Err(OxiaError::SessionExpired) if started.elapsed() < self.session_timeout => {
+                    compio::time::sleep(self.session_timeout / 20).await;
+                }
                 Err(error) => return Err(store(error)),
             }
         }
@@ -158,6 +203,24 @@ impl Meta for OxiaMeta {
                 Err(OxiaError::UnexpectedVersionId) => {}
                 Err(error) => return Err(store(error)),
             }
+        }
+    }
+
+    async fn claim_shelf(&self, shelf: ShelfId, node: NodeId) -> Result<(), Error> {
+        let key = key::shelf_online(shelf);
+        match self.claim(&key, encoding::encode_shelf_online(node)).await? {
+            None => Ok(()),
+            Some(other) => {
+                let node = encoding::decode_shelf_online(&key, value(&other))?;
+                Err(Error::ShelfClaimed { shelf, node })
+            }
+        }
+    }
+
+    async fn claim_node(&self, node: NodeId, record: NodeRecord) -> Result<(), Error> {
+        match self.claim(&key::node_online(node), encoding::encode_node(record)).await? {
+            None => Ok(()),
+            Some(_) => Err(Error::NodeClaimed { node }),
         }
     }
 }

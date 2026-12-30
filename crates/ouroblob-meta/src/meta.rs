@@ -1,13 +1,17 @@
+use ouroblob_types::NodeId;
+use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
 use crate::Error;
 use crate::NewShelf;
+use crate::NodeRecord;
 use crate::ShelfRecord;
 use crate::ShelfState;
 
 /// The cluster state, as a node sees it.
 ///
-/// A value stays on the thread that made it.
+/// What a process claims is its own until it ends or loses its connection to
+/// the store for too long. A value stays on the thread that made it.
 #[allow(async_fn_in_trait, reason = "it is used on one thread, so its futures need no Send")]
 pub trait Meta {
     /// Returns the shelf with the uuid. A new one gets the next id first.
@@ -33,6 +37,22 @@ pub trait Meta {
     ///
     /// When there is no such shelf, or the store fails.
     async fn set_shelf_state(&self, uuid: Uuid, state: ShelfState) -> Result<(), Error>;
+
+    /// Says that `node`, which is this process, has the shelf. Doing it again
+    /// changes nothing, unless the claim was lost.
+    ///
+    /// # Errors
+    ///
+    /// When another process has claimed it, or the store fails.
+    async fn claim_shelf(&self, shelf: ShelfId, node: NodeId) -> Result<(), Error>;
+
+    /// Says that this process is `node`. Doing it again changes nothing,
+    /// unless the claim was lost.
+    ///
+    /// # Errors
+    ///
+    /// When another process has claimed the id, or the store fails.
+    async fn claim_node(&self, node: NodeId, record: NodeRecord) -> Result<(), Error>;
 }
 
 #[cfg(test)]

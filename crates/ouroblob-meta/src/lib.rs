@@ -2,10 +2,8 @@
 //! and which node has each of them now.
 
 mod clock;
-#[allow(dead_code, reason = "claiming needs it")]
 mod encoding;
 mod error;
-#[allow(dead_code, reason = "claiming needs it")]
 mod key;
 mod memory;
 mod meta;
