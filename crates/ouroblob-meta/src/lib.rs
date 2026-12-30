@@ -9,6 +9,9 @@ mod config;
 mod encoding;
 mod error;
 mod key;
+#[cfg(not(compio_sim))]
+#[allow(dead_code, reason = "nobody has a cache")]
+mod listener;
 mod memory;
 mod meta;
 #[cfg(not(compio_sim))]
