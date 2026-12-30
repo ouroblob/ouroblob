@@ -1,0 +1,87 @@
+use std::env;
+use std::fs;
+use std::net::Ipv6Addr;
+use std::net::SocketAddr;
+use std::num::NonZeroU16;
+use std::path::Path;
+
+use ouroblob_meta::OxiaOptions;
+use serde::Deserialize;
+use serde::Deserializer;
+use serde::de::DeserializeOwned;
+use serde::de::Error as _;
+
+use crate::error::Error;
+use crate::variables;
+
+/// Reads a config file. `${NAME}` in it is a variable of the environment. `check` says
+/// what is wrong with a config that has the right form.
+pub(crate) fn read<T: DeserializeOwned>(
+    path: &Path,
+    check: impl FnOnce(&T) -> Result<(), &'static str>,
+) -> Result<T, Error> {
+    let text =
+        fs::read_to_string(path).map_err(|source| Error::ReadConfig { path: path.to_path_buf(), source })?;
+    let text = variables::fill(&text, |name| env::var(name).ok())
+        .map_err(|name| Error::Variable { path: path.to_path_buf(), name })?;
+    toml::from_str(&text)
+        .and_then(|config| match check(&config) {
+            Ok(()) => Ok(config),
+            Err(error) => Err(toml::de::Error::custom(error)),
+        })
+        .map_err(|source| Error::Config { path: path.to_path_buf(), source })
+}
+
+/// How to reach the cluster state.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Oxia {
+    #[serde(deserialize_with = "address")]
+    address: String,
+    namespace: Option<String>,
+}
+
+impl Oxia {
+    pub(crate) fn options(&self) -> OxiaOptions {
+        let mut options = OxiaOptions::new(&self.address);
+        if let Some(namespace) = &self.namespace {
+            options.namespace.clone_from(namespace);
+        }
+        options
+    }
+}
+
+/// Reads the address of a service. A wrong one would look like a service that is
+/// away for now, and the program would wait for it.
+pub(crate) fn address<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let address = String::deserialize(deserializer)?;
+    if is_address(&address) {
+        Ok(address)
+    } else {
+        let expected = "expected a host and a port, such as `localhost:6648` or `[::1]:6648`";
+        Err(D::Error::custom(format!("wrong address `{address}`, {expected}")))
+    }
+}
+
+pub(crate) fn advertised_address<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    address(deserializer).map(Some)
+}
+
+pub(crate) fn listen_address<'de, D: Deserializer<'de>>(deserializer: D) -> Result<SocketAddr, D::Error> {
+    let address = SocketAddr::deserialize(deserializer)?;
+    // Nobody would know which one it gets
+    if address.port() == 0 { Err(D::Error::custom("port 0 can't be used")) } else { Ok(address) }
+}
+
+/// Whether it is a host, or an IPv6 address in brackets, with a port.
+fn is_address(address: &str) -> bool {
+    let Some((host, port)) = address.rsplit_once(':') else { return false };
+    let host_fits = match host.strip_prefix('[').and_then(|host| host.strip_suffix(']')) {
+        Some(ip) => ip.parse::<Ipv6Addr>().is_ok(),
+        None => !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || "-._".contains(c)),
+    };
+    // It would also read a port with a plus
+    host_fits && !port.starts_with('+') && port.parse::<NonZeroU16>().is_ok()
+}

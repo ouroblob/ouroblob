@@ -1,3 +1,5 @@
+use std::fs;
+
 use super::*;
 
 const SMALLEST: &str = "id = 1\noxia.address = \"oxia:6648\"\n";

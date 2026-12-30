@@ -3,6 +3,7 @@
 mod banner;
 mod command;
 mod config;
+mod config_file;
 mod error;
 mod files;
 mod logs;
