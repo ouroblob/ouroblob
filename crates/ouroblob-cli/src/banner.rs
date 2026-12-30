@@ -43,6 +43,7 @@ fn facts(oxia: &OxiaOptions, node: &NodeOptions) -> Vec<(&'static str, String)> 
         facts.push(("Zone", node.zone.clone()));
     }
     facts.push(("Oxia", format!("{}, namespace {}", oxia.address, oxia.namespace)));
+    facts.push(("Shelves", node.dir.display().to_string()));
     facts.push(("Version", env!("CARGO_PKG_VERSION").to_owned()));
     facts
 }
