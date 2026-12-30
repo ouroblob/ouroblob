@@ -1,11 +1,9 @@
-use hyper::HeaderMap;
 use hyper::StatusCode;
 use hyper::header::HOST;
 use hyper::header::HeaderValue;
 use md5::Digest;
 use md5::Md5;
 
-use crate::Object;
 use crate::Part;
 use crate::PartId;
 use crate::Store;
@@ -124,8 +122,9 @@ impl<S: Store> Gateway<S> {
         Ok(answer)
     }
 
+    /// Makes the object from the parts, if everything that the client says is true.
     pub(crate) async fn complete_upload(&self, upload: &Upload, call: Call<'_>) -> Result<Answer, S3Error> {
-        // The checksum in the headers is that of the object
+        // The parts that the client wants. The checksum in the headers is that of the object
         let CompleteMultipartUpload { parts: completed } = xml::read(call.payload.without_checksum()).await?;
         let trim = |part: &CompletedPart| PartId {
             number: part.part_number,
@@ -136,17 +135,75 @@ impl<S: Store> Gateway<S> {
             return Err(malformed("An object needs at least one part."));
         }
         if !parts.is_sorted_by(|first, second| first.number < second.number) {
-            return Err(S3Error::new(
-                Code::InvalidPartOrder,
-                "The parts must be in the order of their numbers.",
-            ));
+            let message = "The parts must be in the order of their numbers.";
+            return Err(S3Error::new(Code::InvalidPartOrder, message));
         }
-        let object = match self.make_object(upload, &completed, &parts, call.headers).await {
+        let etag = etag_of_parts(&parts);
+
+        let made = async {
+            let condition = object_write::write_condition(call.headers)?;
+            // They must all be there, be large enough and have the checksums that the client says
+            let found = self.store.upload_parts(upload, &parts).await?;
+            let (_, all_but_last) = found.split_last().ok_or(StoreError::NoPart)?;
+            if let Some(small) = all_but_last.iter().find(|part| part.size < MIN_PART) {
+                let message = format!("Part {} has less than 5 MiB, and is not the last one.", small.number);
+                return Err(S3Error::new(Code::EntityTooSmall, message));
+            }
+            for (completed, part) in completed.iter().zip(&found) {
+                let stored = part.checksum.as_deref().and_then(Sum::parse);
+                if !completed.sums().all(|sum| stored.as_ref() == Some(&sum)) {
+                    return Err(StoreError::NoPart.into());
+                }
+            }
+
+            // The checksum of the object is made of theirs. There is none if some part has none
+            let expected = Checksum::in_headers(call.headers)?;
+            let sums =
+                found.iter().map(|part| Some((part.checksum.as_deref().and_then(Sum::parse)?, part.size)));
+            let sums: Vec<_> = sums.collect::<Option<_>>().unwrap_or_default();
+            let algorithm = sums.first().map(|(sum, _)| sum.algorithm);
+            let kind = call.headers.get("x-amz-checksum-type").map(|kind| kind.to_str().unwrap_or_default());
+            let is_composite = match (kind, &expected) {
+                (None, Some(sum)) if sum.kind() == "COMPOSITE" => true,
+                _ => is_composite(kind, algorithm)?,
+            };
+            let mut sum = Sum::of_parts(&sums, is_composite);
+            if let Some(expected) = expected {
+                sum = sum.filter(|sum| sum.algorithm == expected.algorithm);
+                let Some(sum) = &sum else {
+                    let message = "The parts don't have the checksum that the object should have.";
+                    return Err(S3Error::new(Code::InvalidRequest, message));
+                };
+                // Some clients leave out the number of parts
+                if expected.value != sum.value && Some(expected.value.as_str()) != sum.value.split('-').next()
+                {
+                    let message =
+                        format!("The {} does not match the one of the parts.", sum.algorithm.name());
+                    return Err(S3Error::new(Code::BadDigest, message));
+                }
+            }
+
+            let size: u64 = found.iter().map(|part| part.size).sum();
+            if let Some(expected) = call.headers.get("x-amz-mp-object-size")
+                && expected.as_bytes() != size.to_string().as_bytes()
+            {
+                let message = "The parts have another size than the request says.";
+                return Err(S3Error::new(Code::InvalidRequest, message));
+            }
+            let etag = etag.clone().ok_or(StoreError::NoPart)?;
+            let checksum = sum.as_ref().map(ToString::to_string);
+            Ok(self.store.upload_complete(upload, &parts, etag, checksum, condition).await?)
+        };
+        let object = match made.await {
             Err(error) if error.code == Code::NoSuchUpload => {
-                self.object_of_parts(upload, &parts).await.ok_or(error)?
+                // It may be there already, made of the same parts: the client may not have heard
+                // that, and asks again
+                let found = self.store.object_head(&upload.bucket, &upload.name).await.ok();
+                found.filter(|object| Some(&object.etag) == etag.as_ref()).ok_or(error)?
             }
             made => made?,
         };
+
         let host = call.headers.get(HOST).and_then(|host| host.to_str().ok()).unwrap_or_default();
         Ok(answer::xml(Xml::document("CompleteMultipartUploadResult", |xml| {
             xml.text("Location", format_args!("http://{host}{}", call.path));
@@ -158,49 +215,6 @@ impl<S: Store> Gateway<S> {
             }
         })))
     }
-
-    /// Returns the object if it is there already and made of the same parts: the client may
-    /// not have heard that, and asks again.
-    async fn object_of_parts(&self, upload: &Upload, parts: &[PartId]) -> Option<Object> {
-        let object = self.store.object_head(&upload.bucket, &upload.name).await.ok()?;
-        (Some(&object.etag) == etag_of_parts(parts).as_ref()).then_some(object)
-    }
-
-    /// Makes the object from the parts, if everything that the client says is true.
-    async fn make_object(
-        &self,
-        upload: &Upload,
-        completed: &[CompletedPart],
-        parts: &[PartId],
-        headers: &HeaderMap,
-    ) -> Result<Object, S3Error> {
-        let condition = object_write::write_condition(headers)?;
-        let found = self.find_parts(upload, parts).await?;
-        completed.iter().zip(&found).try_for_each(|(completed, part)| check_part(completed, part))?;
-        let checksum = of_object(headers, &found)?.as_ref().map(ToString::to_string);
-        let size: u64 = found.iter().map(|part| part.size).sum();
-        if let Some(expected) = headers.get("x-amz-mp-object-size")
-            && expected.as_bytes() != size.to_string().as_bytes()
-        {
-            return Err(S3Error::new(
-                Code::InvalidRequest,
-                "The parts have another size than the request says.",
-            ));
-        }
-        let etag = etag_of_parts(parts).ok_or(StoreError::NoPart)?;
-        Ok(self.store.upload_complete(upload, parts, etag, checksum, condition).await?)
-    }
-
-    /// Returns the parts, which must all be there and be large enough.
-    async fn find_parts(&self, upload: &Upload, parts: &[PartId]) -> Result<Vec<Part>, S3Error> {
-        let found = self.store.upload_parts(upload, parts).await?;
-        let (_, all_but_last) = found.split_last().ok_or(StoreError::NoPart)?;
-        if let Some(small) = all_but_last.iter().find(|part| part.size < MIN_PART) {
-            let message = format!("Part {} has less than 5 MiB, and is not the last one.", small.number);
-            return Err(S3Error::new(Code::EntityTooSmall, message));
-        }
-        Ok(found)
-    }
 }
 
 /// Makes the etag of an object from those of its parts: the hash of their hashes, and
@@ -211,41 +225,6 @@ fn etag_of_parts(parts: &[PartId]) -> Option<String> {
         hash.update(unhex::<16>(&part.etag)?);
     }
     Some(format!("{}-{}", hex(hash.finalize()), parts.len()))
-}
-
-/// Checks that a part has the checksums that the client says.
-pub(crate) fn check_part(completed: &CompletedPart, part: &Part) -> Result<(), S3Error> {
-    let stored = part.checksum.as_deref().and_then(Sum::parse);
-    if completed.sums().all(|sum| stored.as_ref() == Some(&sum)) {
-        return Ok(());
-    }
-    Err(StoreError::NoPart.into())
-}
-
-/// Makes the checksum of an object from those of its parts, and compares it with the one
-/// that the client gives in the headers. There is none if some part has none.
-pub(crate) fn of_object(headers: &HeaderMap, parts: &[Part]) -> Result<Option<Sum>, S3Error> {
-    let expected = Checksum::in_headers(headers)?;
-    let sums = parts.iter().map(|part| Some((part.checksum.as_deref().and_then(Sum::parse)?, part.size)));
-    let sums: Vec<_> = sums.collect::<Option<_>>().unwrap_or_default();
-    let algorithm = sums.first().map(|(sum, _)| sum.algorithm);
-    let kind = headers.get("x-amz-checksum-type").map(|kind| kind.to_str().unwrap_or_default());
-    let is_composite = match (kind, &expected) {
-        (None, Some(sum)) if sum.kind() == "COMPOSITE" => true,
-        _ => is_composite(kind, algorithm)?,
-    };
-    let sum = Sum::of_parts(&sums, is_composite);
-    let Some(expected) = expected else { return Ok(sum) };
-    let Some(sum) = sum.filter(|sum| sum.algorithm == expected.algorithm) else {
-        let message = "The parts don't have the checksum that the object should have.";
-        return Err(S3Error::new(Code::InvalidRequest, message));
-    };
-    // Some clients leave out the number of parts
-    if expected.value != sum.value && Some(expected.value.as_str()) != sum.value.split('-').next() {
-        let message = format!("The {} does not match the one of the parts.", sum.algorithm.name());
-        return Err(S3Error::new(Code::BadDigest, message));
-    }
-    Ok(Some(sum))
 }
 
 /// Whether the checksum of an object is made of those of its parts, and not of all the
