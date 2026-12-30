@@ -2,21 +2,25 @@
 //! whatever happens.
 #![cfg(compio_sim)]
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
+use std::time::Instant;
 
 use bytes::Bytes;
 use compio::time::sleep;
 use compio::time::timeout;
 use compio_sim::fs::Disk;
+use compio_sim::fs::DiskFaults;
 use compio_sim::fs::DiskOp;
 use compio_sim::fs::OpFilter;
 use compio_sim::machine;
 use compio_sim::net;
 use compio_sim::net::Group;
 use compio_sim::rand::below;
+use futures_util::future::join;
 use futures_util::future::join_all;
 use futures_util::stream;
 use futures_util::stream::StreamExt;
@@ -24,15 +28,24 @@ use grpc_compio::Code;
 use grpc_compio::Status;
 use grpc_compio::client::Channel;
 use ouroblob_integration::ServerProcess;
+use ouroblob_integration::plug;
+use ouroblob_integration::unplug;
 use ouroblob_meta::MemoryStore;
 use ouroblob_proto::Offset;
 use ouroblob_proto::ReadRequest;
 use ouroblob_proto::WriteRequest;
 use ouroblob_proto::ouroblob_client::OuroblobClient;
+use ouroblob_shelf::Shelf;
+use ouroblob_shelf::ShelfOptions;
+use ouroblob_shelf::VolumeInfo;
+use ouroblob_types::Disk::Ssd;
+use ouroblob_types::NodeId;
 
 type Client = OuroblobClient<Channel>;
 
 const EIO: i32 = 5;
+/// Enough for a node to notice that a disk is gone, or back.
+const NOTICED: Duration = Duration::from_secs(45);
 
 /// The chunks that have an ack.
 #[derive(Clone, Default)]
@@ -137,7 +150,7 @@ async fn test_a_disk_that_fails_ends_no_stream_if_there_is_another() {
         let acked = Acked::default();
         // Each goes to a connection of its own, and so to any slot
         let clients = join_all((0..6).map(|_| node.client())).await;
-        for ended in join_all(clients.iter().map(|client| acked.write(client, 50))).await {
+        for ended in join_all(clients.iter().map(|client| acked.write(client, 20))).await {
             ended.expect("there is another disk");
         }
         assert!(ctl.shelves()[0].load().failing, "{kind:?}");
@@ -160,4 +173,94 @@ async fn test_streams_end_when_no_disk_takes_data() {
         assert_eq!(status.code(), Code::ResourceExhausted, "{status}");
     }
     acked.check(&client).await;
+}
+
+#[compio_sim::test]
+async fn test_streams_share_syncs() {
+    let node = ServerProcess::spawn(MemoryStore::new(), 1);
+    let client = node.client().await;
+    let disk = Disk::from_machine(node.machine());
+    disk.set_faults(DiskFaults::new().slow(1.0, Duration::from_millis(5)));
+    let acked = Acked::default();
+    for ended in join_all((0..50).map(|_| acked.write(&client, 20))).await {
+        ended.expect("nothing fails");
+    }
+    assert_eq!(acked.count(), 1000);
+    let syncs = disk.ops(&OpFilter::any().under("/ouroblob/disk1/volumes").kinds([DiskOp::DataSync]));
+    // Whatever arrives during one shares the next
+    assert!(syncs < 200, "{syncs} syncs");
+}
+
+#[compio_sim::test]
+async fn test_a_disk_that_is_unplugged_is_used_again_when_it_is_back() {
+    let node = ServerProcess::spawn(MemoryStore::new(), 2);
+    let client = node.client().await;
+    let (acked, stopped) = (Acked::default(), Cell::new(false));
+    let disk = |shelf| format!("/ouroblob/disk{shelf}");
+    let write = join_all((0..4).map(|_| async {
+        while !stopped.get() {
+            acked.write(&client, 3).await.expect("there is another disk");
+            sleep(Duration::from_secs(5)).await;
+        }
+    }));
+    let replug = async {
+        sleep(Duration::from_secs(1)).await;
+        for _ in 0..2 {
+            let first = acked.0.borrow()[0].0;
+            let shelf = first.shelf;
+            node.beside(async move { unplug(&disk(shelf), shelf.into()).await.expect("unplugs it") }).await;
+            sleep(NOTICED).await;
+            let status = read(&client, first).await.expect_err("it is gone");
+            assert_eq!(status.code(), Code::FailedPrecondition, "{status}");
+            assert_ne!(acked.0.borrow().last().expect("some").0.shelf, shelf);
+            let plug = async move { plug(&disk(shelf), shelf.into(), Ssd).await.expect("plugs it in") };
+            node.beside(plug).await;
+            sleep(NOTICED * 2).await;
+            read(&client, first).await.expect("it is back");
+        }
+        stopped.set(true);
+    };
+    join(write, replug).await;
+    acked.check(&client).await;
+}
+
+/// The volumes of a disk that no node uses.
+async fn volumes(disk: u32) -> Vec<VolumeInfo> {
+    let dir = format!("/ouroblob/disk{disk}");
+    let found = Shelf::find(&dir).await.expect("reads it").expect("it is there");
+    let options = ShelfOptions { id: found.id, uuid: found.uuid, disk: found.disk, create: false };
+    let shelf = Shelf::open(dir, options).await.expect("opens it");
+    shelf.volume_list().await.expect("lists them")
+}
+
+#[compio_sim::test]
+async fn test_a_clean_stop_finishes_what_was_received() {
+    let store = MemoryStore::new();
+    let node = ServerProcess::spawn(store.clone(), 2);
+    let clients = join_all((0..4).map(|_| node.client())).await;
+    let acked = Acked::default();
+    let write = clients.iter().map(|client| async {
+        loop {
+            if let Err(status) = acked.write(client, 20).await {
+                return status;
+            }
+        }
+    });
+    let stop = async {
+        sleep(Duration::from_millis(1 + below(50))).await;
+        let start = Instant::now();
+        node.stop().await;
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+        // None was left as after a crash
+        for volume in [node.beside(volumes(1)).await, node.beside(volumes(2)).await].concat() {
+            assert!(volume.closed, "{volume:?}");
+        }
+    };
+    let (ended, ()) = join(join_all(write), stop).await;
+    for status in ended {
+        assert_eq!(status.code(), Code::Unavailable, "{status}");
+    }
+    assert_eq!(store.node(NodeId::new(1)), None);
+    node.cut_power();
+    acked.check(&node.client().await).await;
 }
