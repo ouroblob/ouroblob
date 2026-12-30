@@ -76,6 +76,9 @@ impl ChunkHeader {
         if u32_at(buf, HEADER - CRC) != crc32c::crc32c(&buf[..HEADER - CRC]) {
             return Err("the header has a wrong CRC");
         }
+        if u16_at(buf, 4) & !FIRST_OF_BATCH != 0 {
+            return Err("it was written by a newer version");
+        }
         let header = Self {
             first_of_batch: u16_at(buf, 4) & FIRST_OF_BATCH != 0,
             owner_len: u16_at(buf, 6),

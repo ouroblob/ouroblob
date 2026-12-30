@@ -78,3 +78,12 @@ fn test_append_crc_is_the_crc_of_both() {
         }
     }
 }
+
+#[test]
+fn test_a_chunk_of_a_newer_version_is_refused() {
+    let mut buf = HEADER_OF_CAT.encode();
+    // Its data may be something else than what it looks like
+    buf[4] |= 2;
+    seal(&mut buf);
+    assert_eq!(ChunkHeader::decode(&buf), Err("it was written by a newer version"));
+}
