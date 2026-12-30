@@ -47,7 +47,7 @@ target/release/ouroblob node node.toml
 
 ## Run it on real disks
 
-Linux only. Mount each disk, with ext4 or XFS, in a folder of its own, such as `/ouroblob/disk1` and `/ouroblob/disk2`. Set `dir = "/ouroblob"`, and leave out `allow_unmounted`. The node finds the disks by itself, also those that are mounted later. A disk may move to another folder, or to another node: it is known by the UUID of its file system.
+Linux only. Mount each disk, with ext4 or XFS, in a folder of its own, such as `/ouroblob/disk1` and `/ouroblob/disk2`. Set `dir = "/ouroblob"`, and leave out `allow_unmounted`. The node finds the disks by itself, also those that are mounted later. A disk is known by the UUID of its file system, so it may move to another folder. To move it to another node, stop the node that has it first.
 
 In a container, pass the folder with `-v /ouroblob:/ouroblob:rslave`, so that the node sees disks that are mounted later.
 
