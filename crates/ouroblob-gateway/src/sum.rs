@@ -90,3 +90,7 @@ impl Sum {
 fn number(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0, |number, byte| number << 8 | u64::from(*byte))
 }
+
+#[cfg(test)]
+#[path = "tests/sum.rs"]
+mod tests;
