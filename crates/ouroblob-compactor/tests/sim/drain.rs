@@ -78,7 +78,9 @@ async fn test_a_shelf_that_is_used_again_gets_data_again() {
     let (_, compactor) = scene.compactor(options(), 0.0);
     let node = &scene.nodes()[0];
     for state in [ShelfState::Draining, ShelfState::Drained] {
-        scene.put("before", Duration::ZERO).await;
+        for index in 0..5 {
+            scene.put(&format!("before{index}"), Duration::ZERO).await;
+        }
         node.change_state(ShelfState::Draining).await;
         let is_drained = state == ShelfState::Drained;
         rounds(&compactor, if is_drained { 200 } else { 20 }).await;
@@ -136,7 +138,9 @@ async fn test_a_shelf_that_was_used_in_between_is_not_drained() {
     for last in 0..4 {
         let scene = Scene::new(4).await;
         let node = &scene.nodes()[0];
-        scene.put("first", Duration::ZERO).await;
+        for index in 0..5 {
+            scene.put(&format!("before{index}"), Duration::ZERO).await;
+        }
         let calls = Rc::new(Cell::new(None::<u32>));
         let counted = calls.clone();
         let after = Hook::new(move |call, shelf| {
@@ -177,4 +181,42 @@ async fn test_a_shelf_that_was_used_in_between_is_not_drained() {
         join(work, change).await;
         scene.check(3).await;
     }
+}
+
+#[compio_sim::test]
+async fn test_a_shelf_is_not_drained_before_its_node_knows() {
+    let scene = Scene::new(4).await;
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    let node = &scene.nodes()[0];
+    // It can't reach the store, but users reach it, and it has nothing new
+    node.set_state(ShelfState::Draining).await;
+    rounds(&compactor, 200).await;
+    assert_eq!(node.state().await, ShelfState::Draining);
+    for index in 0..5 {
+        scene.put(&format!("{index}"), Duration::ZERO).await;
+    }
+    rounds(&compactor, 30).await;
+    scene.check(3).await;
+    node.change_state(ShelfState::Draining).await;
+    rounds(&compactor, 200).await;
+    assert_eq!(node.state().await, ShelfState::Drained);
+}
+
+/// Clients that can't reach the store either go on for a moment with the nodes that they know.
+#[compio_sim::test]
+async fn test_a_shelf_that_is_away_is_not_drained_while_a_client_may_still_write_to_it() {
+    let scene = Scene::new(3).await;
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    compactor.round().await.expect("works");
+    let node = &scene.nodes()[0];
+    node.set_state(ShelfState::Draining).await;
+    node.end_session();
+    let put = async {
+        sleep(10 * SECOND).await;
+        let commit = sleep(29 * SECOND);
+        scene.client.object_put_after("late", Duration::ZERO, commit).await.expect("the store is back");
+        assert!(!scene.listed_on(node.shelf_id()).await.is_empty());
+        assert_eq!(node.state().await, ShelfState::Draining);
+    };
+    join(rounds(&compactor, 60), put).await;
 }

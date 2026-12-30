@@ -176,9 +176,14 @@ impl Nodes for RemoteNodes {
 
     async fn volume_list(&self, shelf: ShelfId) -> Result<VolumeList, Error> {
         self.reach(self.at(shelf), false).await?;
-        let volumes = self.call(self.at(shelf).volumes()).await;
+        let list = async {
+            let node = self.at(shelf);
+            let is_closed = node.is_closed.get() && node.running()?.shelf.load().writing == 0;
+            Ok(VolumeList { volumes: node.volumes().await?, is_closed })
+        };
+        let list = self.call(list).await;
         self.after.call("volume_list", shelf).await;
-        Ok(VolumeList { volumes: volumes?, is_closed: false })
+        list
     }
 
     fn chunk_list(&self, volume: VolumeKey) -> LocalBoxStream<'_, Result<ListedChunk, Error>> {
