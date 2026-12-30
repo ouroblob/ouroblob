@@ -13,8 +13,13 @@ All tasks run through [`just`](https://github.com/casey/just). `just check` is w
 - **Dependencies** are declared once in the root `Cargo.toml`; crates inherit them with `{ workspace = true }`.
 - **Crates live under `crates/`**, flat.
 - **`lib.rs` and `mod.rs` hold declarations only.** Code lives in files named after what they hold.
+- **Logic is inline**, where it is used. A helper has more than one caller, and a few larger files are better than many tiny ones.
 - **Unit tests live in `src/tests/`**, at the path of the module they test (`src/id.rs` → `src/tests/id.rs`).
 - **Style:** [Google's Rust style guide](https://google.github.io/styleguide/rustguide.html), on top of rustfmt and clippy.
+
+## Documentation
+
+The README stays short. Guides for users live in `skills/`: a folder for each topic, with a `SKILL.md` that starts with its `name` and `description`.
 
 ## Commits
 
