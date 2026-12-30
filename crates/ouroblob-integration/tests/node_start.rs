@@ -35,7 +35,7 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
 /// The disk that has data comes between two new ones.
-const DISKS: [(&str, u128); 3] = [("/new1", 11), ("/known", 7), ("/new2", 12)];
+const DISKS: [(&str, u128); 3] = [("/disk1", 11), ("/disk2", 7), ("/disk3", 12)];
 /// Enough for a node to try a shelf again and to report it: both happen every 10
 /// seconds.
 const SOON: Duration = Duration::from_secs(25);
@@ -63,7 +63,7 @@ impl Cluster {
         }
         let mut cluster = Self { store: MemoryStore::new(), ids: BTreeMap::new(), chunks: Vec::new() };
         let meta = cluster.connect();
-        let ctl = Ctl::start(meta.clone(), node_options(1, &[("/known", Ssd)])).await.expect("starts");
+        let ctl = Ctl::start(meta.clone(), node_options(1, &[(DISKS[1].0, Ssd)])).await.expect("starts");
         cluster.write(&ctl.shelves()[0]).await;
         cluster.note_ids().await;
         assert_eq!(cluster.ids.len(), 1);
