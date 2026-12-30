@@ -67,12 +67,20 @@ fn test_what_a_config_must_not_have() {
 fn test_what_a_config_must_have() {
     for (right, wrong, reason) in [
         ("id = 1", "", "missing field `id`"),
+        ("id = 1", "id = 1\nindex = 0", "only one of `id` and `index`"),
+        ("id = 1", "index = -1", "expected u64"),
         ("id = 1", "id = 0", "nonzero"),
         ("oxia.address = \"oxia:6648\"", "", "missing field `oxia`"),
     ] {
         let error = read(&SMALLEST.replace(right, wrong)).expect_err(reason);
         assert!(error.contains(reason), "{error}");
     }
+}
+
+#[test]
+fn test_an_index_instead_of_the_id() {
+    let config = read(&SMALLEST.replace("id = 1", "index = 2")).expect("reads it");
+    assert_eq!(config.node().id, NodeId::new(3));
 }
 
 #[test]

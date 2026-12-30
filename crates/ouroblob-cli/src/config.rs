@@ -20,7 +20,10 @@ use crate::variables;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
-    id: NonZeroU64,
+    id: Option<NonZeroU64>,
+    /// Instead of the id: how many nodes there are before this one, such as the number
+    /// of its pod.
+    index: Option<u64>,
     #[serde(default)]
     zone: String,
     oxia: Oxia,
@@ -72,7 +75,12 @@ impl Config {
             .map_err(|source| Error::ReadConfig { path: path.to_path_buf(), source })?;
         let text = variables::fill(&text, |name| env::var(name).ok())
             .map_err(|name| Error::Variable { path: path.to_path_buf(), name })?;
-        toml::from_str(&text).map_err(|source| Error::Config { path: path.to_path_buf(), source })
+        toml::from_str::<Self>(&text)
+            .and_then(|config| match config.node_id() {
+                Ok(_) => Ok(config),
+                Err(error) => Err(toml::de::Error::custom(error)),
+            })
+            .map_err(|source| Error::Config { path: path.to_path_buf(), source })
     }
 
     /// How to reach the cluster state.
@@ -84,9 +92,20 @@ impl Config {
         options
     }
 
+    /// The id, or why there is none.
+    fn node_id(&self) -> Result<NodeId, &'static str> {
+        let id = match (self.id, self.index) {
+            (Some(id), None) => id,
+            (None, Some(index)) => NonZeroU64::MIN.checked_add(index).ok_or("`index` is too large")?,
+            (None, None) => return Err("missing field `id`"),
+            (Some(_), Some(_)) => return Err("only one of `id` and `index` can be there"),
+        };
+        Ok(NodeId::new(id.get()))
+    }
+
     pub(crate) fn node(&self) -> NodeOptions {
         NodeOptions {
-            id: NodeId::new(self.id.get()),
+            id: self.node_id().expect("it was checked when it was read"),
             zone: self.zone.clone(),
             data_address: String::new(),
             dir: self.dir.clone(),
