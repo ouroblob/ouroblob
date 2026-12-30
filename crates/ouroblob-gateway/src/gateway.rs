@@ -81,7 +81,8 @@ impl<S: Store> Gateway<S> {
             Ok(answer) => answer,
             Err(error) => {
                 body.drain().await;
-                if error.code.status().is_server_error() {
+                // Not to have something isn't a failure
+                if error.code.status().is_server_error() && error.code != Code::NotImplemented {
                     tracing::warn!(request_id, %error, "a request failed");
                 } else {
                     tracing::debug!(request_id, %error, "a request failed");
