@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::pin::pin;
 use std::rc::Rc;
 
@@ -21,7 +22,7 @@ pub struct Node {
     address: String,
     stop: oneshot::Sender<()>,
     server: JoinHandle<()>,
-    _dir: TempDir,
+    dir: TempDir,
 }
 
 impl Node {
@@ -53,12 +54,17 @@ impl Node {
             select(pin!(server.run(&run_on)), stopped).await;
             server.stop().await.expect("no slot has failed");
         });
-        Some(Self { ctl, address, stop, server, _dir: dir })
+        Some(Self { ctl, address, stop, server, dir })
     }
 
     /// Connects a client.
     pub async fn client(&self) -> OuroblobClient<Channel> {
         OuroblobClient::connect(self.address.clone()).await.expect("connects")
+    }
+
+    /// Returns the directory of the shelf.
+    pub fn shelf(&self) -> PathBuf {
+        self.dir.path().join("disk1")
     }
 
     /// Stops the node, which must let go of its shelf.
