@@ -104,7 +104,7 @@ pub trait Store: 'static {
         limit: usize,
     ) -> Result<ObjectList, StoreError>;
     /// Removes an object, but only if it has this etag, if one is given. If there is no
-    /// object, that is fine.
+    /// object, that is fine without an etag.
     async fn object_delete(&self, bucket: &str, name: &str, etag: Option<&str>) -> Result<(), StoreError>;
 
     /// Starts an upload in parts, and returns its id. The options have no condition.

@@ -67,6 +67,7 @@ ceph         test_bucket_create_naming_dns_dot_dash
 ceph         test_bucket_head_extended
 ceph         test_bucket_list_unordered
 ceph         test_bucket_listv2_unordered
+ceph         test_delete_object_if_match
 ceph         test_delete_object_if_match_last_modified_time
 ceph         test_delete_object_if_match_size
 ceph         test_delete_objects_if_match_last_modified_time

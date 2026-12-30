@@ -228,8 +228,8 @@ impl Store for MemoryStore {
     async fn object_delete(&self, bucket: &str, name: &str, etag: Option<&str>) -> Result<(), StoreError> {
         let mut state = self.lock();
         let bucket = state.bucket(bucket)?;
-        if let (Some(etag), Ok(found)) = (etag, bucket.object(name))
-            && found.object.etag != etag
+        if let Some(etag) = etag
+            && bucket.object(name)?.object.etag != etag
         {
             return Err(StoreError::ConditionFailed);
         }

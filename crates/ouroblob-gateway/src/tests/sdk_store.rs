@@ -40,6 +40,10 @@ async fn test_objects() {
     let written = put(&store, "a", Some(Condition::Absent)).await.expect("writes it");
     assert!(matches!(put(&store, "a", Some(Condition::Absent)).await, Err(StoreError::ConditionFailed)));
     assert!(matches!(put(&store, "a", etag("other")).await, Err(StoreError::ConditionFailed)));
+    let missing = store.object_delete("bucket", "none", Some("other")).await;
+    assert!(matches!(missing, Err(StoreError::NoObject)));
+    let missing = store.object_delete("other", "a", Some("other")).await;
+    assert!(matches!(missing, Err(StoreError::NoBucket)));
     let kept = store.object_delete("bucket", "a", Some("other")).await;
     assert!(matches!(kept, Err(StoreError::ConditionFailed)));
     let object = store.object_head("bucket", "a").await.expect("finds it");

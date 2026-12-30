@@ -97,6 +97,9 @@ impl<S: Meta + Records> RecordCatalog<S> {
     ) -> Result<Option<ObjectRecord>, Error> {
         let key = key::object(bucket, name)?;
         let mut current = self.object_find(&key).await?;
+        if current.is_none() && etag.is_some() {
+            return Err(Error::ConditionFailed { found: None });
+        }
         while let Some(found) = current {
             if etag.is_some_and(|etag| etag != found.object.etag) {
                 return Err(Error::ConditionFailed { found: Some(found.object.etag) });

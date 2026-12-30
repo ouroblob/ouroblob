@@ -123,8 +123,8 @@ pub trait Catalog: Groups {
     async fn object_get(&self, bucket: &str, name: &str, read: Read) -> Result<Option<ObjectRecord>, Error>;
 
     /// Deletes an object, and returns it. If there is none, that is fine. It
-    /// doesn't tell whether the bucket is there. With an etag, it deletes only an
-    /// object that has it.
+    /// doesn't tell whether the bucket is there. With an etag, there must be an object
+    /// that has it.
     ///
     /// # Errors
     ///

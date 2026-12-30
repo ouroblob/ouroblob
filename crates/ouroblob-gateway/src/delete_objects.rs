@@ -6,7 +6,6 @@ use crate::address::check_name;
 use crate::answer;
 use crate::answer::Answer;
 use crate::gateway::Gateway;
-use crate::objects::etag_to_delete;
 use crate::payload::Payload;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
@@ -58,8 +57,7 @@ impl<S: Store> Gateway<S> {
             return Err(S3Error::not_implemented("This condition of a delete"));
         }
         check_name(&object.key)?;
-        let etag = object.etag.as_deref().and_then(etag_to_delete);
-        Ok(self.store.object_delete(bucket, &object.key, etag).await?)
+        self.delete_if(bucket, &object.key, object.etag.as_deref()).await
     }
 }
 
