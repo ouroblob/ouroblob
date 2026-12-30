@@ -164,6 +164,18 @@ impl<K: Cluster> Nodes<K> {
     /// Notes that a call to a node went wrong. The next one makes a new connection.
     pub(crate) fn note(&self, node: NodeId, health: Health) {
         self.failures.note(node, health);
+        self.disconnect(node);
+    }
+
+    /// Notes that an answer of a node is late.
+    #[allow(dead_code, reason = "what uses it is still to come")]
+    pub(crate) fn note_late(&self, node: NodeId) {
+        if self.failures.note_late(node) {
+            self.disconnect(node);
+        }
+    }
+
+    fn disconnect(&self, node: NodeId) {
         if let Some(node) = self.list.borrow().iter().find(|other| other.id == node) {
             self.connections.borrow_mut().remove(&node.record.data_address);
         }

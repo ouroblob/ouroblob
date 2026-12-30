@@ -79,6 +79,12 @@ impl NodeStream {
         self.state.failure.borrow().clone()
     }
 
+    /// Returns how many chunks are not confirmed yet.
+    #[allow(dead_code, reason = "what uses it is still to come")]
+    pub(crate) fn waiting(&self) -> usize {
+        self.state.waiting.borrow().len()
+    }
+
     /// Sends a chunk, and then waits until it is confirmed.
     pub(crate) fn write(
         &self,
