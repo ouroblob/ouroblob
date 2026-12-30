@@ -529,14 +529,20 @@ impl Shelf {
             return Ok(0);
         }
         // The one with the highest number stays, as it keeps the number from being
-        // used again. A crash must not take away the name that is seen here.
+        // used again
         let mut highest = 0;
         for sub in [volumes, trash] {
             let names = sub.list().await?;
             highest = names.iter().filter_map(|name| volume_number(name)).fold(highest, u64::max);
-            sub.sync().await?;
         }
         old.retain(|(number, _)| *number < highest);
+        // Often only that one is old, and then nothing has to be written
+        if old.is_empty() {
+            return Ok(0);
+        }
+        // A crash must not take away its name
+        volumes.sync().await?;
+        trash.sync().await?;
         for (_, name) in &old {
             trash.remove_file(name).await?;
         }
