@@ -53,7 +53,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// thing that takes a while.
     pub(crate) async fn step(&self) {
         self.pause().await;
-        if self.shelves.take_back()
+        if self.shelves.are_back.take()
             && let Err(error) = self.survey_take().await
         {
             self.note_problem();

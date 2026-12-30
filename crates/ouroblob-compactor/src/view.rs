@@ -26,15 +26,6 @@ pub(crate) struct ClusterView {
     pub(crate) shelves: BTreeMap<ShelfId, NodeId>,
 }
 
-impl ClusterView {
-    pub(crate) async fn read(cluster: &impl Cluster) -> Result<Self, Error> {
-        let nodes = cluster.node_list().await?;
-        let shelves = cluster.shelf_list().await?.into_iter();
-        let shelves = shelves.filter(|(_, owner)| nodes.iter().any(|node| node.id == *owner)).collect();
-        Ok(Self { nodes, shelves })
-    }
-}
-
 impl<C, M: Cluster, N> Compactor<C, M, N> {
     /// Returns the nodes and shelves as they were a moment ago.
     pub(crate) fn view(&self) -> Rc<ClusterView> {
@@ -43,9 +34,24 @@ impl<C, M: Cluster, N> Compactor<C, M, N> {
 
     /// Looks which nodes and shelves there are now.
     pub(crate) async fn look_around(&self) -> Result<(), Error> {
-        let view = ClusterView::read(&self.cluster).await?;
-        self.shelves.update(&view);
-        self.view.replace(Rc::new(view));
+        let nodes = self.cluster.node_list().await?;
+        let shelves = self.cluster.shelf_list().await?.into_iter();
+        let shelves: BTreeMap<_, _> =
+            shelves.filter(|(_, owner)| nodes.iter().any(|node| node.id == *owner)).collect();
+
+        // Notes which ones are away since when, and which are back
+        let mut away_since = self.shelves.away_since.borrow_mut();
+        for (shelf, since) in &mut *away_since {
+            if !shelves.contains_key(shelf) {
+                since.get_or_insert_with(Instant::now);
+            }
+        }
+        for shelf in shelves.keys() {
+            if let Some(Some(_)) = away_since.insert(*shelf, None) {
+                self.shelves.are_back.set(true);
+            }
+        }
+        self.view.replace(Rc::new(ClusterView { nodes, shelves }));
         Ok(())
     }
 }
@@ -67,34 +73,14 @@ pub(crate) struct Shelves {
     lost_after: Duration,
     /// None for those that are here.
     away_since: RefCell<HashMap<ShelfId, Option<Instant>>>,
-    /// Whether one has come back.
-    are_back: Cell<bool>,
+    /// Whether one has come back since somebody has asked. A crash may have changed what it
+    /// has.
+    pub(crate) are_back: Cell<bool>,
 }
 
 impl Shelves {
     pub(crate) fn new(lost_after: Duration) -> Self {
         Self { lost_after, away_since: RefCell::default(), are_back: Cell::default() }
-    }
-
-    /// Notes which ones are there now.
-    pub(crate) fn update(&self, view: &ClusterView) {
-        let mut shelves = self.away_since.borrow_mut();
-        for (shelf, since) in &mut *shelves {
-            if !view.shelves.contains_key(shelf) {
-                since.get_or_insert_with(Instant::now);
-            }
-        }
-        for shelf in view.shelves.keys() {
-            if let Some(Some(_)) = shelves.insert(*shelf, None) {
-                self.are_back.set(true);
-            }
-        }
-    }
-
-    /// Returns whether a shelf has come back since the last question. A crash may have
-    /// changed what it has.
-    pub(crate) fn take_back(&self) -> bool {
-        self.are_back.take()
     }
 
     /// Tells whether a shelf is there. The time of one that never was counts from the
