@@ -15,6 +15,7 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
+use crate::fetch::check_data;
 use crate::volume_chunks::UsedChunk;
 use crate::volume_chunks::look_up;
 use crate::volume_chunks::used_chunks;
@@ -58,7 +59,13 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         };
         let look = move |restored: Result<_, Error>| async move {
             let (listed, data) = restored?;
-            Ok(look_up(&self.catalog, source.volume, listed).await?.map(|used| (used, data)))
+            let Some(used) = look_up(&self.catalog, source.volume, listed).await? else { return Ok(None) };
+            let data = match check_data(&used.chunk, used.listed.offset, data) {
+                Ok(data) => data,
+                // Another copy may be the right one
+                Err(_) => self.chunk_fetch(&used.chunk).await?,
+            };
+            Ok(Some((used, data)))
         };
         let used = self.chunks_restore(group, *number).map(look).buffered(READS);
         let new = used.filter_map(async |used| {

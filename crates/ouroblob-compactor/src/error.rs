@@ -43,15 +43,11 @@ pub enum Error {
         /// What it is.
         reason: String,
     },
-    /// The data of a chunk isn't what the catalog says.
-    #[error("the chunk at {offset} has {found} bytes, not {expected}")]
-    WrongLength {
+    /// There is a good chunk, but not the one that the catalog lists.
+    #[error("the chunk at {offset} is not the one that the catalog lists there")]
+    OtherChunk {
         /// Where the chunk is.
         offset: Offset,
-        /// How many it should have.
-        expected: u64,
-        /// How many it has.
-        found: u64,
     },
     /// The catalog knows of no copy of a chunk.
     #[error("the chunk has no copy")]
