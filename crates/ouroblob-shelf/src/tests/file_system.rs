@@ -1,3 +1,4 @@
+use std::fs;
 use std::os::unix::fs::symlink;
 
 use super::*;
@@ -6,10 +7,6 @@ const UUID: Uuid = Uuid::from_u128(0xf222_513b_ded1_49fa_b591_20ce_86a2_fe7f);
 
 fn temp_dir() -> tempfile::TempDir {
     tempfile::tempdir().expect("a temporary directory")
-}
-
-fn device_number(path: &str) -> u64 {
-    fs::metadata(path).expect("a device").rdev()
 }
 
 /// The machine may have no disk with a UUID, as in some containers. Then there
@@ -29,20 +26,20 @@ async fn test_a_directory_has_the_file_system_of_its_parent() {
     }
 }
 
-#[test]
-fn test_the_kernel_and_the_links_agree() {
-    let file = File::open(env!("CARGO_MANIFEST_DIR")).expect("opens it");
-    let number = file.metadata().expect("reads it").dev();
+#[compio::test]
+async fn test_the_kernel_and_udev_agree() {
+    let (file, number) = open(Path::new(env!("CARGO_MANIFEST_DIR"))).await.expect("opens it");
     // Only where both ways work
-    if let (Ok(kernel), Some(link)) = (uuid_from_kernel(&file), uuid_from_links(Path::new(BY_UUID), number)) {
-        assert_eq!(kernel, link);
+    if let (Ok(kernel), Some(udev)) = (uuid_from_kernel(&file), uuid_from_udev(Path::new(UDEV), number).await)
+    {
+        assert_eq!(kernel, udev);
     }
 }
 
 #[compio::test]
 async fn test_a_file_system_without_a_uuid_is_an_error() {
     // The kernel may be too old to tell what is a mount point
-    let known = is_mount_point(&File::open("/proc").expect("opens it")).is_some();
+    let known = is_mount_point(fs::File::open("/proc").expect("opens it")).is_some();
     for (dir, mounted) in [("/proc", true), ("/proc/self", false)] {
         let error = FileSystem::of(dir).await.expect_err("it has none");
         let Error::NoUuid { mount_point, .. } = error else { panic!("{error}") };
@@ -66,19 +63,22 @@ async fn test_a_missing_directory_is_an_error() {
     assert!(matches!(error, Error::Io { .. }), "{error}");
 }
 
-#[test]
-fn test_links_give_the_uuid_of_the_device_they_lead_to() {
+#[compio::test]
+async fn test_udev_tells_the_uuid_of_a_device() {
     let temp = temp_dir();
-    let link = |device: &str, name: &str| symlink(device, temp.path().join(name)).expect("links it");
-    // Ids that aren't UUIDs, a link to nothing, and another device
-    link("/dev/null", "12CE-A600");
-    link("/dev/null", "2026-12-20-12-54-47-92");
-    link("/dev/missing", &Uuid::from_u128(1).to_string());
-    link("/dev/zero", &Uuid::from_u128(2).to_string());
-    assert_eq!(uuid_from_links(temp.path(), device_number("/dev/null")), None);
-    link("/dev/null", &UUID.to_string());
-    assert_eq!(uuid_from_links(temp.path(), device_number("/dev/null")), Some(UUID));
-    assert_eq!(uuid_from_links(&temp.path().join("missing"), device_number("/dev/null")), None);
+    let number = rustix::fs::makedev(8, 1);
+    assert_eq!(uuid_from_udev(temp.path(), number).await, None);
+    let nil = Uuid::nil();
+    for (known, expected) in [
+        ("S:disk/by-id/virtio-disk\n".to_owned(), None),
+        // An id that isn't a UUID
+        ("E:ID_FS_UUID=12CE-A600\n".to_owned(), None),
+        (format!("E:ID_FS_UUID={nil}\n"), None),
+        (format!("E:ID_FS_TYPE=ext4\nE:ID_FS_UUID={UUID}\nE:ID_FS_UUID_ENC=1\n"), Some(UUID)),
+    ] {
+        fs::write(temp.path().join("b8:1"), known).expect("writes it");
+        assert_eq!(uuid_from_udev(temp.path(), number).await, expected);
+    }
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn test_a_mount_point_is_told_from_other_directories() {
     let temp = temp_dir();
     let link = temp.path().join("link");
     symlink("/proc", &link).expect("links it");
-    let mounted = |path: &Path| is_mount_point(&File::open(path).expect("opens it"));
+    let mounted = |path: &Path| is_mount_point(fs::File::open(path).expect("opens it"));
     // The kernel may be too old to tell
     if let Some(proc) = mounted(Path::new("/proc")) {
         assert!(proc);
@@ -109,43 +109,63 @@ fn test_a_mount_is_found_by_its_id() {
     assert_eq!(Mount::find(mounts, "3"), None);
 }
 
-#[test]
-fn test_a_device_without_a_number_is_named_by_its_source() {
-    assert_eq!(device_name(Path::new(SYSFS), 0, "/dev/null").as_deref(), Some("null"));
-    assert_eq!(device_name(Path::new(SYSFS), 0, "tmpfs"), None);
-    assert_eq!(device_name(Path::new(SYSFS), 0, "/dev/missing"), None);
+/// Makes the directory of a device in a sysfs of its own.
+fn create_device(sysfs: &Path, dir: &str, name: &str) {
+    let dir = sysfs.join(dir);
+    fs::create_dir_all(&dir).expect("creates it");
+    fs::write(dir.join("uevent"), format!("MAJOR=8\nDEVNAME={name}\nDEVTYPE=disk\n")).expect("writes it");
 }
 
-#[test]
-fn test_a_device_that_dev_does_not_have_is_found_in_sysfs() {
-    let temp = temp_dir();
-    let create = |dir: &str| fs::create_dir_all(temp.path().join(dir)).expect("creates it");
-    create("class/block/missing1");
-    create("class/block/dm-0/dm");
-    create("class/block/dm-1/dm");
-    let name = |device: &str, name: &str| {
-        fs::write(temp.path().join("class/block").join(device).join("dm/name"), name).expect("writes it");
-    };
-    name("dm-0", "group-other\n");
-    name("dm-1", "group-data\n");
-    let found = |source: &str| device_name(temp.path(), 0, source);
-    assert_eq!(found("/dev/missing1").as_deref(), Some("missing1"));
-    assert_eq!(found("/dev/mapper/group-data").as_deref(), Some("dm-1"));
-    assert_eq!(found("/dev/missing2"), None);
-    assert_eq!(found("/dev/mapper/group"), None);
-    assert_eq!(found("missing1"), None);
+async fn found_name(sysfs: &Path, number: u64, source: &str) -> Option<String> {
+    device_name(&find_device(sysfs, number, source).await?).await
 }
 
-#[test]
-fn test_a_device_is_found_by_its_number_first() {
+#[compio::test]
+async fn test_a_device_is_found_by_its_number_first() {
     let temp = temp_dir();
-    let create = |dir: &str| fs::create_dir_all(temp.path().join(dir)).expect("creates it");
-    create("devices/sda/sda1");
-    create("class/block/sdb1");
-    create("dev/block");
+    create_device(temp.path(), "devices/sda/sda1", "sda1");
+    create_device(temp.path(), "class/block/sdb1", "sdb1");
+    fs::create_dir_all(temp.path().join("dev/block")).expect("creates it");
     symlink("../../devices/sda/sda1", temp.path().join("dev/block/8:1")).expect("links it");
     let number = rustix::fs::makedev(8, 1);
-    assert_eq!(device_name(temp.path(), number, "/dev/sdb1").as_deref(), Some("sda1"));
+    assert_eq!(found_name(temp.path(), number, "/dev/sdb1").await.as_deref(), Some("sda1"));
+}
+
+#[compio::test]
+async fn test_a_device_without_a_number_of_its_own_is_found_by_its_source() {
+    let temp = temp_dir();
+    create_device(temp.path(), "class/block/sdb1", "sdb1");
+    // The number of `/dev/null`, as if that was the name of a disk
+    create_device(temp.path(), "dev/block/1:3", "sdc");
+    for (index, name) in ["group-other\n", "group-data\n"].iter().enumerate() {
+        create_device(temp.path(), &format!("class/block/dm-{index}/dm"), "");
+        create_device(temp.path(), &format!("class/block/dm-{index}"), &format!("dm-{index}"));
+        fs::write(temp.path().join(format!("class/block/dm-{index}/dm/name")), name).expect("writes it");
+    }
+    for (source, name) in [
+        ("/dev/sdb1", Some("sdb1")),
+        ("/dev/null", Some("sdc")),
+        ("/dev/mapper/group-data", Some("dm-1")),
+        ("/dev/mapper/group", None),
+        ("/dev/missing", None),
+        ("sdb1", None),
+        ("tmpfs", None),
+    ] {
+        assert_eq!(found_name(temp.path(), 0, source).await.as_deref(), name, "{source}");
+    }
+}
+
+#[compio::test]
+async fn test_a_partition_is_on_the_disk_that_it_is_a_part_of() {
+    let temp = temp_dir();
+    create_device(temp.path(), "devices/sda/sda1", "sda1");
+    fs::write(temp.path().join("devices/sda/sda1/partition"), "1\n").expect("writes it");
+    fs::create_dir(temp.path().join("devices/sda/queue")).expect("creates it");
+    fs::write(temp.path().join("devices/sda/queue/rotational"), "0\n").expect("writes it");
+    fs::create_dir_all(temp.path().join("dev/block")).expect("creates it");
+    symlink("../../devices/sda/sda1", temp.path().join("dev/block/8:1")).expect("links it");
+    let device = find_device(temp.path(), rustix::fs::makedev(8, 1), "").await.expect("finds it");
+    assert_eq!(disk_kind(&device).await.expect("it says it"), Disk::Ssd);
 }
 
 #[compio::test]
@@ -155,44 +175,44 @@ async fn test_a_file_system_without_a_disk_is_an_error() {
     assert!(error.to_string().contains("\"proc\""), "{error}");
 }
 
-#[test]
-fn test_the_kind_of_a_disk_is_what_linux_says() {
+#[compio::test]
+async fn test_the_kind_of_a_disk_is_what_linux_says() {
     let temp = temp_dir();
     let part = temp.path().join("sda1");
     fs::create_dir_all(&part).expect("creates it");
     fs::create_dir(temp.path().join("queue")).expect("creates it");
     fs::write(part.join("partition"), "1\n").expect("writes it");
-    let error = disk_kind(&part).expect_err("it says nothing");
+    let error = disk_kind(&part).await.expect_err("it says nothing");
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
     assert!(error.to_string().contains("queue/rotational"), "{error}");
 
     let say = |text: &str| fs::write(temp.path().join("queue/rotational"), text).expect("writes it");
     say("0\n");
-    assert_eq!(disk_kind(&part).expect("it says it"), Disk::Ssd);
-    assert_eq!(disk_kind(temp.path()).expect("it says it"), Disk::Ssd);
+    assert_eq!(disk_kind(&part).await.expect("it says it"), Disk::Ssd);
+    assert_eq!(disk_kind(temp.path()).await.expect("it says it"), Disk::Ssd);
     say("1\n");
-    assert_eq!(disk_kind(&part).expect("it says it"), Disk::Hdd);
-    assert_eq!(disk_kind(temp.path()).expect("it says it"), Disk::Hdd);
+    assert_eq!(disk_kind(&part).await.expect("it says it"), Disk::Hdd);
+    assert_eq!(disk_kind(temp.path()).await.expect("it says it"), Disk::Hdd);
     say("");
-    let error = disk_kind(&part).expect_err("it says nothing");
+    let error = disk_kind(&part).await.expect_err("it says nothing");
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
 }
 
-#[test]
-fn test_the_serial_number_is_that_of_the_disk() {
+#[compio::test]
+async fn test_the_serial_number_is_that_of_the_disk() {
     let temp = temp_dir();
     let part = temp.path().join("sda1");
     fs::create_dir_all(&part).expect("creates it");
     fs::create_dir(temp.path().join("device")).expect("creates it");
     fs::write(part.join("partition"), "1\n").expect("writes it");
-    assert_eq!(serial_number(&part), None);
+    assert_eq!(serial_number(&part).await, None);
 
     let write = |name: &str, content: &[u8]| fs::write(temp.path().join(name), content).expect("writes it");
     write("device/vpd_pg80", b"\0\x80\0\x08  SCSI1 ");
-    assert_eq!(serial_number(&part).as_deref(), Some("SCSI1"));
+    assert_eq!(serial_number(&part).await.as_deref(), Some("SCSI1"));
     write("device/serial", b"NVME1   \n");
-    assert_eq!(serial_number(&part).as_deref(), Some("NVME1"));
+    assert_eq!(serial_number(&part).await.as_deref(), Some("NVME1"));
     write("serial", b"VIRTIO1\n");
-    assert_eq!(serial_number(&part).as_deref(), Some("VIRTIO1"));
-    assert_eq!(serial_number(temp.path()).as_deref(), Some("VIRTIO1"));
+    assert_eq!(serial_number(&part).await.as_deref(), Some("VIRTIO1"));
+    assert_eq!(serial_number(temp.path()).await.as_deref(), Some("VIRTIO1"));
 }

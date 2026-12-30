@@ -1,12 +1,15 @@
+//! All files here are read through the runtime. Those of `/proc`, `/sys` and `/run` are in
+//! memory, but the kernel can still take a while for them.
+
 use std::fmt::Display;
-use std::fs;
-use std::fs::File;
 use std::io;
+use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::path::PathBuf;
 
+use compio::fs::File;
 use ouroblob_types::Disk;
 use ouroblob_types::Uuid;
 use rustix::fs::AtFlags;
@@ -15,15 +18,17 @@ use rustix::fs::StatxFlags;
 use rustix::io::Errno;
 use rustix::ioctl;
 
-use crate::blocking;
 use crate::error::Error;
 use crate::space::Space;
 
-/// Where udev has a link to the device of each file system, named by its UUID.
-const BY_UUID: &str = "/dev/disk/by-uuid";
+/// Where udev keeps what it knows about devices, in files such as `b254:2`.
+const UDEV: &str = "/run/udev/data";
 
 /// Where the kernel tells about its devices.
 const SYSFS: &str = "/sys";
+
+/// How many devices of LVM and dm-crypt to look through for one with a name.
+const MAX_MAPPED: u32 = 256;
 
 /// The file system that a directory is on.
 ///
@@ -55,8 +60,7 @@ impl FileSystem {
     ///
     /// When `dir` can't be read, or its file system has no UUID.
     pub async fn of(dir: impl AsRef<Path>) -> Result<Self, Error> {
-        let dir = dir.as_ref().to_path_buf();
-        blocking::run(move || Self::read(&dir, None)).await
+        Self::read(dir.as_ref(), None).await
     }
 
     /// Like [`of`](Self::of), for a directory that has a UUID of its own, such as
@@ -67,8 +71,7 @@ impl FileSystem {
     ///
     /// When `dir` can't be read.
     pub async fn with_uuid(dir: impl AsRef<Path>, uuid: Uuid) -> Result<Self, Error> {
-        let dir = dir.as_ref().to_path_buf();
-        blocking::run(move || Self::read(&dir, Some(uuid))).await
+        Self::read(dir.as_ref(), Some(uuid)).await
     }
 
     /// Finds out whether `dir`, which must exist, is on an SSD or a hard disk.
@@ -79,32 +82,26 @@ impl FileSystem {
     /// When `dir` can't be read, or its disk isn't known, as for a file system
     /// in memory or on the network.
     pub async fn disk(dir: impl AsRef<Path>) -> Result<Disk, Error> {
-        let dir = dir.as_ref().to_path_buf();
-        blocking::run(move || Self::read_disk(&dir)).await
-    }
-
-    fn read_disk(dir: &Path) -> Result<Disk, Error> {
-        let file = File::open(dir).map_err(Error::io(dir))?;
-        let number = file.metadata().map_err(Error::io(dir))?.dev();
-        let mount = Mount::of(&file).unwrap_or_default();
-        device_name(Path::new(SYSFS), number, &mount.source)
-            .ok_or_else(|| {
+        let dir = dir.as_ref();
+        let (file, number) = open(dir).await?;
+        let mount = Mount::of(&file).await.unwrap_or_default();
+        let kind = match find_device(Path::new(SYSFS), number, &mount.source).await {
+            Some(device) => disk_kind(&device).await,
+            None => {
                 let reason = format!("no disk is known for {:?} of type {:?}", mount.source, mount.kind);
-                io::Error::new(io::ErrorKind::NotFound, reason)
-            })
-            .and_then(|device| fs::canonicalize(Path::new(SYSFS).join("class/block").join(device)))
-            .and_then(|device| disk_kind(&device))
-            .map_err(|source| Error::UnknownDisk { dir: dir.into(), source })
+                Err(io::Error::new(io::ErrorKind::NotFound, reason))
+            }
+        };
+        kind.map_err(|source| Error::UnknownDisk { dir: dir.into(), source })
     }
 
-    fn read(dir: &Path, own: Option<Uuid>) -> Result<Self, Error> {
-        let file = File::open(dir).map_err(Error::io(dir))?;
-        let device_number = file.metadata().map_err(Error::io(dir))?.dev();
+    async fn read(dir: &Path, own: Option<Uuid>) -> Result<Self, Error> {
+        let (file, number) = open(dir).await?;
         let mount_point = is_mount_point(&file);
         let uuid = match own.map_or_else(|| uuid_from_kernel(&file), Ok) {
             Ok(uuid) => uuid,
             // The kernel is older than 6.9, or the file system can't say
-            Err(source) => match uuid_from_links(Path::new(BY_UUID), device_number) {
+            Err(source) => match uuid_from_udev(Path::new(UDEV), number).await {
                 Some(uuid) => uuid,
                 None if has_no_uuid(&source) => {
                     return Err(Error::NoUuid { dir: dir.into(), mount_point, source });
@@ -114,20 +111,33 @@ impl FileSystem {
         };
         let capacity_bytes = Space::of(&file).map_err(Error::io(dir))?.total;
 
-        let mount = Mount::of(&file).unwrap_or_default();
-        let device = device_name(Path::new(SYSFS), device_number, &mount.source).unwrap_or_default();
-        let serial = fs::canonicalize(Path::new(SYSFS).join("class/block").join(&device))
-            .ok()
-            .filter(|_| !device.is_empty())
-            .and_then(|device| serial_number(&device))
-            .unwrap_or_default();
+        let mount = Mount::of(&file).await.unwrap_or_default();
+        let (mut device, mut serial) = (String::new(), String::new());
+        if let Some(found) = find_device(Path::new(SYSFS), number, &mount.source).await {
+            device = device_name(&found).await.unwrap_or_default();
+            serial = serial_number(&found).await.unwrap_or_default();
+        }
         Ok(Self { uuid, capacity_bytes, mount_point, kind: mount.kind, device, serial })
     }
 }
 
-/// Asks the kernel for the UUID of the file system of `file`.
+/// Opens a directory. Returns the number of its device, too.
+async fn open(dir: &Path) -> Result<(File, u64), Error> {
+    let file = File::open(dir).await.map_err(Error::io(dir))?;
+    let number = file.metadata().await.map_err(Error::io(dir))?.dev();
+    Ok((file, number))
+}
+
+/// Reads a text that the kernel or udev has.
+async fn read_text(path: impl AsRef<Path>) -> io::Result<String> {
+    let text = compio::fs::read(path).await?;
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
+/// Asks the kernel for the UUID of the file system of `file`. It has that in memory, with the
+/// superblock, so this never waits for the disk.
 #[allow(unsafe_code)]
-fn uuid_from_kernel(file: &File) -> io::Result<Uuid> {
+fn uuid_from_kernel(file: impl AsFd) -> io::Result<Uuid> {
     /// `struct fsuuid2` of `linux/fs.h`.
     #[repr(C)]
     struct FsUuid {
@@ -152,19 +162,25 @@ fn has_no_uuid(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::Unsupported || error.raw_os_error() == Some(Errno::NOTTY.raw_os_error())
 }
 
-/// Finds the UUID as the name of the link in `links` that leads to the device.
-fn uuid_from_links(links: &Path, device_number: u64) -> Option<Uuid> {
-    fs::read_dir(links).ok()?.flatten().find_map(|link| {
-        // Other systems than Linux ones have shorter ids, which don't parse
-        let uuid = Uuid::parse_str(link.file_name().to_str()?).ok()?;
-        let device = fs::metadata(link.path()).ok()?;
-        (device.rdev() == device_number && !uuid.is_nil()).then_some(uuid)
-    })
+/// Finds the UUID of the file system on a device in what udev knows. An old kernel tells
+/// it only there.
+async fn uuid_from_udev(udev: &Path, number: u64) -> Option<Uuid> {
+    let known = read_text(udev.join(format!("b{}", device_id(number)))).await.ok()?;
+    let uuid = known.lines().find_map(|line| line.strip_prefix("E:ID_FS_UUID="))?;
+    // Other systems than Linux ones have shorter ids, which don't parse
+    Uuid::parse_str(uuid.trim_end()).ok().filter(|uuid| !uuid.is_nil())
 }
 
-/// Whether `file` is where something is mounted, if the kernel can tell.
-fn is_mount_point(file: &File) -> Option<bool> {
-    let found = rustix::fs::statx(file, "", AtFlags::EMPTY_PATH, StatxFlags::empty()).ok()?;
+/// The number of a device as the kernel writes it, such as `254:2`.
+fn device_id(number: u64) -> String {
+    format!("{}:{}", rustix::fs::major(number), rustix::fs::minor(number))
+}
+
+/// Whether `file` is where something is mounted, if the kernel can tell. It has that in
+/// memory for an open file.
+fn is_mount_point(file: impl AsFd) -> Option<bool> {
+    let flags = AtFlags::EMPTY_PATH | AtFlags::STATX_DONT_SYNC;
+    let found = rustix::fs::statx(file, "", flags, StatxFlags::empty()).ok()?;
     let known = found.stx_attributes_mask.contains(StatxAttributes::MOUNT_ROOT);
     known.then(|| found.stx_attributes.contains(StatxAttributes::MOUNT_ROOT))
 }
@@ -178,10 +194,10 @@ struct Mount {
 
 impl Mount {
     /// The mount that `file` was opened through.
-    fn of(file: &File) -> Option<Self> {
-        let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd())).ok()?;
+    async fn of(file: &File) -> Option<Self> {
+        let info = read_text(format!("/proc/self/fdinfo/{}", file.as_raw_fd())).await.ok()?;
         let id = info.lines().find_map(|line| line.strip_prefix("mnt_id:"))?.trim();
-        Self::find(&fs::read_to_string("/proc/self/mountinfo").ok()?, id)
+        Self::find(&read_text("/proc/self/mountinfo").await.ok()?, id)
     }
 
     /// Finds the mount with `id` in the text of `mountinfo`, with lines such as
@@ -193,42 +209,58 @@ impl Mount {
     }
 }
 
-/// The name of the device with that number. Some file systems, such as btrfs,
-/// have a number of their own: then it's the name in the source of the mount.
-fn device_name(sysfs: &Path, number: u64, source: &str) -> Option<String> {
-    let (major, minor) = (rustix::fs::major(number), rustix::fs::minor(number));
-    let path = fs::canonicalize(sysfs.join(format!("dev/block/{major}:{minor}")))
-        .ok()
-        .or_else(|| device_of_source(&sysfs.join("class/block"), source))
-        .or_else(|| source.starts_with("/dev/").then(|| fs::canonicalize(source).ok())?)?;
-    Some(path.file_name()?.to_str()?.into())
+/// Finds the directory in sysfs of the device with that number. Some file systems, such as
+/// btrfs, have a number of their own: then it's the device in the source of the mount.
+async fn find_device(sysfs: &Path, number: u64, source: &str) -> Option<PathBuf> {
+    let by_number = |number| sysfs.join("dev/block").join(device_id(number));
+    if exists(&by_number(number)).await {
+        return Some(by_number(number));
+    }
+    let name = source.strip_prefix("/dev/")?;
+    // In a container, `/dev` doesn't have the device
+    let devices = sysfs.join("class/block");
+    if exists(&devices.join(name)).await {
+        return Some(devices.join(name));
+    }
+    let number = compio::fs::metadata(source).await.map(|device| device.rdev());
+    if let Ok(number) = number
+        && exists(&by_number(number)).await
+    {
+        return Some(by_number(number));
+    }
+    // LVM and dm-crypt: the kernel calls it `dm-0`, and knows the other name
+    let name = name.strip_prefix("mapper/")?;
+    for index in 0..MAX_MAPPED {
+        let device = devices.join(format!("dm-{index}"));
+        if read_text(device.join("dm/name")).await.is_ok_and(|found| found.trim_end() == name) {
+            return Some(device);
+        }
+    }
+    None
 }
 
-/// Finds the directory of the device that `source` names, such as `/dev/sda1`,
-/// among those in `devices`. In a container, `/dev` doesn't have the device.
-fn device_of_source(devices: &Path, source: &str) -> Option<PathBuf> {
-    let name = source.strip_prefix("/dev/")?;
-    // LVM and dm-crypt: the kernel calls it `dm-0`, and knows the other name
-    if let Some(name) = name.strip_prefix("mapper/") {
-        return fs::read_dir(devices).ok()?.flatten().map(|device| device.path()).find(|device| {
-            fs::read_to_string(device.join("dm/name")).is_ok_and(|found| found.trim_end() == name)
-        });
-    }
-    Some(devices.join(name)).filter(|device| device.exists())
+async fn exists(path: &Path) -> bool {
+    compio::fs::metadata(path).await.is_ok()
+}
+
+/// The name of a device, from its directory in sysfs.
+async fn device_name(device: &Path) -> Option<String> {
+    let event = read_text(device.join("uevent")).await.ok()?;
+    event.lines().find_map(|line| line.strip_prefix("DEVNAME=")).map(str::to_owned)
 }
 
 /// The directory in sysfs of the disk that a device is, or is a partition of.
-fn whole_disk(device: &Path) -> &Path {
-    // The directory of a partition is in the one of its disk
-    device.parent().filter(|_| device.join("partition").exists()).unwrap_or(device)
+async fn whole_disk(device: &Path) -> PathBuf {
+    // The directory of a partition is in the one of its disk, also if `device` is a link
+    if exists(&device.join("partition")).await { device.join("..") } else { device.into() }
 }
 
 /// Tells the kind of the disk of a device, from its directory in sysfs. LVM,
 /// dm-crypt and md say that they are a hard disk if any disk below them is one.
-fn disk_kind(device: &Path) -> io::Result<Disk> {
-    let path = whole_disk(device).join("queue/rotational");
+async fn disk_kind(device: &Path) -> io::Result<Disk> {
+    let path = whole_disk(device).await.join("queue/rotational");
     let problem = |kind, what: &dyn Display| io::Error::new(kind, format!("{}: {what}", path.display()));
-    let rotational = fs::read_to_string(&path).map_err(|error| problem(error.kind(), &error))?;
+    let rotational = read_text(&path).await.map_err(|error| problem(error.kind(), &error))?;
     match rotational.trim_end() {
         "0" => Ok(Disk::Ssd),
         "1" => Ok(Disk::Hdd),
@@ -237,14 +269,17 @@ fn disk_kind(device: &Path) -> io::Result<Disk> {
 }
 
 /// The serial number of the disk of a device, from its directory in sysfs.
-fn serial_number(device: &Path) -> Option<String> {
-    let disk = whole_disk(device);
-    // virtio has the first one, NVMe the second
-    let text = ["serial", "device/serial"].iter().find_map(|name| fs::read(disk.join(name)).ok());
-    // SCSI and SATA: page 0x80 of the vital product data, after its header
-    let serial = text.or_else(|| Some(fs::read(disk.join("device/vpd_pg80")).ok()?.get(4..)?.to_vec()))?;
-    let serial = String::from_utf8_lossy(&serial);
-    Some(serial.trim_matches(|c: char| c.is_whitespace() || c == '\0').into())
+async fn serial_number(device: &Path) -> Option<String> {
+    let disk = whole_disk(device).await;
+    // virtio has the first one, NVMe the second, and SCSI and SATA the last: page 0x80 of
+    // the vital product data, after its header
+    for (name, header) in [("serial", 0), ("device/serial", 0), ("device/vpd_pg80", 4)] {
+        if let Ok(serial) = compio::fs::read(disk.join(name)).await {
+            let serial = String::from_utf8_lossy(serial.get(header..)?).into_owned();
+            return Some(serial.trim_matches(|c: char| c.is_whitespace() || c == '\0').into());
+        }
+    }
+    None
 }
 
 #[cfg(test)]

@@ -11,7 +11,7 @@ pub(crate) struct Space {
 impl Space {
     /// The space of the file system of an open file. The kernel has it in
     /// memory, so this doesn't wait for the disk.
-    pub(crate) fn of(file: &std::fs::File) -> std::io::Result<Self> {
+    pub(crate) fn of(file: impl std::os::fd::AsFd) -> std::io::Result<Self> {
         Ok(rustix::fs::fstatvfs(file)?.into())
     }
 }
