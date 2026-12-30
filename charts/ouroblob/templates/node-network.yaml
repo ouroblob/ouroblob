@@ -1,6 +1,7 @@
 {{- $part := dict "root" . "part" "node" }}
-# Who knows the secret of the cluster can delete volumes at the internal port. Only the pods of
-# this release reach it, if the network of the cluster knows such policies. No service has it.
+# Nothing protects the data port without TLS, and who knows the secret of the cluster can
+# delete volumes at the internal one. Only the pods of this release reach them, if the network
+# of the cluster knows such policies.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -11,13 +12,17 @@ spec:
     matchLabels: {{- include "ouroblob.selector" $part | nindent 6 }}
   policyTypes: [Ingress]
   ingress:
-    - ports:
-        - {port: 7000}
-        {{- if .Values.metrics.enabled }}
-        - {port: 7002}
-        {{- end }}
+    {{- if .Values.metrics.enabled }}
+    - ports: [{port: 7002}]
+    {{- end }}
     - from:
         - podSelector:
             matchLabels: {{- include "ouroblob.releaseSelector" . | nindent 14 }}
       ports:
+        - {port: 7000}
         - {port: 7001}
+    {{- if .Values.node.openDataPort }}
+    # For programs that use the SDK
+    - ports:
+        - {port: 7000}
+    {{- end }}
