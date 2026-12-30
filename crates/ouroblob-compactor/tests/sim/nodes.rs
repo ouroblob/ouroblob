@@ -36,7 +36,7 @@ pub struct RemoteNodes {
     pub faults: Rc<Cell<f64>>,
     /// What else happens after a call is done.
     pub after: Hook,
-    /// Whether it is told by nodes that are sick.
+    /// Whether it is told by nodes that are sick, and what it writes is on disk.
     pub is_compactor: bool,
 }
 
@@ -207,7 +207,7 @@ impl Nodes for RemoteNodes {
 
     async fn chunk_write(&self, node: NodeId, owner: Bytes, data: Bytes) -> Result<Offset, Error> {
         self.reach(self.node(node), true).await?;
-        self.call(self.node(node).write(owner, data)).await
+        self.call(self.node(node).write(owner, data, self.is_compactor)).await
     }
 
     async fn volume_create(&self, node: NodeId, kind: VolumeKind, _: u64) -> Result<RemoteWriter, Error> {

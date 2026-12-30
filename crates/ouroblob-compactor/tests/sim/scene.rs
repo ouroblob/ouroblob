@@ -74,6 +74,7 @@ impl Scene {
                 after: Default::default(),
                 is_compactor: false,
             },
+            is_lazy: Rc::default(),
         };
         Rc::new(Self { store, client, expected: RefCell::default(), writes: Cell::default() })
     }
@@ -84,11 +85,7 @@ impl Scene {
 
     /// Makes a compactor in a process of its own, whose calls to nodes can fail.
     pub fn compactor(&self, options: CompactorOptions, faults: f64) -> (MemoryMeta, SimCompactor) {
-        let nodes = RemoteNodes {
-            faults: Rc::new(Cell::new(faults)),
-            is_compactor: true,
-            ..self.client.nodes.clone()
-        };
+        let nodes = RemoteNodes { faults: Rc::new(Cell::new(faults)), ..self.client.nodes.clone() };
         self.compactor_with(options, nodes)
     }
 
@@ -98,6 +95,7 @@ impl Scene {
         options: CompactorOptions,
         nodes: RemoteNodes,
     ) -> (MemoryMeta, SimCompactor) {
+        let nodes = RemoteNodes { is_compactor: true, ..nodes };
         let meta = self.store.connect();
         (
             meta.clone(),
@@ -197,21 +195,25 @@ impl Scene {
     }
 
     /// Reads an object that must be there, with a pause of up to that long after it was
-    /// looked up.
+    /// looked up. If the only good copy is on a node that is down, it waits for a while.
     pub async fn read_once(&self, name: &str, pause: Duration) {
-        let before = self.expected(name);
-        let Some(object) = self.client.object_get(name).await else {
-            assert!(before.1.is_none() || self.expected(name) != before, "{name} is lost");
-            return;
-        };
-        let Some(chunks) = self.client.chunks(name, &object).await else {
-            assert!(self.expected(name) != before, "the parts of {name} are lost");
-            return;
-        };
-        // The compactor may move them now, but the old copies stay for a while
-        sleep(pause.mul_f64(compio_sim::rand::f64())).await;
-        if let Err(error) = self.client.chunks_check(&chunks, &object.etag).await {
-            panic!("{name}: {error}");
+        let mut tries = 0;
+        loop {
+            let before = self.expected(name);
+            let Some(object) = self.client.object_get(name).await else {
+                assert!(before.1.is_none() || self.expected(name) != before, "{name} is lost");
+                return;
+            };
+            let Some(chunks) = self.client.chunks(name, &object).await else {
+                assert!(self.expected(name) != before, "the parts of {name} are lost");
+                return;
+            };
+            // The compactor may move them now, but the old copies stay for a while
+            sleep(pause.mul_f64(compio_sim::rand::f64())).await;
+            let Err(error) = self.client.chunks_check(&chunks, &object.etag).await else { return };
+            tries += 1;
+            assert!(tries < 100 && error.contains("is down"), "{name}: {error}");
+            sleep(SECOND).await;
         }
     }
 

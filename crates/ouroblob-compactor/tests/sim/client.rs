@@ -1,7 +1,10 @@
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use compio::runtime::spawn;
 use compio::time::sleep;
 use compio_sim::rand::below;
 use compio_sim::rand::range;
@@ -28,6 +31,7 @@ use ouroblob_group::restore;
 use ouroblob_shelf::VolumeParser;
 use ouroblob_types::Offset;
 
+use crate::node::Node;
 use crate::nodes::RemoteNodes;
 
 pub const BUCKET: &str = "photos";
@@ -38,6 +42,9 @@ pub const REPLICAS: usize = 3;
 pub struct Client {
     pub catalog: MemoryCatalog,
     pub nodes: RemoteNodes,
+    /// Whether it says that an object is there once two copies are, and adds the last one
+    /// later.
+    pub is_lazy: Rc<Cell<bool>>,
 }
 
 struct GroupVolumes<'a> {
@@ -64,13 +71,14 @@ fn etag(data: &[u8]) -> String {
 }
 
 impl Client {
-    /// Writes chunks to three nodes each, or two if there are no more. All together
+    /// Writes chunks to three nodes each, or two if it is lazy or there are no more. All together
     /// take up to `slow`.
     pub async fn chunks_write(
         &self,
         owner: &ChunkOwner,
         slow: Duration,
     ) -> Result<(Vec<Chunk>, Vec<u8>), NotWritten> {
+        let copies = if self.is_lazy.get() { REPLICAS - 1 } else { REPLICAS };
         let (mut chunks, mut all) = (Vec::new(), Vec::new());
         let count = range(1..4);
         for _ in 0..count {
@@ -80,7 +88,7 @@ impl Client {
             let owner = Bytes::copy_from_slice(owner.as_str().as_bytes());
             let mut offsets = Vec::new();
             for node in nodes {
-                if offsets.len() < REPLICAS
+                if offsets.len() < copies
                     && let Ok(offset) = self.nodes.chunk_write(node, owner.clone(), data.clone()).await
                 {
                     offsets.push(offset);
@@ -94,6 +102,32 @@ impl Client {
             sleep(slow.mul_f64(compio_sim::rand::f64() / count as f64)).await;
         }
         Ok((chunks, all))
+    }
+
+    /// Adds the last copy of each chunk, a while after the others were confirmed. It is there
+    /// or not in the end.
+    fn copies_add(&self, owner: ChunkOwner, chunks: Vec<Chunk>, data: Vec<u8>) {
+        if !self.is_lazy.get() {
+            return;
+        }
+        let client = self.clone();
+        let add = async move {
+            let mut data = Bytes::from(data);
+            for chunk in chunks {
+                let data = data.split_to(chunk.length as usize);
+                sleep(Duration::from_millis(below(3000))).await;
+                let mut nodes: Vec<_> = client.nodes.nodes.iter().collect();
+                shuffle(&mut nodes);
+                let has_none = |node: &&&Node| chunk.offsets.iter().all(|at| at.shelf != node.shelf_id());
+                let node = nodes.iter().find(has_none).expect("there are more").id;
+                let bytes = Bytes::copy_from_slice(owner.as_str().as_bytes());
+                if let Ok(offset) = client.nodes.chunk_write(node, bytes, data).await {
+                    let offsets = [chunk.offsets.clone(), vec![offset]].concat();
+                    _ = client.catalog.chunk_replace(&owner, &chunk.offsets, &offsets).await;
+                }
+            }
+        };
+        spawn(add).detach();
     }
 
     /// Returns the owner of the chunks of an object without parts.
@@ -119,9 +153,10 @@ impl Client {
         let (chunks, data) = self.chunks_write(&owner, slow).await?;
         first.await;
         let etag = etag(&data);
-        let object =
-            NewObject { size: data.len() as u64, etag: etag.clone(), chunks, ..NewObject::default() };
+        let (size, chunks_now) = (data.len() as u64, chunks.clone());
+        let object = NewObject { size, etag: etag.clone(), chunks: chunks_now, ..NewObject::default() };
         self.catalog.object_commit(BUCKET, name, object, Condition::None).await.map_err(|_| NotWritten)?;
+        self.copies_add(owner, chunks, data);
         Ok(etag)
     }
 

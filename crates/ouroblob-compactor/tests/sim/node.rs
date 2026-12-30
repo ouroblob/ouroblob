@@ -1,11 +1,15 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
+use std::time::Instant;
 
 use bytes::Bytes;
 use compio::buf::BufResult;
 use compio::io::AsyncReadAtExt;
 use compio::io::AsyncWriteAtExt;
+use compio_sim::rand::below;
+use compio_sim::rand::chance;
 use futures_util::lock::Mutex;
 use ouroblob_compactor::Error;
 use ouroblob_compactor::VolumeInfo;
@@ -29,6 +33,10 @@ use ouroblob_types::VolumeId;
 
 /// The size at which a volume is closed.
 const FULL: u64 = 64 << 10;
+/// The disk loses pages as a whole.
+const PAGE: usize = 4096;
+/// After how long the system has put on disk what was written.
+pub const FLUSH: Duration = Duration::from_secs(5);
 
 /// When a simulation starts, in milliseconds since 1970.
 const START_MS: u64 = 1_735_689_600_000;
@@ -46,6 +54,10 @@ pub struct Node {
     pub free_bytes: Cell<u64>,
     /// How it treats a compactor.
     pub sick: Cell<Sick>,
+    /// What was written to the open volume and nobody has put on disk: when, and up to where.
+    unsynced: RefCell<Vec<(Instant, u64)>>,
+    /// Where that begins.
+    synced: Cell<u64>,
 }
 
 /// What doesn't work on a node that is there.
@@ -69,7 +81,9 @@ impl Node {
     pub fn new(id: u64, store: &MemoryStore) -> Self {
         let (running, session, left_open) = Default::default();
         let (free_bytes, sick) = (Cell::new(1 << 40), Cell::default());
-        Self { id: NodeId::new(id), store: store.clone(), running, session, left_open, free_bytes, sick }
+        let (unsynced, synced) = Default::default();
+        let store = store.clone();
+        Self { id: NodeId::new(id), store, running, session, left_open, free_bytes, sick, unsynced, synced }
     }
 
     pub fn shelf_id(&self) -> ShelfId {
@@ -105,6 +119,31 @@ impl Node {
             let open = running.open.try_lock();
             self.left_open.set(open.and_then(|open| Some(open.as_ref()?.id())));
         }
+    }
+
+    /// Ends the process as a power cut does: any pages can be lost that were written less than
+    /// [`FLUSH`] ago and that nobody has put on disk. Others may be there.
+    pub async fn cut_power(&self) {
+        self.kill();
+        let mut durable = self.synced.get();
+        for (at, end) in self.unsynced.take() {
+            if at.elapsed() >= FLUSH {
+                durable = end;
+            }
+        }
+        let Some(left) = self.left_open.take() else { return };
+        let path = format!("{}/volumes/{left}.vol", self.dir());
+        let mut content = compio::fs::read(&path).await.expect("reads it");
+        let first = (durable as usize).next_multiple_of(PAGE).min(content.len());
+        if chance(0.5) {
+            content.truncate(first + below((content.len() - first) as u64 + 1) as usize);
+        }
+        for page in content[first..].chunks_mut(PAGE) {
+            if chance(0.5) {
+                page.fill(0);
+            }
+        }
+        compio::fs::write(&path, content).await.0.expect("writes it");
     }
 
     /// Leaves half a chunk at the end of the volume that was left open, as a power cut can do. The node must not run. Returns the volume, if there is one.
@@ -177,7 +216,8 @@ impl Node {
         Ok(volumes)
     }
 
-    pub async fn write(&self, owner: Bytes, data: Bytes) -> Result<Offset, Error> {
+    /// Writes a chunk. It is on disk already only if it `is_synced`.
+    pub async fn write(&self, owner: Bytes, data: Bytes, is_synced: bool) -> Result<Offset, Error> {
         let running = self.running()?;
         let mut open = running.open.lock().await;
         if let Some(full) = open.take_if(|volume| volume.len() >= FULL) {
@@ -185,11 +225,26 @@ impl Node {
         }
         if open.is_none() {
             *open = Some(running.shelf.volume_create().await.map_err(failed)?);
+            self.unsynced.borrow_mut().clear();
+            // Its header
+            self.synced.set(PAGE as u64);
         }
         let volume = open.as_ref().expect("it was just opened");
         let crc = crc32c::crc32c(&data);
         let offset = volume.write(owner, data, crc).await.map_err(failed)?;
-        volume.sync().await.map_err(failed)?;
+        if is_synced {
+            volume.sync().await.map_err(failed)?;
+        }
+        // It confirms nothing after its end
+        if !self.running().is_ok_and(|now| Rc::ptr_eq(&now, &running)) {
+            return Err(Error::Node(format!("node {} is down", self.id)));
+        }
+        if is_synced {
+            self.unsynced.borrow_mut().clear();
+            self.synced.set(volume.len());
+        } else {
+            self.unsynced.borrow_mut().push((Instant::now(), volume.len()));
+        }
         Ok(offset)
     }
 
