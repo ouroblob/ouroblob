@@ -11,7 +11,6 @@ mod error;
 mod key;
 mod memory;
 mod meta;
-#[cfg(not(compio_sim))]
 mod meta_cache;
 #[cfg(not(compio_sim))]
 mod oxia;
@@ -33,7 +32,6 @@ pub use memory::MemoryStore;
 pub use memory::WriteFault;
 pub use meta::Claim;
 pub use meta::Meta;
-#[cfg(not(compio_sim))]
 pub use meta_cache::MetaCache;
 #[cfg(not(compio_sim))]
 pub use oxia::OxiaMeta;

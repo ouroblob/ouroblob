@@ -105,3 +105,25 @@ async fn test_the_store_is_away_for_one_process_only() {
     first.set_away(false);
     assert_eq!(first.record_get("a").await.expect("works again"), None);
 }
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_a_process_with_a_cache_hears_of_changes_when_it_is_told() {
+    let store = MemoryStore::new();
+    let (writer, reader) = (store.connect(), store.connect_with(MetaCache::new(10_000)));
+    let cached = async || reader.record_get_cached("a").await.expect("works");
+    let mut version = writer.record_put("a", b"1".to_vec(), None).await.expect("works");
+    assert_eq!(cached().await, Some("1".into()));
+    version = writer.record_put("a", b"2".to_vec(), version).await.expect("works");
+    assert_eq!(cached().await, Some("1".into()), "it hasn't heard of the other one");
+    assert_eq!(reader.hear(10), 2);
+    assert_eq!(cached().await, Some("2".into()));
+
+    version = reader.record_put("a", b"3".to_vec(), version).await.expect("works");
+    assert_eq!(cached().await, Some("3".into()), "it has written it itself");
+    writer.record_delete("a", version.expect("was written")).await.expect("works");
+    assert_eq!(cached().await, Some("3".into()));
+    assert_eq!(reader.record_get("a").await.expect("works"), None, "this one always asks");
+    assert_eq!(cached().await, None);
+    assert_eq!(reader.hear(1) + reader.hear(9), 2);
+}

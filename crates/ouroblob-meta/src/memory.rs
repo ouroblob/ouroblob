@@ -5,6 +5,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::Relaxed;
 use std::task::Poll;
 
 use bytes::Bytes;
@@ -32,6 +34,9 @@ use crate::clock::now_ms;
 use crate::config;
 use crate::encoding;
 use crate::key;
+use crate::meta_cache::Listening;
+use crate::meta_cache::MetaCache;
+use crate::meta_cache::Outcome;
 
 /// A cluster state in memory, for tests. Clones are the same store.
 #[derive(Clone, Debug, Default)]
@@ -58,6 +63,9 @@ struct State {
     away: bool,
     /// The sessions that can't reach the store.
     away_sessions: HashSet<u64>,
+    /// All writes of [`Records`], once somebody has to hear of them: the key, and the new
+    /// version if the record wasn't deleted.
+    changes: Option<Vec<(String, Option<i64>)>>,
     /// The next fault, and how many writes of [`Records`] go well before it.
     fault: Option<(usize, WriteFault)>,
 }
@@ -98,7 +106,19 @@ impl MemoryStore {
                 state.put(key, value.into_bytes(), None);
             }
         }
-        MemoryMeta { store: self.clone(), session }
+        MemoryMeta { store: self.clone(), session, memory: None }
+    }
+
+    /// Like [`Self::connect`], but the process remembers records. It hears of the changes by
+    /// others only when it is told to: see [`MemoryMeta::hear`].
+    pub fn connect_with(&self, cache: MetaCache) -> MemoryMeta {
+        let heard = self.lock().changes.get_or_insert_default().len();
+        let listening = cache.listen();
+        if let Some(listening) = &listening {
+            listening.set_on(true);
+        }
+        let memory = Memory { cache, heard: heard.into(), _listening: listening };
+        MemoryMeta { memory: Some(Arc::new(memory)), ..self.connect() }
     }
 
     /// Makes every operation fail, or work again, as when the store can't be
@@ -190,9 +210,42 @@ impl State {
 pub struct MemoryMeta {
     store: MemoryStore,
     session: u64,
+    /// Nothing if it remembers no records.
+    memory: Option<Arc<Memory>>,
+}
+
+#[derive(Debug)]
+struct Memory {
+    cache: MetaCache,
+    /// How many changes it has heard of.
+    heard: AtomicUsize,
+    _listening: Option<Listening>,
 }
 
 impl MemoryMeta {
+    /// Hears of the next changes by any process, up to `count`, in their order. Returns how
+    /// many there were.
+    pub fn hear(&self, count: usize) -> usize {
+        let Some(memory) = &self.memory else { return 0 };
+        let state = self.store.lock();
+        let changes = state.changes.iter().flatten().skip(memory.heard.load(Relaxed)).take(count);
+        let count = changes.map(|(key, version)| memory.cache.note_changed(key, *version)).count();
+        memory.heard.fetch_add(count, Relaxed);
+        count
+    }
+
+    /// Reads a record from the store itself.
+    async fn get(&self, key: &str) -> Result<Option<StoredRecord>, Error> {
+        wait_a_turn().await;
+        self.check()?;
+        let found = self.store.lock().stored(key);
+        if self.memory.is_some() {
+            // Something may change before it has the answer
+            wait_a_turn().await;
+        }
+        Ok(found)
+    }
+
     /// Drops everything the process has claimed, as when it ended or lost its
     /// connection for too long. It can claim again after that.
     pub fn end_session(&self) {
@@ -374,17 +427,24 @@ impl Cluster for MemoryMeta {
 
 impl Records for MemoryMeta {
     async fn record_get(&self, key: &str) -> Result<Option<StoredRecord>, Error> {
-        wait_a_turn().await;
-        self.check()?;
-        Ok(self.store.lock().stored(key))
+        match &self.memory {
+            Some(memory) => memory.cache.read_now(key, async || self.get(key).await).await,
+            None => self.get(key).await,
+        }
     }
 
     async fn record_get_cached(&self, key: &str) -> Result<Option<Bytes>, Error> {
-        Ok(self.record_get(key).await?.map(|record| record.value))
+        let found = match &self.memory {
+            Some(memory) => memory.cache.read(key, async || self.get(key).await).await?,
+            None => self.get(key).await?,
+        };
+        Ok(found.map(|record| record.value))
     }
 
-    fn record_forget(&self, _: &str) {
-        // It always asks the store
+    fn record_forget(&self, key: &str) {
+        if let Some(memory) = &self.memory {
+            memory.cache.note_changed(key, None);
+        }
     }
 
     async fn record_put(
@@ -393,31 +453,55 @@ impl Records for MemoryMeta {
         value: Vec<u8>,
         expected: Option<RecordVersion>,
     ) -> Result<Option<RecordVersion>, Error> {
+        let write = self.memory.as_ref().map(|memory| memory.cache.begin(key, false));
         wait_a_turn().await;
         self.check()?;
-        let mut state = self.store.lock();
-        let fault = state.next_fault();
-        if fault == Some(WriteFault::Away) {
-            return Err(away());
+        let written = Bytes::from(value.clone());
+        let version = {
+            let mut state = self.store.lock();
+            let fault = state.next_fault();
+            if fault == Some(WriteFault::Away) {
+                return Err(away());
+            }
+            let found = state.records.get(key).map(|record| record.version);
+            let version = (found == expected).then(|| state.put(key.to_owned(), value, None));
+            if let (Some(version), Some(changes)) = (version, &mut state.changes) {
+                changes.push((key.to_owned(), Some(version.0)));
+            }
+            version.filter(|_| fault.is_none())
+        };
+        if self.memory.is_some() {
+            wait_a_turn().await;
         }
-        let found = state.records.get(key).map(|record| record.version);
-        let version = (found == expected).then(|| state.put(key.to_owned(), value, None));
-        Ok(version.filter(|_| fault.is_none()))
+        if let (Some(write), Some(version)) = (write, version) {
+            write.end(Outcome::Is(&StoredRecord { key: key.to_owned(), value: written, version }));
+        }
+        Ok(version)
     }
 
     async fn record_delete(&self, key: &str, expected: RecordVersion) -> Result<bool, Error> {
+        let _write = self.memory.as_ref().map(|memory| memory.cache.begin(key, false));
         wait_a_turn().await;
         self.check()?;
-        let mut state = self.store.lock();
-        let fault = state.next_fault();
-        if fault == Some(WriteFault::Away) {
-            return Err(away());
+        let is_deleted = {
+            let mut state = self.store.lock();
+            let fault = state.next_fault();
+            if fault == Some(WriteFault::Away) {
+                return Err(away());
+            }
+            let found = state.records.get(key).is_some_and(|record| record.version == expected);
+            if found {
+                state.records.remove(key);
+                if let Some(changes) = &mut state.changes {
+                    changes.push((key.to_owned(), None));
+                }
+            }
+            found && fault.is_none()
+        };
+        if self.memory.is_some() {
+            wait_a_turn().await;
         }
-        let found = state.records.get(key).is_some_and(|record| record.version == expected);
-        if found {
-            state.records.remove(key);
-        }
-        Ok(found && fault.is_none())
+        Ok(is_deleted)
     }
 
     async fn record_scan(&self, start: &str, end: &str, limit: usize) -> Result<Vec<StoredRecord>, Error> {
@@ -426,7 +510,13 @@ impl Records for MemoryMeta {
         let state = self.store.lock();
         let from_start = state.records.range(start.to_owned()..);
         let in_range = from_start.take_while(|(key, _)| key.as_str() < end).take(limit);
-        Ok(in_range.map(|(key, record)| record.stored(key)).collect())
+        let found: Vec<_> = in_range.map(|(key, record)| record.stored(key)).collect();
+        if let Some(memory) = &self.memory {
+            for record in &found {
+                memory.cache.note_changed(&record.key, Some(record.version.0));
+            }
+        }
+        Ok(found)
     }
 }
 

@@ -22,6 +22,7 @@ fn cache(limit: u64) -> (MetaCache, Listening) {
 }
 
 /// Returns whether it remembers a record.
+#[cfg(not(compio_sim))]
 pub(crate) fn knows(cache: &MetaCache, key: &str) -> bool {
     cache.lock().get(key).is_some()
 }

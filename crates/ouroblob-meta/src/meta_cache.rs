@@ -214,6 +214,7 @@ impl MetaCache {
     }
 
     /// Forgets all records, as any of them may have changed.
+    #[cfg(any(test, not(compio_sim)))]
     pub(crate) fn clear(&self) {
         self.lock().era += 1;
     }
