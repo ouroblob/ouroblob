@@ -96,6 +96,8 @@ struct Inner {
     /// a lower one any more.
     first_new: u64,
     next_volume: AtomicU64,
+    /// Every volume that is written to has a clone.
+    writing: Arc<()>,
     _lock: Lock,
 }
 
@@ -152,6 +154,7 @@ impl Shelf {
             info: ShelfInfo { id: meta.id, uuid: meta.uuid, disk: meta.disk },
             first_new: highest + 1,
             next_volume: AtomicU64::new(highest + 1),
+            writing: Arc::default(),
             _lock: lock,
         })))
     }
@@ -176,6 +179,14 @@ impl Shelf {
         Ok(Stats { total_bytes: space.total, free_bytes: space.free, volumes: count as u64 })
     }
 
+    /// Returns the number of volumes that are being written: those of
+    /// [`new_volume`](Self::new_volume) that aren't closed or dropped yet, on any
+    /// thread.
+    pub fn writing(&self) -> usize {
+        // One is the shelf's own
+        Arc::strong_count(&self.0.writing) - 1
+    }
+
     /// Creates a volume, for the calling thread to write to.
     ///
     /// Its file is on disk when this returns.
@@ -192,7 +203,8 @@ impl Shelf {
         let new_path = volumes.join(volume_name(id) + NEW);
         let header = VolumeHeader { shelf: self.0.info.uuid, id, created_ms: now_ms() };
         let created = async {
-            let volume = Volume::create(new_path.clone(), self.0.info.id, header).await?;
+            let volume =
+                Volume::create(new_path.clone(), self.0.info.id, header, self.0.writing.clone()).await?;
             compio::fs::rename(&new_path, &path).await.map_err(Error::io(&path))?;
             Ok(volume)
         };

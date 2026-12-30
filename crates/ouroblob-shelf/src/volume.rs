@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use compio::fs::OpenOptions;
@@ -35,6 +36,8 @@ pub struct Volume {
     opened_len: u64,
     /// None if it is open only for reading.
     writer: Option<Rc<Writer>>,
+    /// Tells the shelf that the volume is written to.
+    _writing: Option<Arc<()>>,
     /// Also without a writer it stays on its thread.
     _one_thread: PhantomData<Rc<()>>,
 }
@@ -42,7 +45,12 @@ pub struct Volume {
 impl Volume {
     /// Creates the file. Its content is durable when this returns, unlike its
     /// name. The caller may rename it to `<id>.vol`, and syncs the directory.
-    pub(crate) async fn create(path: PathBuf, shelf: ShelfId, header: VolumeHeader) -> Result<Self, Error> {
+    pub(crate) async fn create(
+        path: PathBuf,
+        shelf: ShelfId,
+        header: VolumeHeader,
+        writing: Arc<()>,
+    ) -> Result<Self, Error> {
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -58,14 +66,22 @@ impl Volume {
         let reader = Reader::new(file.clone(), path.clone(), shelf, uuid, id);
         let writer = Writer::new(file, path.clone(), shelf, uuid, id);
         let opened_len = writer.len();
-        Ok(Self { id, path, reader, opened_len, writer: Some(writer), _one_thread: PhantomData })
+        Ok(Self {
+            id,
+            path,
+            reader,
+            opened_len,
+            writer: Some(writer),
+            _writing: Some(writing),
+            _one_thread: PhantomData,
+        })
     }
 
     /// Opens an existing file only for reading, whether it is closed, was left
     /// by a crash, or is still written to elsewhere.
     pub(crate) async fn open(path: PathBuf, shelf: ShelfId, uuid: Uuid, id: VolumeId) -> Result<Self, Error> {
         let (reader, opened_len) = Reader::open(path.clone(), shelf, uuid, id).await?;
-        Ok(Self { id, path, reader, opened_len, writer: None, _one_thread: PhantomData })
+        Ok(Self { id, path, reader, opened_len, writer: None, _writing: None, _one_thread: PhantomData })
     }
 
     /// Returns the length of a file, and whether it is closed: all that was

@@ -25,7 +25,7 @@ impl Fixture {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let path = dir.path().join("3.vol");
         let header = VolumeHeader { shelf: UUID, id: ID, created_ms: 1 };
-        let volume = Volume::create(path.clone(), SHELF, header).await.expect("creates it");
+        let volume = Volume::create(path.clone(), SHELF, header, Arc::default()).await.expect("creates it");
         (Self { _dir: dir, path }, Rc::new(volume))
     }
 
@@ -364,7 +364,9 @@ async fn test_a_far_range_of_a_damaged_chunk() {
 async fn test_errors_name_the_file_as_it_is_called_in_the_end() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let header = VolumeHeader { shelf: UUID, id: ID, created_ms: 1 };
-    let volume = Volume::create(dir.path().join("3.vol.new"), SHELF, header).await.expect("creates it");
+    let volume = Volume::create(dir.path().join("3.vol.new"), SHELF, header, Arc::default())
+        .await
+        .expect("creates it");
     assert_eq!(volume.path, dir.path().join("3.vol"));
 }
 
