@@ -5,6 +5,8 @@ mod error;
 mod object;
 #[allow(dead_code, reason = "what uses it is still to come")]
 mod options;
+#[allow(dead_code, reason = "what uses it is still to come")]
+mod picker;
 
 pub use error::Error;
 pub use object::Bucket;

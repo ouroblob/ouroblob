@@ -32,6 +32,7 @@ compio-sim = "0.4.12"
 crc-fast = { version = "1.10", default-features = false, features = ["std"] }
 crc32c = "0.6"
 cyper-core = "0.9"
+fastrand = "2"
 futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false }
 grpc-compio = "0.14"
