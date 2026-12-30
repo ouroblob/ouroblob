@@ -129,7 +129,15 @@ impl Replica for ReplicaService {
 /// Returns what a volume is like, or nothing if it was deleted in the meantime.
 async fn look_at(shelf: Shelf, id: VolumeId) -> Option<replica::Volume> {
     let place = Some(replica::VolumeId { shelf: shelf.info().id.get(), volume: id.get() });
-    match shelf.volume_info(id).await {
+    let looked_at = async {
+        let info = shelf.volume_info(id).await?;
+        if info.kind == VolumeKind::Data && !info.in_use {
+            // Without its header, no chunk can be read
+            shelf.volume_open(id).await?;
+        }
+        Ok(info)
+    };
+    match looked_at.await {
         Ok(info) => {
             let kind = match info.kind {
                 VolumeKind::Data => replica::VolumeKind::Data,
@@ -142,9 +150,11 @@ async fn look_at(shelf: Shelf, id: VolumeId) -> Option<replica::Volume> {
         }
         Err(Error::NoVolume { .. }) => None,
         Err(error) => {
-            // The others must be found all the same
+            // The others must be found all the same. Nobody knows what this one has, or since
+            // when, but it must not look as if it were in use
             tracing::warn!(%error, "can't look at volume {id}");
-            Some(replica::Volume { id: place, ..replica::Volume::default() })
+            let unknown = replica::Volume::default();
+            Some(replica::Volume { id: place, closed: true, abandoned: true, ..unknown })
         }
     }
 }

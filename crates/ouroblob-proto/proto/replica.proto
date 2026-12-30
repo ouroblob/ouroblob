@@ -56,7 +56,8 @@ message Volume {
   uint64 closed_ms = 5;
   // Whether nobody has ended it properly, as after a crash or a failure of the disk.
   // Chunks that were confirmed can be missing or damaged then, also at its end, where
-  // nothing tells.
+  // nothing tells. Also if it can't be read now, and then its kind is unset and the
+  // time 0.
   bool abandoned = 6;
 }
 
