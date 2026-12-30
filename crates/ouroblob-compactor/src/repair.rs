@@ -184,9 +184,12 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     fn is_broken(&self, offset: &Offset, written_ms: u64) -> bool {
         let volume = VolumeKey::from(*offset);
         let survey = self.survey.borrow();
-        matches!(self.known.get(volume), Some(Known::Damaged { .. }))
+        let is_listed = survey.volumes.get(&volume.shelf).is_none_or(|all| all.contains_key(&volume));
+        // One that was made after the list is not in it
+        let is_gone = !is_listed && written_ms < survey.began_ms && !survey.written.contains(&volume);
+        is_gone
             || survey.is_abandoned(volume)
-            || survey.is_gone(volume, written_ms)
+            || matches!(self.known.get(volume), Some(Known::Damaged { .. }))
     }
 
     /// Returns the nodes that have these copies.

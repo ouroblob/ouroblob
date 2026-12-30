@@ -35,6 +35,7 @@ use ouroblob_types::crc32c;
 use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
+use crate::VolumeInfo;
 use crate::VolumeKey;
 use crate::VolumeKind;
 use crate::VolumeWriter;
@@ -200,7 +201,24 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 self.again.call(async || self.catalog.group_create(&group).await).await?;
                 self.count(|numbers| numbers.groups_made += 1);
                 tracing::debug!(group = %group.id, chunks = moved.len(), "made a group");
-                self.survey.borrow_mut().add_new_group(group);
+                {
+                    // Its volumes are not in the list yet
+                    let mut survey = self.survey.borrow_mut();
+                    for (number, volume) in group.volumes().enumerate() {
+                        let is_data = number < group.data.len();
+                        let info = VolumeInfo {
+                            key: key(volume),
+                            kind: if is_data { VolumeKind::Data } else { VolumeKind::Parity },
+                            length: volume.length,
+                            closed_ms: Some(group.created_ms),
+                            is_abandoned: false,
+                        };
+                        if let Some(volumes) = survey.volumes.get_mut(&volume.shelf) {
+                            volumes.insert(info.key, info);
+                        }
+                    }
+                    survey.add_group(group);
+                }
 
                 // Tells the catalog that each chunk is in a group now, which takes the place of
                 // all its copies

@@ -198,7 +198,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Deletes a volume. Nothing in it was used when it was looked at twice.
     pub(crate) async fn volume_delete(&self, volume: &VolumeInfo) -> Result<(), Error> {
         self.nodes.volume_delete(volume.key).await?;
-        self.survey.borrow_mut().volume_forget(volume.key);
+        if let Some(volumes) = self.survey.borrow_mut().volumes.get_mut(&volume.key.shelf) {
+            volumes.remove(&volume.key);
+        }
         self.count(|numbers| {
             numbers.volumes_freed += 1;
             numbers.bytes_freed += volume.length;

@@ -148,7 +148,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
             // Last, as nobody would know what belongs together
             self.catalog.group_delete(group.id).await?;
-            self.survey.borrow_mut().group_forget(group.id);
+            {
+                let mut survey = self.survey.borrow_mut();
+                survey.groups.remove(&group.id);
+                survey.grouped.retain(|_, id| *id != group.id);
+            }
             self.count(|numbers| numbers.groups_freed += 1);
             tracing::debug!(group = %group.id, "deleted a group");
             Ok::<_, Error>(())

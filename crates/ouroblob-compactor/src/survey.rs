@@ -20,13 +20,12 @@ use crate::Error;
 use crate::Nodes;
 use crate::VolumeInfo;
 use crate::VolumeKey;
-use crate::VolumeKind;
 
 /// The volumes and groups as they were at some time, and the groups that were made since.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Survey {
     /// When it was begun, in milliseconds since 1970.
-    began_ms: u64,
+    pub(crate) began_ms: u64,
     /// Those that nobody has ended properly.
     pub(crate) abandoned: BTreeSet<VolumeKey>,
     /// Those that got copies since, and may not be in the lists.
@@ -35,45 +34,14 @@ pub(crate) struct Survey {
     pub(crate) volumes: BTreeMap<ShelfId, BTreeMap<VolumeKey, VolumeInfo>>,
     pub(crate) groups: BTreeMap<Uuid, Rc<GroupRecord>>,
     /// Which group a volume is in.
-    grouped: HashMap<VolumeKey, Uuid>,
+    pub(crate) grouped: HashMap<VolumeKey, Uuid>,
 }
 
 impl Survey {
-    fn add_group(&mut self, group: GroupRecord) {
+    pub(crate) fn add_group(&mut self, group: GroupRecord) {
         let keys = group.volumes().map(|volume| VolumeKey { shelf: volume.shelf, volume: volume.volume });
         self.grouped.extend(keys.map(|key| (key, group.id)));
         self.groups.insert(group.id, Rc::new(group));
-    }
-
-    /// Adds a group that was just made, with its volumes, which are not in the list yet.
-    pub(crate) fn add_new_group(&mut self, group: GroupRecord) {
-        for (number, volume) in group.volumes().enumerate() {
-            let key = VolumeKey { shelf: volume.shelf, volume: volume.volume };
-            let kind = if number < group.data.len() { VolumeKind::Data } else { VolumeKind::Parity };
-            let info = VolumeInfo {
-                key,
-                kind,
-                length: volume.length,
-                closed_ms: Some(group.created_ms),
-                is_abandoned: false,
-            };
-            if let Some(volumes) = self.volumes.get_mut(&key.shelf) {
-                volumes.insert(key, info);
-            }
-        }
-        self.add_group(group);
-    }
-
-    /// Forgets a group whose volumes are deleted.
-    pub(crate) fn group_forget(&mut self, group: Uuid) {
-        self.groups.remove(&group);
-        self.grouped.retain(|_, id| *id != group);
-    }
-
-    pub(crate) fn volume_forget(&mut self, volume: VolumeKey) {
-        if let Some(volumes) = self.volumes.get_mut(&volume.shelf) {
-            volumes.remove(&volume);
-        }
     }
 
     pub(crate) fn volume(&self, volume: VolumeKey) -> Option<VolumeInfo> {
@@ -84,14 +52,6 @@ impl Survey {
     /// disk, so any of them can be missing in it, and nothing in it may tell.
     pub(crate) fn is_abandoned(&self, volume: VolumeKey) -> bool {
         self.abandoned.contains(&volume)
-    }
-
-    /// Whether the volume of a copy isn't on its shelf any more, though that is there. A
-    /// record of the time `written_ms` lists it.
-    pub(crate) fn is_gone(&self, volume: VolumeKey, written_ms: u64) -> bool {
-        let is_listed = self.volumes.get(&volume.shelf).is_none_or(|volumes| volumes.contains_key(&volume));
-        // One that was made later is in no list
-        !is_listed && written_ms < self.began_ms && !self.written.contains(&volume)
     }
 
     /// Whether a volume is still there, and in no group.
