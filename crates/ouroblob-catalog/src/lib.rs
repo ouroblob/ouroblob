@@ -1,5 +1,6 @@
 //! The buckets, objects and uploads of ouroblob, and where their data is.
 
+mod archive;
 mod bucket;
 mod catalog;
 mod chunk;
@@ -18,6 +19,9 @@ mod record_groups;
 mod upload;
 mod walk;
 
+pub use archive::ArchivePlace;
+pub use archive::ArchiveRecord;
+pub use archive::Archives;
 pub use catalog::Catalog;
 pub use catalog::Condition;
 pub use catalog::ObjectPage;
