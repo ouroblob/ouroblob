@@ -68,3 +68,7 @@ async fn done_within(patience: Duration, work: Work) -> Result<Result<String, S3
         Either::Right(((), work)) => Err(work),
     }
 }
+
+#[cfg(test)]
+#[path = "tests/late.rs"]
+mod tests;
