@@ -41,17 +41,19 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         kept.extend(&added);
         let is_enough = kept.len() >= replicas;
         if !is_enough {
-            if added.is_empty() {
+            let is_missing = |lost: &&Offset| self.crashes.is_missing(lost);
+            if kept.is_empty() || added.is_empty() && !lost.iter().any(|lost| is_missing(&lost)) {
                 return Ok(false);
             }
-            // They may come back, after all
+            // They may come back, after all, but not those that a crash has taken
             let is_new_shelf = |lost: &&Offset| added.iter().all(|new| new.shelf != lost.shelf);
-            kept.extend(lost.iter().filter(is_new_shelf));
+            kept.extend(lost.iter().filter(|lost| is_new_shelf(lost) && !is_missing(lost)));
         }
         self.check_is_new(started)?;
         // If it isn't so, the chunk was deleted or changed
         if self.again.call(async || self.catalog.chunk_replace(owner, &chunk.offsets, &kept).await).await? {
             self.count(|numbers| numbers.copies_made += added.len() as u64);
+            self.crashes.forget(&lost);
         }
         Ok(is_enough)
     }
@@ -66,11 +68,12 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         self.shelves.presence(offset.shelf) != Presence::Lost && !self.is_broken(offset, written_ms)
     }
 
-    /// Whether a copy is in a volume that is gone, or has some damage. The copy itself may be
-    /// fine then.
+    /// Whether a copy isn't there, or is in a volume that is gone or has some damage. The copy
+    /// itself may be fine then.
     fn is_broken(&self, offset: &Offset, written_ms: u64) -> bool {
         let volume = VolumeKey::from(*offset);
-        matches!(self.known.get(volume), Some(Known::Damaged { .. }))
+        self.crashes.is_missing(offset)
+            || matches!(self.known.get(volume), Some(Known::Damaged { .. }))
             || self.survey.borrow().is_gone(volume, written_ms)
     }
 

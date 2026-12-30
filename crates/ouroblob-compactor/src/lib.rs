@@ -5,6 +5,7 @@ mod again;
 mod check;
 mod cluster_view;
 mod compactor;
+mod crashes;
 mod empty;
 mod error;
 mod fetch;

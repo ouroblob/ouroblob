@@ -18,8 +18,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// others there now.
     pub(crate) async fn chunk_fetch(&self, chunk: &Chunk) -> Result<Bytes, Error> {
         let mut last = Error::NoCopy;
-        let (good, others): (Vec<_>, Vec<_>) =
-            chunk.offsets.iter().partition(|offset| self.nodes.can_read(offset.shelf));
+        let there = chunk.offsets.iter().filter(|offset| !self.crashes.is_missing(offset));
+        let (good, others): (Vec<_>, Vec<_>) = there.partition(|offset| self.nodes.can_read(offset.shelf));
         for offset in good {
             match self.copy_read(&self.nodes, chunk, offset).await {
                 Ok(data) => return Ok(data),

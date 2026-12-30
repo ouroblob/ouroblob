@@ -39,7 +39,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let mended = self.mended.borrow();
         mended.as_ref().is_none_or(|last| {
             let wait = if last.is_done { self.options.repair_interval } else { self.options.interval };
-            last.at.elapsed() >= wait || self.are_more_lost(&last.lost)
+            last.at.elapsed() >= wait || self.are_more_lost(&last.lost) || self.has_new_crashes()
         })
     }
 
@@ -54,6 +54,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         loop {
             let lost = self.shelves.lost();
             let mut saved = self.mended.borrow().as_ref().map(|last| last.saved.clone()).unwrap_or_default();
+            self.crashes.is_waiting.set(false);
             let result = self.mend_with(&lost, &mut saved).await;
             if matches!(result, Ok(false)) {
                 continue;
@@ -63,7 +64,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 tracing::warn!(%error, "can't look at all copies");
             }
             // From now on, so that there is time for other work, however long it took
-            self.mended.replace(Some(Mended { at: Instant::now(), lost, saved, is_done: result.is_ok() }));
+            let is_done = result.is_ok() && !self.crashes.is_waiting.get();
+            self.mended.replace(Some(Mended { at: Instant::now(), lost, saved, is_done }));
             return;
         }
     }
@@ -78,7 +80,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         // What the next loss could destroy goes first. Copies take far less time than to
         // restore as much from a group, but what keeps them from it doesn't stop the groups
         let mut urgent = Ok(true);
-        if !lost.is_subset(saved) {
+        if !lost.is_subset(saved) || self.has_crashes() {
             urgent = self.walk(Aim::LastCopies, lost).await;
             if matches!(urgent, Ok(false)) || !self.groups_rescue(lost, true).await {
                 return Ok(false);

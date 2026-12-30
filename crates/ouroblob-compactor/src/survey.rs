@@ -131,6 +131,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             let is_there = |key: &VolumeKey| volumes.contains_key(key) || survey.is_grouped(*key);
             self.known.retain(*shelf, is_there);
         }
+        self.crashes.retain(&survey);
         self.survey.replace(survey);
         Ok(())
     }

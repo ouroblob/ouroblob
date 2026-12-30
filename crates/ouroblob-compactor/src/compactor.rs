@@ -24,6 +24,7 @@ use crate::Numbers;
 use crate::VolumeKey;
 use crate::again::Again;
 use crate::cluster_view::ClusterView;
+use crate::crashes::Crashes;
 use crate::known::KnownVolumes;
 use crate::mend::Mended;
 use crate::presence::Shelves;
@@ -68,6 +69,7 @@ pub struct Compactor<C, M, N> {
     pub(crate) listed: Cell<Option<Instant>>,
     /// Which was the last turn of a volume to be checked.
     pub(crate) checked: RefCell<HashMap<VolumeKey, u64>>,
+    pub(crate) crashes: Crashes,
     /// What was done in this round.
     numbers: Cell<Numbers>,
 }
@@ -104,6 +106,7 @@ impl<C, M, N> Compactor<C, M, N> {
             mended: RefCell::default(),
             listed: Cell::default(),
             checked: RefCell::default(),
+            crashes: Crashes::default(),
             numbers: Cell::default(),
         })
     }
