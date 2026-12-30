@@ -12,6 +12,7 @@ use ouroblob_types::Uuid;
 use rustix::fs::AtFlags;
 use rustix::fs::StatxAttributes;
 use rustix::fs::StatxFlags;
+use rustix::io::Errno;
 use rustix::ioctl;
 
 use crate::blocking;
@@ -52,8 +53,7 @@ impl FileSystem {
     ///
     /// # Errors
     ///
-    /// When `dir` can't be read, or its file system has no UUID or doesn't
-    /// tell it.
+    /// When `dir` can't be read, or its file system has no UUID.
     pub async fn of(dir: impl AsRef<Path>) -> Result<Self, Error> {
         let dir = dir.as_ref().to_path_buf();
         blocking::run(move || Self::read(&dir)).await
@@ -92,8 +92,13 @@ impl FileSystem {
         let uuid = match uuid_from_kernel(&file) {
             Ok(uuid) => uuid,
             // The kernel is older than 6.9, or the file system can't say
-            Err(source) => uuid_from_links(Path::new(BY_UUID), device_number)
-                .ok_or_else(|| Error::NoUuid { dir: dir.into(), mount_point, source })?,
+            Err(source) => match uuid_from_links(Path::new(BY_UUID), device_number) {
+                Some(uuid) => uuid,
+                None if has_no_uuid(&source) => {
+                    return Err(Error::NoUuid { dir: dir.into(), mount_point, source });
+                }
+                None => return Err(Error::io(dir)(source)),
+            },
         };
         let capacity_bytes = Space::of(&file).map_err(Error::io(dir))?.total;
 
@@ -127,6 +132,12 @@ fn uuid_from_kernel(file: &File) -> io::Result<Uuid> {
         return Err(io::Error::new(io::ErrorKind::Unsupported, "it has no UUID of 16 bytes"));
     }
     Ok(uuid)
+}
+
+/// Whether the kernel said that there is no UUID, and not that it can't be read. One
+/// before 6.9 says so for every file system.
+fn has_no_uuid(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::Unsupported || error.raw_os_error() == Some(Errno::NOTTY.raw_os_error())
 }
 
 /// Finds the UUID as the name of the link in `links` that leads to the device.

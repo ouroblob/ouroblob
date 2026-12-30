@@ -75,7 +75,7 @@ pub enum Error {
         /// The volume.
         id: VolumeId,
     },
-    /// The UUID of the file system can't be found.
+    /// The file system has no UUID, as in memory or on the network.
     #[error("{}: can't find the UUID of its file system: {source}", dir.display())]
     NoUuid {
         /// A directory on the file system.

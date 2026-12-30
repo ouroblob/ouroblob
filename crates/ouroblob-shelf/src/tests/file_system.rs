@@ -50,6 +50,15 @@ async fn test_a_file_system_without_a_uuid_is_an_error() {
     }
 }
 
+#[test]
+fn test_only_some_errors_mean_that_there_is_no_uuid() {
+    for (code, none) in
+        [(Errno::NOTTY, true), (Errno::OPNOTSUPP, true), (Errno::IO, false), (Errno::STALE, false)]
+    {
+        assert_eq!(has_no_uuid(&code.into()), none, "{code}");
+    }
+}
+
 #[compio::test]
 async fn test_a_missing_directory_is_an_error() {
     let temp = temp_dir();
