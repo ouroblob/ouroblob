@@ -18,6 +18,7 @@ use crate::Read;
 use crate::RecordCatalog;
 use crate::encoding::Bucket;
 use crate::encoding::decode_bucket;
+use crate::encoding::decode_upload;
 use crate::encoding::encode_bucket;
 use crate::key;
 
@@ -70,7 +71,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 // Read it again, whoever has written it
                 continue;
             }
-            if self.has_any(&key::objects(bucket)?).await? || self.has_any(&key::uploads(bucket)?).await? {
+            if self.has_any(&key::objects(bucket)?).await? || self.has_uploads(bucket).await? {
                 found.deleting = false;
                 put(&found, &stored).await?;
                 return Err(Error::BucketNotEmpty { bucket: bucket.to_owned() });
@@ -121,5 +122,18 @@ impl<S: Meta + Records> RecordCatalog<S> {
     /// Returns whether there is a record whose key starts with `prefix`.
     async fn has_any(&self, prefix: &str) -> Result<bool, Error> {
         Ok(!self.store.record_scan(prefix, &key::after(prefix), 1).await?.is_empty())
+    }
+
+    /// Returns whether the bucket has uploads that aren't aborted.
+    async fn has_uploads(&self, bucket: &str) -> Result<bool, Error> {
+        let mut pages = self.pages(&key::uploads(bucket)?);
+        while let Some(page) = pages.next().await? {
+            for stored in &page {
+                if decode_upload(&stored.key, &stored.value)?.aborted_ms.is_none() {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 }

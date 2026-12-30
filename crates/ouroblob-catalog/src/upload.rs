@@ -2,10 +2,14 @@
 //!
 //! Completing one takes several records. Its parts are sealed first, so that none
 //! of them can change any more. Then the record of the upload says that an object is
-//! being made from it, and from then on nobody else can add a part or abort it. Then
+//! being made from it. Then
 //! the object is written, and at last the upload is deleted. If the process stops in
 //! between, completing it again goes on from there. The record of the upload also says
 //! what object was there at first, so that a later try never replaces a newer one.
+//!
+//! If it is aborted after somebody has begun to complete it, its record says so and
+//! stays with the parts. Nobody begins to write the object then, but if it is written at
+//! that very moment, it is there and has all its parts.
 
 use std::time::Instant;
 
@@ -46,7 +50,13 @@ impl<S: Meta + Records> RecordCatalog<S> {
         self.bucket_check(bucket).await?;
         let record = UploadRecord { created_ms: now_ms(), upload };
         // If it is there, then it is from our own write, whose reply was lost
-        self.store.record_put(&key, encode_upload(&StartedUpload { record, completing: None }), None).await?;
+        self.store
+            .record_put(
+                &key,
+                encode_upload(&StartedUpload { record, completing: None, aborted_ms: None }),
+                None,
+            )
+            .await?;
         if self.bucket_hold(bucket).await? {
             return Ok(id);
         }
@@ -60,8 +70,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
         name: &str,
         upload: Uuid,
     ) -> Result<Option<UploadRecord>, Error> {
-        let found = self.upload_find(&key::object(bucket, name)?, upload).await?;
-        Ok(found.filter(|(found, _)| found.completing.is_none()).map(|(found, _)| found.record))
+        let found = self.upload_find_going(&key::object(bucket, name)?, upload).await?;
+        Ok(found.map(|(found, _)| found.record))
     }
 
     pub(crate) async fn upload_list(
@@ -94,7 +104,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
                     // The prefix may also match the `:` and the id
                     && name.starts_with(prefix)
                     && Some(name.as_str()) != left_out
-                    && found.completing.is_none()
+                    && self.upload_is_going(&key::object(bucket, &name)?, id, &found).await?
                 {
                     uploads.push(Upload { name, id, record: found.record });
                 }
@@ -118,7 +128,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
             found.extend(join_all(finds).await);
         }
         // Only after that, as the parts go away after the upload
-        if self.upload_find(&key, upload).await?.is_none() && !self.object_is_from(&key, upload).await? {
+        if self.upload_find_going(&key, upload).await?.is_none() && !self.object_is_from(&key, upload).await?
+        {
             return Err(Error::NoSuchUpload { upload });
         }
         found.into_iter().collect()
@@ -213,9 +224,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
             sealed.extend(join_all(seals).await);
         }
         // Only after that, as the parts go away after the upload
-        if self.upload_find(object, upload).await?.is_none() {
-            return Err(Error::NoSuchUpload { upload });
-        }
+        self.upload_check(object, upload).await?;
         sealed.into_iter().collect()
     }
 
@@ -227,30 +236,53 @@ impl<S: Meta + Records> RecordCatalog<S> {
 
     pub(crate) async fn upload_abort(&self, bucket: &str, name: &str, upload: Uuid) -> Result<(), Error> {
         let object = key::object(bucket, name)?;
-        let (_, stored) = self.upload_find_open(&object, upload).await?;
-        if !self.store.record_delete(&stored.key, stored.version).await? {
-            // Somebody completes, has completed or has aborted it, or it was our own
-            // delete and its reply was lost. The last two are the same.
-            if self.upload_find(&object, upload).await?.is_some()
-                || self.object_is_from(&object, upload).await?
-            {
-                return Err(Error::NoSuchUpload { upload });
+        self.upload_check(&object, upload).await?;
+        while let Some((mut found, stored)) = self.upload_find(&object, upload).await?
+            && found.aborted_ms.is_none()
+        {
+            if found.completing.is_none() {
+                if self.store.record_delete(&stored.key, stored.version).await? {
+                    break;
+                }
+                continue;
             }
+            // The object may still be written, and then it needs its parts. So everything
+            // stays until `part_clean`
+            found.aborted_ms = Some(now_ms());
+            self.store.record_put(&stored.key, encode_upload(&found), Some(stored.version)).await?;
+        }
+        if self.object_is_from(&object, upload).await? {
+            return Err(Error::NoSuchUpload { upload });
+        }
+        if self.upload_find(&object, upload).await?.is_some() {
+            return Ok(());
         }
         self.upload_clean(&object, upload).await
     }
 
-    /// Returns an upload that is there, and that nobody completes.
-    pub(crate) async fn upload_find_open(
+    /// Returns an upload that is neither completed nor aborted. Somebody may have begun to
+    /// complete it.
+    pub(crate) async fn upload_find_going(
         &self,
         object: &str,
         upload: Uuid,
-    ) -> Result<(StartedUpload, StoredRecord), Error> {
-        let found = self.upload_find(object, upload).await?;
-        found.filter(|(found, _)| found.completing.is_none()).ok_or(Error::NoSuchUpload { upload })
+    ) -> Result<Option<(StartedUpload, StoredRecord)>, Error> {
+        let Some(found) = self.upload_find(object, upload).await? else { return Ok(None) };
+        Ok(self.upload_is_going(object, upload, &found.0).await?.then_some(found))
     }
 
-    /// Returns an upload of the object with this key, also if somebody completes it.
+    /// Fails if an upload is completed or aborted.
+    pub(crate) async fn upload_check(&self, object: &str, upload: Uuid) -> Result<(), Error> {
+        let found = self.upload_find_going(object, upload).await?;
+        found.map(|_| ()).ok_or(Error::NoSuchUpload { upload })
+    }
+
+    async fn upload_is_going(&self, object: &str, id: Uuid, found: &StartedUpload) -> Result<bool, Error> {
+        Ok(found.aborted_ms.is_none()
+            && (found.completing.is_none() || !self.object_is_from(object, id).await?))
+    }
+
+    /// Returns the record of an upload of the object with this key, whatever it says.
     pub(crate) async fn upload_find(
         &self,
         object: &str,
@@ -271,6 +303,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
     ) -> Result<(NewUpload, Completing), Error> {
         loop {
             let found = self.upload_find(object, upload).await?;
+            let found = found.filter(|(found, _)| found.aborted_ms.is_none());
             let (mut found, stored) = found.ok_or(Error::NoSuchUpload { upload })?;
             if let Some(completing) = found.completing {
                 return Ok((found.record.upload, completing));

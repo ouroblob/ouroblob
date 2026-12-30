@@ -103,6 +103,9 @@ struct StoredUpload {
     /// 0 if nobody completes it.
     #[prost(uint64, tag = "5")]
     completing_ms: u64,
+    /// 0 if nobody has aborted it.
+    #[prost(uint64, tag = "6")]
+    aborted_ms: u64,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -143,6 +146,9 @@ pub(crate) struct StartedUpload {
     pub(crate) record: UploadRecord,
     /// Set while an object is made from it. For all others, the upload is over then.
     pub(crate) completing: Option<Completing>,
+    /// When it was aborted after somebody had begun to complete it, in milliseconds since
+    /// 1970. It stays for a while then, as the object may still be written.
+    pub(crate) aborted_ms: Option<u64>,
 }
 
 /// The first try to complete an upload. All later ones go on with it.
@@ -291,7 +297,8 @@ pub(crate) fn encode_upload(upload: &StartedUpload) -> Vec<u8> {
     let UploadRecord { created_ms, upload: NewUpload { headers, metadata } } = upload.record.clone();
     let over = upload.completing.and_then(|completing| completing.over).map(Vec::from).unwrap_or_default();
     let completing_ms = upload.completing.map_or(0, |completing| completing.since_ms);
-    StoredUpload { created_ms, headers, metadata, over, completing_ms }.encode_to_vec()
+    let aborted_ms = upload.aborted_ms.unwrap_or_default();
+    StoredUpload { created_ms, headers, metadata, over, completing_ms, aborted_ms }.encode_to_vec()
 }
 
 pub(crate) fn decode_upload(key: &str, value: &[u8]) -> Result<StartedUpload, Error> {
@@ -300,7 +307,9 @@ pub(crate) fn decode_upload(key: &str, value: &[u8]) -> Result<StartedUpload, Er
     let over = optional_id(key, &upload.over)?;
     let completing = (since_ms != 0).then_some(Completing { over, since_ms });
     let new = NewUpload { headers: upload.headers, metadata: upload.metadata };
-    Ok(StartedUpload { record: UploadRecord { created_ms: upload.created_ms, upload: new }, completing })
+    let record = UploadRecord { created_ms: upload.created_ms, upload: new };
+    let aborted_ms = (upload.aborted_ms != 0).then_some(upload.aborted_ms);
+    Ok(StartedUpload { record, completing, aborted_ms })
 }
 
 pub(crate) fn encode_part(part: &Part) -> Vec<u8> {

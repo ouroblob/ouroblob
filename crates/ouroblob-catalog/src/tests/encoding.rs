@@ -36,7 +36,7 @@ fn bucket() -> Bucket {
 
 fn upload(completing: Option<Completing>) -> StartedUpload {
     let upload = NewUpload { headers: headers("h"), metadata: headers("m") };
-    StartedUpload { record: UploadRecord { created_ms: 6, upload }, completing }
+    StartedUpload { record: UploadRecord { created_ms: 6, upload }, completing, aborted_ms: Some(8) }
 }
 
 fn completing() -> Option<Completing> {
@@ -61,7 +61,7 @@ fn test_the_bytes_of_the_records_do_not_change() {
     let part_ref = "\x42\x100123456789abcdef\x4a\x0a\x08\x03\x10\x05\x1a\x01p\x22\x01d";
     assert_eq!(encode_object(&parts), format!("{start}{part_ref}\x52\x01c").as_bytes());
     let maps = "\x12\x06\x0a\x01k\x12\x01h\x1a\x06\x0a\x01k\x12\x01m";
-    let completing_bytes = format!("\x08\x06{maps}\x22\x100123456789abcdef\x28\x07");
+    let completing_bytes = format!("\x08\x06{maps}\x22\x100123456789abcdef\x28\x07\x30\x08");
     assert_eq!(encode_upload(&upload(completing())), completing_bytes.as_bytes());
     let version = format!("\x08\x06\x10\x05\x1a\x01p\x22\x0f{chunk}\x28\x01\x32\x01d");
     assert_eq!(encode_part(&part()), format!("\x0a\x01o\x12\x1d{version}").as_bytes());

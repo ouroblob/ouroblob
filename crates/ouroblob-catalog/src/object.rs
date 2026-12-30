@@ -151,7 +151,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 // Only after reading the object: if the upload is still there now, then
                 // no object from it was there and replaced before
                 let started = self.until(end, async || self.upload_find(key, upload).await).await?;
-                if started.is_none() {
+                if started.is_none_or(|(started, _)| started.aborted_ms.is_some()) {
                     return Err(Error::NoSuchUpload { upload });
                 }
             }

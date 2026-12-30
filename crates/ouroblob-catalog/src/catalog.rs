@@ -165,7 +165,8 @@ pub trait Catalog: Groups {
     /// When there is no such bucket, the name is not allowed, or the store fails.
     async fn upload_create(&self, bucket: &str, name: &str, upload: NewUpload) -> Result<Uuid, Error>;
 
-    /// Returns an upload, if it is neither completed nor aborted.
+    /// Returns an upload, if it is neither completed nor aborted. One that a process has
+    /// begun to complete is still there until the object is.
     ///
     /// # Errors
     ///
@@ -257,8 +258,7 @@ pub trait Catalog: Groups {
     ///
     /// When there is no such upload, a part isn't there or has another etag, they
     /// aren't in order, the condition isn't met, or the store fails. The upload
-    /// stays as it is then, but once the store has failed, it may only be completed any
-    /// more. [`Error::Conflict`] when the object has changed since the condition was
+    /// stays as it is then, and can be completed again or aborted. [`Error::Conflict`] when the object has changed since the condition was
     /// met, and then the upload is gone.
     #[allow(clippy::too_many_arguments, reason = "each of them is something else")]
     async fn upload_complete(
@@ -273,11 +273,13 @@ pub trait Catalog: Groups {
     ) -> Result<Option<ObjectRecord>, Error>;
 
     /// Ends an upload, and deletes its parts. One that is committed at the same
-    /// moment can stay until [`Self::part_clean`].
+    /// moment can stay until [`Self::part_clean`]. If a process has begun to complete it,
+    /// all parts stay until then, and if that process writes the object at the same
+    /// moment, it is there all the same.
     ///
     /// # Errors
     ///
-    /// When there is no such upload, somebody completes it, or the store fails.
+    /// When there is no such upload, its object was written, or the store fails.
     async fn upload_abort(&self, bucket: &str, name: &str, upload: Uuid) -> Result<(), Error>;
 
     /// Deletes the parts that belong to no upload and no object and are older than

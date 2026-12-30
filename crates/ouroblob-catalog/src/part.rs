@@ -66,7 +66,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         let end = Instant::now() + self.patience;
         let mut first = None;
         loop {
-            self.until(end, async || self.upload_find_open(&object, upload).await).await?;
+            self.until(end, async || self.upload_check(&object, upload).await).await?;
             let found = self.until(end, async || self.part_find(&key).await).await?;
             let expected = found.as_ref().map(|(_, stored)| stored.version);
             let mut versions = found.map(|(part, _)| part.versions).unwrap_or_default();
@@ -96,7 +96,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         start_after: u32,
         limit: usize,
     ) -> Result<Vec<(u32, PartRecord)>, Error> {
-        self.upload_find_open(&key::object(bucket, name)?, upload).await?;
+        self.upload_check(&key::object(bucket, name)?, upload).await?;
         let all = key::parts(upload);
         let start = format!("{all}{:05}", start_after.saturating_add(1));
         let mut parts = Vec::new();
