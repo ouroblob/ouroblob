@@ -191,7 +191,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     }
 
     /// Whether a copy is on a shelf that isn't lost, and in a volume that isn't broken.
-    fn is_good(&self, offset: &Offset, written_ms: u64) -> bool {
+    pub(crate) fn is_good(&self, offset: &Offset, written_ms: u64) -> bool {
         self.shelves.presence(offset.shelf) != Presence::Lost && !self.is_broken(offset, written_ms)
     }
 
