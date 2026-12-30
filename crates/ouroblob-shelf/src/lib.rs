@@ -6,7 +6,6 @@
 
 #[cfg(not(compio_sim))]
 mod blocking;
-#[allow(dead_code, reason = "reading and writing chunks needs it")]
 mod chunk;
 mod clock;
 mod directory;
@@ -18,7 +17,6 @@ mod shelf_meta;
 mod volume;
 #[allow(dead_code, reason = "creating and opening a volume needs it")]
 mod volume_header;
-#[allow(dead_code, reason = "reading chunks needs it")]
 mod volume_reader;
 mod volume_writer;
 

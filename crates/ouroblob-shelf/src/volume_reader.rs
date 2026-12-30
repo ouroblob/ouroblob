@@ -8,15 +8,26 @@ use compio::buf::IntoInner;
 use compio::buf::IoBuf;
 use compio::fs::File;
 use compio::io::AsyncReadAt;
+use futures_util::future;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
 
+use crate::chunk;
 use crate::chunk::ALIGN;
+use crate::chunk::BLOCK;
+use crate::chunk::CRC;
 use crate::chunk::ChunkHeader;
+use crate::chunk::HEADER;
+use crate::chunk::MAX_DATA;
+use crate::chunk::MAX_HEAD;
 use crate::error::Error;
 use crate::format::PAGE;
+
+/// How much of a chunk is read before its length is known. Enough for all of a
+/// small one.
+const FIRST_READ: usize = 64 * 1024;
 
 /// Bytes of a chunk, from `start` bytes after its beginning on.
 struct Part {
@@ -54,6 +65,73 @@ impl Reader {
         Self { file, path, shelf, uuid, id }
     }
 
+    /// Reads `range` of the data of a chunk, or all of it.
+    pub(crate) async fn read(&self, offset: Offset, range: Option<Range<u64>>) -> Result<Bytes, Error> {
+        if (offset.shelf, offset.volume) != (self.shelf, self.id) {
+            return Err(Error::InvalidArgument { reason: "the offset is of another volume" });
+        }
+        if range.as_ref().is_some_and(|range| range.start > range.end) {
+            return Err(Error::InvalidArgument { reason: "the range ends before it starts" });
+        }
+        let after_data = || Error::InvalidArgument { reason: "the range ends after the data" };
+        // No chunk is longer, so a wrong range can't make a huge buffer
+        let range = match range {
+            None => None,
+            Some(range) => {
+                let index = |at| usize::try_from(at).ok().filter(|at| *at <= MAX_DATA).ok_or_else(after_data);
+                Some(index(range.start)?..index(range.end)?)
+            }
+        };
+
+        let (head, later) = self.read_ahead(offset, range.as_ref()).await?;
+        let header = self.check_header(offset, &head.bytes)?;
+        let len = header.data_len as usize;
+        let whole = range.is_none();
+        let range = range.unwrap_or(0..len);
+        if range.end > len {
+            return Err(after_data());
+        }
+
+        let damaged = |reason| Error::Damaged { offset, reason };
+        let blocks = blocks_of(&range);
+        let blocks = blocks.start..blocks.end.min(len);
+        let first_crc = HEADER + blocks.start / BLOCK * CRC;
+        let data_start = chunk::data_start(len);
+        let crcs = head.bytes.get(first_crc..data_start).ok_or_else(|| damaged("the CRCs are cut off"))?;
+        let data =
+            self.read_data(offset, &head, later, data_start + blocks.start..data_start + blocks.end).await?;
+        let crc = chunk::check_blocks(&data, crcs).map_err(damaged)?;
+        if whole && crc != header.data_crc {
+            return Err(damaged("the data has a wrong CRC"));
+        }
+        // By its full name, as compio adds a method that hides it
+        Ok(Bytes::slice(&data, range.start - blocks.start..range.end - blocks.start))
+    }
+
+    /// Reads the start of the chunk, with the header and the CRCs, and what can
+    /// be guessed of the data. For a range far from the start, that is a second
+    /// part.
+    async fn read_ahead(
+        &self,
+        offset: Offset,
+        range: Option<&Range<usize>>,
+    ) -> Result<(Part, Option<Part>), Error> {
+        let Some(range) = range else {
+            return Ok((self.read_part(offset, 0..FIRST_READ).await?, None));
+        };
+        let blocks = blocks_of(range);
+        if blocks.is_empty() || blocks.start == 0 {
+            return Ok((self.read_part(offset, 0..MAX_HEAD + blocks.end).await?, None));
+        }
+        // Where the data starts depends on its length, which isn't known yet
+        let guess = chunk::data_start(blocks.start) + blocks.start..MAX_HEAD + blocks.end;
+        let (head, later) =
+            future::join(self.read_part(offset, 0..MAX_HEAD), self.read_part(offset, guess)).await;
+        // It may have failed for bytes that aren't needed. If not, reading them
+        // alone fails again.
+        Ok((head?, later.ok()))
+    }
+
     /// Checks that a chunk starts at the offset, and that it was written there.
     fn check_header(&self, offset: Offset, head: &[u8]) -> Result<ChunkHeader, Error> {
         if !ChunkHeader::is_at_start_of(head) {
@@ -65,6 +143,28 @@ impl Reader {
             return Err(damaged("it was written to another place"));
         }
         Ok(header)
+    }
+
+    /// Returns the bytes at `wanted` in the chunk, and reads those that aren't in
+    /// the parts.
+    async fn read_data(
+        &self,
+        offset: Offset,
+        head: &Part,
+        later: Option<Part>,
+        wanted: Range<usize>,
+    ) -> Result<Bytes, Error> {
+        if let Some(data) = head.get(&wanted).or_else(|| later?.get(&wanted)) {
+            return Ok(data);
+        }
+        let had = head.bytes.get(wanted.start..wanted.end.min(head.bytes.len())).unwrap_or_default();
+        let mut buf = Vec::with_capacity(wanted.len());
+        buf.extend_from_slice(had);
+        let buf = self.read_file(buf, offset, wanted.start + had.len()..wanted.end).await?;
+        if buf.len() < wanted.len() {
+            return Err(Error::Damaged { offset, reason: "the data is cut off" });
+        }
+        Ok(buf.into())
     }
 
     /// Reads part of the chunk, or less if the file ends before.
@@ -84,6 +184,15 @@ impl Reader {
             .await
             .map_err(Error::io(&self.path))
     }
+}
+
+/// The blocks that have the range, up to where the last one would end if it
+/// were full.
+fn blocks_of(range: &Range<usize>) -> Range<usize> {
+    if range.is_empty() {
+        return range.start..range.start;
+    }
+    range.start / BLOCK * BLOCK..range.end.next_multiple_of(BLOCK)
 }
 
 /// Appends up to `len` bytes from `position` on to `buf`: fewer only if the

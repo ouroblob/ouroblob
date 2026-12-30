@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -10,6 +11,7 @@ use ouroblob_types::VolumeId;
 
 use crate::error::Error;
 use crate::volume_header::VolumeHeader;
+use crate::volume_reader::Reader;
 use crate::volume_writer::Writer;
 
 /// A file of a shelf that takes new chunks at its end.
@@ -23,6 +25,7 @@ use crate::volume_writer::Writer;
 #[derive(Debug)]
 pub struct Volume {
     id: VolumeId,
+    reader: Reader,
     writer: Rc<Writer>,
 }
 
@@ -42,8 +45,9 @@ impl Volume {
         let (uuid, id) = (header.shelf, header.id);
         // The caller may have created it with another one
         let path = path.with_file_name(format!("{id}.vol"));
+        let reader = Reader::new(file.clone(), path.clone(), shelf, uuid, id);
         let writer = Writer::new(file, path, shelf, uuid, id);
-        Ok(Self { id, writer })
+        Ok(Self { id, reader, writer })
     }
 
     /// Returns its id, which is unique in the shelf.
@@ -76,5 +80,29 @@ impl Volume {
     /// - [`Error::NotWritable`] when an earlier write failed.
     pub async fn write(&self, owner: Bytes, data: Bytes, crc: u32) -> Result<Offset, Error> {
         self.writer.write(owner, data, crc).await
+    }
+
+    /// Reads the data of a chunk, and checks it.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidArgument`] when the offset is of another volume.
+    /// - [`Error::NoChunk`] when no chunk starts there.
+    /// - [`Error::Damaged`] when the chunk is not as it was written.
+    /// - [`Error::Io`] when reading failed.
+    pub async fn read(&self, offset: Offset) -> Result<Bytes, Error> {
+        self.reader.read(offset, None).await
+    }
+
+    /// Reads a range of the data of a chunk. It reads and checks no more than
+    /// the header and the blocks of 64 KiB that have the range, so other parts
+    /// may be damaged.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`read`](Self::read), and [`Error::InvalidArgument`] when the
+    /// range isn't in the data.
+    pub async fn read_range(&self, offset: Offset, range: Range<u64>) -> Result<Bytes, Error> {
+        self.reader.read(offset, Some(range)).await
     }
 }

@@ -16,6 +16,7 @@ workspace = true
 bytes.workspace = true
 crc32c.workspace = true
 futures-channel.workspace = true
+futures-util.workspace = true
 ouroblob-types.workspace = true
 thiserror.workspace = true
 
