@@ -18,6 +18,15 @@ All tasks run through [`just`](https://github.com/casey/just). `just check` is w
 - **Unit tests live in `src/tests/`**, at the path of the module they test (`src/id.rs` → `src/tests/id.rs`).
 - **Style:** [Google's Rust style guide](https://google.github.io/styleguide/rustguide.html), on top of rustfmt and clippy.
 
+### What can still wait
+
+These remain, and nothing else should be added to them:
+
+- **Names of hosts** are looked up with `getaddrinfo` in the thread pool of compio, whenever the Oxia client, the SDK or the compactor connects to an address with a name. A slow DNS server delays that connection, but no runtime thread. grpc-compio has a DNS client of its own over UDP, behind its feature `dns-records`, but nobody else can call it yet, and it reads `/etc/resolv.conf` with calls that block.
+- **Without io_uring**, compio does all work with files in its thread pool. The programs warn about that when they start.
+- **Closing a file** that is dropped happens on the runtime thread.
+- **Calls that the kernel answers from memory** are made directly, each with a comment: `fstatvfs`, `fstat`, the UUID of a file system, a lock that doesn't wait, and small files in `/proc` and `/sys`.
+
 ## Documentation
 
 The README stays short. Guides for users live in `skills/`: a folder for each topic, with a `SKILL.md` that starts with its `name` and `description`.
