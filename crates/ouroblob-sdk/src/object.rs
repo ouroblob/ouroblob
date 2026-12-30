@@ -4,6 +4,7 @@ use std::time::UNIX_EPOCH;
 
 use ouroblob_catalog::BucketRecord;
 use ouroblob_catalog::Headers;
+use ouroblob_catalog::NewPart;
 use ouroblob_catalog::ObjectPage;
 use ouroblob_catalog::ObjectRecord;
 use ouroblob_catalog::PartRecord;
@@ -27,6 +28,8 @@ pub struct Object {
     pub size: u64,
     /// The entity tag that its writer gave.
     pub etag: String,
+    /// The checksum that its writer gave.
+    pub checksum: Option<String>,
     /// When it was written.
     pub created: SystemTime,
     /// The content type and other headers.
@@ -75,6 +78,8 @@ pub struct Part {
     pub size: u64,
     /// The entity tag that its writer gave.
     pub etag: String,
+    /// The checksum that its writer gave.
+    pub checksum: Option<String>,
     /// When it was written.
     pub created: SystemTime,
 }
@@ -87,8 +92,8 @@ impl Bucket {
 
 impl From<ObjectRecord> for Object {
     fn from(record: ObjectRecord) -> Self {
-        let ObjectRecord { size, etag, created_ms, headers, metadata, .. } = record;
-        Self { size, etag, created: time(created_ms), headers, metadata }
+        let ObjectRecord { size, etag, checksum, created_ms, headers, metadata, .. } = record;
+        Self { size, etag, checksum, created: time(created_ms), headers, metadata }
     }
 }
 
@@ -101,8 +106,8 @@ impl From<ObjectPage> for ObjectList {
 
 impl Part {
     pub(crate) fn new(number: u32, record: PartRecord) -> Self {
-        let PartRecord { created_ms, part } = record;
-        Self { number, size: part.size, etag: part.etag, created: time(created_ms) }
+        let NewPart { size, etag, checksum, .. } = record.part;
+        Self { number, size, etag, checksum, created: time(record.created_ms) }
     }
 }
 
