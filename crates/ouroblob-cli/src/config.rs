@@ -8,11 +8,13 @@ use std::thread;
 use ouroblob_meta::OxiaOptions;
 use ouroblob_node::NodeOptions;
 use ouroblob_server::ServerOptions;
+use ouroblob_trust::Trust;
 use ouroblob_types::NodeId;
 use rustix::system::uname;
 use serde::Deserialize;
 
 use crate::config_file;
+use crate::config_file::Cluster;
 use crate::config_file::Oxia;
 use crate::error::Error;
 use crate::metrics::Metrics;
@@ -28,6 +30,8 @@ pub(crate) struct Config {
     #[serde(default)]
     zone: String,
     oxia: Oxia,
+    #[serde(default)]
+    cluster: Cluster,
     #[serde(default = "default_dir")]
     dir: PathBuf,
     /// For tests, and to try it out without disks to mount.
@@ -98,7 +102,11 @@ impl Config {
     /// Checks what fits together only as a whole.
     fn check(&self) -> Result<(), &'static str> {
         self.node_id()?;
+        self.cluster.check()?;
         match &self.server {
+            Some(Listener { internal_listen: Some(_), .. }) if !self.cluster.secrets().can_guard() => Err(
+                "whoever reaches `internal_listen` can delete data: it needs the `secret` of the `cluster`",
+            ),
             Some(Listener { internal_listen: None, internal_advertise: Some(_), .. }) => {
                 Err("`internal_advertise` needs `internal_listen`")
             }
@@ -108,6 +116,11 @@ impl Config {
 
     pub(crate) fn metrics(&self) -> Option<Metrics> {
         self.metrics
+    }
+
+    /// How it knows the other parts of the cluster.
+    pub(crate) fn trust(&self) -> Trust {
+        Trust::new(self.cluster.secrets())
     }
 
     /// How to reach the cluster state.

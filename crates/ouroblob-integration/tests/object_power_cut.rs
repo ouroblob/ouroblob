@@ -19,6 +19,7 @@ use ouroblob_compactor::Nodes;
 use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
+use ouroblob_integration::trust;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::MemoryMeta;
 use ouroblob_metrics::Page;
@@ -70,7 +71,7 @@ async fn test_what_a_node_loses_with_its_power_is_copied_again() {
     }
     cut_power(&scene, 0).await;
     let meta = scene.store.connect();
-    let nodes = GrpcNodes::new(meta.clone());
+    let nodes = GrpcNodes::new(meta.clone()).with_trust(trust());
     let mut abandoned = 0;
     for (shelf, _) in meta.shelf_list().await.expect("the store works") {
         let volumes = nodes.volume_list(shelf).await.expect("the node works");
@@ -81,7 +82,7 @@ async fn test_what_a_node_loses_with_its_power_is_copied_again() {
 
     let options = CompactorOptions { settle_time: Duration::ZERO, ..CompactorOptions::default() };
     let catalog = MemoryCatalog::new(meta.clone());
-    let compactor = Compactor::new(catalog, meta.clone(), GrpcNodes::new(meta.clone()), options);
+    let compactor = Compactor::new(catalog, meta.clone(), GrpcNodes::new(meta.clone()).with_trust(trust()), options);
     let compactor = compactor.expect("the times are right");
     let numbers = compactor.round().await.expect("works");
     assert!(numbers.copies_made > 0, "{numbers}");
@@ -104,13 +105,13 @@ async fn test_what_a_node_loses_with_its_power_is_copied_again() {
 async fn test_what_the_compactor_writes_is_on_disk() {
     let scene = ObjectScene::start_with(1, 1, false).await;
     for turn in 0..3 {
-        let nodes = GrpcNodes::new(scene.store.connect());
+        let nodes = GrpcNodes::new(scene.store.connect()).with_trust(trust());
         let data = Bytes::from(vec![turn; 100_000]);
         let owner = Bytes::from_static(b"anybody");
         let offset = nodes.chunk_write(scene.nodes[0].id(), owner, data.clone()).await.expect("works");
         cut_power(&scene, 0).await;
         // Without the connections that are broken now
-        let nodes = GrpcNodes::new(scene.store.connect());
+        let nodes = GrpcNodes::new(scene.store.connect()).with_trust(trust());
         let read = nodes.chunk_read(offset, crc32c::crc32c(&data)).await;
         assert_eq!(read.expect("it is there"), data);
     }
@@ -126,7 +127,7 @@ async fn unreadable() {
     sleep(Duration::from_secs(3800)).await;
     let node = &scene.nodes[0];
     let meta = scene.store.connect();
-    let nodes = GrpcNodes::new(meta.clone());
+    let nodes = GrpcNodes::new(meta.clone()).with_trust(trust());
     let shelves = meta.shelf_list().await.expect("the store works").into_iter();
     let shelves: Vec<_> = shelves.filter(|(_, owner)| *owner == node.id()).map(|(shelf, _)| shelf).collect();
     let unreadable = async |nodes: &GrpcNodes<MemoryMeta>| {
@@ -156,13 +157,13 @@ async fn unreadable() {
     node.restart();
     sleep(Duration::from_secs(5)).await;
     scene.until_ready().await;
-    let nodes = GrpcNodes::new(meta.clone());
+    let nodes = GrpcNodes::new(meta.clone()).with_trust(trust());
     let lost = unreadable(&nodes).await;
     assert!(!lost.is_empty() && missing(&nodes, &all_chunks(&scene).await).await > 0);
 
     let options = CompactorOptions { settle_time: Duration::ZERO, ..CompactorOptions::default() };
     let catalog = MemoryCatalog::new(meta.clone());
-    let compactor = Compactor::new(catalog, meta.clone(), GrpcNodes::new(meta), options);
+    let compactor = Compactor::new(catalog, meta.clone(), GrpcNodes::new(meta).with_trust(trust()), options);
     let numbers = compactor.expect("the times are right").round().await.expect("works");
     assert!(numbers.copies_made > 0 && numbers.problems >= lost.len() as u64, "{numbers}");
     let chunks = all_chunks(&scene).await;

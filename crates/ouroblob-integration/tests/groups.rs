@@ -15,6 +15,7 @@ use ouroblob_compactor::Nodes;
 use ouroblob_compactor::VolumeKey;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
+use ouroblob_integration::trust;
 use ouroblob_meta::Cluster;
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -37,7 +38,7 @@ async fn grouped() -> ObjectScene {
     };
     let meta = scene.store.connect();
     let catalog = MemoryCatalog::new(meta.clone());
-    let compactor = Compactor::new(catalog, meta.clone(), GrpcNodes::new(meta), options);
+    let compactor = Compactor::new(catalog, meta.clone(), GrpcNodes::new(meta).with_trust(trust()), options);
     let compactor = compactor.expect("the times are right");
     for _ in 0..20 {
         let numbers = compactor.round().await.expect("works");
@@ -68,7 +69,7 @@ async fn away() {
 
 async fn not_found() {
     let scene = grouped().await;
-    let nodes = GrpcNodes::new(scene.store.connect());
+    let nodes = GrpcNodes::new(scene.store.connect()).with_trust(trust());
     for GroupVolume { shelf, volume, .. } in volumes(&scene).await {
         nodes.volume_delete(VolumeKey { shelf, volume }).await.expect("the node works");
     }
@@ -118,7 +119,7 @@ async fn slow() {
     };
     let meta = scene.store.connect();
     let catalog = MemoryCatalog::new(meta.clone());
-    let compactor = Compactor::new(catalog, meta.clone(), GrpcNodes::new(meta), options);
+    let compactor = Compactor::new(catalog, meta.clone(), GrpcNodes::new(meta).with_trust(trust()), options);
     let compactor = compactor.expect("the times are right");
     let mut made = 0;
     for _ in 0..4 {

@@ -1,4 +1,5 @@
 use std::env;
+use std::fmt;
 use std::fs;
 use std::net::Ipv6Addr;
 use std::net::SocketAddr;
@@ -6,6 +7,8 @@ use std::num::NonZeroU16;
 use std::path::Path;
 
 use ouroblob_meta::OxiaOptions;
+use ouroblob_trust::MIN_SECRET;
+use ouroblob_trust::Secrets;
 use serde::Deserialize;
 use serde::Deserializer;
 use serde::de::DeserializeOwned;
@@ -54,6 +57,47 @@ impl Oxia {
             options.namespace.clone_from(namespace);
         }
         options
+    }
+}
+
+/// How the parts of a cluster know each other.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Cluster {
+    secret: Option<String>,
+    /// Counts as well, until all parts have the new one.
+    old_secret: Option<String>,
+    /// Trusts everybody. Whoever reaches a node can delete data then.
+    #[serde(default)]
+    insecure_internal: bool,
+}
+
+/// Without the secrets.
+impl fmt::Debug for Cluster {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.secrets(), f)
+    }
+}
+
+impl Cluster {
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
+        if self.secret.is_none() && self.old_secret.is_some() {
+            return Err("`old_secret` needs a `secret`");
+        }
+        if self.secret.iter().chain(&self.old_secret).any(|secret| secret.len() < MIN_SECRET) {
+            return Err(
+                "a secret of the cluster needs 32 characters or more, such as of `openssl rand -hex 32`",
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn secrets(&self) -> Secrets {
+        Secrets {
+            secret: self.secret.clone(),
+            old_secret: self.old_secret.clone(),
+            insecure: self.insecure_internal,
+        }
     }
 }
 

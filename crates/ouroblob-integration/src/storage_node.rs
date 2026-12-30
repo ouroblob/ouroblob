@@ -17,6 +17,8 @@ use ouroblob_node::Ctl;
 use ouroblob_node::NodeOptions;
 use ouroblob_server::Server;
 use ouroblob_server::ServerOptions;
+use ouroblob_trust::Secrets;
+use ouroblob_trust::Trust;
 use ouroblob_types::Disk;
 use ouroblob_types::NodeId;
 
@@ -30,6 +32,12 @@ const INTERNAL_PORT: u16 = 7001;
 const DISKS: u64 = 2;
 /// The number of data slots of a node.
 const SLOTS: NonZeroUsize = NonZeroUsize::new(2).expect("not zero");
+
+/// Returns what the nodes trust, and those who move data or restore it.
+pub fn trust() -> Trust {
+    let secret = Some("the secret of a simulated cluster".to_owned());
+    Trust::new(Secrets { secret, ..Secrets::default() })
+}
 
 /// A node that serves its shelves to clients, on a machine of its own.
 #[derive(Debug)]
@@ -114,8 +122,12 @@ async fn run(last: Option<MemoryMeta>, meta: MemoryMeta, options: NodeOptions, s
         last.iter().for_each(MemoryMeta::end_session);
         if plug_all(options.id.get()).await.is_ok()
             && let Ok(ctl) = Ctl::start(meta.clone(), options.clone()).await
-            && let Ok(mut server) =
-                Server::start(ServerOptions { listen, internal_listen, slots: SLOTS, sync }).await
+            && let Ok(mut server) = Server::start(
+                ServerOptions { listen, internal_listen, slots: SLOTS, sync },
+                options.id,
+                trust(),
+            )
+            .await
         {
             select(pin!(ctl.run()), pin!(server.run(&ctl))).await;
         }

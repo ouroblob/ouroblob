@@ -8,9 +8,11 @@ use ouroblob_gateway::AccessKey;
 use ouroblob_gateway::ServerOptions;
 use ouroblob_meta::OxiaOptions;
 use ouroblob_sdk::BufferBudget;
+use ouroblob_trust::Trust;
 use serde::Deserialize;
 
 use crate::config_file;
+use crate::config_file::Cluster;
 use crate::config_file::Oxia;
 use crate::error::Error;
 use crate::metrics::Metrics;
@@ -23,6 +25,8 @@ pub(crate) struct GatewayConfig {
     #[serde(default)]
     zone: String,
     oxia: Oxia,
+    #[serde(default)]
+    cluster: Cluster,
     gateway: Gateway,
     /// Where to ask how it is, if anyone may.
     metrics: Option<Metrics>,
@@ -59,7 +63,15 @@ impl std::fmt::Debug for Key {
 
 impl GatewayConfig {
     pub(crate) fn read(path: &Path) -> Result<Self, Error> {
-        config_file::read(path, |config: &Self| config.gateway.check())
+        config_file::read(path, |config: &Self| {
+            config.cluster.check()?;
+            config.gateway.check()
+        })
+    }
+
+    /// How it knows the other parts of the cluster.
+    pub(crate) fn trust(&self) -> Trust {
+        Trust::new(self.cluster.secrets())
     }
 
     pub(crate) fn metrics(&self) -> Option<Metrics> {

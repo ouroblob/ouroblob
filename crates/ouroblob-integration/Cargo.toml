@@ -28,6 +28,7 @@ ouroblob-sdk.workspace = true
 ouroblob-server.workspace = true
 ouroblob-shelf.workspace = true
 ouroblob-test-history.workspace = true
+ouroblob-trust.workspace = true
 ouroblob-types.workspace = true
 
 [dev-dependencies]

@@ -4,10 +4,12 @@ use std::time::Duration;
 
 use ouroblob_compactor::CompactorOptions;
 use ouroblob_meta::OxiaOptions;
+use ouroblob_trust::Trust;
 use ouroblob_types::MAX_WRITE_TIME;
 use serde::Deserialize;
 
 use crate::config_file;
+use crate::config_file::Cluster;
 use crate::config_file::Oxia;
 use crate::duration::duration;
 use crate::error::Error;
@@ -18,6 +20,8 @@ use crate::metrics::Metrics;
 #[serde(deny_unknown_fields)]
 pub(crate) struct CompactorConfig {
     oxia: Oxia,
+    #[serde(default)]
+    cluster: Cluster,
     /// How often it looks for something to do.
     #[serde(default = "interval", deserialize_with = "duration")]
     interval: Duration,
@@ -88,6 +92,7 @@ fn check_interval() -> Duration {
 impl CompactorConfig {
     pub(crate) fn read(path: &Path) -> Result<Self, Error> {
         config_file::read(path, |config: &Self| {
+            config.cluster.check()?;
             if !(0.0..=1.0).contains(&config.max_used) {
                 return Err("`max_used` is from 0 to 1");
             }
@@ -100,6 +105,11 @@ impl CompactorConfig {
 
     pub(crate) fn metrics(&self) -> Option<Metrics> {
         self.metrics
+    }
+
+    /// How it knows the other parts of the cluster.
+    pub(crate) fn trust(&self) -> Trust {
+        Trust::new(self.cluster.secrets())
     }
 
     /// How to reach the cluster state.

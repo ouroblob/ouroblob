@@ -28,6 +28,7 @@ use ouroblob_proto::WriteRequest;
 use ouroblob_proto::ouroblob_client::OuroblobClient;
 use ouroblob_server::Server;
 use ouroblob_server::ServerOptions;
+use ouroblob_trust::Trust;
 use ouroblob_types::NodeId;
 
 const SLOTS: usize = 4;
@@ -48,8 +49,13 @@ async fn main() {
     assert!(ctl.problems().is_empty(), "{:?}", ctl.problems());
     let listen = ([127, 0, 0, 1], 0).into();
     let slots = SLOTS.try_into().expect("isn't zero");
-    let mut server =
-        Server::start(ServerOptions { listen, slots, internal_listen: None, sync }).await.expect("starts");
+    let mut server = Server::start(
+        ServerOptions { listen, slots, internal_listen: None, sync },
+        NodeId::new(1),
+        Trust::default(),
+    )
+    .await
+    .expect("starts");
     let address = format!("http://{}", server.address());
     let (done, all_done) = oneshot::channel::<()>();
     let clients = thread::spawn(move || {

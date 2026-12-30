@@ -13,6 +13,7 @@ use ouroblob_node::Ctl;
 use ouroblob_node::NodeOptions;
 use ouroblob_server::Server;
 use ouroblob_server::ServerOptions;
+use ouroblob_trust::Trust;
 
 use crate::config::Config;
 use crate::error::Error;
@@ -32,13 +33,14 @@ const PATIENCE: Duration = Duration::from_secs(10);
 pub(crate) fn run(config: &Config) -> Result<(), Error> {
     let runtime = Runtime::new().map_err(Error::Runtime)?;
     let shown = Shown::new();
-    let node = run_node(config.oxia(), config.node(), config.server(), &shown);
+    let node = run_node(config.oxia(), config.node(), config.trust(), config.server(), &shown);
     runtime.block_on(logs::write_while(shown.serve_while(config.metrics(), node)))
 }
 
 async fn run_node(
     oxia: OxiaOptions,
     options: NodeOptions,
+    trust: Trust,
     listener: Option<ServerOptions>,
     shown: &Shown,
 ) -> Result<(), Error> {
@@ -58,7 +60,12 @@ async fn run_node(
     let mut server = None;
     let run = async {
         if let Some(listener) = listener {
-            server = Some(Server::start(listener).await?);
+            if listener.internal_listen.is_some() && trust.secrets().insecure {
+                tracing::warn!(
+                    "whoever reaches `internal_listen` can delete data, as `insecure_internal` says"
+                );
+            }
+            server = Some(Server::start(listener, options.id, trust).await?);
             tracing::info!(address = options.data_address, slots = listener.slots, "serves its users");
         }
         let (of_page, of_ready) = (ctl.clone(), ctl.clone());

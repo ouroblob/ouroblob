@@ -23,6 +23,7 @@ use ouroblob_sdk::WriterOptions;
 
 use crate::Content;
 use crate::StorageNode;
+use crate::trust;
 
 /// Where all objects are.
 pub const BUCKET: &str = "bucket";
@@ -59,7 +60,7 @@ impl ObjectScene {
         let meta = store.connect();
         let replicas = NonZeroU32::new(replicas).expect("at least one");
         meta.config_set(BUCKET_REPLICAS, replicas).await.expect("the store works");
-        let client = Client::new(MemoryCatalog::new(meta.clone()), meta, "a");
+        let client = Client::new(MemoryCatalog::new(meta.clone()), meta, "a").with_trust(trust());
         let (written, missing, last) = Default::default();
         let scene = Self { store, nodes, client, written, missing, last };
         scene.until_ready().await;
