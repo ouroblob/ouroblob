@@ -46,10 +46,16 @@ pub struct ObjectScene {
 
 impl ObjectScene {
     /// Starts so many nodes, and creates a bucket with this number of replicas.
+    /// The nodes sync each chunk.
     pub async fn start(nodes: u64, replicas: u32) -> Self {
+        Self::start_with(nodes, replicas, true).await
+    }
+
+    /// Like [`start`](Self::start), but says whether the nodes sync each chunk.
+    pub async fn start_with(nodes: u64, replicas: u32, sync: bool) -> Self {
         let store = MemoryStore::new();
         let nodes: Vec<_> =
-            (1..=nodes).map(|id| StorageNode::start(&store, id, ["a", "b"][id as usize % 2])).collect();
+            (1..=nodes).map(|id| StorageNode::start(&store, id, ["a", "b"][id as usize % 2], sync)).collect();
         let meta = store.connect();
         let replicas = NonZeroU32::new(replicas).expect("at least one");
         meta.config_set(BUCKET_REPLICAS, replicas).await.expect("the store works");

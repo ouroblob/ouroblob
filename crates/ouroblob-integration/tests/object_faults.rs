@@ -115,3 +115,27 @@ async fn test_nothing_is_lost_when_everything_fails() {
         scene.check().await;
     }
 }
+
+#[compio_sim::test]
+async fn test_any_one_machine_can_lose_its_power_without_syncs() {
+    let scene = Rc::new(ObjectScene::start_with(3, 3, false).await);
+    for round in 0..4 {
+        let tasks = work(&scene, false);
+        sleep_up_to(5000).await;
+        let node = &scene.nodes[(round % 3) as usize];
+        node.cut_power();
+        // Some are still written without it
+        sleep_up_to(3000).await;
+        drop(tasks);
+        scene.check().await;
+        node.end_session();
+        node.restart();
+        scene.until_ready().await;
+        // Before the next machine is hit, the others have had their time
+        for node in &scene.nodes {
+            node.write_back().await;
+        }
+        scene.check().await;
+        sleep(Duration::from_secs(12)).await;
+    }
+}

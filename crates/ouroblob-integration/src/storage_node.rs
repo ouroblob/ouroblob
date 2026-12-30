@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
@@ -10,6 +11,7 @@ use compio_sim::machine;
 use compio_sim::machine::Machine;
 use compio_sim::process;
 use compio_sim::process::Process;
+use futures_channel::oneshot;
 use futures_util::future::select;
 use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MemoryStore;
@@ -43,8 +45,9 @@ pub struct StorageNode {
 }
 
 impl StorageNode {
-    /// Starts a node with empty disks. It is ready a moment later.
-    pub fn start(store: &MemoryStore, id: u64, zone: &str) -> Self {
+    /// Starts a node with empty disks. It is ready a moment later. It has each chunk on disk
+    /// before it confirms it if `sync` says so.
+    pub fn start(store: &MemoryStore, id: u64, zone: &str, sync: bool) -> Self {
         let machine = machine::add(format!("node{id}"), machine::add_datacenter());
         let options = NodeOptions {
             zone: zone.to_owned(),
@@ -57,7 +60,7 @@ impl StorageNode {
         let main = move || {
             let meta = connect.connect();
             let last = shared.borrow_mut().replace(meta.clone());
-            run(last, meta, options.clone())
+            run(last, meta, options.clone(), sync)
         };
         let process =
             process::Builder::new(format!("node{id}")).machine(machine).cores(SLOTS.get()).spawn(main);
@@ -95,6 +98,28 @@ impl StorageNode {
         self.session.borrow().iter().for_each(MemoryMeta::end_session);
     }
 
+    /// Writes all that the system still has in memory to the disks, as it does after half a
+    /// minute.
+    pub async fn write_back(&self) {
+        let (done, wait) = oneshot::channel();
+        let once = Cell::new(Some(done));
+        let main = move || {
+            let done = once.take();
+            async move {
+                for disk in 1..=DISKS {
+                    let volumes = compio::fs::read_dir(format!("/ouroblob/disk{disk}/volumes")).await;
+                    for volume in volumes.expect("lists them") {
+                        let file = compio::fs::File::open(volume.path()).await.expect("nobody deletes it");
+                        file.sync_data().await.expect("the disk works");
+                    }
+                }
+                let _ = done.map(|done| done.send(()));
+            }
+        };
+        process::spawn_on(self.machine, "system", main);
+        wait.await.expect("the machine runs");
+    }
+
     /// Starts it again, after a crash or a power cut.
     pub fn restart(&self) {
         if machine::is_up(self.machine) {
@@ -106,7 +131,7 @@ impl StorageNode {
 }
 
 /// Runs a node. If anything fails that it needs to start, it tries again.
-async fn run(last: Option<MemoryMeta>, meta: MemoryMeta, options: NodeOptions) {
+async fn run(last: Option<MemoryMeta>, meta: MemoryMeta, options: NodeOptions, sync: bool) {
     let listen = SocketAddr::new([0, 0, 0, 0].into(), PORT);
     let internal_listen = Some(SocketAddr::new([0, 0, 0, 0].into(), INTERNAL_PORT));
     loop {
@@ -114,7 +139,7 @@ async fn run(last: Option<MemoryMeta>, meta: MemoryMeta, options: NodeOptions) {
         if plug_all(options.id.get()).await.is_ok()
             && let Ok(ctl) = Ctl::start(meta.clone(), options.clone()).await
             && let Ok(mut server) =
-                Server::start(ServerOptions { listen, internal_listen, slots: SLOTS, sync: true }).await
+                Server::start(ServerOptions { listen, internal_listen, slots: SLOTS, sync }).await
         {
             select(pin!(ctl.run()), pin!(server.run(&ctl))).await;
         }
