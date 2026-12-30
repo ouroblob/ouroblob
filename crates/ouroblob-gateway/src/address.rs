@@ -1,7 +1,7 @@
 use std::net::Ipv4Addr;
 
-use crate::s3_error::Code;
-use crate::s3_error::S3Error;
+use crate::answer::Code;
+use crate::answer::S3Error;
 
 /// The most bytes that the name of an object has.
 const MAX_NAME: usize = 1024;

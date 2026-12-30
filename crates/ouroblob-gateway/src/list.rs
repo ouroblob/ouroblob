@@ -8,12 +8,12 @@ use crate::ObjectList;
 use crate::Store;
 use crate::answer;
 use crate::answer::Answer;
+use crate::answer::S3Error;
 use crate::buckets::owner;
 use crate::encoding::Query;
 use crate::encoding::encode_path;
 use crate::encoding::iso8601;
 use crate::gateway::Gateway;
-use crate::s3_error::S3Error;
 use crate::xml::Xml;
 
 /// The most entries of a page, and how many it has if the client doesn't say.

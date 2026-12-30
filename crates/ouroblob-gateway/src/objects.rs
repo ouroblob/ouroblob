@@ -8,6 +8,8 @@ use crate::Upload;
 use crate::Writer;
 use crate::answer;
 use crate::answer::Answer;
+use crate::answer::Code;
+use crate::answer::S3Error;
 use crate::copy::COPY_SOURCE;
 use crate::encoding::hex;
 use crate::gateway::Call;
@@ -17,8 +19,6 @@ use crate::object_headers;
 use crate::object_settings;
 use crate::payload::Digests;
 use crate::payload::Payload;
-use crate::s3_error::Code;
-use crate::s3_error::S3Error;
 use crate::unsupported;
 
 /// The most that one request can write.

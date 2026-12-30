@@ -12,12 +12,12 @@ use md5::Digest;
 use md5::Md5;
 use sha2::Sha256;
 
+use crate::answer::Code;
+use crate::answer::S3Error;
 use crate::auth::ChunkSigner;
 use crate::auth::Content;
 use crate::checksum::Checksum;
 use crate::checksum::Sum;
-use crate::s3_error::Code;
-use crate::s3_error::S3Error;
 
 /// The body of a request. It is decoded and checked while it is read.
 #[derive(Debug)]

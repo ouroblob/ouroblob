@@ -12,9 +12,9 @@ use hyper::header::LAST_MODIFIED;
 use crate::Condition;
 use crate::Object;
 use crate::WriterOptions;
+use crate::answer::Code;
+use crate::answer::S3Error;
 use crate::encoding::Query;
-use crate::s3_error::Code;
-use crate::s3_error::S3Error;
 
 /// The headers that are stored with an object.
 const KEPT: [&str; 6] = [

@@ -3,6 +3,7 @@ use crate::Store;
 use crate::Upload;
 use crate::answer;
 use crate::answer::Answer;
+use crate::answer::S3Error;
 use crate::buckets::OWNER;
 use crate::buckets::owner;
 use crate::checksum::Sum;
@@ -11,7 +12,6 @@ use crate::encoding::iso8601;
 use crate::gateway::Gateway;
 use crate::list::ListOptions;
 use crate::list::parse_limit;
-use crate::s3_error::S3Error;
 use crate::xml::Xml;
 
 impl<S: Store> Gateway<S> {

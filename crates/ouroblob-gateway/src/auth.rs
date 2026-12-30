@@ -14,14 +14,14 @@ use sha2::Digest;
 use sha2::Sha256;
 
 use crate::AccessKey;
+use crate::answer::Code;
+use crate::answer::S3Error;
 use crate::encoding::Query;
 use crate::encoding::encode_path;
 use crate::encoding::encode_query;
 use crate::encoding::hex;
 use crate::encoding::parse_basic;
 use crate::encoding::unhex;
-use crate::s3_error::Code;
-use crate::s3_error::S3Error;
 
 /// How wrong the clock of a client may be.
 const MAX_SKEW: Duration = Duration::from_secs(15 * 60);

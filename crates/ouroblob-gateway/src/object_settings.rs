@@ -5,14 +5,14 @@ use crate::Object;
 use crate::Store;
 use crate::answer;
 use crate::answer::Answer;
+use crate::answer::Code;
+use crate::answer::S3Error;
 use crate::bucket_settings::access_control;
 use crate::checksum::Sum;
 use crate::encoding::Query;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
 use crate::object_headers;
-use crate::s3_error::Code;
-use crate::s3_error::S3Error;
 use crate::unsupported;
 use crate::xml::Xml;
 

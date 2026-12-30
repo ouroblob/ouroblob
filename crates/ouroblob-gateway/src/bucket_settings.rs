@@ -3,12 +3,12 @@ use hyper::StatusCode;
 
 use crate::answer;
 use crate::answer::Answer;
+use crate::answer::Code;
+use crate::answer::S3Error;
 use crate::buckets::OWNER;
 use crate::buckets::owner;
 use crate::encoding::Query;
 use crate::gateway::Call;
-use crate::s3_error::Code;
-use crate::s3_error::S3Error;
 use crate::unsupported;
 use crate::xml::Xml;
 

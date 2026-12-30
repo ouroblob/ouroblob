@@ -3,9 +3,9 @@ use hyper::StatusCode;
 
 use crate::answer;
 use crate::answer::Answer;
+use crate::answer::Code;
+use crate::answer::S3Error;
 use crate::encoding::Query;
-use crate::s3_error::Code;
-use crate::s3_error::S3Error;
 
 /// The start of headers that ask for something that isn't there. To store an object
 /// without a word would be wrong.

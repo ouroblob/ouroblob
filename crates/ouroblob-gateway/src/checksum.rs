@@ -10,8 +10,8 @@ use sha1::Sha1;
 use sha2::Digest;
 use sha2::Sha256;
 
-use crate::s3_error::Code;
-use crate::s3_error::S3Error;
+use crate::answer::Code;
+use crate::answer::S3Error;
 use crate::xml::Xml;
 
 const HEADER_PREFIX: &str = "x-amz-checksum-";

@@ -17,14 +17,14 @@ use crate::address::Address;
 use crate::address::bucket_of_host;
 use crate::answer;
 use crate::answer::Answer;
+use crate::answer::Code;
+use crate::answer::S3Error;
 use crate::auth;
 use crate::auth::Keys;
 use crate::encoding::Query;
 use crate::encoding::decode_path;
 use crate::payload::Payload;
 use crate::payload::RequestBody;
-use crate::s3_error::Code;
-use crate::s3_error::S3Error;
 
 /// Where anyone can ask if the server runs. No bucket can have this name.
 const HEALTHY: &str = "/-/healthy";

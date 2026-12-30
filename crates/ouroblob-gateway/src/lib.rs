@@ -2,7 +2,6 @@
 mod address;
 mod answer;
 mod auth;
-mod body;
 mod bucket_settings;
 mod buckets;
 mod checksum;
@@ -11,7 +10,6 @@ mod copy;
 mod delete_objects;
 mod encoding;
 mod gateway;
-mod late;
 mod list;
 #[cfg(test)]
 mod memory;
@@ -21,7 +19,6 @@ mod object_settings;
 mod objects;
 mod part_get;
 mod payload;
-mod s3_error;
 mod sdk_object;
 mod sdk_store;
 mod server;

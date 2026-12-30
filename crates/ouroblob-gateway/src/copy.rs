@@ -10,7 +10,10 @@ use crate::StoreError;
 use crate::Upload;
 use crate::Writer;
 use crate::address::Address;
+use crate::answer;
 use crate::answer::Answer;
+use crate::answer::Code;
+use crate::answer::S3Error;
 use crate::checksum::Algorithm;
 use crate::checksum::Checksum;
 use crate::checksum::Sum;
@@ -21,12 +24,9 @@ use crate::encoding::hex;
 use crate::encoding::iso8601;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
-use crate::late;
 use crate::object_get::parse_range;
 use crate::object_headers;
 use crate::objects::MAX_PUT;
-use crate::s3_error::Code;
-use crate::s3_error::S3Error;
 use crate::unsupported;
 use crate::xml::Xml;
 
@@ -71,7 +71,7 @@ impl<S: Store> Gateway<S> {
                 }
             }))
         };
-        late::answer(work, call.path, call.request_id).await
+        answer::when_done(work, call.path, call.request_id).await
     }
 
     /// Makes a part of an upload from the data of an object, or of a range of it.
@@ -109,7 +109,7 @@ impl<S: Store> Gateway<S> {
                 }
             }))
         };
-        late::answer(work, call.path, call.request_id).await
+        answer::when_done(work, call.path, call.request_id).await
     }
 
     /// Opens the object to copy, if its conditions allow that.

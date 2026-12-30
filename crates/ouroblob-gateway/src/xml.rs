@@ -4,11 +4,11 @@ use std::fmt::Write;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use crate::answer::Code;
+use crate::answer::S3Error;
 use crate::checksum::Algorithm;
 use crate::checksum::Sum;
 use crate::payload::Payload;
-use crate::s3_error::Code;
-use crate::s3_error::S3Error;
 
 /// What each document starts with.
 pub(crate) const DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
