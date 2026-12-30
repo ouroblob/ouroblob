@@ -4,7 +4,8 @@
 //! of them can change any more. Then the record of the upload says that an object is
 //! being made from it, and from then on nobody else can add a part or abort it. Then
 //! the object is written, and at last the upload is deleted. If the process stops in
-//! between, completing it again goes on from there.
+//! between, completing it again goes on from there. The record of the upload also says
+//! what object was there at first, so that a later try never replaces a newer one.
 
 use std::time::Instant;
 
@@ -126,11 +127,11 @@ impl<S: Meta + Records> RecordCatalog<S> {
         condition: Condition<'_>,
     ) -> Result<Option<ObjectRecord>, Error> {
         let end = Instant::now() + self.patience;
-        let parts = self.upload_seal(key, upload, parts).await?;
-        let completing = Completing { object: Uuid::new_v4(), since_ms: now_ms() };
-        let (NewUpload { headers, metadata }, was_open) = self.upload_mark(key, upload, completing).await?;
+        let parts = self.until(end, async || self.upload_seal(key, upload, parts).await).await?;
+        let mark = async || self.upload_mark(key, upload, condition).await;
+        let (NewUpload { headers, metadata }, completing) = self.until(end, mark).await?;
         let object = ObjectRecord {
-            id: completing.object,
+            id: Uuid::new_v4(),
             created_ms: completing.since_ms,
             size: parts.iter().map(|part| part.size).sum(),
             etag,
@@ -139,13 +140,13 @@ impl<S: Meta + Records> RecordCatalog<S> {
             metadata,
             contents: Contents::Parts { upload, parts },
         };
-        let replaced = match self.object_place(bucket, key, &object, condition, end).await {
+        let first = Some(completing.over);
+        let replaced = match self.object_place(bucket, key, &object, condition, first, end).await {
             Ok(Placed::There(version, replaced)) => {
                 // Only after writing the object: if the upload is gone, then another
                 // object from it was there and may be deleted already, with its parts
-                if self.upload_find(key, upload).await?.is_none()
-                    && self.store.record_delete(key, version).await?
-                {
+                let started = self.until(end, async || self.upload_find(key, upload).await).await?;
+                if started.is_none() && self.store.record_delete(key, version).await? {
                     return Err(Error::NoSuchUpload { upload });
                 }
                 replaced
@@ -153,12 +154,12 @@ impl<S: Meta + Records> RecordCatalog<S> {
             Ok(Placed::Overtaken) => None,
             // Whoever has made it does the rest
             Ok(Placed::AlreadyMade) => return Ok(None),
-            Err(error) => {
-                if was_open && matches!(error, Error::ConditionFailed { .. }) {
-                    self.upload_unmark(key, upload, completing).await?;
-                }
-                return Err(error);
+            Err(Error::Conflict) => {
+                // Nobody can tell whether its object was there, so it is over
+                _ = self.upload_clean(key, upload).await;
+                return Err(Error::Conflict);
             }
+            Err(error) => return Err(error),
         };
         // It is done all the same, and `part_clean` finds what is left
         _ = self.upload_clean(key, upload).await;
@@ -229,38 +230,26 @@ impl<S: Meta + Records> RecordCatalog<S> {
         stored.map(|stored| Ok((decode_upload(&key, &stored.value)?, stored))).transpose()
     }
 
-    /// Says that an object is being made from an upload, also if somebody else has
-    /// said so. Returns what the object gets, and whether nobody had.
+    /// Says that an object is being made from an upload, if the condition is met by what
+    /// is there. If somebody has said that before, that stays.
     async fn upload_mark(
         &self,
         object: &str,
         upload: Uuid,
-        completing: Completing,
-    ) -> Result<(NewUpload, bool), Error> {
-        let mut was_open = true;
+        condition: Condition<'_>,
+    ) -> Result<(NewUpload, Completing), Error> {
         loop {
             let found = self.upload_find(object, upload).await?;
             let (mut found, stored) = found.ok_or(Error::NoSuchUpload { upload })?;
-            if found.completing == Some(completing) {
-                return Ok((found.record.upload, was_open));
+            if let Some(completing) = found.completing {
+                return Ok((found.record.upload, completing));
             }
-            was_open = found.completing.is_none();
-            found.completing = Some(completing);
+            let current = self.object_find(object).await?;
+            condition.check(current.as_ref())?;
+            let over = current.map(|current| current.object.id);
+            found.completing = Some(Completing { over, since_ms: now_ms() });
             // Read it again, whoever has written it
             self.store.record_put(&stored.key, encode_upload(&found), Some(stored.version)).await?;
         }
-    }
-
-    /// Says that no object is being made from an upload any more, unless somebody
-    /// else makes one now. One that has taken over from another can't say that, as
-    /// the other may go on.
-    async fn upload_unmark(&self, object: &str, upload: Uuid, completing: Completing) -> Result<(), Error> {
-        while let Some((mut found, stored)) = self.upload_find(object, upload).await?
-            && found.completing == Some(completing)
-        {
-            found.completing = None;
-            self.store.record_put(&stored.key, encode_upload(&found), Some(stored.version)).await?;
-        }
-        Ok(())
     }
 }

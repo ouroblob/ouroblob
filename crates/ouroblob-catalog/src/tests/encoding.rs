@@ -40,7 +40,7 @@ fn upload(completing: Option<Completing>) -> StartedUpload {
 }
 
 fn completing() -> Option<Completing> {
-    Some(Completing { object: ID, since_ms: 7 })
+    Some(Completing { over: Some(ID), since_ms: 7 })
 }
 
 fn part() -> Part {
@@ -73,7 +73,8 @@ fn test_records_are_read_as_they_were_written() {
     for object in objects() {
         assert_eq!(decode_object(KEY, &encode_object(&object)).expect("an object"), object);
     }
-    for upload in [upload(None), upload(completing())] {
+    let new = Some(Completing { over: None, since_ms: 7 });
+    for upload in [upload(None), upload(new), upload(completing())] {
         assert_eq!(decode_upload(KEY, &encode_upload(&upload)).expect("an upload"), upload);
     }
     assert_eq!(decode_part(KEY, &encode_part(&part())).expect("a part"), part());

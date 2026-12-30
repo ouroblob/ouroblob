@@ -70,7 +70,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
             metadata: object.metadata,
             contents: Contents::Chunks(object.chunks),
         };
-        match self.object_place(bucket, &key, &object, condition, end).await? {
+        match self.object_place(bucket, &key, &object, condition, None, end).await? {
             Placed::There(_, Some(replaced)) => {
                 self.object_clean(&key, &replaced.object).await;
                 Ok(Some(replaced.object))
@@ -124,13 +124,14 @@ impl<S: Meta + Records> RecordCatalog<S> {
     /// Until `end`, it tries again while the store fails, and it can't know then what
     /// its earlier tries have done. So it writes only as long as nobody has changed the
     /// object since the first one, and the condition fails only by what was there
-    /// before that.
+    /// before that. `first` is what the first try has found, if that was in another call.
     pub(crate) async fn object_place(
         &self,
         bucket: &str,
         key: &str,
         object: &ObjectRecord,
         condition: Condition<'_>,
+        first: Option<Option<Uuid>>,
         end: Instant,
     ) -> Result<Placed, Error> {
         let value = encode_object(object);
@@ -149,9 +150,13 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 }
                 // Only after reading the object: if the upload is still there now, then
                 // no object from it was there and replaced before
-                if self.upload_find(key, upload).await?.is_none() {
+                let started = self.until(end, async || self.upload_find(key, upload).await).await?;
+                if started.is_none() {
                     return Err(Error::NoSuchUpload { upload });
                 }
+            }
+            if first.is_some_and(|first| first != id(&current)) {
+                break condition.overtaken()?;
             }
             condition.check(current.as_ref())?;
             let expected = current.as_ref().map(|found| found.stored.version);
@@ -217,7 +222,7 @@ impl Condition<'_> {
         if self == Self::None { Ok(Placed::Overtaken) } else { Err(Error::Conflict) }
     }
 
-    fn check(self, current: Option<&FoundObject>) -> Result<(), Error> {
+    pub(crate) fn check(self, current: Option<&FoundObject>) -> Result<(), Error> {
         let found = current.map(|found| &found.object.etag);
         let met = match self {
             Self::None => true,

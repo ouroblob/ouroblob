@@ -235,9 +235,10 @@ pub trait Catalog {
     /// # Errors
     ///
     /// When there is no such upload, a part isn't there or has another etag, they
-    /// aren't in order, the condition isn't met, or the store fails. If the store
-    /// has failed, or two do this at once, then it can happen that the upload can only
-    /// be completed any more. In all other cases it stays as it is.
+    /// aren't in order, the condition isn't met, or the store fails. The upload
+    /// stays as it is then, but once the store has failed, it may only be completed any
+    /// more. [`Error::Conflict`] when the object has changed since the condition was
+    /// met, and then the upload is gone.
     #[allow(clippy::too_many_arguments, reason = "each of them is something else")]
     async fn upload_complete(
         &self,
