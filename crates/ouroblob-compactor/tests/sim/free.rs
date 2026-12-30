@@ -14,6 +14,7 @@ use ouroblob_compactor::CompactorOptions;
 use ouroblob_compactor::VolumeKey;
 use ouroblob_meta::MemoryStore;
 
+use crate::nodes::RemoteNodes;
 use crate::scene::SECOND;
 use crate::scene::Scene;
 use crate::scene::options;
@@ -66,12 +67,12 @@ async fn test_nothing_is_freed_while_the_catalog_fails() {
     for node in scene.nodes() {
         node.close().await;
     }
-    // Only the catalog can't be reached
+    // The catalog can only be reached until it is asked for the first chunk
     let store = scene.store.connect();
-    store.set_away(true);
+    let nodes = RemoteNodes { broken: Some(store.clone()), ..scene.client.nodes.clone() };
     let catalog = MemoryCatalog::new(store.clone());
-    let compactor = Compactor::new(catalog, scene.store.connect(), scene.client.nodes.clone(), options())
-        .expect("the times are right");
+    let compactor =
+        Compactor::new(catalog, scene.store.connect(), nodes, options()).expect("the times are right");
     for _ in 0..30 {
         sleep(5 * SECOND).await;
         let numbers = compactor.round().await.expect("the nodes are found");

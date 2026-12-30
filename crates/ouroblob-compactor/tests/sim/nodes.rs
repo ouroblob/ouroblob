@@ -17,6 +17,7 @@ use ouroblob_compactor::VolumeInfo;
 use ouroblob_compactor::VolumeKey;
 use ouroblob_compactor::VolumeKind;
 use ouroblob_compactor::VolumeWriter;
+use ouroblob_meta::MemoryMeta;
 use ouroblob_shelf::DataWriter;
 use ouroblob_shelf::ParityWriter;
 use ouroblob_types::NodeId;
@@ -32,6 +33,8 @@ pub struct RemoteNodes {
     pub nodes: Rc<Vec<Node>>,
     /// How likely it is that a call fails, before or after it was done.
     pub faults: Rc<Cell<f64>>,
+    /// A connection to the store that is lost while chunks are listed.
+    pub broken: Option<MemoryMeta>,
 }
 
 impl RemoteNodes {
@@ -122,10 +125,12 @@ impl Nodes for RemoteNodes {
     type Writer = RemoteWriter;
 
     async fn volume_list(&self, shelf: ShelfId) -> Result<Vec<VolumeInfo>, Error> {
+        self.broken.iter().for_each(|store| store.set_away(false));
         self.call(self.at(shelf).volumes()).await
     }
 
     fn chunk_list(&self, volume: VolumeKey) -> LocalBoxStream<'_, Result<ListedChunk, Error>> {
+        self.broken.iter().for_each(|store| store.set_away(true));
         let listed = async move {
             let chunks = self.call(self.chunks(volume)).await;
             stream::iter(chunks.unwrap_or_else(|error| vec![Err(error)]))

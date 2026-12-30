@@ -60,7 +60,10 @@ impl Scene {
         }
         let catalog = MemoryCatalog::new(store.connect());
         catalog.bucket_create(BUCKET).await.expect("creates it");
-        let client = Client { catalog, nodes: RemoteNodes { nodes: Rc::new(nodes), faults: Rc::default() } };
+        let client = Client {
+            catalog,
+            nodes: RemoteNodes { nodes: Rc::new(nodes), faults: Rc::default(), broken: None },
+        };
         Rc::new(Self { store, client, expected: RefCell::default(), writes: Cell::default() })
     }
 
