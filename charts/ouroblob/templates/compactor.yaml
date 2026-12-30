@@ -35,11 +35,18 @@ spec:
       securityContext: {{- include "ouroblob.podSecurity" . | nindent 8 }}
       {{- include "ouroblob.place" $part | trim | nindent 6 }}
       containers:
-        # Nobody connects to it, so there is nothing to check
         - name: compactor
           image: {{ include "ouroblob.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: [compactor, /etc/ouroblob/compactor.toml]
+          {{- if .Values.metrics.enabled }}
+          ports:
+            - {name: metrics, containerPort: 7002}
+          # It is ready once it reaches Oxia, also if another one is at work
+          readinessProbe:
+            httpGet: {path: /-/ready, port: metrics}
+            periodSeconds: 5
+          {{- end }}
           resources: {{- toYaml $compactor.resources | nindent 12 }}
           securityContext: {{- include "ouroblob.containerSecurity" . | nindent 12 }}
           volumeMounts:

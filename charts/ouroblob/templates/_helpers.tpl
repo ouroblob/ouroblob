@@ -66,6 +66,14 @@ namespace = "default"
 {{- end }}
 {{- end }}
 
+{{/* Where a program shows how it is. */}}
+{{- define "ouroblob.metricsConfig" -}}
+{{- if .Values.metrics.enabled }}
+[metrics]
+listen = "0.0.0.0:7002"
+{{- end }}
+{{- end }}
+
 {{- define "ouroblob.nodeConfig" -}}
 index = ${POD_INDEX}
 zone = {{ .Values.node.zone | quote }}
@@ -81,6 +89,7 @@ internal_advertise = "{{ $host }}:7001"
 sync = {{ .Values.node.sync }}
 
 {{ include "ouroblob.oxiaConfig" . }}
+{{ include "ouroblob.metricsConfig" . }}
 {{- end }}
 
 {{/* On which machines the pods of a part run: where the values say, and otherwise on
@@ -112,6 +121,7 @@ affinity:
 zone = {{ .Values.node.zone | quote }}
 
 {{ include "ouroblob.oxiaConfig" . }}
+{{ include "ouroblob.metricsConfig" . }}
 
 [gateway]
 listen = "0.0.0.0:9000"
@@ -150,4 +160,5 @@ secret_key = "${SECRET_KEY}"
 {{- end }}
 
 {{ include "ouroblob.oxiaConfig" . }}
+{{ include "ouroblob.metricsConfig" . }}
 {{- end }}

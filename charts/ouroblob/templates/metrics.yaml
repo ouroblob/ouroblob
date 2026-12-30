@@ -1,0 +1,37 @@
+{{- if .Values.metrics.enabled }}
+{{- $part := dict "root" . "part" "metrics" }}
+{{- $name := include "ouroblob.name" $part }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "ouroblob.labels" $part | nindent 4 }}
+spec:
+  clusterIP: None
+  # Also of those that can not do their work, to see why
+  publishNotReadyAddresses: true
+  # All pods of the release. Those of Oxia have no such port
+  selector: {{- include "ouroblob.releaseSelector" . | nindent 4 }}
+  ports:
+    - {name: metrics, port: 7002, targetPort: metrics}
+{{- if .Values.metrics.serviceMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ouroblob.labels" $part | nindent 4 }}
+    {{- with .Values.metrics.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels: {{- include "ouroblob.selector" $part | nindent 6 }}
+  # Whether it is a node, a gateway or the compactor
+  podTargetLabels: [app.kubernetes.io/component]
+  endpoints:
+    - port: metrics
+      interval: {{ .Values.metrics.serviceMonitor.interval }}
+{{- end }}
+{{- end }}
