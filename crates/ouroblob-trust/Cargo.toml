@@ -19,3 +19,9 @@ hmac.workspace = true
 ouroblob-types.workspace = true
 sha2.workspace = true
 uuid = { workspace = true, features = ["v4"] }
+
+[target.'cfg(not(compio_sim))'.dev-dependencies]
+compio = { workspace = true, features = ["macros"] }
+
+[dev-dependencies]
+ouroblob-proto.workspace = true
