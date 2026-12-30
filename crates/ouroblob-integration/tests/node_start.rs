@@ -1,5 +1,5 @@
 //! Nodes that start on simulated disks, and end at any step of it, or go on after
-//! an operation has failed. The next start, or the next minute, must make every
+//! an operation has failed. The next start, or the next try, must make every
 //! shelf usable, with the same ids and the same data.
 #![cfg(compio_sim)]
 
@@ -33,7 +33,9 @@ use ouroblob_types::Uuid;
 
 /// The disk that has data comes between two new ones.
 const DISKS: [(&str, u128); 3] = [("/new1", 11), ("/known", 7), ("/new2", 12)];
-const MINUTE: Duration = Duration::from_secs(60);
+/// Enough for a node to try a shelf again, which it does every 10 seconds.
+const SOON: Duration = Duration::from_secs(20);
+const EIO: i32 = 5;
 
 fn options() -> NodeOptions {
     node_options(1, &DISKS.map(|(dir, _)| (dir, Ssd)))
@@ -156,7 +158,7 @@ async fn check_a_failure_in_the_start(fail: impl Fn(&FaultyMeta)) {
     };
     assert!(!meta.is_armed(), "nothing failed");
     assert!(ctl.shelves().len() >= 2, "it stopped the others: {:?}", ctl.problems());
-    run(&ctl, MINUTE).await;
+    run(&ctl, SOON).await;
     cluster.write_to_all(&ctl).await;
     cluster.check(&ctl).await;
     drop(ctl);
@@ -200,15 +202,20 @@ async fn test_a_process_dies_at_any_operation_on_the_cluster_state() {
     }
 }
 
+/// Counts the operations on the disks when nothing fails.
+async fn disk_ops_of_a_start() -> u64 {
+    let meta = Cluster::new().await.connect();
+    let before = Disk::current().ops(&OpFilter::any());
+    Ctl::start(meta, options()).await.expect("starts");
+    let ops = Disk::current().ops(&OpFilter::any()) - before;
+    assert!(ops > 60, "only {ops} operations");
+    ops
+}
+
 #[compio_sim::test]
 async fn test_the_power_is_cut_at_any_operation_on_the_disks() {
     let disk = Disk::current();
-    let meta = Cluster::new().await.connect();
-    let before = disk.ops(&OpFilter::any());
-    Ctl::start(meta, options()).await.expect("starts");
-    let ops = disk.ops(&OpFilter::any()) - before;
-    assert!(ops > 60, "only {ops} operations");
-    for (n, point) in steps(ops) {
+    for (n, point) in steps(disk_ops_of_a_start().await) {
         let mut cluster = Cluster::new().await;
         let meta = cluster.connect();
         disk.crash_at(n, point, OpFilter::any());
@@ -226,5 +233,12 @@ async fn test_any_operation_on_the_cluster_state_fails() {
     Ctl::start(meta.clone(), options()).await.expect("starts");
     for (n, point) in steps(meta.ops()) {
         check_a_failure_in_the_start(|meta| meta.fail_at(n, point)).await;
+    }
+}
+
+#[compio_sim::test]
+async fn test_any_operation_on_the_disks_fails() {
+    for n in 1..=disk_ops_of_a_start().await {
+        check_a_failure_in_the_start(|_| Disk::current().fail_at(n, EIO, OpFilter::any())).await;
     }
 }
