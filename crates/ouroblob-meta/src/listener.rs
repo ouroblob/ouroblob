@@ -44,3 +44,7 @@ fn apply(cache: &mut Cache, change: &Notification) {
         _ => cache.clear(),
     }
 }
+
+#[cfg(test)]
+#[path = "tests/listener.rs"]
+mod tests;
