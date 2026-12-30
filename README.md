@@ -24,25 +24,36 @@ You need [Rust](https://rustup.rs), and Docker for Oxia:
 ```sh
 docker run -d --name oxia -p 6648:6648 oxia/oxia:0.18.0 oxia standalone
 cargo build --release -p ouroblob-cli
-mkdir -p /tmp/ouroblob/disk1
 ```
 
-Write this to `node.toml`:
+Make a folder that stands for a disk, and the config of the node:
 
-```toml
+```sh
+mkdir -p ~/ouroblob/disk1
+cat > node.toml <<EOF
 id = 1                   # no other node may have the same
-dir = "/tmp/ouroblob"    # each folder in it is a disk
+dir = "$HOME/ouroblob"   # has a folder for each disk
 allow_unmounted = true   # only to try it: without this, a disk must be mounted there
 
 [oxia]
 address = "localhost:6648"
 namespace = "default"    # the only one of a standalone Oxia
+EOF
 ```
+
+Only one folder works there, as a second one would be on the same file system. `/tmp` is often in memory, and then it doesn't work.
 
 Then start the node, and stop it with Ctrl-C:
 
 ```sh
 target/release/ouroblob node node.toml
+```
+
+To start over, delete both the folder and Oxia. If only one of them is gone, the node can refuse the disk:
+
+```sh
+rm -r ~/ouroblob
+docker rm -f oxia
 ```
 
 ## Run it on real disks
