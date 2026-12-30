@@ -2,6 +2,8 @@
 #[allow(dead_code, reason = "what uses it is still to come")]
 mod address;
 #[allow(dead_code, reason = "what uses it is still to come")]
+mod answer;
+#[allow(dead_code, reason = "what uses it is still to come")]
 mod auth;
 mod body;
 #[allow(dead_code, reason = "what uses it is still to come")]
@@ -21,6 +23,8 @@ mod object;
 mod options;
 #[allow(dead_code, reason = "what uses it is still to come")]
 mod payload;
+#[allow(dead_code, reason = "what uses it is still to come")]
+mod request_body;
 #[allow(dead_code, reason = "what uses it is still to come")]
 mod s3_error;
 mod server;

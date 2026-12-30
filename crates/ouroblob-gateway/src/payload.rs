@@ -1,13 +1,7 @@
-use std::future::poll_fn;
-use std::pin::Pin;
-use std::time::Duration;
-
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use bytes::Bytes;
 use hyper::HeaderMap;
-use hyper::body::Body;
-use hyper::body::Incoming;
 use md5::Digest;
 use md5::Md5;
 use sha2::Sha256;
@@ -16,16 +10,14 @@ use crate::checksum::Algorithm;
 use crate::checksum::Checksum;
 use crate::chunks::Chunks;
 use crate::content::Content;
+use crate::request_body::RequestBody;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
 
-/// How long a client may take to send more of a body.
-const PATIENCE: Duration = Duration::from_secs(30);
-
 /// The body of a request. It is decoded and checked while it is read.
 #[derive(Debug)]
-pub(crate) struct Payload {
-    incoming: Incoming,
+pub(crate) struct Payload<'a> {
+    body: &'a mut RequestBody,
     chunks: Option<Chunks>,
     /// How many bytes it has once it is decoded, and how many of them are still to come.
     size: u64,
@@ -44,8 +36,12 @@ pub(crate) struct Digests {
     pub(crate) checksum: Option<(Algorithm, String)>,
 }
 
-impl Payload {
-    pub(crate) fn new(incoming: Incoming, headers: &HeaderMap, content: Content) -> Result<Self, S3Error> {
+impl<'a> Payload<'a> {
+    pub(crate) fn new(
+        body: &'a mut RequestBody,
+        headers: &HeaderMap,
+        content: Content,
+    ) -> Result<Self, S3Error> {
         let (chunks, sha256) = match content {
             Content::Unsigned => (None, None),
             Content::Hash(expected) => (None, Some((Sha256::new(), expected))),
@@ -56,7 +52,7 @@ impl Payload {
                 let size = headers.get("x-amz-decoded-content-length");
                 size.and_then(|size| size.to_str().ok()?.parse().ok())
             }
-            None => incoming.size_hint().exact(),
+            None => body.size(),
         };
         let no_size =
             || S3Error::new(Code::MissingContentLength, "The request must say how long its body is.");
@@ -69,7 +65,7 @@ impl Payload {
             None => None,
         };
         let checksum = Checksum::find(headers)?;
-        Ok(Self { incoming, chunks, size, left: size, md5: Md5::new(), expected_md5, sha256, checksum })
+        Ok(Self { body, chunks, size, left: size, md5: Md5::new(), expected_md5, sha256, checksum })
     }
 
     /// Returns how many bytes it has once it is decoded.
@@ -86,12 +82,12 @@ impl Payload {
             {
                 return self.take(data).map(Some);
             }
-            match (self.next_frame().await?, &mut self.chunks) {
+            match (self.body.read().await?, &mut self.chunks) {
                 (Some(input), Some(chunks)) => chunks.feed(input),
                 (Some(data), None) => return self.take(data).map(Some),
                 (None, None) if self.left == 0 => return Ok(None),
                 (None, Some(chunks)) if self.left == 0 && chunks.is_complete() => return Ok(None),
-                (None, _) => return Err(wrong_size()),
+                (None, _) => return Err(RequestBody::wrong_size()),
             }
         }
     }
@@ -131,7 +127,7 @@ impl Payload {
     }
 
     fn take(&mut self, data: Bytes) -> Result<Bytes, S3Error> {
-        self.left = self.left.checked_sub(data.len() as u64).ok_or_else(wrong_size)?;
+        self.left = self.left.checked_sub(data.len() as u64).ok_or_else(RequestBody::wrong_size)?;
         self.md5.update(&data);
         if let Some((hash, _)) = &mut self.sha256 {
             hash.update(&data);
@@ -141,26 +137,4 @@ impl Payload {
         }
         Ok(data)
     }
-
-    async fn next_frame(&mut self) -> Result<Option<Bytes>, S3Error> {
-        loop {
-            let frame = poll_fn(|cx| Pin::new(&mut self.incoming).poll_frame(cx));
-            let too_slow =
-                |_| S3Error::new(Code::RequestTimeout, "The body of the request did not come in time.");
-            match compio::time::timeout(PATIENCE, frame).await.map_err(too_slow)? {
-                None => return Ok(None),
-                Some(Err(_)) => return Err(wrong_size()),
-                // Trailers of HTTP mean nothing
-                Some(Ok(frame)) => {
-                    if let Ok(data) = frame.into_data() {
-                        return Ok(Some(data));
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn wrong_size() -> S3Error {
-    S3Error::new(Code::IncompleteBody, "The body has another size than the request says.")
 }
