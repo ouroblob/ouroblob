@@ -586,3 +586,30 @@ async fn test_the_trash_is_emptied_of_old_volumes_but_for_the_highest_number() {
     let error = shelf.volume_delete(VolumeId::new(3)).await.expect_err("is gone");
     assert!(matches!(error, Error::NoVolume { .. }), "{error}");
 }
+
+#[compio::test]
+async fn test_a_volume_tells_whether_it_is_in_use_and_when_it_was_closed() {
+    let temp = temp_dir();
+    let before = now_ms();
+    let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
+    let closed = closed_volume(&shelf).await;
+    let open = shelf.volume_create().await.expect("creates one");
+    let id = open.id();
+    assert_eq!(shelf.volume_ids().await.expect("lists them"), [closed, id]);
+    let info = async |shelf: &Shelf, id| shelf.volume_info(id).await.expect("is there");
+    let first = info(&shelf, closed).await;
+    assert_eq!((first.closed, first.in_use, first.kind), (true, false, VolumeKind::Data));
+    assert!((before..=now_ms()).contains(&first.closed_ms));
+    let second = info(&shelf, id).await;
+    assert_eq!((second.closed, second.in_use), (false, true));
+
+    // As after a crash: nobody writes to it, and only its file knows when that ended
+    drop((open, shelf));
+    let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("opens it");
+    let second = info(&shelf, id).await;
+    assert_eq!((second.closed, second.in_use, second.kind), (false, false, VolumeKind::Data));
+    // The clock of a file system is a little behind
+    assert!((before - 100..=now_ms()).contains(&second.closed_ms));
+    let missing = shelf.volume_info(VolumeId::new(9)).await.expect_err("isn't there");
+    assert!(matches!(missing, Error::NoVolume { .. }));
+}
