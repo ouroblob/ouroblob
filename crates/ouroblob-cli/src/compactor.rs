@@ -12,6 +12,7 @@ use ouroblob_meta::OxiaOptions;
 
 use crate::compactor_config::CompactorConfig;
 use crate::error::Error;
+use crate::logs;
 use crate::stop::stop_signal;
 use crate::wait::unless_stopped;
 use crate::wait::until_possible;
@@ -22,7 +23,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// Runs a compactor until a signal stops it. An error is why it can't start.
 pub(crate) fn run(config: &CompactorConfig) -> Result<(), Error> {
     let runtime = Runtime::new().map_err(Error::Runtime)?;
-    runtime.block_on(run_compactor(config.oxia(), config.compactor()))
+    runtime.block_on(logs::write_while(run_compactor(config.oxia(), config.compactor())))
 }
 
 async fn run_compactor(oxia: OxiaOptions, options: CompactorOptions) -> Result<(), Error> {
