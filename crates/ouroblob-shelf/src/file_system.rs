@@ -7,6 +7,9 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use ouroblob_types::Uuid;
+use rustix::fs::AtFlags;
+use rustix::fs::StatxAttributes;
+use rustix::fs::StatxFlags;
 use rustix::ioctl;
 
 use crate::blocking;
@@ -28,6 +31,9 @@ pub struct FileSystem {
     pub uuid: Uuid,
     /// Its size, also of what it keeps for root. It doesn't change with its use.
     pub capacity_bytes: u64,
+    /// Whether something is mounted exactly at the directory. `None` if the
+    /// kernel can't tell, as before Linux 5.8.
+    pub mount_point: Option<bool>,
     /// For people: its type, such as `ext4`. Empty if unknown.
     pub kind: String,
     /// For people: the name of its device, such as `vda2`. Empty if unknown.
@@ -59,6 +65,7 @@ impl FileSystem {
         };
         let capacity_bytes = Space::of(&file).map_err(Error::io(dir))?.total;
 
+        let mount_point = is_mount_point(&file);
         let mount = Mount::of(&file).unwrap_or_default();
         let device = device_name(device_number, &mount.source).unwrap_or_default();
         let serial = fs::canonicalize(Path::new("/sys/class/block").join(&device))
@@ -66,7 +73,7 @@ impl FileSystem {
             .filter(|_| !device.is_empty())
             .and_then(|device| serial_number(&device))
             .unwrap_or_default();
-        Ok(Self { uuid, capacity_bytes, kind: mount.kind, device, serial })
+        Ok(Self { uuid, capacity_bytes, mount_point, kind: mount.kind, device, serial })
     }
 }
 
@@ -99,6 +106,13 @@ fn uuid_from_links(links: &Path, device_number: u64) -> Option<Uuid> {
         let device = fs::metadata(link.path()).ok()?;
         (device.rdev() == device_number && !uuid.is_nil()).then_some(uuid)
     })
+}
+
+/// Whether `file` is where something is mounted, if the kernel can tell.
+fn is_mount_point(file: &File) -> Option<bool> {
+    let found = rustix::fs::statx(file, "", AtFlags::EMPTY_PATH, StatxFlags::empty()).ok()?;
+    let known = found.stx_attributes_mask.contains(StatxAttributes::MOUNT_ROOT);
+    known.then(|| found.stx_attributes.contains(StatxAttributes::MOUNT_ROOT))
 }
 
 /// What the kernel says about a mount.
