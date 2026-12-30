@@ -57,3 +57,7 @@ impl<S: Store> Gateway<S> {
         Ok(self.store.object_delete(bucket, &object.key).await?)
     }
 }
+
+#[cfg(test)]
+#[path = "tests/delete_objects.rs"]
+mod tests;
