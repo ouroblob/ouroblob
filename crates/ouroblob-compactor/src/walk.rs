@@ -26,9 +26,19 @@ use crate::listed::ListedVolumes;
 /// How many records are listed at once.
 const PAGE: usize = 1000;
 
+/// What to do with the chunks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Aim {
+    /// Repair those with only one copy left.
+    LastCopies,
+    /// Repair all that need it, and find out what the damaged volumes have.
+    All,
+}
+
 /// What is the same for all that is found in a bucket.
 #[derive(Clone, Copy, Debug)]
 struct Walk<'a> {
+    aim: Aim,
     /// The shelves that were lost when it began.
     lost: &'a BTreeSet<ShelfId>,
     listed: &'a ListedVolumes,
@@ -42,12 +52,18 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Looks at the copies of all chunks, and repairs them. Also deletes the parts that belong
     /// to nothing. Returns whether it got to the end before more shelves than these were
     /// `lost`.
-    pub(crate) async fn walk(&self, lost: &BTreeSet<ShelfId>) -> Result<bool, Error> {
-        self.catalog.part_clean(self.options.min_age).await?;
-        let listed = ListedVolumes::new(self.known.damaged());
+    pub(crate) async fn walk(&self, aim: Aim, lost: &BTreeSet<ShelfId>) -> Result<bool, Error> {
+        let listed = match aim {
+            Aim::LastCopies => ListedVolumes::default(),
+            Aim::All => {
+                self.catalog.part_clean(self.options.min_age).await?;
+                ListedVolumes::new(self.known.damaged())
+            }
+        };
         self.parts_note(&listed).await?;
         for (bucket, record) in self.catalog.bucket_list().await? {
             let walk = Walk {
+                aim,
                 lost,
                 listed: &listed,
                 bucket: &bucket,
@@ -129,6 +145,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             for (name, object) in &page.objects {
                 let owner = ChunkOwner::object(walk.bucket_id, name)?;
                 if !self.object_repair(walk, &owner, object).await?
+                    && walk.aim == Aim::All
                     && self.catalog.object_drop_empty(walk.bucket, name, self.options.min_age).await?
                 {
                     let (bucket, id) = (walk.bucket, object.id);
@@ -183,7 +200,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let is_grouped = |chunk: &&Chunk| {
             chunk.offsets.iter().any(|offset| self.survey.borrow().is_grouped(VolumeKey::from(*offset)))
         };
-        for chunk in chunks.iter().filter(|chunk| !is_grouped(chunk)) {
+        let is_meant = |chunk: &&Chunk| walk.aim == Aim::All || self.copies_left(chunk) == 1;
+        for chunk in chunks.iter().filter(|chunk| !is_grouped(chunk) && is_meant(chunk)) {
             if let Err(error) = self.chunk_repair(owner, chunk, walk.replicas).await {
                 self.note_problem();
                 tracing::warn!(%owner, %error, "can't repair a chunk");

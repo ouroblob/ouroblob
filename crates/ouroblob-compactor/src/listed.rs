@@ -15,7 +15,7 @@ use crate::known::Known;
 ///
 /// They must have been old enough before it begins that no new record can list them. A
 /// chunk that a record lists goes to no other record, so each record must be seen once.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct ListedVolumes(RefCell<BTreeMap<VolumeKey, bool>>);
 
 impl ListedVolumes {

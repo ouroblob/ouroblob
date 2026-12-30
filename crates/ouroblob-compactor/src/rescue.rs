@@ -22,15 +22,16 @@ const ATTEMPTS: u32 = 3;
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Writes anew what is used of the groups that have lost or damaged volumes, first of
-    /// those with the fewest volumes left. One that fails doesn't stop the others, and is
-    /// tried again later and later. Returns whether it got to the end before more shelves
-    /// were lost.
-    pub(crate) async fn groups_rescue(&self, shelves: &BTreeSet<ShelfId>) -> bool {
+    /// those with the fewest volumes left, or only of those that can't lose one more. One
+    /// that fails doesn't stop the others, and is tried again later and later. Returns
+    /// whether it got to the end before more shelves were lost.
+    pub(crate) async fn groups_rescue(&self, shelves: &BTreeSet<ShelfId>, only_last: bool) -> bool {
         let mut damaged = Vec::new();
         let groups = self.survey.borrow().all_groups();
         for group in &groups {
             let lost = self.group_lost(group);
-            if lost > 0 || self.has_damaged(group) {
+            let least = if only_last { group.parity.len() } else { 1 };
+            if lost >= least || (!only_last && self.has_damaged(group)) {
                 damaged.push((lost, group.clone()));
             }
         }

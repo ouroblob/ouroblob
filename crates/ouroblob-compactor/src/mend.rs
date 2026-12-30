@@ -11,6 +11,7 @@ use ouroblob_types::ShelfId;
 use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
+use crate::walk::Aim;
 
 /// When everything was looked at the last time.
 #[derive(Debug)]
@@ -66,7 +67,15 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Returns whether it got to the end before more shelves were lost.
     async fn mend_with(&self, lost: &BTreeSet<ShelfId>) -> Result<bool, Error> {
         self.survey_take().await?;
+        let is_new = self.mended.borrow().as_ref().is_none_or(|last| !lost.is_subset(&last.lost));
+        // What the next loss could destroy goes first
+        if !lost.is_empty() && is_new {
+            let is_done = self.walk(Aim::LastCopies, lost).await? && self.groups_rescue(lost, true).await;
+            if !is_done {
+                return Ok(false);
+            }
+        }
         // A copy takes far less time than to restore as much from a group
-        Ok(self.walk(lost).await? && self.groups_rescue(lost).await)
+        Ok(self.walk(Aim::All, lost).await? && self.groups_rescue(lost, false).await)
     }
 }

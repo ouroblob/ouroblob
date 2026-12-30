@@ -47,6 +47,12 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         Ok(())
     }
 
+    /// Returns how many copies of a chunk are on shelves that aren't lost.
+    pub(crate) fn copies_left(&self, chunk: &Chunk) -> usize {
+        let is_lost = |offset: &&Offset| self.shelves.presence(offset.shelf) == Presence::Lost;
+        chunk.offsets.iter().filter(|offset| !is_lost(offset)).count()
+    }
+
     /// Writes more copies of a chunk next to those that are `kept`, as far as there are
     /// nodes for them, and returns where they are.
     async fn copies_add(
