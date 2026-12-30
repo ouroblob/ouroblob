@@ -1,0 +1,43 @@
+use ouroblob_types::Offset;
+
+use crate::VolumeKey;
+
+/// Why something couldn't be done now. A later round tries it again.
+#[must_use]
+#[non_exhaustive]
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The catalog failed.
+    #[error(transparent)]
+    Catalog(#[from] ouroblob_catalog::Error),
+    /// A node can't be reached, or failed.
+    #[error("a node failed: {0}")]
+    Node(String),
+    /// No node has the shelf.
+    #[error("no node has the shelf of volume {0}")]
+    Away(VolumeKey),
+    /// A volume has something that can't be read or understood.
+    #[error("volume {volume} is damaged: {reason}")]
+    Damaged {
+        /// The volume.
+        volume: VolumeKey,
+        /// What is wrong with it.
+        reason: String,
+    },
+    /// The data of a chunk isn't what the catalog says.
+    #[error("the chunk at {offset} has {found} bytes, not {expected}")]
+    WrongLength {
+        /// Where the chunk is.
+        offset: Offset,
+        /// How many it should have.
+        expected: u64,
+        /// How many it has.
+        found: u64,
+    },
+    /// There is no node for one more copy.
+    #[error("no other node has room")]
+    NoRoom,
+    /// It took too long to tell the catalog about new data, which may be deleted soon.
+    #[error("it took too long to write new data")]
+    TooSlow,
+}

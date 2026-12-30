@@ -1,0 +1,47 @@
+use bytes::Bytes;
+use futures_util::stream::LocalBoxStream;
+use ouroblob_types::NodeId;
+use ouroblob_types::Offset;
+use ouroblob_types::ShelfId;
+
+use crate::Error;
+use crate::ListedChunk;
+use crate::VolumeInfo;
+use crate::VolumeKey;
+
+/// What the nodes do for the compactor. No call takes forever, whatever happens to a
+/// node.
+#[allow(async_fn_in_trait, reason = "it is used on one thread, so its futures need no Send")]
+pub trait Nodes {
+    /// Returns the volumes of a shelf.
+    ///
+    /// # Errors
+    ///
+    /// When no node has the shelf, or its node fails.
+    async fn volume_list(&self, shelf: ShelfId) -> Result<Vec<VolumeInfo>, Error>;
+
+    /// Goes through the chunks of a volume that nobody writes to any more, in their
+    /// order. If it ends without an error, these were all.
+    fn chunk_list(&self, volume: VolumeKey) -> LocalBoxStream<'_, Result<ListedChunk, Error>>;
+
+    /// Moves a volume to the trash of its shelf. One that is gone already is fine.
+    ///
+    /// # Errors
+    ///
+    /// When no node has the shelf, or its node fails. It may be done all the same.
+    async fn volume_delete(&self, volume: VolumeKey) -> Result<(), Error>;
+
+    /// Reads a chunk, and checks it.
+    ///
+    /// # Errors
+    ///
+    /// When no node has the shelf, its node fails, or the chunk is damaged.
+    async fn chunk_read(&self, offset: Offset) -> Result<Bytes, Error>;
+
+    /// Writes a chunk to a node, and returns where it is. It is on disk then.
+    ///
+    /// # Errors
+    ///
+    /// When the node fails. The chunk may be there all the same, and nobody knows it.
+    async fn chunk_write(&self, node: NodeId, owner: Bytes, data: Bytes) -> Result<Offset, Error>;
+}

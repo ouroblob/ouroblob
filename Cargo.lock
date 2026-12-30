@@ -2258,6 +2258,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ouroblob-compactor"
+version = "0.0.1"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "ouroblob-catalog",
+ "ouroblob-types",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "ouroblob-gateway"
 version = "0.0.1"
 dependencies = [
