@@ -33,3 +33,27 @@ allowPrivilegeEscalation: false
 readOnlyRootFilesystem: true
 capabilities: {drop: [ALL]}
 {{- end }}
+
+{{- define "ouroblob.image" -}}
+{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
+{{- end }}
+
+{{/* How to reach the state of the cluster. */}}
+{{- define "ouroblob.oxiaConfig" -}}
+[oxia]
+{{- if .Values.oxia.address }}
+address = {{ .Values.oxia.address | quote }}
+namespace = {{ .Values.oxia.namespace | quote }}
+{{- else }}
+address = "{{ include "ouroblob.name" (dict "root" . "part" "oxia") }}:6648"
+namespace = "default"
+{{- end }}
+{{- end }}
+
+{{- define "ouroblob.nodeConfig" -}}
+index = ${POD_INDEX}
+zone = {{ .Values.node.zone | quote }}
+allow_unmounted = {{ .Values.node.allowUnmounted }}
+
+{{ include "ouroblob.oxiaConfig" . }}
+{{- end }}

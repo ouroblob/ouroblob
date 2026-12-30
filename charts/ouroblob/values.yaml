@@ -1,3 +1,27 @@
+image:
+  repository: ouroblob
+  # Empty for the version of the chart.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# The nodes, which keep the data.
+node:
+  replicas: 3
+  # How many volumes each of them has, and how large. Each must be a disk of its own.
+  # The number can not be changed later.
+  disks: 1
+  diskSize: 100Gi
+  # Empty for the default class of the cluster.
+  storageClass: ""
+  # Takes volumes that are directories of a larger disk, as in kind. Only to try it out.
+  allowUnmounted: false
+  # Where the nodes are, so that copies can be in different zones.
+  zone: ""
+  # A node that stops ends its calls and closes its volumes first.
+  terminationGracePeriodSeconds: 60
+  resources:
+    requests: {cpu: 500m, memory: 1Gi}
+
 # The state of the cluster.
 oxia:
   # Where an Oxia runs, such as `oxia:6648`, and the namespace to use in it. Without an

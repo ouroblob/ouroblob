@@ -1,0 +1,94 @@
+{{- $part := dict "root" . "part" "node" }}
+{{- $name := include "ouroblob.name" $part }}
+{{- $node := .Values.node }}
+{{- $config := include "ouroblob.nodeConfig" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels: {{- include "ouroblob.labels" $part | nindent 4 }}
+data:
+  node.toml: | {{- $config | nindent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "ouroblob.labels" $part | nindent 4 }}
+spec:
+  clusterIP: None
+  # The nodes tell in Oxia whether they run
+  publishNotReadyAddresses: true
+  selector: {{- include "ouroblob.selector" $part | nindent 4 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  labels: {{- include "ouroblob.labels" $part | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{- include "ouroblob.selector" $part | nindent 6 }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels: {{- include "ouroblob.labels" $part | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  replicas: {{ $node.replicas }}
+  # They don't wait for each other to start, but an upgrade takes one at a time
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels: {{- include "ouroblob.selector" $part | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "ouroblob.selector" $part | nindent 8 }}
+      annotations:
+        ouroblob/config: {{ sha256sum $config }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ $node.terminationGracePeriodSeconds }}
+      securityContext: {{- include "ouroblob.podSecurity" . | nindent 8 }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: {{- include "ouroblob.selector" $part | nindent 20 }}
+      containers:
+        - name: node
+          image: {{ include "ouroblob.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [node, /etc/ouroblob/node.toml]
+          env:
+            - name: POD_INDEX
+              valueFrom:
+                fieldRef: {fieldPath: "metadata.labels['apps.kubernetes.io/pod-index']"}
+          resources: {{- toYaml $node.resources | nindent 12 }}
+          securityContext: {{- include "ouroblob.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - {name: config, mountPath: /etc/ouroblob}
+            {{- range $disk := until (int $node.disks) }}
+            - {name: disk{{ $disk }}, mountPath: /ouroblob/disk{{ $disk }}}
+            {{- end }}
+      volumes:
+        - name: config
+          configMap: {name: {{ $name }}}
+  volumeClaimTemplates:
+    {{- range $disk := until (int $node.disks) }}
+    - metadata:
+        name: disk{{ $disk }}
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with $node.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests: {storage: {{ $node.diskSize }}}
+    {{- end }}
