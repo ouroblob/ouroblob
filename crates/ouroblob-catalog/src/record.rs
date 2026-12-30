@@ -17,6 +17,33 @@ pub struct BucketRecord {
     pub created_ms: u64,
     /// How many copies its chunks have.
     pub replicas: u32,
+    /// Which pages of other origins may use it. The first rule that fits counts.
+    pub cors: Vec<CorsRule>,
+}
+
+/// Says that browsers may send some requests from pages of other origins. In an origin or a
+/// header, one `*` stands for anything.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CorsRule {
+    /// How the user calls it.
+    pub id: Option<String>,
+    /// The origins of the pages.
+    pub origins: Vec<String>,
+    /// The methods of the requests.
+    pub methods: Vec<String>,
+    /// The headers that the requests may have.
+    pub headers: Vec<String>,
+    /// The headers of the answers that the pages may read.
+    pub exposed: Vec<String>,
+    /// For how many seconds a browser may remember this.
+    pub max_age: Option<u32>,
+}
+
+/// New settings of a bucket, which replace the old ones of that kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BucketChange {
+    /// Goes to [`BucketRecord::cors`].
+    Cors(Vec<CorsRule>),
 }
 
 /// A piece of the data of an object or a part.

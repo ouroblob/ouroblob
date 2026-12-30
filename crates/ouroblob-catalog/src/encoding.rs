@@ -15,6 +15,7 @@ use prost::Message;
 use crate::BucketRecord;
 use crate::Chunk;
 use crate::Contents;
+use crate::CorsRule;
 use crate::Error;
 use crate::NewPart;
 use crate::NewUpload;
@@ -34,6 +35,27 @@ struct StoredBucket {
     replicas: u32,
     #[prost(bool, tag = "4")]
     deleting: bool,
+    #[prost(message, repeated, tag = "5")]
+    cors: Vec<StoredCorsRule>,
+    /// Empty if nobody has set them.
+    #[prost(bytes = "vec", tag = "6")]
+    cors_change: Vec<u8>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct StoredCorsRule {
+    #[prost(string, optional, tag = "1")]
+    id: Option<String>,
+    #[prost(string, repeated, tag = "2")]
+    origins: Vec<String>,
+    #[prost(string, repeated, tag = "3")]
+    methods: Vec<String>,
+    #[prost(string, repeated, tag = "4")]
+    headers: Vec<String>,
+    #[prost(string, repeated, tag = "5")]
+    exposed: Vec<String>,
+    #[prost(uint32, optional, tag = "6")]
+    max_age: Option<u32>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -153,6 +175,8 @@ pub(crate) struct Bucket {
     pub(crate) record: BucketRecord,
     /// Whether somebody is about to delete it, unless something is written into it.
     pub(crate) deleting: bool,
+    /// Tells the last change of the rules for other origins from others, if there was one.
+    pub(crate) cors_change: Option<Uuid>,
 }
 
 /// All that the record of an upload has.
@@ -238,21 +262,36 @@ fn to_chunks(chunks: Vec<StoredChunk>) -> Vec<Chunk> {
 // one, whatever it replaces.
 
 pub(crate) fn encode_bucket(bucket: &Bucket, old: &[u8]) -> Vec<u8> {
-    let Bucket { record, deleting } = bucket;
+    let Bucket { record, deleting, cors_change } = bucket;
+    let rule = |rule: &CorsRule| {
+        let CorsRule { id, origins, methods, headers, exposed, max_age } = rule.clone();
+        StoredCorsRule { id, origins, methods, headers, exposed, max_age }
+    };
     let stored = StoredBucket {
         id: record.id.into(),
         created_ms: record.created_ms,
         replicas: record.replicas,
         deleting: *deleting,
+        cors: record.cors.iter().map(rule).collect(),
+        cors_change: cors_change.map(Vec::from).unwrap_or_default(),
     };
     keep_unknown::<StoredBucket>(stored.encode_to_vec(), old)
 }
 
 pub(crate) fn decode_bucket(key: &str, value: &[u8]) -> Result<Bucket, Error> {
     let bucket: StoredBucket = read_record(key, value)?;
-    let record =
-        BucketRecord { id: id(key, &bucket.id)?, created_ms: bucket.created_ms, replicas: bucket.replicas };
-    Ok(Bucket { record, deleting: bucket.deleting })
+    let rule = |rule: StoredCorsRule| {
+        let StoredCorsRule { id, origins, methods, headers, exposed, max_age } = rule;
+        CorsRule { id, origins, methods, headers, exposed, max_age }
+    };
+    let record = BucketRecord {
+        id: id(key, &bucket.id)?,
+        created_ms: bucket.created_ms,
+        replicas: bucket.replicas,
+        cors: bucket.cors.into_iter().map(rule).collect(),
+    };
+    let cors_change = optional_id(key, &bucket.cors_change)?;
+    Ok(Bucket { record, deleting: bucket.deleting, cors_change })
 }
 
 pub(crate) fn encode_object(object: &ObjectRecord, old: &[u8]) -> Vec<u8> {

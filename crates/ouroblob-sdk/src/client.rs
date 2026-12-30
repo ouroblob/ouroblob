@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use ouroblob_catalog::BucketChange;
 use ouroblob_catalog::BucketRecord;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Headers;
@@ -78,7 +79,7 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
     /// When it exists, the name is not allowed, or the catalog fails.
     pub async fn bucket_create(&self, bucket: &str) -> Result<Bucket, Error> {
         let record = self.catalog.bucket_create(bucket).await?;
-        Ok(Bucket::new(bucket.to_owned(), &record))
+        Ok(Bucket::new(bucket.to_owned(), record))
     }
 
     /// Returns a bucket.
@@ -88,7 +89,7 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
     /// When there is no such bucket, or the catalog fails.
     pub async fn bucket_get(&self, bucket: &str) -> Result<Bucket, Error> {
         let record = self.bucket_find(bucket, Read::Cached).await?;
-        Ok(Bucket::new(bucket.to_owned(), &record))
+        Ok(Bucket::new(bucket.to_owned(), record))
     }
 
     /// Returns all buckets, in the order of their names.
@@ -98,7 +99,7 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
     /// When the catalog fails.
     pub async fn bucket_list(&self) -> Result<Vec<Bucket>, Error> {
         let buckets = self.catalog.bucket_list().await?;
-        Ok(buckets.into_iter().map(|(name, record)| Bucket::new(name, &record)).collect())
+        Ok(buckets.into_iter().map(|(name, record)| Bucket::new(name, record)).collect())
     }
 
     /// Deletes a bucket.
@@ -108,6 +109,17 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
     /// When there is no such bucket, it has objects or uploads, or the catalog fails.
     pub async fn bucket_delete(&self, bucket: &str) -> Result<(), Error> {
         Ok(self.catalog.bucket_delete(bucket).await?)
+    }
+
+    /// Replaces the settings of one kind of a bucket, and nothing else of it. Other processes
+    /// may go by the old ones for some milliseconds, or for up to 10 seconds if they lose
+    /// their connection to the catalog.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such bucket, or the catalog fails.
+    pub async fn bucket_configure(&self, bucket: &str, change: BucketChange) -> Result<(), Error> {
+        Ok(self.catalog.bucket_configure(bucket, change).await?)
     }
 
     /// Returns what is known about an object.

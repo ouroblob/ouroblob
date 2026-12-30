@@ -4,6 +4,7 @@ use ouroblob_types::Offset;
 use ouroblob_types::Uuid;
 
 use crate::Archives;
+use crate::BucketChange;
 use crate::BucketRecord;
 use crate::Chunk;
 use crate::ChunkOwner;
@@ -120,6 +121,16 @@ pub trait Catalog: Archives + Groups {
     ///
     /// When there is no such bucket, it isn't empty, or the store fails.
     async fn bucket_delete(&self, bucket: &str) -> Result<(), Error>;
+
+    /// Replaces the settings of one kind of a bucket, and nothing else of it.
+    ///
+    /// If somebody else replaces the same settings or deletes the bucket at the same moment,
+    /// this counts as done just before that.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such bucket, or the store fails.
+    async fn bucket_configure(&self, bucket: &str, change: BucketChange) -> Result<(), Error>;
 
     /// Writes an object, and returns the one that it has replaced.
     ///

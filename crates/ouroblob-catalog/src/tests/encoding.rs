@@ -42,7 +42,16 @@ fn objects() -> [ObjectRecord; 2] {
 }
 
 fn bucket() -> Bucket {
-    Bucket { record: BucketRecord { id: ID, created_ms: 6, replicas: 3 }, deleting: true }
+    let rule = CorsRule {
+        id: Some("i".into()),
+        origins: vec!["o".into()],
+        methods: vec!["m".into()],
+        headers: vec!["h".into()],
+        exposed: vec!["e".into()],
+        max_age: Some(9),
+    };
+    let record = BucketRecord { id: ID, created_ms: 6, replicas: 3, cors: vec![rule] };
+    Bucket { record, deleting: true, cors_change: Some(ID) }
 }
 
 fn upload(completing: Option<Completing>) -> StartedUpload {
@@ -66,8 +75,16 @@ fn test_the_bytes_of_the_records_do_not_change() {
     let id = "\x0a\x100123456789abcdef";
     let maps = "\x2a\x06\x0a\x01k\x12\x01h\x32\x06\x0a\x01k\x12\x01m";
     let chunk = "\x08\x05\x12\x06\x08\x01\x10\x02\x18\x04\x1dabcd";
-    assert_eq!(encode_bucket(&bucket(), &[]), format!("{id}\x10\x06\x18\x03\x20\x01").as_bytes());
     let replaced = "\x72\x100123456789abcdef";
+    // As 0.1.0 has written it
+    let old = format!("{id}\x10\x06\x18\x03\x20\x01");
+    let mut without = Bucket { cors_change: None, ..bucket() };
+    without.record.cors.clear();
+    assert_eq!(encode_bucket(&without, &[]), old.as_bytes());
+    assert_eq!(decode_bucket(KEY, old.as_bytes()).expect("a bucket"), without);
+    let rule = "\x2a\x11\x0a\x01i\x12\x01o\x1a\x01m\x22\x01h\x2a\x01e\x30\x09";
+    let new = format!("{old}{rule}\x32\x100123456789abcdef");
+    assert_eq!(encode_bucket(&bucket(), &[]), new.as_bytes());
     let start = format!("{id}\x10\x06\x18\x05\x22\x01e{maps}");
     let part_ref = "\x42\x100123456789abcdef\x4a\x0a\x08\x03\x10\x05\x1a\x01p\x22\x01d";
     for (object, contents) in [(chunks, format!("\x3a\x0f{chunk}")), (parts, part_ref.to_owned())] {
