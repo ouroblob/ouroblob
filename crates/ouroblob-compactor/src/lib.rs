@@ -9,6 +9,7 @@ mod nodes;
 mod options;
 mod rate;
 mod volume;
+mod volume_chunks;
 
 pub use error::Error;
 pub use grpc_nodes::GrpcNodes;

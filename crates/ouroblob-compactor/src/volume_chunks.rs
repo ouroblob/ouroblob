@@ -1,0 +1,59 @@
+use futures_util::StreamExt;
+use futures_util::stream::Stream;
+use ouroblob_catalog::Catalog;
+use ouroblob_catalog::Chunk;
+use ouroblob_catalog::ChunkOwner;
+
+use crate::Error;
+use crate::ListedChunk;
+use crate::Nodes;
+use crate::VolumeKey;
+use crate::rate::Rate;
+
+/// How many chunks are looked up in the catalog at the same time.
+const LOOKUPS: usize = 32;
+
+/// A chunk in a volume that its owner lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UsedChunk {
+    pub(crate) listed: ListedChunk,
+    pub(crate) owner: ChunkOwner,
+    /// The chunk as its owner lists it, with all its copies.
+    pub(crate) chunk: Chunk,
+}
+
+/// Goes through the chunks of a volume that nobody writes to any more, and returns
+/// those that are used.
+///
+/// If it ends without an error, all others are not used, and if they are old enough,
+/// they never will be. After an error, nobody knows: whatever can't be read or
+/// understood, or looked up, counts as used.
+pub(crate) fn used_chunks<'a, C: Catalog, N: Nodes>(
+    catalog: &'a C,
+    nodes: &'a N,
+    rate: &'a Rate,
+    volume: VolumeKey,
+) -> impl Stream<Item = Result<UsedChunk, Error>> + 'a {
+    let paced = nodes.chunk_list(volume).then(move |listed| async move {
+        if let Ok(ListedChunk { length, owner, .. }) = &listed {
+            rate.take(length + owner.len() as u64).await;
+        }
+        listed
+    });
+    let looked_up = paced.map(move |listed| async move { look_up(catalog, volume, listed?).await });
+    looked_up.buffered(LOOKUPS).filter_map(async |found| found.transpose())
+}
+
+async fn look_up<C: Catalog>(
+    catalog: &C,
+    volume: VolumeKey,
+    listed: ListedChunk,
+) -> Result<Option<UsedChunk>, Error> {
+    let owner = str::from_utf8(&listed.owner).ok().and_then(|owner| owner.parse::<ChunkOwner>().ok());
+    let owner = owner.ok_or_else(|| Error::Damaged {
+        volume,
+        reason: format!("nobody knows whose the chunk at {} is", listed.offset),
+    })?;
+    let found = catalog.chunk_find(&owner, listed.offset).await?;
+    Ok(found.map(|chunk| UsedChunk { listed, owner, chunk }))
+}
