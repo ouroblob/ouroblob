@@ -52,3 +52,9 @@ pub enum Error {
         reason: &'static str,
     },
 }
+
+impl Error {
+    pub(crate) fn io(path: impl Into<PathBuf>) -> impl FnOnce(io::Error) -> Self {
+        move |source| Self::Io { path: path.into(), source }
+    }
+}

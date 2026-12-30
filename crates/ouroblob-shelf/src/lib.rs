@@ -3,11 +3,13 @@
 
 #[cfg(not(compio_sim))]
 mod blocking;
-#[allow(dead_code, reason = "opening a shelf needs it")]
 mod directory;
 mod error;
 mod format;
-#[allow(dead_code, reason = "opening a shelf needs it")]
+mod shelf;
 mod shelf_meta;
 
 pub use error::Error;
+pub use shelf::Shelf;
+pub use shelf::ShelfInfo;
+pub use shelf::ShelfOptions;
