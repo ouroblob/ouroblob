@@ -110,7 +110,10 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 return Ok(true);
             }
             found.deleting = false;
-            self.store.record_put(&key, encode_bucket(&found), Some(stored.version)).await?;
+            // Whoever wants to delete it has to begin again then, and sees what was written
+            if self.store.record_put(&key, encode_bucket(&found), Some(stored.version)).await?.is_some() {
+                return Ok(true);
+            }
         }
     }
 
