@@ -10,6 +10,7 @@ mod group_steps;
 mod node;
 mod nodes;
 mod other_chunk;
+mod quiet;
 mod repair;
 mod scene;
 mod walk;
