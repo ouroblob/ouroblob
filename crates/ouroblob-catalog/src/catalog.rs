@@ -228,6 +228,22 @@ pub trait Catalog: Groups {
     /// When the store fails.
     async fn part_get(&self, upload: Uuid, part: &PartRef, read: Read) -> Result<Option<PartRecord>, Error>;
 
+    /// Returns the parts with these numbers and etags, to complete an upload with them.
+    /// Unlike [`Self::part_list`], it also works when the object was already made from
+    /// this upload: then it has only the parts of the object.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such upload and no such object, a part isn't there or has
+    /// another etag, or the store fails.
+    async fn upload_parts(
+        &self,
+        bucket: &str,
+        name: &str,
+        upload: Uuid,
+        parts: &[(u32, String)],
+    ) -> Result<Vec<PartRecord>, Error>;
+
     /// Makes an object from the parts with these numbers and etags, and returns the
     /// one that it has replaced, as [`Self::object_commit`] does. `etag` and
     /// `checksum` are those of the object. The upload is gone then, and so are its

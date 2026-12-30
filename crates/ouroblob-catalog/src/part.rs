@@ -150,6 +150,13 @@ impl<S: Meta + Records> RecordCatalog<S> {
         Ok(deleted)
     }
 
+    /// Returns the part that an upload can be completed with, if it has this etag.
+    pub(crate) async fn part_with(&self, upload: Uuid, number: u32, etag: &str) -> Result<PartRecord, Error> {
+        let found = self.part_find(&key::part(upload, number)?).await?;
+        let last = found.and_then(|(mut part, _)| part.versions.pop()).map(|version| version.record);
+        last.filter(|last| last.part.etag == etag).ok_or(Error::InvalidPart { number })
+    }
+
     /// Makes sure that a part with this etag doesn't change any more.
     pub(crate) async fn part_seal(&self, upload: Uuid, number: u32, etag: &str) -> Result<PartRef, Error> {
         let key = key::part(upload, number)?;

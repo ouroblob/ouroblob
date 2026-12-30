@@ -134,6 +134,16 @@ impl<S: Meta + Records> Catalog for RecordCatalog<S> {
         self.part_get(upload, part, read).await
     }
 
+    async fn upload_parts(
+        &self,
+        bucket: &str,
+        name: &str,
+        upload: Uuid,
+        parts: &[(u32, String)],
+    ) -> Result<Vec<PartRecord>, Error> {
+        self.upload_parts(bucket, name, upload, parts).await
+    }
+
     async fn upload_complete(
         &self,
         bucket: &str,

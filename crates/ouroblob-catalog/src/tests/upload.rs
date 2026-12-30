@@ -101,6 +101,15 @@ pub(crate) async fn test_an_object_is_made_from_the_parts_of_an_upload(store: &i
     assert_eq!(list(2, 1).await, [(5, part(51))]);
     assert_eq!(etag_of(&catalog, &bucket, "a/b", Read::Fresh).await, etag_text(1));
 
+    let find = async |parts: &[(u32, u64)]| {
+        let parts: Vec<_> = parts.iter().map(|(number, data)| (*number, data.to_string())).collect();
+        let found = catalog.upload_parts(&bucket, "a/b", upload, &parts).await;
+        found.map(|found| found.into_iter().map(|found| found.part).collect::<Vec<_>>())
+    };
+    assert_eq!(find(&[(2, 20), (5, 51)]).await.expect("finds them"), [part(20), part(51)]);
+    let result = find(&[(2, 20), (5, 50)]).await;
+    assert!(matches!(result, Err(Error::InvalidPart { number: 5 })), "{result:?}");
+
     let replaced = complete(&catalog, &bucket, "a/b", upload, &[(2, 20), (5, 51)]).await;
     assert_eq!(etag(replaced.expect("completes it")), etag_text(1));
     let made = catalog.object_get(&bucket, "a/b", Read::Cached).await.expect("reads it").expect("is there");
@@ -112,9 +121,12 @@ pub(crate) async fn test_an_object_is_made_from_the_parts_of_an_upload(store: &i
 
     let again = complete(&catalog, &bucket, "a/b", upload, &[(2, 20), (5, 51)]).await;
     assert_eq!(again.expect("it is completed"), None);
+    assert_eq!(find(&[(2, 20), (5, 51)]).await.expect("the object has them"), [part(20), part(51)]);
     assert_no_upload(catalog.part_commit(&bucket, "a/b", upload, 1, part(1)).await);
     assert_no_upload(catalog.part_list(&bucket, "a/b", upload, 0, 10).await);
     assert_no_upload(catalog.upload_abort(&bucket, "a/b", upload).await);
+    catalog.object_delete(&bucket, "a/b", None).await.expect("deletes it");
+    assert_no_upload(find(&[(2, 20)]).await);
 }
 
 fn etag_text(number: u64) -> Option<String> {

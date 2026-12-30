@@ -21,6 +21,7 @@ use crate::Contents;
 use crate::Error;
 use crate::NewUpload;
 use crate::ObjectRecord;
+use crate::PartRecord;
 use crate::PartRef;
 use crate::RecordCatalog;
 use crate::Upload;
@@ -91,6 +92,26 @@ impl<S: Meta + Records> RecordCatalog<S> {
         }
         uploads.truncate(limit);
         Ok(uploads)
+    }
+
+    pub(crate) async fn upload_parts(
+        &self,
+        bucket: &str,
+        name: &str,
+        upload: Uuid,
+        parts: &[(u32, String)],
+    ) -> Result<Vec<PartRecord>, Error> {
+        let key = key::object(bucket, name)?;
+        let mut found = Vec::with_capacity(parts.len());
+        for page in parts.chunks(PAGE) {
+            let finds = page.iter().map(|(number, etag)| self.part_with(upload, *number, etag));
+            found.extend(join_all(finds).await);
+        }
+        // Only after that, as the parts go away after the upload
+        if self.upload_find(&key, upload).await?.is_none() && !self.object_is_from(&key, upload).await? {
+            return Err(Error::NoSuchUpload { upload });
+        }
+        found.into_iter().collect()
     }
 
     #[allow(clippy::too_many_arguments, reason = "each of them is something else")]

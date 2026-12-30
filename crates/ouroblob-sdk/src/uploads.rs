@@ -32,6 +32,19 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
         Ok(Upload { bucket: bucket.to_owned(), name: name.to_owned(), id })
     }
 
+    /// Returns the parts with these numbers and etags, to complete the upload with them.
+    /// It also works when the object was already made from this upload.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such upload and no such object, a part isn't there with its etag,
+    /// or the catalog fails.
+    pub async fn upload_parts(&self, upload: &Upload, parts: &[(u32, String)]) -> Result<Vec<Part>, Error> {
+        let Upload { bucket, name, id } = upload;
+        let found = self.catalog.upload_parts(bucket, name, *id, parts).await?;
+        Ok(parts.iter().zip(found).map(|((number, _), record)| Part::new(*number, record)).collect())
+    }
+
     /// Makes an object from the parts with these numbers and etags, and ends the
     /// upload. `etag` and `checksum` are those of the object.
     ///
