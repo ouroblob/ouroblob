@@ -1,6 +1,5 @@
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashSet;
@@ -36,6 +35,7 @@ use ouroblob_meta::ShelfState;
 use ouroblob_meta::ShelfStats;
 use ouroblob_meta::ShelfStatus;
 use ouroblob_shelf::Directory;
+use ouroblob_shelf::Load;
 use ouroblob_shelf::Reservation;
 use ouroblob_shelf::Shelf;
 use ouroblob_types::Disk;
@@ -681,8 +681,7 @@ impl<M: Meta> Ctl<M> {
     }
 
     /// Reserves a volume on that kind of disk. Of the shelves that work and have
-    /// room, it takes the one with the fewest volumes being written, and among
-    /// those the one with the most free space.
+    /// room, each gets as many of those being written as it has of the free space.
     ///
     /// # Errors
     ///
@@ -698,6 +697,8 @@ impl<M: Meta> Ctl<M> {
     ///
     /// When there is no such shelf.
     pub fn reserve_elsewhere(&self, disk: Disk, len: u64, avoid: &[ShelfId]) -> Result<Reservation, Error> {
+        // Those with more free space get more, in proportion
+        let share = |load: &Load| (load.writing + 1) as f64 / load.free_bytes as f64;
         // What it needs more than others
         let extra = len.saturating_sub(VOLUME);
         let slots = self.slots.borrow();
@@ -712,7 +713,7 @@ impl<M: Meta> Ctl<M> {
             .map(|shelf| (shelf, shelf.load()))
             .filter(|(_, load)| !load.failing && !load.full)
             .filter(|(_, load)| has_room(load.free_bytes.saturating_sub(extra), load.writing))
-            .min_by_key(|(_, load)| (load.writing, Reverse(load.free_bytes)))
+            .min_by(|(_, a), (_, b)| share(a).total_cmp(&share(b)))
             .map(|(shelf, _)| shelf.volume_reserve())
             .ok_or(Error::NoShelf { disk })
     }

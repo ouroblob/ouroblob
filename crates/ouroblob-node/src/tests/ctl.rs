@@ -352,13 +352,13 @@ async fn start_with_disks(disks: &[u32]) -> Ctl<MemoryMeta> {
 }
 
 #[compio_sim::test]
-async fn test_a_volume_goes_where_the_fewest_are_written_then_where_most_is_free() {
+async fn test_more_volumes_go_where_more_is_free() {
     let ctl = start_with_disks(&[1, 2, 3]).await;
     for (shelf, gib) in ctl.shelves().iter().zip([10, 30, 20]) {
         shelf.set_free_bytes(gib * GIB);
     }
     let mut reserved = Vec::new();
-    assert_eq!(reserve(&ctl, &mut reserved, 7), [2, 3, 1, 2, 3, 1, 2]);
+    assert_eq!(reserve(&ctl, &mut reserved, 7), [2, 3, 2, 1, 2, 3, 2]);
     // One is given up, and another one is created and then closed
     drop(reserved.remove(1));
     let volume = reserved.remove(1).volume_create().await.expect("creates it");
