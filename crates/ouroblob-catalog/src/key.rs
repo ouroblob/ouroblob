@@ -120,3 +120,7 @@ fn check_bucket(name: &str) -> Result<(), Error> {
         && name.parse::<std::net::Ipv4Addr>().is_err();
     if valid { Ok(()) } else { Err(Error::InvalidBucketName { name: name.to_owned() }) }
 }
+
+#[cfg(test)]
+#[path = "tests/key.rs"]
+mod tests;
