@@ -52,7 +52,7 @@ impl Node {
         let run_on = ctl.clone();
         let server = compio::runtime::spawn(async move {
             select(pin!(server.run(&run_on)), stopped).await;
-            server.stop().await.expect("no slot has failed");
+            server.stop(&run_on).await.expect("no slot has failed");
         });
         Some(Self { ctl, address, stop, server, dir })
     }

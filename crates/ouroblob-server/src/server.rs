@@ -65,31 +65,37 @@ impl Server {
     /// Gives the slots what they need of the node, for as long as they run. Returns why
     /// they have stopped.
     pub async fn run<M: Meta>(&mut self, ctl: &Ctl<M>) -> Error {
-        let (slots, count) = (&mut self.slots, self.count);
-        let boxes: Vec<_> = (0..count).map(|slot| slots.mailbox(slot)).collect();
-        let tell = pin!(async {
+        match self.until_ended(ctl).await {
+            Ok(()) => Error::Ended,
+            Err(error) => error,
+        }
+    }
+
+    /// Accepts nothing new, and returns once the slots have ended. The calls have up to
+    /// 10 seconds for that, and may need the node until then.
+    ///
+    /// # Errors
+    ///
+    /// When a slot has failed.
+    pub async fn stop<M: Meta>(mut self, ctl: &Ctl<M>) -> Result<(), Error> {
+        self.slots.shutdown_with_grace(GRACE);
+        self.until_ended(ctl).await
+    }
+
+    /// Tells the slots which shelves there are, until they have ended.
+    async fn until_ended<M: Meta>(&mut self, ctl: &Ctl<M>) -> Result<(), Error> {
+        let boxes: Vec<_> = (0..self.count).map(|slot| self.slots.mailbox(slot)).collect();
+        let tell = async {
             loop {
                 let shelves = ctl.shelves();
                 // One that has stopped needs none
                 join_all(boxes.iter().map(|slot| slot.mail(shelves.clone()))).await;
                 ctl.shelves_changed().await;
             }
-        });
-        match select(slots, tell).await {
-            Either::Left((Err(error), _)) => error.into(),
-            Either::Left((Ok(()), _)) => Error::Ended,
+        };
+        match select(&mut self.slots, pin!(tell)).await {
+            Either::Left((ended, _)) => Ok(ended?),
             Either::Right((never, _)) => never,
         }
-    }
-
-    /// Accepts nothing new, and returns once the slots have ended. The calls have up to
-    /// 10 seconds for that.
-    ///
-    /// # Errors
-    ///
-    /// When a slot has failed.
-    pub async fn stop(self) -> Result<(), Error> {
-        self.slots.shutdown_with_grace(GRACE);
-        Ok(self.slots.await?)
     }
 }
