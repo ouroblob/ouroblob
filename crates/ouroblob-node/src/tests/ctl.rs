@@ -1325,7 +1325,7 @@ async fn test_no_two_shelves_have_the_same_id_when_the_store_has_lost_its_data()
         let store = MemoryStore::new();
         let process = run(&store, &[1]).await;
         let volume = process.ctl.shelves()[0].new_volume().await.expect("creates it");
-        let volume = Some(volume).filter(|_| written);
+        let volume = written.then_some(volume);
         store.lose_data();
         plug(2).await;
         sleep(SOON).await;
