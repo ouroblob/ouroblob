@@ -97,3 +97,7 @@ impl Gateway {
         if names.len() < self.keys.len() { Err("two keys have the same `access_key`") } else { Ok(()) }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/gateway_config.rs"]
+mod tests;

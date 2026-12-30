@@ -1,0 +1,76 @@
+use std::fs;
+
+use super::*;
+
+const SMALLEST: &str = r#"
+    oxia.address = "oxia:6648"
+    [gateway]
+    listen = "0.0.0.0:9000"
+    [[gateway.keys]]
+    access_key = "a"
+    secret_key = "b"
+    "#;
+
+fn read(text: &str) -> Result<GatewayConfig, String> {
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let path = temp.path().join("gateway.toml");
+    fs::write(&path, text).expect("writes it");
+    GatewayConfig::read(&path).map_err(|error| error.to_string())
+}
+
+#[test]
+fn test_what_may_be_left_out() {
+    let config = read(SMALLEST).expect("reads it");
+    assert_eq!((config.oxia().namespace.as_str(), config.zone()), ("ouroblob", ""));
+    let server = config.server();
+    assert_eq!(server.address, "0.0.0.0:9000".parse().expect("an address"));
+    assert_eq!((server.domain, server.region, server.threads), (None, None, None));
+    assert_eq!(server.keys, [AccessKey { access_key: "a".into(), secret_key: "b".into() }]);
+}
+
+#[test]
+fn test_a_config_with_everything() {
+    let listen = "listen = \"0.0.0.0:9000\"";
+    let more = format!(
+        "{listen}\ndomain = \"s3.example.com\"\nregion = \"home\"\nthreads = 3\nmax_connections = 100"
+    );
+    // Cargo sets it for each test
+    let second = "[[gateway.keys]]\naccess_key = \"c\"\nsecret_key = \"${CARGO_PKG_NAME}\"\n";
+    let text = format!("zone = \"a\"\n{}\n{second}", SMALLEST.replace(listen, &more));
+    let config = read(&text).expect("reads it");
+    assert_eq!(config.zone(), "a");
+    let server = config.server();
+    assert_eq!((server.domain.as_deref(), server.region.as_deref()), (Some("s3.example.com"), Some("home")));
+    assert_eq!((server.threads.map(NonZeroUsize::get), server.max_connections), (Some(3), 100));
+    assert_eq!(server.keys[1].secret_key, "ouroblob-cli");
+}
+
+#[test]
+fn test_wrong_configs() {
+    for (right, wrong, reason) in [
+        ("listen = \"0.0.0.0:9000\"", "", "missing field `listen`"),
+        ("0.0.0.0:9000", "0.0.0.0:0", "port 0"),
+        ("listen", "domain = \"\"\nlisten", "not be empty"),
+        ("listen", "treads = 1\nlisten", "unknown field `treads`"),
+        ("listen", "threads = 0\nlisten", "nonzero"),
+        ("access_key = \"a\"", "access_key = \"\"", "can't be empty"),
+        ("secret_key", "secret", "unknown field `secret`"),
+        (
+            "[[gateway.keys]]",
+            "[[gateway.keys]]\naccess_key = \"a\"\nsecret_key = \"c\"\n[[gateway.keys]]",
+            "same",
+        ),
+    ] {
+        let error = read(&SMALLEST.replacen(right, wrong, 1)).expect_err(reason);
+        assert!(error.contains(reason), "{error}");
+    }
+    let without = SMALLEST.split("[[").next().expect("the start");
+    assert!(read(without).expect_err("it has no keys").contains("missing field `keys`"));
+    assert!(read(&format!("{without}keys = []")).expect_err("it has no keys").contains("nobody"));
+}
+
+#[test]
+fn test_the_secret_is_never_shown() {
+    let config = read(&SMALLEST.replace("\"b\"", "\"hidden\"")).expect("reads it");
+    assert!(!format!("{config:?} {:?}", config.server()).contains("hidden"));
+}
