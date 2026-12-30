@@ -65,7 +65,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             Aim::LastCopies => ListedVolumes::default(),
             Aim::List => ListedVolumes::new(self.known.damaged()),
             Aim::All => {
-                self.catalog.part_clean(self.options.min_age).await?;
+                self.records_clean().await;
                 ListedVolumes::new(self.known.damaged())
             }
         };
@@ -89,6 +89,17 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             self.note_listed(listed);
         }
         Ok(true)
+    }
+
+    /// Deletes the records that nobody can find any more. If it fails, all others are still
+    /// looked at.
+    async fn records_clean(&self) {
+        let age = self.options.min_age;
+        let results = [self.catalog.bucket_clean(age).await, self.catalog.part_clean(age).await];
+        for error in results.into_iter().filter_map(Result::err) {
+            self.note_problem();
+            tracing::warn!(%error, "can't delete the records that belong to nothing");
+        }
     }
 
     /// Does what can't wait. Returns whether to go on with the next page.
