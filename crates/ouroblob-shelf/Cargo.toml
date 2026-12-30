@@ -37,3 +37,7 @@ compio = { workspace = true, features = ["macros", "time"] }
 [target.'cfg(compio_sim)'.dev-dependencies]
 compio-dst = { workspace = true, features = ["macros", "time"] }
 compio-sim.workspace = true
+
+[[bench]]
+name = "volumes"
+harness = false
