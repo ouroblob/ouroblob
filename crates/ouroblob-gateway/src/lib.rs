@@ -1,15 +1,12 @@
 //! The S3 interface of ouroblob: an HTTP server, on top of any [`Store`].
 mod answer;
 mod auth;
-mod bucket_settings;
 mod buckets;
 mod checksum;
 mod conditions;
 mod copy;
-mod delete_objects;
 mod encoding;
 mod gateway;
-mod list;
 #[cfg(test)]
 mod memory;
 mod object_get;
@@ -23,7 +20,6 @@ mod sdk_store;
 mod server;
 mod steady_store;
 mod store;
-mod upload_lists;
 mod upload_sum;
 mod uploads;
 mod xml;

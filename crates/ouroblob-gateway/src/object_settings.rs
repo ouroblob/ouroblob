@@ -7,7 +7,7 @@ use crate::answer;
 use crate::answer::Answer;
 use crate::answer::Code;
 use crate::answer::S3Error;
-use crate::bucket_settings::access_control;
+use crate::buckets::access_control;
 use crate::checksum::Sum;
 use crate::encoding::Query;
 use crate::gateway;
