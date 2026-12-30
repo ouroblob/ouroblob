@@ -280,7 +280,10 @@ impl Shelf {
         let created = async {
             let health = self.0.health.clone();
             let volume = Volume::create(new_path.clone(), self.0.info.id, header, lock, health).await?;
-            compio::fs::rename(&new_path, &path).await.map_err(Error::io(&path))?;
+            // Not a rename, which would replace a volume that is there: another
+            // disk may have been mounted here
+            compio::fs::hard_link(&new_path, &path).await.map_err(Error::io(&path))?;
+            directory::remove_file(&new_path).await.map_err(Error::io(&new_path))?;
             Ok(volume)
         };
         let volume = match created.await {
