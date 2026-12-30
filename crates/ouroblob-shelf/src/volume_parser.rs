@@ -106,27 +106,17 @@ impl VolumeParser {
         if (header.shelf, header.volume, header.position) != (uuid, self.id, self.position) {
             return Err(self.damaged("it was written to another place"));
         }
-        let (len, owner_len) = (header.data_len as usize, usize::from(header.owner_len));
-        let size = chunk::chunk_size(len, owner_len);
+        let size = chunk::chunk_size(header.data_len as usize, usize::from(header.owner_len));
         if self.position + size as u64 > self.end {
             return Err(self.damaged("the chunk is cut off"));
         }
         if self.bytes.len() < size {
             return Ok(None);
         }
-        let (offset, start) = (self.offset(), chunk::data_start(len));
-        let bytes = self.bytes.split_to(size).freeze();
-        // By its full name, as compio adds a method that hides it
-        let data = Bytes::slice(&bytes, start..start + len);
-        let owner = Bytes::copy_from_slice(&bytes[start + len..start + len + owner_len]);
-        let crc = chunk::check_blocks(&data, &bytes[HEADER..start]).map_err(|reason| self.damaged(reason))?;
-        if (crc, crc32c::crc32c(&owner)) != (header.data_crc, header.owner_crc) {
-            return Err(self.damaged("the data or the owner has a wrong CRC"));
-        }
+        let chunk = Chunk::parse(self.offset(), &self.bytes.split_to(size).freeze())?;
         self.position += size as u64;
         self.chunks += 1;
-        let written_ms = header.written_ms;
-        Ok(Some(Chunk { offset, owner, written_ms, len: len as u64, crc, data: Some(data) }))
+        Ok(Some(chunk))
     }
 
     /// Checks the footer against what came before it, once it is there.
@@ -151,6 +141,46 @@ impl VolumeParser {
 
     fn damaged(&self, reason: &'static str) -> Error {
         Error::Damaged { offset: self.offset(), reason }
+    }
+}
+
+impl Chunk {
+    /// Returns the most bytes that a chunk with so much data takes in the file.
+    pub fn max_size(data_len: u64) -> u64 {
+        let data_len = usize::try_from(data_len).unwrap_or(usize::MAX).min(chunk::MAX_DATA);
+        chunk::chunk_size(data_len, chunk::MAX_OWNER) as u64
+    }
+
+    /// Reads and checks the chunk that was written at `offset`, from the bytes that start
+    /// there. There may be more of them.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Damaged`] when no chunk is there, or not as it was written.
+    pub fn parse(offset: Offset, bytes: &Bytes) -> Result<Self, Error> {
+        let damaged = |reason| Error::Damaged { offset, reason };
+        if !ChunkHeader::is_at_start_of(bytes) {
+            return Err(damaged("no chunk starts there"));
+        }
+        let header = ChunkHeader::decode(bytes).map_err(damaged)?;
+        if (header.volume, header.position) != (offset.volume, offset.position) {
+            return Err(damaged("it was written to another place"));
+        }
+        let (len, owner_len) = (header.data_len as usize, usize::from(header.owner_len));
+        let start = chunk::data_start(len);
+        let end = start + len;
+        if bytes.len() < end + owner_len {
+            return Err(damaged("the chunk is cut off"));
+        }
+        // By its full name, as compio adds a method that hides it
+        let data = Bytes::slice(bytes, start..end);
+        let owner = Bytes::copy_from_slice(&bytes[end..end + owner_len]);
+        let crc = chunk::check_blocks(&data, &bytes[HEADER..start]).map_err(damaged)?;
+        if (crc, crc32c::crc32c(&owner)) != (header.data_crc, header.owner_crc) {
+            return Err(damaged("the data or the owner has a wrong CRC"));
+        }
+        let written_ms = header.written_ms;
+        Ok(Self { offset, owner, written_ms, len: len as u64, crc, data: Some(data) })
     }
 }
 
