@@ -1,10 +1,15 @@
 //! The ignored ones need an Oxia server: `just oxia-test`.
 
 use std::env;
+use std::net::Shutdown;
 use std::net::TcpListener;
+use std::net::TcpStream;
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::thread;
 
 use super::*;
 use crate::meta::tests::Cluster;
@@ -208,4 +213,99 @@ async fn test_a_process_that_lost_claims_closes_and_leaves_the_new_owner_alone()
     old.close().await.expect("closes");
     assert_eq!(cluster.node(taken).await, Some(record));
     assert!(cluster.stats_of(&key::node_online(taken)).await.is_some());
+}
+
+/// Stands between a client and the server, and can cut them off from each other.
+struct Proxy {
+    address: String,
+    /// The connections, until they are cut.
+    streams: Arc<Mutex<Option<Vec<TcpStream>>>>,
+}
+
+impl Proxy {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let address = listener.local_addr().expect("its address").to_string();
+        let streams = Arc::new(Mutex::new(Some(Vec::new())));
+        let accepted = Arc::clone(&streams);
+        thread::spawn(move || {
+            for client in listener.incoming() {
+                let client = client.expect("accepts it");
+                // Once it is cut, new connections end at once
+                let Some(streams) = &mut *accepted.lock().expect("no panic") else { return };
+                let server = TcpStream::connect(options().address).expect("the server listens");
+                for (from, to) in [(&client, &server), (&server, &client)] {
+                    let (mut from, mut to) = (clone(from), clone(to));
+                    streams.push(clone(&from));
+                    thread::spawn(move || {
+                        // It ends with an error when it is cut
+                        _ = std::io::copy(&mut from, &mut to);
+                        _ = to.shutdown(Shutdown::Both);
+                    });
+                }
+            }
+        });
+        Self { address, streams }
+    }
+
+    /// Ends all connections, and lets no new ones through.
+    fn cut(&self) {
+        for stream in self.streams.lock().expect("no panic").take().into_iter().flatten() {
+            _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+
+    /// Starts a process that reaches the server through this, and soon gives up
+    /// if it can't.
+    async fn join(&self) -> OxiaMeta {
+        let options = OxiaOptions { address: self.address.clone(), ..options() };
+        let meta = OxiaMeta::connect(options.clone()).await.expect("connects");
+        let client = OxiaClient::builder()
+            .service_address(options.address)
+            .namespace(options.namespace)
+            .identity(meta.identity.clone())
+            .request_timeout(Duration::from_secs(2))
+            .build();
+        OxiaMeta { client: client.await.expect("connects"), ..meta }
+    }
+}
+
+fn clone(stream: &TcpStream) -> TcpStream {
+    stream.try_clone().expect("clones it")
+}
+
+#[compio::test]
+#[ignore = "needs an Oxia server"]
+async fn test_deleted_claims_are_gone_even_if_the_session_stays() {
+    let cluster = OxiaCluster::connect().await;
+    let proxy = Proxy::start();
+    let owner = proxy.join().await;
+    let node = NodeId::new(cluster.unique());
+    owner.claim_node(node, NodeRecord::default()).await.expect("claims it");
+    owner.report_node(node, NodeStats::default()).await.expect("has it");
+    // A record of the same session that isn't deleted
+    let claim = key::node_online(node);
+    let left = format!("{claim}:left");
+    owner.client.put(&left, "").partition_key(&claim).ephemeral().await.expect("writes it");
+
+    owner.release_all().await.expect("deletes them");
+    proxy.cut();
+    owner.close().await.expect("has nothing left to delete");
+    assert!(cluster.reader.get_beside(&left, &claim).await.expect("reads it").is_some());
+    assert_eq!(cluster.node(node).await, None);
+    assert!(cluster.stats_of(&claim).await.is_none());
+}
+
+#[compio::test]
+#[ignore = "needs an Oxia server"]
+async fn test_closing_fails_if_the_claims_stay() {
+    let cluster = OxiaCluster::connect().await;
+    let proxy = Proxy::start();
+    let owner = proxy.join().await;
+    let node = NodeId::new(cluster.unique());
+    owner.claim_node(node, NodeRecord::default()).await.expect("claims it");
+    proxy.cut();
+    let error = owner.close().await.expect_err("can't reach it");
+    assert!(matches!(error, Error::Unreachable(_)), "{error}");
+    assert!(cluster.node(node).await.is_some());
 }
