@@ -1,4 +1,6 @@
 use std::mem;
+use std::time::Duration;
+use std::time::Instant;
 
 use bytes::Bytes;
 use futures_util::future::try_join_all;
@@ -22,6 +24,8 @@ use crate::rate::Rate;
 use crate::restored::PIECE;
 use crate::volume_chunks::OVERHEAD;
 
+/// How long a volume waits for its next chunk. A node gives up after 60 seconds.
+const IDLE: Duration = Duration::from_secs(20);
 /// The most chunks that a volume gets, as it must be remembered where each of them is.
 const MAX_CHUNKS: usize = 100_000;
 
@@ -50,6 +54,8 @@ struct OpenVolume<W> {
     writer: W,
     bytes: u64,
     chunks: Vec<Written>,
+    /// When the node has got something last.
+    last: Instant,
 }
 
 impl<'a, N: Nodes> GroupWriter<'a, N> {
@@ -78,6 +84,7 @@ impl<'a, N: Nodes> GroupWriter<'a, N> {
         let offset = open.writer.chunk_write(owner, data).await?;
         open.bytes += size;
         open.chunks.push((offset.position, crc));
+        open.last = Instant::now();
         Ok(Some(offset))
     }
 
@@ -123,11 +130,17 @@ impl<'a, N: Nodes> GroupWriter<'a, N> {
     async fn volume_open(&mut self) -> Result<(), Error> {
         let node = self.places[self.data.len()];
         let writer = self.nodes.volume_create(node, VolumeKind::Data, self.limit).await?;
-        self.open = Some(OpenVolume { writer, bytes: 0, chunks: Vec::new() });
+        self.open = Some(OpenVolume { writer, bytes: 0, chunks: Vec::new(), last: Instant::now() });
         Ok(())
     }
 
-    async fn volume_close(&mut self) -> Result<(), Error> {
+    /// Returns how long the open volume may still wait for its next chunk.
+    pub(crate) fn patience(&self) -> Duration {
+        self.open.as_ref().map_or(IDLE, |open| IDLE.saturating_sub(open.last.elapsed()))
+    }
+
+    /// Ends the volume that is open, if there is one.
+    pub(crate) async fn volume_close(&mut self) -> Result<(), Error> {
         if let Some(open) = self.open.take() {
             self.data.push(close(open.writer).await?);
             self.written.push(open.chunks);

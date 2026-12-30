@@ -13,6 +13,9 @@ use crate::rate::Rate;
 /// How many chunks are looked up in the catalog at the same time.
 const LOOKUPS: usize = 32;
 
+/// How much a node reads at once while it looks for the chunks of a volume.
+const READ_AHEAD: u64 = 1 << 20;
+
 /// About what a chunk takes besides its data and its owner.
 pub(crate) const OVERHEAD: u64 = 64;
 
@@ -51,7 +54,8 @@ pub(crate) fn all_chunks<'a, C: Catalog, N: Nodes>(
 ) -> impl Stream<Item = Result<(u64, Option<UsedChunk>), Error>> + 'a {
     let paced = nodes.chunk_list(volume).then(move |listed| async move {
         if let Ok(ListedChunk { length, owner, .. }) = &listed {
-            rate.take(length + owner.len() as u64).await;
+            // The node leaves out most of a large one
+            rate.take((*length).min(READ_AHEAD) + owner.len() as u64).await;
         }
         listed
     });

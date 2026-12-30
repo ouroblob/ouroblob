@@ -6,6 +6,7 @@ use std::pin::pin;
 use std::time::Duration;
 use std::time::Instant;
 
+use compio::time::timeout;
 use futures_util::StreamExt;
 use futures_util::TryStreamExt;
 use futures_util::future::try_join_all;
@@ -154,7 +155,16 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     ) -> Result<Option<bool>, Error> {
         let mut is_whole = true;
         let mut chunks = pin!(self.source_chunks(source, taken));
-        while let Some(chunk) = chunks.next().await {
+        loop {
+            let chunk = match timeout(writer.patience(), chunks.next()).await {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => return Ok(Some(is_whole)),
+                Err(_) => {
+                    // The node would give up on it. The next chunk gets another volume
+                    writer.volume_close().await?;
+                    continue;
+                }
+            };
             let (used, data) = match chunk {
                 Ok(chunk) => chunk,
                 Err(error) => {
@@ -169,7 +179,6 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             let (length, old) = (used.chunk.length, used.chunk.offsets);
             moved.push(Moved { owner: used.owner, length, old, new });
         }
-        Ok(Some(is_whole))
     }
 
     /// Tells the catalog that a chunk is in a group now, which takes the place of all its
