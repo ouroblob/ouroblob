@@ -43,7 +43,7 @@ const PAUSE: Duration = Duration::from_secs(1);
 const MANY: u64 = 100;
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
-    /// Tells the nodes which copies the catalog lists on their shelves, and counts those that
+    /// Tells the nodes which copies the catalog lists on their shelves, and replaces those that
     /// aren't there or are something else. Stops after a while, for the other work, and goes on
     /// in the next round, or in another process.
     pub(crate) async fn compare_all(&self) -> Result<(), Error> {
@@ -154,7 +154,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 let mend = self.suspect_mend(&owner, offset, &mut check.shelves, &mut judged);
                 if let Err(error) = mend.await {
                     self.note_problem();
-                    tracing::warn!(%owner, %offset, %error, "can't look at a bad copy again");
+                    tracing::warn!(%owner, %offset, %error, "can't replace a bad copy");
                 }
             }
             for (shelf, found) in &check.shelves {
@@ -186,7 +186,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         Ok(())
     }
 
-    /// Counts a copy that a node has found to be bad, if that is still so, and the other bad
+    /// Replaces a copy that a node has found to be bad, if that is still so, and the other bad
     /// ones of its chunk. All that it has counted are `judged` then.
     async fn suspect_mend(
         &self,
@@ -199,7 +199,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         // It was moved or deleted
         let Some(chunk) = self.again.call(find).await? else { return Ok(()) };
 
-        // Asks the nodes again, also about the other copies
+        // Asks the nodes again, also about the other copies: none of them may be worse
+        let mut bad = Vec::new();
         for offset in chunk.offsets.iter().copied() {
             let copy = ExpectedCopy { offset, crc32c: chunk.crc32c };
             let mut state = CopyState::NotChecked;
@@ -223,6 +224,30 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
             tracing::warn!(%owner, %offset, ?state, "a copy is bad");
             judged.insert(offset);
+            bad.push(offset);
+        }
+
+        // The others of its group restore a volume as a whole
+        let is_grouped = |offset: &Offset| self.survey.borrow().is_grouped(VolumeKey::from(*offset));
+        let (grouped, single): (Vec<_>, Vec<_>) = bad.into_iter().partition(is_grouped);
+        for offset in grouped {
+            self.known.set(offset.into(), Known::damaged());
+            checks.entry(offset.shelf).or_default().mended += 1;
+        }
+        if single.is_empty() {
+            return Ok(());
+        }
+        // Reads a good copy, writes new ones, and only then changes the record, if it still has
+        // the same copies. If none can be read, nothing changes
+        self.bad.replace(single.iter().copied().collect());
+        let repaired = self.chunk_repair(owner, (&chunk, u64::MAX), chunk.offsets.len()).await;
+        self.bad.take();
+        repaired?;
+        for offset in single {
+            let find = async || self.catalog.chunk_find(owner, offset).await;
+            if self.again.call(find).await?.is_none() {
+                checks.entry(offset.shelf).or_default().mended += 1;
+            }
         }
         Ok(())
     }
