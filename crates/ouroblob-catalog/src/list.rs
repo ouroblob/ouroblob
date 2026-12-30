@@ -3,8 +3,8 @@ use ouroblob_meta::Records;
 
 use crate::Error;
 use crate::ObjectPage;
-use crate::Read;
 use crate::RecordCatalog;
+use crate::bucket::BucketRef;
 use crate::encoding::decode_object;
 use crate::key;
 use crate::record_catalog::PAGE;
@@ -22,9 +22,22 @@ impl<S: Meta + Records> RecordCatalog<S> {
         start_after: &str,
         limit: usize,
     ) -> Result<ObjectPage, Error> {
-        let Some(bucket) = self.bucket_ref(bucket, Read::Fresh).await? else {
-            return Ok(ObjectPage::default());
+        let list = async |bucket: BucketRef<'_>| {
+            let page = self.object_list_in(bucket, prefix, delimiter, start_after, limit).await?;
+            let is_empty = page.objects.is_empty() && page.prefixes.is_empty();
+            Ok((!is_empty).then_some(page))
         };
+        Ok(self.bucket_search(bucket, list).await?.unwrap_or_default())
+    }
+
+    async fn object_list_in(
+        &self,
+        bucket: BucketRef<'_>,
+        prefix: &str,
+        delimiter: &str,
+        start_after: &str,
+        limit: usize,
+    ) -> Result<ObjectPage, Error> {
         let objects = key::objects(bucket.id);
         let key = |name: &str| format!("{objects}{}", key::encode_name(name));
         // The part of the name up to the first delimiter after the prefix

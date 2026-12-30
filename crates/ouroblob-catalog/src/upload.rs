@@ -82,10 +82,11 @@ impl<S: Meta + Records> RecordCatalog<S> {
         name: &str,
         upload: Uuid,
     ) -> Result<Option<UploadRecord>, Error> {
-        key::check_name(name)?;
-        let Some(bucket) = self.bucket_ref(bucket, Read::Fresh).await? else { return Ok(None) };
-        let found = self.upload_find_going(&key::object(bucket.id, name)?, upload).await?;
-        Ok(found.map(|(found, _)| found.record))
+        match self.upload_show(bucket, name, upload).await {
+            Ok((_, record)) => Ok(Some(record)),
+            Err(Error::NoSuchUpload { .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) async fn upload_list(
@@ -95,7 +96,20 @@ impl<S: Meta + Records> RecordCatalog<S> {
         start_after: Option<(&str, Option<Uuid>)>,
         limit: usize,
     ) -> Result<Vec<Upload>, Error> {
-        let Some(bucket) = self.bucket_ref(bucket, Read::Fresh).await? else { return Ok(Vec::new()) };
+        let list = async |bucket: BucketRef<'_>| {
+            let uploads = self.upload_list_in(bucket, prefix, start_after, limit).await?;
+            Ok((!uploads.is_empty()).then_some(uploads))
+        };
+        Ok(self.bucket_search(bucket, list).await?.unwrap_or_default())
+    }
+
+    async fn upload_list_in(
+        &self,
+        bucket: BucketRef<'_>,
+        prefix: &str,
+        start_after: Option<(&str, Option<Uuid>)>,
+        limit: usize,
+    ) -> Result<Vec<Upload>, Error> {
         let mut pages = self.pages(&(key::uploads(bucket.id) + &key::encode_name(prefix)));
         let mut left_out = None;
         if let Some((name, id)) = start_after {
@@ -295,6 +309,29 @@ impl<S: Meta + Records> RecordCatalog<S> {
     ) -> Result<Option<(StartedUpload, StoredRecord)>, Error> {
         let Some(found) = self.upload_find(object, upload).await? else { return Ok(None) };
         Ok(self.upload_is_going(object, upload, &found.0).await?.then_some(found))
+    }
+
+    /// Returns an upload that is neither completed nor aborted, for whoever only wants to
+    /// see it or to add a part, with the key of the object that it is for. It may be what
+    /// this process remembers, but the store is asked before it says that there is none.
+    pub(crate) async fn upload_show(
+        &self,
+        bucket: &str,
+        name: &str,
+        upload: Uuid,
+    ) -> Result<(String, UploadRecord), Error> {
+        key::check_name(name)?;
+        for read in [Read::Cached, Read::Fresh] {
+            let Some(bucket) = self.bucket_ref(bucket, read).await? else { continue };
+            let object = key::object(bucket.id, name)?;
+            let key = key::upload(&object, upload);
+            let Some(value) = self.read(&key, read).await? else { continue };
+            let found = decode_upload(&key, &value)?;
+            if self.upload_is_going(&object, upload, &found).await? {
+                return Ok((object, found.record));
+            }
+        }
+        Err(Error::NoSuchUpload { upload })
     }
 
     /// Returns the bucket and the key of the object that an upload is for.

@@ -73,11 +73,10 @@ impl<S: Meta + Records> RecordCatalog<S> {
         // Its chunks can move
         let identity = |version: &PartVersion| (version.record.created_ms, version.record.part.etag.clone());
         let end = Instant::now() + self.patience;
-        let object = async || self.upload_object(bucket, name, upload).await;
-        let (_, object) = self.until(end, object).await?;
         let mut first = None;
         loop {
-            self.until(end, async || self.upload_check(&object, upload).await).await?;
+            let show = async || self.upload_show(bucket, name, upload).await;
+            let (object, _) = self.until(end, show).await?;
             let found = self.until(end, async || self.part_find(&key).await).await?;
             let expected = found.as_ref().map(|(_, stored)| stored.version);
             let mut versions = found.map(|(part, _)| part.versions).unwrap_or_default();
@@ -90,7 +89,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
             first = Some(last);
             versions.retain(|version| version.sealed);
             versions.push(new.clone());
-            let value = encode_part(&Part { object: object.clone(), versions });
+            let value = encode_part(&Part { object, versions });
             match self.store.record_put(&key, value, expected).await.map_err(Error::from) {
                 Ok(Some(_)) => return Ok(()),
                 Err(error) if !self.wait(&error, end).await => return Err(error),
@@ -107,8 +106,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         start_after: u32,
         limit: usize,
     ) -> Result<Vec<(u32, PartRecord)>, Error> {
-        let (_, object) = self.upload_object(bucket, name, upload).await?;
-        self.upload_check(&object, upload).await?;
+        self.upload_show(bucket, name, upload).await?;
         let all = key::parts(upload);
         let start = format!("{all}{:05}", start_after.saturating_add(1));
         let mut parts = Vec::new();

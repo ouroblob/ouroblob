@@ -17,15 +17,19 @@ use crate::PartRef;
 use crate::Upload;
 use crate::UploadRecord;
 
-/// How new a record has to be that is read.
+/// Whether a record may be read from what this process remembers.
+///
+/// What it remembers is never older than what it has returned or written before. What
+/// others have written is seen a moment later, or up to 10 seconds later if the connection
+/// to the store is lost. That something isn't there is never remembered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Read {
-    /// It asks the store, so it sees every write that was done before, also by
-    /// other processes. This is what S3 promises.
+    /// It asks the store, so it sees every write that was done before, also by other
+    /// processes. Whoever decides by it what to write or to delete needs this.
     Fresh,
-    /// It may take what this process remembers. It sees every write that was done
-    /// before by this process, but those of others only a moment later, or up to 10
-    /// seconds later while the connection to the store is lost.
+    /// It returns what this process remembers, and asks the store if that is nothing.
+    /// This is for all that is only shown to a user. Before the user is refused something
+    /// because of it, it has to be read again.
     Cached,
 }
 
