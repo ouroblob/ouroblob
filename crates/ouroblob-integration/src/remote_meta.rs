@@ -1,0 +1,95 @@
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use compio::time::sleep;
+use compio_sim::rand::below;
+use compio_sim::rand::chance;
+use ouroblob_meta::Claim;
+use ouroblob_meta::Error;
+use ouroblob_meta::MemoryMeta;
+use ouroblob_meta::Meta;
+use ouroblob_meta::NewShelf;
+use ouroblob_meta::NodeRecord;
+use ouroblob_meta::NodeStats;
+use ouroblob_meta::Setting;
+use ouroblob_meta::SettingValue;
+use ouroblob_meta::ShelfRecord;
+use ouroblob_meta::ShelfState;
+use ouroblob_meta::ShelfStats;
+use ouroblob_types::NodeId;
+use ouroblob_types::ShelfId;
+use ouroblob_types::Uuid;
+
+/// The cluster state of a process that reaches it over a network: every answer
+/// takes a few milliseconds.
+#[derive(Clone, Debug)]
+pub struct RemoteMeta {
+    meta: MemoryMeta,
+    /// Whether half of the answers get lost, after the store has done its part.
+    lossy: Rc<Cell<bool>>,
+}
+
+impl RemoteMeta {
+    /// While `lossy` is set, half of the answers get lost, although the store has
+    /// done what it was asked to.
+    pub fn new(meta: MemoryMeta, lossy: Rc<Cell<bool>>) -> Self {
+        Self { meta, lossy }
+    }
+
+    async fn ask<T>(&self, answer: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+        sleep(Duration::from_micros(below(5000))).await;
+        let answer = answer.await?;
+        sleep(Duration::from_micros(below(5000))).await;
+        if self.lossy.get() && chance(0.5) {
+            return Err(Error::Store("the answer got lost".into()));
+        }
+        Ok(answer)
+    }
+}
+
+impl Meta for RemoteMeta {
+    async fn register_shelf(&self, shelf: NewShelf) -> Result<ShelfRecord, Error> {
+        self.ask(self.meta.register_shelf(shelf)).await
+    }
+
+    async fn find_shelf(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error> {
+        self.ask(self.meta.find_shelf(uuid)).await
+    }
+
+    async fn set_shelf_state(&self, uuid: Uuid, state: ShelfState) -> Result<(), Error> {
+        self.ask(self.meta.set_shelf_state(uuid, state)).await
+    }
+
+    async fn claim_shelf(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error> {
+        self.ask(self.meta.claim_shelf(shelf, node)).await
+    }
+
+    async fn claim_node(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error> {
+        self.ask(self.meta.claim_node(node, record)).await
+    }
+
+    async fn report_shelf(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error> {
+        self.ask(self.meta.report_shelf(shelf, stats)).await
+    }
+
+    async fn report_node(&self, node: NodeId, stats: NodeStats) -> Result<(), Error> {
+        self.ask(self.meta.report_node(node, stats)).await
+    }
+
+    async fn setting<T: SettingValue>(&self, setting: Setting<T>) -> Result<T, Error> {
+        self.ask(self.meta.setting(setting)).await
+    }
+
+    async fn init(&self) -> Result<(), Error> {
+        self.ask(self.meta.init()).await
+    }
+
+    async fn set_setting<T: SettingValue>(&self, setting: Setting<T>, value: T) -> Result<(), Error> {
+        self.ask(self.meta.set_setting(setting, value)).await
+    }
+
+    async fn close(&self) -> Result<(), Error> {
+        self.ask(self.meta.close()).await
+    }
+}
