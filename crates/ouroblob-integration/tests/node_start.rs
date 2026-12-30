@@ -9,6 +9,7 @@ use bytes::Bytes;
 use compio_sim::fs::CrashPoint;
 use compio_sim::fs::Disk;
 use compio_sim::fs::DiskImage;
+use compio_sim::fs::OpFilter;
 use compio_sim::fs::power_loss;
 use compio_sim::rand::below;
 use ouroblob_integration::FaultyMeta;
@@ -156,6 +157,26 @@ async fn test_a_process_dies_at_any_operation_on_the_cluster_state() {
         meta.die_at(n, point);
         let started = until_dead(Ctl::start(meta.clone(), options()), || meta.is_dead()).await;
         assert!(started.is_none(), "it survived operation {n}");
+        meta.end_session();
+        cluster.check_next_starts().await;
+    }
+}
+
+#[compio_sim::test]
+async fn test_the_power_is_cut_at_any_operation_on_the_disks() {
+    let disk = Disk::current();
+    let meta = Cluster::new().await.connect();
+    let before = disk.ops(&OpFilter::any());
+    Ctl::start(meta, options()).await.expect("starts");
+    let ops = disk.ops(&OpFilter::any()) - before;
+    assert!(ops > 60, "only {ops} operations");
+    for (n, point) in steps(ops) {
+        let mut cluster = Cluster::new().await;
+        let meta = cluster.connect();
+        disk.crash_at(n, point, OpFilter::any());
+        let started = until_dead(Ctl::start(meta.clone(), options()), || disk.is_crashed()).await;
+        assert!(started.is_none(), "it survived operation {n}");
+        disk.restart();
         meta.end_session();
         cluster.check_next_starts().await;
     }
