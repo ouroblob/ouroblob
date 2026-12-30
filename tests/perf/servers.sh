@@ -1,6 +1,25 @@
 # The servers that run.sh can measure. It has `work`, a directory, and `root`, that of the
 # repository.
 
+# Checks that everything is said about a server that runs already, and that the bucket is
+# empty or not there: `warp` deletes all that is in it, before and after each workload.
+check_endpoint() {
+    : "${PERF_ENDPOINT:?is missing}" "${PERF_REGION:?is missing}" "${PERF_BUCKET:?is missing}"
+    : "${PERF_ACCESS_KEY:?is missing}" "${PERF_SECRET_KEY:?is missing}"
+    export PERF_ENDPOINT PERF_REGION PERF_BUCKET PERF_ACCESS_KEY PERF_SECRET_KEY PERF_SESSION_TOKEN
+    local token=() found
+    [ -z "${PERF_SESSION_TOKEN:-}" ] || token=(--config <(echo "header = \"x-amz-security-token: $PERF_SESSION_TOKEN\""))
+    # The keys go through a pipe, not an argument
+    found=$(curl --silent --show-error --aws-sigv4 "aws:amz:$PERF_REGION:s3" "${token[@]}" \
+        --config <(echo "user = \"$PERF_ACCESS_KEY:$PERF_SECRET_KEY\"") \
+        "$PERF_ENDPOINT/$PERF_BUCKET?list-type=2&max-keys=1")
+    case $found in
+        *'<Contents>'*) echo "the bucket $PERF_BUCKET isn't empty, and would be" >&2 && return 1 ;;
+        *'<ListBucketResult'* | *'<Code>NoSuchBucket<'*) ;;
+        *) echo "can't list the bucket $PERF_BUCKET: $found" >&2 && return 1 ;;
+    esac
+}
+
 # These protect nothing: the servers are gone after the test, and only listen to this
 # machine
 use_local_server() {
