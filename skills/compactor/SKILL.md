@@ -18,7 +18,8 @@ With fewer than six nodes there are only copies.
 # min_age = "24h"         # data must be so old before it is moved or deleted: never less
 # delete_delay = "1h"     # and unused for so long
 # max_used = 0.5          # volumes of which less is used are emptied
-# max_rate = 100          # how many MiB it reads in a second
+# max_rate = 100          # how many MiB it reads from each node in a second, and writes to it
+# repair_rate = 400       # the same while it repairs what was lost
 # repair_after = "1h"     # a disk must be away for so long before its data is restored
 # check_interval = "30d"  # how often it reads all old data to find what is damaged
 
