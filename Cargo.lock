@@ -2459,6 +2459,7 @@ dependencies = [
  "ouroblob-test-random",
  "percent-encoding",
  "quick-xml",
+ "rcgen",
  "rustix",
  "serde",
  "sha1",
