@@ -31,7 +31,7 @@ sim-test seeds="32" *args:
 
 # Run everything that the AWS command line does in the tests, also on a cluster with a
 # gateway. Needs Docker.
-s3-test:
+aws-test:
     cargo test -p ouroblob-gateway -p ouroblob-cli --test aws --test s3 -- --ignored
 
 # Run the S3 tests of Ceph against a gateway, with its data in `memory` or in a `cluster`.

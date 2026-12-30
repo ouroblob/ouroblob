@@ -1,5 +1,5 @@
 //! What the AWS command line does with real nodes, a gateway and an Oxia server. The
-//! rest of it runs with `just s3-test`.
+//! rest of it runs with `just aws-test`.
 
 mod cluster;
 #[path = "../program/process.rs"]
@@ -25,7 +25,7 @@ fn test_a_few_scenarios() {
 }
 
 #[test]
-#[ignore = "it takes long: `just s3-test`"]
+#[ignore = "it takes long: `just aws-test`"]
 fn test_all_scenarios() {
     run(
         4,
