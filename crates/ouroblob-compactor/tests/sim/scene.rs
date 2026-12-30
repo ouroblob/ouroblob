@@ -13,6 +13,8 @@ use compio_sim::rand::below;
 use compio_sim::rand::chance;
 use futures_util::future::select;
 use ouroblob_catalog::Catalog;
+use ouroblob_catalog::Chunk;
+use ouroblob_catalog::ChunkOwner;
 use ouroblob_catalog::Contents;
 use ouroblob_catalog::Groups;
 use ouroblob_catalog::MemoryCatalog;
@@ -220,6 +222,12 @@ impl Scene {
             assert!(tries < 100 && error.contains("is down"), "{name}: {error}");
             sleep(SECOND).await;
         }
+    }
+
+    /// Returns the chunks of an object that is there, with their owners.
+    pub async fn chunks(&self, name: &str) -> Vec<(ChunkOwner, Chunk)> {
+        let object = self.client.object_get(name).await.expect("it is there");
+        self.client.chunks(name, &object).await.expect("nobody deletes it")
     }
 
     /// Returns the volumes of a shelf that any record lists.
