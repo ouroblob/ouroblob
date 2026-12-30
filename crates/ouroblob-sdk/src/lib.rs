@@ -3,6 +3,7 @@
 
 mod chunk_writer;
 mod client;
+mod commit;
 mod copies;
 mod error;
 mod health;
