@@ -103,3 +103,14 @@ fn test_the_age_counts_from_the_begin_of_the_read() {
     cache.end_read("b", slow, None);
     assert_eq!(["a", "b"].map(|key| cache.get(key)), [None, None]);
 }
+
+#[test]
+fn test_the_list_of_the_nodes_is_forgotten_with_each_of_its_records() {
+    let node = key::node_online(ouroblob_types::NodeId::new(1));
+    let mut cache = cache(10, LONG);
+    for (changed, stays) in [(node.clone(), false), (key::stats(&node), false), ("node:other".into(), true)] {
+        read(&mut cache, key::NODES, value("list"));
+        cache.forget(&changed);
+        assert_eq!(cache.get(key::NODES).is_some(), stays, "{changed}");
+    }
+}

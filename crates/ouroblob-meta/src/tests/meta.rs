@@ -15,7 +15,7 @@ use crate::ShelfStatus;
 
 /// A store of the cluster state that processes can join.
 pub(crate) trait Cluster {
-    type Meta: Meta + Records + Clone + 'static;
+    type Meta: Meta + crate::Cluster + Records + Clone + 'static;
 
     /// Starts a process.
     async fn join(&self) -> Self::Meta;
@@ -89,6 +89,10 @@ macro_rules! meta_tests {
             test_stats_are_reported_by_the_owner_only
             test_a_shelf_is_found_once_it_is_registered
             test_a_config_is_the_same_for_all
+        }
+        crate::meta::tests::meta_tests! { @each cluster, $cluster, { $(#[$attr])+ },
+            test_a_node_is_listed_while_it_lives
+            test_the_owner_of_a_shelf_is_known_while_it_has_it
         }
         crate::meta::tests::meta_tests! { @each records, $cluster, { $(#[$attr])+ },
             test_a_record_changes_only_from_the_expected_version

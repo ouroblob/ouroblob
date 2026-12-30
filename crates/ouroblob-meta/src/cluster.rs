@@ -37,3 +37,7 @@ pub trait Cluster {
     /// When the store fails or has a damaged record.
     async fn shelf_owner(&self, shelf: ShelfId) -> Result<Option<NodeId>, Error>;
 }
+
+#[cfg(test)]
+#[path = "tests/cluster.rs"]
+pub(crate) mod tests;
