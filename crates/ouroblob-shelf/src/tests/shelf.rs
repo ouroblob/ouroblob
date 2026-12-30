@@ -35,6 +35,17 @@ async fn test_open_refuses_a_directory_with_other_files() {
 }
 
 #[compio::test]
+async fn test_open_refuses_volumes_without_a_meta() {
+    let temp = temp_dir();
+    let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
+    shelf.new_volume().await.expect("creates a volume");
+    drop(shelf);
+    fs::remove_file(temp.path().join(META)).expect("removes it");
+    let error = Shelf::open(temp.path(), OPTIONS).await.expect_err("lost its meta");
+    assert!(matches!(error, Error::NotAShelf { .. }), "{error}");
+}
+
+#[compio::test]
 async fn test_open_refuses_other_options_and_a_damaged_meta() {
     let temp = temp_dir();
     drop(Shelf::open(temp.path(), OPTIONS).await.expect("creates it"));
@@ -63,6 +74,44 @@ async fn test_a_shelf_is_locked_until_its_last_clone_is_dropped() {
     Shelf::open(temp.path(), OPTIONS).await.expect("free again");
 }
 
+#[test]
+fn test_threads_with_clones_get_different_volumes() {
+    let temp = temp_dir();
+    let run = || compio::runtime::Runtime::new().expect("a runtime");
+    let shelf = run().block_on(Shelf::open(temp.path(), OPTIONS)).expect("creates it");
+    let threads: Vec<_> = (0..4)
+        .map(|_| {
+            let shelf = shelf.clone();
+            std::thread::spawn(move || {
+                run().block_on(async {
+                    let mut numbers = Vec::new();
+                    for _ in 0..10 {
+                        numbers.push(shelf.new_volume().await.expect("creates one").id().get());
+                    }
+                    numbers
+                })
+            })
+        })
+        .collect();
+    let mut numbers: Vec<u64> =
+        threads.into_iter().flat_map(|thread| thread.join().expect("the thread ends")).collect();
+    numbers.sort_unstable();
+    assert_eq!(numbers, (1..=40).collect::<Vec<u64>>());
+}
+
+#[compio::test]
+async fn test_numbers_go_on_after_the_highest_file_also_in_the_trash() {
+    let temp = temp_dir();
+    let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
+    for expected in 1..=3 {
+        assert_eq!(shelf.new_volume().await.expect("creates one").id().get(), expected);
+    }
+    drop(shelf);
+    fs::rename(temp.path().join("volumes/3.vol"), temp.path().join("trash/3.vol")).expect("moves it");
+    let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("opens it");
+    assert_eq!(shelf.new_volume().await.expect("creates one").id().get(), 4);
+}
+
 #[compio::test]
 async fn test_an_empty_disk_that_should_have_a_shelf_is_refused() {
     let temp = temp_dir();
@@ -80,4 +129,82 @@ async fn test_a_missing_directory_that_should_have_a_shelf_is_refused() {
     let error = Shelf::open(&dir, ShelfOptions { create: false, ..OPTIONS }).await.expect_err("missing");
     assert!(matches!(error, Error::Missing { .. }), "{error}");
     assert!(!dir.exists(), "creates nothing");
+}
+
+#[compio::test]
+async fn test_open_finishes_a_creation_that_was_cut_off() {
+    // What there is after each step
+    let steps = [LOCK, VOLUMES, TRASH, NEW_META];
+    for done in 0..=steps.len() {
+        let temp = temp_dir();
+        for step in &steps[..done] {
+            let path = temp.path().join(step);
+            match *step {
+                VOLUMES | TRASH => fs::create_dir(path).expect("creates it"),
+                _ => fs::write(path, "cut off").expect("writes it"),
+            }
+        }
+        let error = Shelf::open(temp.path(), ShelfOptions { create: false, ..OPTIONS }).await;
+        assert!(matches!(error, Err(Error::Missing { .. })), "after {done} steps: {error:?}");
+        let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("finishes it");
+        assert_eq!(shelf.new_volume().await.expect("creates one").id().get(), 1);
+        assert!(!temp.path().join(NEW_META).exists());
+    }
+}
+
+#[compio::test]
+async fn test_open_works_through_a_link() {
+    let temp = temp_dir();
+    let link = temp.path().join("link");
+    fs::create_dir(temp.path().join("disk1")).expect("creates it");
+    std::os::unix::fs::symlink("disk1", &link).expect("links it");
+    let shelf = Shelf::open(&link, OPTIONS).await.expect("creates a shelf");
+    shelf.new_volume().await.expect("creates a volume");
+    assert!(temp.path().join("disk1/volumes/1.vol").exists());
+}
+
+#[compio::test]
+async fn test_other_names_are_ignored_and_unfinished_volumes_removed() {
+    let temp = temp_dir();
+    drop(Shelf::open(temp.path(), OPTIONS).await.expect("creates it"));
+    let others =
+        ["notes.txt", "x.vol", ".vol", "007.vol", "+8.vol", "-9.vol", "10.vol.bak", "11", "x.vol.new"];
+    let write = |name: String| fs::write(temp.path().join(name), "mine").expect("writes it");
+    for sub in [VOLUMES, TRASH] {
+        others.iter().for_each(|name| write(format!("{sub}/{name}")));
+    }
+    write("volumes/12.vol.new".into());
+
+    let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("opens it");
+    assert_eq!(shelf.stats().await.expect("has some").volumes, 0);
+    assert!(!temp.path().join("volumes/12.vol.new").exists());
+    assert_eq!(shelf.new_volume().await.expect("creates one").id().get(), 1);
+    for sub in [VOLUMES, TRASH] {
+        for name in others {
+            assert!(temp.path().join(sub).join(name).exists(), "{sub}/{name} stays");
+        }
+    }
+}
+
+#[compio::test]
+async fn test_a_volume_number_that_leaves_no_next_one_is_refused() {
+    let temp = temp_dir();
+    drop(Shelf::open(temp.path(), OPTIONS).await.expect("creates it"));
+    let path = temp.path().join(TRASH).join(volume_name(VolumeId::new(u64::MAX)));
+    fs::write(&path, "").expect("writes it");
+    let error = Shelf::open(temp.path(), OPTIONS).await.expect_err("too high");
+    assert!(matches!(error, Error::Invalid { .. }), "{error}");
+}
+
+#[compio::test]
+async fn test_a_volume_that_cannot_be_created_leaves_nothing() {
+    let temp = temp_dir();
+    let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
+    // A directory in its place makes the rename fail
+    let taken = temp.path().join("volumes/1.vol");
+    fs::create_dir(&taken).expect("creates it");
+    let error = shelf.new_volume().await.expect_err("the name is taken");
+    assert!(matches!(error, Error::Io { .. }), "{error}");
+    assert!(!temp.path().join("volumes/1.vol.new").exists());
+    assert_eq!(shelf.new_volume().await.expect("the next one works").id().get(), 2);
 }
