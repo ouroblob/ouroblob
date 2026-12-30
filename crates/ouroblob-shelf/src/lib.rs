@@ -3,6 +3,8 @@
 
 #[cfg(not(compio_sim))]
 mod blocking;
+#[allow(dead_code, reason = "reading and writing chunks needs it")]
+mod chunk;
 mod directory;
 mod error;
 mod format;
