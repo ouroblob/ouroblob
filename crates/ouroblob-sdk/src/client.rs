@@ -11,7 +11,7 @@ use crate::BufferBudget;
 use crate::Error;
 use crate::Object;
 use crate::ObjectList;
-use crate::late_copies::LateCopies;
+use crate::chunk_writer::LateCopies;
 use crate::nodes::Nodes;
 
 /// Stores objects, and reads them. Clones share all they know and all connections.

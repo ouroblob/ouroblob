@@ -6,7 +6,6 @@ mod buffer_budget;
 mod chunk_reader;
 mod chunk_restore;
 mod chunk_source;
-mod chunk_write;
 mod chunk_writer;
 mod client;
 #[cfg(not(compio_sim))]
@@ -14,7 +13,6 @@ mod connect;
 mod copies;
 mod copy_reader;
 mod error;
-mod late_copies;
 mod nodes;
 mod object;
 mod object_reader;
