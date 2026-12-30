@@ -123,6 +123,38 @@ fn test_what_an_address_must_not_be() {
 }
 
 #[test]
+fn test_where_users_reach_a_node() {
+    let read_server = |server: &str| read(&format!("{SMALLEST}[server]\n{server}\n"));
+    let name = format!("{}:7000", uname().nodename().to_string_lossy());
+    for (server, address) in [
+        ("listen = \"10.0.0.1:7000\"", "10.0.0.1:7000"),
+        ("listen = \"0.0.0.0:7000\"", &name),
+        ("listen = \"[::]:7000\"", &name),
+        ("listen = \"0.0.0.0:7000\"\nadvertise = \"node-1.nodes:80\"", "node-1.nodes:80"),
+    ] {
+        let config = read_server(server).expect(server);
+        assert_eq!(config.node().data_address, address);
+        assert!(config.server().expect("it serves").slots.get() > 0);
+    }
+    let options =
+        read_server("listen = \"[::1]:7000\"\nslots = 3").expect("reads it").server().expect("it serves");
+    assert_eq!((options.listen, options.slots.get()), ("[::1]:7000".parse().expect("one"), 3));
+
+    let config = read(SMALLEST).expect("reads it");
+    assert_eq!((config.server(), config.node().data_address.as_str()), (None, ""));
+    for server in [
+        "",
+        "listen = \"7000\"",
+        "listen = \"localhost:7000\"",
+        "listen = \"0.0.0.0:0\"",
+        "listen = \"0.0.0.0:7000\"\nadvertise = \"node\"",
+        "listen = \"0.0.0.0:7000\"\nslots = 0",
+    ] {
+        read_server(server).expect_err(server);
+    }
+}
+
+#[test]
 fn test_a_missing_file_is_an_error() {
     let error = Config::read(Path::new("/missing/node.toml")).expect_err("it is missing").to_string();
     assert!(error.contains("/missing/node.toml"), "{error}");
