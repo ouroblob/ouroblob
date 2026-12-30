@@ -12,6 +12,7 @@ use crate::shelf_meta::ShelfMeta;
 
 const META: &str = "shelf.meta";
 const NEW_META: &str = "shelf.meta.new";
+const LOCK: &str = "lock";
 const VOLUMES: &str = "volumes";
 const TRASH: &str = "trash";
 /// Made by ext4 at the root of a disk.
@@ -46,13 +47,14 @@ pub struct ShelfInfo {
 /// A directory that holds volumes.
 ///
 /// Open it once and clone it to every thread that uses it: the clones are the
-/// same shelf.
+/// same shelf. It is locked until the last one is dropped.
 #[derive(Clone, Debug)]
 pub struct Shelf(Arc<Inner>);
 
 #[derive(Debug)]
 struct Inner {
     info: ShelfInfo,
+    _lock: Lock,
 }
 
 impl Shelf {
@@ -61,10 +63,11 @@ impl Shelf {
     ///
     /// # Errors
     ///
-    /// When `dir` has other files or no shelf, or holds a shelf that is damaged or
-    /// was created with other options.
+    /// When `dir` has other files or no shelf, is open in another process, or holds a
+    /// shelf that is damaged or was created with other options.
     pub async fn open(dir: impl AsRef<Path>, options: ShelfOptions) -> Result<Self, Error> {
         let dir = dir.as_ref();
+        // Before the lock, which would leave a file in a directory of others
         let exists = find_meta(dir).await?;
         if !exists {
             if !options.create {
@@ -72,9 +75,17 @@ impl Shelf {
             }
             directory::create(dir).await.map_err(Error::io(dir))?;
         }
-        let meta = if exists { read_meta(dir, options).await? } else { create_shelf(dir, options).await? };
+        let lock = Lock::take(dir)?;
+        let meta = if exists || find_meta(dir).await? {
+            read_meta(dir, options).await?
+        } else {
+            create_shelf(dir, options).await?
+        };
 
-        Ok(Self(Arc::new(Inner { info: ShelfInfo { id: meta.id, uuid: meta.uuid, disk: meta.disk } })))
+        Ok(Self(Arc::new(Inner {
+            info: ShelfInfo { id: meta.id, uuid: meta.uuid, disk: meta.disk },
+            _lock: lock,
+        })))
     }
 
     /// Returns what the shelf is.
@@ -96,7 +107,7 @@ async fn find_meta(dir: &Path) -> Result<bool, Error> {
     }
     for name in names {
         match name.as_str() {
-            NEW_META | LOST_AND_FOUND => {}
+            LOCK | NEW_META | LOST_AND_FOUND => {}
             VOLUMES | TRASH => {
                 let sub = dir.join(&name);
                 if let Some(file) = directory::list(&sub).await.map_err(Error::io(&sub))?.first() {
@@ -143,4 +154,30 @@ async fn create_shelf(dir: &Path, options: ShelfOptions) -> Result<ShelfMeta, Er
     compio::fs::rename(&new_path, &path).await.map_err(Error::io(&path))?;
     directory::sync(dir).await.map_err(Error::io(dir))?;
     Ok(meta)
+}
+
+/// Keeps other processes out of a shelf. The system releases it when the
+/// process ends. A simulation has a single process, and no lock.
+#[derive(Debug)]
+struct Lock {
+    #[cfg(not(compio_sim))]
+    _file: std::fs::File,
+}
+
+impl Lock {
+    #[cfg(not(compio_sim))]
+    fn take(dir: &Path) -> Result<Self, Error> {
+        let path = dir.join(LOCK);
+        let file = std::fs::File::create(&path).map_err(Error::io(&path))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { _file: file }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(Error::Locked { dir: dir.into() }),
+            Err(std::fs::TryLockError::Error(error)) => Err(Error::io(&path)(error)),
+        }
+    }
+
+    #[cfg(compio_sim)]
+    fn take(_dir: &Path) -> Result<Self, Error> {
+        Ok(Self {})
+    }
 }

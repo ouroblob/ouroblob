@@ -33,6 +33,12 @@ pub enum Error {
         /// The shelf that should be there.
         id: ShelfId,
     },
+    /// Another process has the shelf open.
+    #[error("{} is open in another process", dir.display())]
+    Locked {
+        /// The directory of the shelf.
+        dir: PathBuf,
+    },
     /// The shelf exists with other options, as when two disks are swapped.
     #[error("{} is shelf {found}, not {expected}", dir.display())]
     Mismatch {
