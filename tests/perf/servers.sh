@@ -51,7 +51,6 @@ wait_until() {
 build_server() {
     case $1 in
         cluster) cargo build --release --package ouroblob-cli ;;
-        memory) cargo build --release --package ouroblob-gateway --example memory ;;
         rustfs) docker pull --quiet "$RUSTFS" > /dev/null ;;
         disk) command -v fio jq > /dev/null || { echo "the disk needs fio and jq" >&2 && return 2; } ;;
         *) echo "there is no such target: $1" >&2 && return 2 ;;
@@ -112,14 +111,6 @@ access_key = "$PERF_ACCESS_KEY"
 secret_key = "$PERF_SECRET_KEY"
 TOML
     wait_until grep -q 'the gateway runs' "$work/data/gateway.log"
-}
-
-# The gateway with a store in memory, which shows what the gateway itself costs
-start_memory() {
-    use_local_server "127.0.0.1:$(free_port)"
-    "$root/target/release/examples/memory" "${PERF_ENDPOINT#*://}" "$PERF_ACCESS_KEY:$PERF_SECRET_KEY" \
-        > "$work/data/memory.log" 2>&1 &
-    wait_until grep -q : "$work/data/memory.log"
 }
 
 RUSTFS=rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620

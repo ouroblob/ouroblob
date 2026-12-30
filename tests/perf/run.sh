@@ -60,12 +60,10 @@ sizes_of() {
     esac
 }
 
-# Whether so many objects of a size fit into the memory of a small machine. A store in
-# memory keeps all that it gets.
+# Whether so many objects of a size fit into the memory of a small machine
 fits() {
-    case $1-$2 in
-        memory-16MiB | memory-128MiB) false ;;
-        *-128MiB) [ "$3" -le 16 ] ;;
+    case $1 in
+        128MiB) [ "$2" -le 16 ] ;;
     esac
 }
 
@@ -92,7 +90,7 @@ measure() {
             # A new one each time, as what was deleted may still need its space
             [ "$target" = endpoint ] || start_server "$target"
             for many in "${concurrency[@]}"; do
-                fits "$target" "$size" "$many" || continue
+                fits "$size" "$many" || continue
                 load=$(cut -d ' ' -f 1 /proc/loadavg)
                 "$here/workload.sh" "$workload" "$size" "$many" "$work" | record ||
                     echo "$target: $workload of $size, $many at once, has failed" >&2
