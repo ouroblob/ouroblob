@@ -5,7 +5,6 @@ use futures_util::SinkExt;
 use futures_util::future::FutureExt;
 use futures_util::stream;
 use futures_util::stream::LocalBoxStream;
-use futures_util::stream::Pending;
 use futures_util::stream::StreamExt;
 use grpc_compio::Request;
 use grpc_compio::Response;
@@ -34,6 +33,7 @@ use ouroblob_types::VolumeId;
 
 use crate::replica_read;
 use crate::replica_slot::ReplicaSlot;
+use crate::replica_write;
 
 /// How many volumes are looked at, at the same time.
 const VOLUMES: usize = 16;
@@ -103,13 +103,13 @@ impl Replica for ReplicaService {
         }
     }
 
-    type VolumeWriteStream = Pending<Result<VolumeWriteResponse, Status>>;
+    type VolumeWriteStream = LocalBoxStream<'static, Result<VolumeWriteResponse, Status>>;
 
     async fn volume_write(
         &self,
-        _request: Request<Streaming<VolumeWriteRequest>>,
+        request: Request<Streaming<VolumeWriteRequest>>,
     ) -> Result<Response<Self::VolumeWriteStream>, Status> {
-        Err(Status::unimplemented("not there yet"))
+        Ok(Response::new(replica_write::write(self.slot.clone(), request.into_inner()).boxed_local()))
     }
 
     type VolumeReadStream = LocalBoxStream<'static, Result<VolumeReadResponse, Status>>;

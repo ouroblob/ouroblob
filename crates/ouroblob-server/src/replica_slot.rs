@@ -40,7 +40,6 @@ impl ReplicaSlot {
         Self { node, shelves: RefCell::default(), stop: RefCell::new(Some(stop)), stopped: stopped.shared() }
     }
 
-    #[expect(dead_code, reason = "the next patch uses it")]
     /// Is done once the slot stops.
     pub(crate) fn stopped(&self) -> Stopped {
         self.stopped.clone()
@@ -56,7 +55,6 @@ impl ReplicaSlot {
         self.find(id).ok_or_else(|| Status::failed_precondition(format!("shelf {id} is not on this node")))
     }
 
-    #[expect(dead_code, reason = "the next patch uses it")]
     /// Finds a shelf for a whole volume.
     pub(crate) async fn place(&self, len: u64, avoid: Vec<ShelfId>) -> Result<Reservation, Status> {
         let (answer, answered) = oneshot::channel();

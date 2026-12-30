@@ -9,6 +9,7 @@ mod replica_read;
 mod replica_service;
 mod replica_slot;
 mod replica_slots;
+mod replica_write;
 mod server;
 mod service;
 mod slot;
