@@ -87,6 +87,17 @@ compactor:
   resources:
     requests: {cpu: 100m, memory: 1Gi}
 
+# What each pod shows of itself at port 7002, for Prometheus and for the checks of
+# Kubernetes. Nothing in it is secret, but anyone in the cluster can read it.
+metrics:
+  enabled: true
+  # For a Prometheus of the Prometheus operator, which must be there.
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    # Those that your Prometheus looks for, such as `release: prometheus`.
+    labels: {}
+
 # The state of the cluster.
 oxia:
   # Where an Oxia runs, such as `oxia:6648`, and the namespace to use in it. Without an

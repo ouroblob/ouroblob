@@ -76,10 +76,18 @@ spec:
           ports:
             - {name: data, containerPort: 7000}
             - {name: internal, containerPort: 7001}
+            {{- if .Values.metrics.enabled }}
+            - {name: metrics, containerPort: 7002}
+            {{- end }}
           # It listens once it has its id. There is no check that restarts it: it ends by
           # itself if it can not go on, and waits if Oxia is away
           readinessProbe:
+            {{- if .Values.metrics.enabled }}
+            # Then it also needs a disk that it can use
+            httpGet: {path: /-/ready, port: metrics}
+            {{- else }}
             tcpSocket: {port: data}
+            {{- end }}
             periodSeconds: 5
           resources: {{- toYaml $node.resources | nindent 12 }}
           securityContext: {{- include "ouroblob.containerSecurity" . | nindent 12 }}

@@ -13,6 +13,9 @@ spec:
   ingress:
     - ports:
         - {port: 7000}
+        {{- if .Values.metrics.enabled }}
+        - {port: 7002}
+        {{- end }}
     - from:
         - podSelector:
             matchLabels: {{- include "ouroblob.releaseSelector" . | nindent 14 }}

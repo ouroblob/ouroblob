@@ -57,6 +57,9 @@ spec:
             {{- end }}
           ports:
             - {name: s3, containerPort: 9000}
+            {{- if .Values.metrics.enabled }}
+            - {name: metrics, containerPort: 7002}
+            {{- end }}
           # It listens once it reaches Oxia. There is no check that restarts it: that would end
           # one that waits for Oxia, or has as many connections as it may have
           readinessProbe:
