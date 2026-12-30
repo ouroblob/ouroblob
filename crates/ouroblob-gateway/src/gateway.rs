@@ -105,7 +105,7 @@ impl<S: Store> Gateway<S> {
         match address {
             Address::Service => self.service_call(call).await,
             Address::Bucket(bucket) => self.bucket_call(bucket, call).await,
-            Address::Object(..) => Err(S3Error::not_implemented("This request")),
+            Address::Object(bucket, name) => self.object_call(bucket, name, call).await,
         }
     }
 }

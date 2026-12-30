@@ -16,8 +16,8 @@ mod memory;
 mod object;
 #[allow(dead_code, reason = "what uses it is still to come")]
 mod object_headers;
+mod objects;
 mod options;
-#[allow(dead_code, reason = "what uses it is still to come")]
 mod payload;
 mod request_body;
 #[allow(dead_code, reason = "what uses it is still to come")]
