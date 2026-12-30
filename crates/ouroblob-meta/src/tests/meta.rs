@@ -89,6 +89,7 @@ macro_rules! meta_tests {
             test_stats_are_reported_by_the_owner_only
             test_a_shelf_is_found_once_it_is_registered
             test_a_config_is_the_same_for_all
+            test_only_one_process_is_the_compactor
         }
         crate::meta::tests::meta_tests! { @each cluster, $cluster, { $(#[$attr])+ },
             test_a_node_is_listed_while_it_lives
@@ -389,4 +390,14 @@ pub(crate) async fn test_a_config_is_the_same_for_all(cluster: &impl Cluster) {
         assert_eq!(first.config_get(AUTO_REGISTER_SHELVES).await.expect("reads it"), value);
         soon(async || second.config_get(AUTO_REGISTER_SHELVES).await.expect("reads it") == value).await;
     }
+}
+
+pub(crate) async fn test_only_one_process_is_the_compactor(cluster: &impl Cluster) {
+    let (first, second) = (cluster.join().await, cluster.join().await);
+    assert_eq!(first.compactor_claim().await.expect("is free"), Claim::New);
+    assert_eq!(first.compactor_claim().await.expect("has it already"), Claim::Kept);
+    let refused = second.compactor_claim().await;
+    assert!(matches!(refused, Err(Error::CompactorClaimed)), "{refused:?}");
+    first.close().await.expect("closes");
+    assert_eq!(second.compactor_claim().await.expect("is free again"), Claim::New);
 }
