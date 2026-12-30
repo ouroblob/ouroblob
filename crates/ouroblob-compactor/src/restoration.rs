@@ -50,9 +50,9 @@ impl<'a, C: Catalog, M: Cluster, N: Nodes> Restoration<'a, C, M, N> {
                 Ok(None) if self.parser.is_done() || self.is_over => return Ok(None),
                 Ok(None) => match self.restore_piece().await {
                     Ok(()) => {}
-                    Err(Error::Damaged { reason, .. }) if self.way == Way::Direct => {
+                    Err(error) if self.way == Way::Direct => {
                         // The volume itself can't be read any more, but the others may
-                        tracing::debug!(reason, "go on with the other volumes of the group");
+                        tracing::debug!(%error, "go on with the other volumes of the group");
                         self.way = Way::Others;
                     }
                     Err(error) => return Err(error),
