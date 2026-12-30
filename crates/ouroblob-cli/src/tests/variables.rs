@@ -22,6 +22,7 @@ fn test_variables_get_their_values() {
         ("id = ${A}", "id = 1"),
         ("${A}${B}-${A}\n", "1-1\n"),
         ("${file:/a b/{c}}", "2}"),
+        ("a = 1\n # ${D} ${A\n${A}#${A}", "a = 1\n # ${D} ${A\n1#1"),
     ] {
         assert_eq!(filled(text).as_deref(), Ok(expected));
     }
