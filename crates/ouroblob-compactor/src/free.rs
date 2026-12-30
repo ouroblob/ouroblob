@@ -34,6 +34,8 @@ use crate::view::node_pick;
 pub(crate) const PAUSE_EVERY: Duration = Duration::from_secs(5);
 /// About how long it may take at most. The rest is for the next time.
 const PAUSE_LIMIT: Duration = Duration::from_secs(5);
+/// How many chunks are moved at the same time.
+const MOVES: usize = 8;
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Looks which nodes and shelves there are now, and frees the space of what nothing has
@@ -142,7 +144,30 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     continue;
                 }
             }
-            match self.volume_empty(volume).await {
+            // Writes one more copy of each used chunk, and puts it in the place of the one in
+            // this volume. If that stops early, those that were moved aren't used in it any more
+            let moves = self.used_chunks(volume.key).map(|used| async {
+                let UsedChunk { listed, owner, chunk } = used?;
+                let from = listed.offset;
+                let others: Vec<_> = chunk.offsets.iter().copied().filter(|offset| *offset != from).collect();
+                let nodes = (self.nodes_of(&others), self.view().shelves.get(&from.shelf).copied());
+                node_pick(&self.good_nodes(), &nodes.0, nodes.1, chunk.length).ok_or(Error::NoRoom)?;
+
+                let data = self.chunk_fetch(&chunk).await?;
+                let started = Stopwatch::start();
+                let written = self.copies_write((listed.owner, data), 1, nodes, others).await.pop();
+                let to = written.ok_or(Error::NoRoom)?;
+                let moved: Vec<Offset> =
+                    chunk.offsets.iter().map(|offset| if *offset == from { to } else { *offset }).collect();
+                self.check_is_new(started)?;
+                // If it isn't so, the chunk was deleted or changed: the next look finds out
+                let replace = async || self.catalog.chunk_replace(&owner, &chunk.offsets, &moved).await;
+                if self.again.call(replace).await? {
+                    self.count(|numbers| numbers.bytes_moved += chunk.length);
+                }
+                Ok::<_, Error>(())
+            });
+            match pin!(moves.buffer_unordered(MOVES)).try_collect::<()>().await {
                 Ok(()) => {
                     self.known.forget(volume.key);
                     self.volume_is_over(volume).await;
@@ -253,42 +278,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     }
 }
 
-/// How many chunks are moved at the same time.
-const MOVES: usize = 8;
-
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
-    /// Moves the used chunks of a volume to others. If it stops early, those that were
-    /// moved aren't used in this one any more.
-    pub(crate) async fn volume_empty(&self, volume: &VolumeInfo) -> Result<(), Error> {
-        let chunks = self.used_chunks(volume.key);
-        let moves = chunks.map(move |used| async move { self.chunk_move(used?).await });
-        pin!(moves.buffer_unordered(MOVES)).try_collect().await
-    }
-
-    /// Writes one more copy of a chunk, and puts it in the place of the one in the
-    /// volume that is emptied.
-    async fn chunk_move(&self, used: UsedChunk) -> Result<(), Error> {
-        let UsedChunk { listed, owner, chunk } = used;
-        let from = listed.offset;
-        let view = self.view();
-        let others: Vec<_> = chunk.offsets.iter().copied().filter(|offset| *offset != from).collect();
-        let nodes = (self.nodes_of(&others), view.shelves.get(&from.shelf).copied());
-        node_pick(&self.good_nodes(), &nodes.0, nodes.1, chunk.length).ok_or(Error::NoRoom)?;
-
-        let data = self.chunk_fetch(&chunk).await?;
-        let started = Stopwatch::start();
-        let to =
-            self.copies_write((listed.owner, data), 1, nodes, others).await.pop().ok_or(Error::NoRoom)?;
-        let moved: Vec<Offset> =
-            chunk.offsets.iter().map(|offset| if *offset == from { to } else { *offset }).collect();
-        self.check_is_new(started)?;
-        // If it isn't so, the chunk was deleted or changed: the next look finds out
-        if self.again.call(async || self.catalog.chunk_replace(&owner, &chunk.offsets, &moved).await).await? {
-            self.count(|numbers| numbers.bytes_moved += chunk.length);
-        }
-        Ok(())
-    }
-
     /// Checks that what was written since `started` is so new that nobody will delete it
     /// before the catalog lists it.
     pub(crate) fn check_is_new(&self, started: Stopwatch) -> Result<(), Error> {
