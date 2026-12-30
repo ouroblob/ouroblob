@@ -138,3 +138,7 @@ fn read_crcs(bytes: &[u8], header: &ChunkHeader) -> Option<Vec<u32>> {
     }
     (left == 0 && all == header.data_crc).then_some(crcs)
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/chunk_pieces.rs"]
+mod tests;
