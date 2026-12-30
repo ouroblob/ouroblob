@@ -34,7 +34,7 @@ oxia-test image="oxia/oxia:0.18.0":
     #!/usr/bin/env bash
     set -euo pipefail
     # Built first, so that the server isn't up for longer than it is needed.
-    cargo test -p ouroblob-meta --no-run
+    cargo test -p ouroblob -p ouroblob-meta --no-run
     name="ouroblob-oxia-test-$$"
     trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
     # Several shards, so that keys, sessions and the index are spread.
@@ -44,7 +44,7 @@ oxia-test image="oxia/oxia:0.18.0":
         sleep 1
     done
     OUROBLOB_TEST_OXIA="$(docker port "$name" 6648/tcp)" \
-        cargo test -p ouroblob-meta oxia::tests -- --ignored
+        cargo test -p ouroblob -p ouroblob-meta oxia:: -- --ignored
 
 # Everything a change must pass before it lands.
 check: fmt-check lint test doc sim-test
