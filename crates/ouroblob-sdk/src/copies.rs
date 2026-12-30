@@ -42,6 +42,8 @@ const SIGNED: Duration = Duration::from_secs(4);
 /// How long after a majority the other nodes count as late, if the majority was faster than
 /// that. Otherwise they have as long as it took.
 const LATE: Duration = Duration::from_secs(1);
+/// How long to wait for a copy in another zone when there are enough in one.
+const ZONE_WAIT: Duration = Duration::from_millis(100);
 /// How long to ask a node with too much to do again whether it has room for a last copy.
 const PATIENCE: Duration = Duration::from_secs(10 * 60);
 /// With so many chunks to do, a node is too far behind the others, unless it goes on.
@@ -81,7 +83,8 @@ impl<K: Cluster> Copies<K> {
     }
 
     /// Writes a chunk. Adds the places of the copies to `offsets` as they are confirmed,
-    /// and says in `stored` when a majority of the nodes has it, or that it fails.
+    /// and says in `stored` when a majority of the nodes has it, or that it fails. If all of
+    /// these are in one zone, it waits a moment for a copy in another one that is on its way.
     ///
     /// Before that, each node that fails is replaced by another one, if there is one. Then
     /// it goes on until all copies are there, but replaces only one more node: one that
@@ -106,6 +109,8 @@ impl<K: Cluster> Copies<K> {
         let mut reason = None;
         let mut stored = Some(stored);
         let mut has_spare = true;
+        // When there was a majority
+        let mut enough_since = None::<Instant>;
         let started = Instant::now();
         let mut late_after = LATE;
         loop {
@@ -167,7 +172,21 @@ impl<K: Cluster> Copies<K> {
                 });
             }
             let is_open = |number: &u64| waiting.iter().any(|(other, _)| other == number);
-            let next = if stored.is_some() {
+            // An answer that comes just in time counts. `timeout` would look at the two in a
+            // random order, which a simulation can't repeat.
+            let next = if stored.is_some()
+                && let Some(since) = enough_since
+            {
+                let sleep = pin!(sleep(ZONE_WAIT.saturating_sub(since.elapsed())));
+                match select(writes.next(), sleep).await {
+                    Either::Left((next, _)) => next,
+                    Either::Right(_) => {
+                        waiting.iter().for_each(|(_, node)| self.nodes.note_far(*node));
+                        _ = stored.take().map(|stored| stored.send(Ok(())));
+                        continue;
+                    }
+                }
+            } else if stored.is_some() {
                 writes.next().await
             } else {
                 let late =
@@ -182,8 +201,6 @@ impl<K: Cluster> Copies<K> {
                         }
                     }
                 });
-                // An answer that comes just in time counts. `timeout` would look at the two in a
-                // random order, which a simulation can't repeat.
                 match select(writes.next(), select(late, give_way)).await {
                     Either::Left((next, _)) => next,
                     Either::Right((Either::Right(_), _)) => {
@@ -238,10 +255,15 @@ impl<K: Cluster> Copies<K> {
                     reason = Some(status);
                 }
             }
+            if confirmed() >= needed && enough_since.is_none() {
+                enough_since = Some(Instant::now());
+                late_after = started.elapsed().clamp(LATE, ACK_TIMEOUT);
+            }
+            let is_awaited = |(_, node): &(u64, NodeId)| self.nodes.is_worth_it(*node, &stored_on);
             if confirmed() >= needed
+                && !waiting.iter().any(is_awaited)
                 && let Some(stored) = stored.take()
             {
-                late_after = started.elapsed().clamp(LATE, ACK_TIMEOUT);
                 // It is fine if nobody waits for it any more
                 _ = stored.send(Ok(()));
             }
