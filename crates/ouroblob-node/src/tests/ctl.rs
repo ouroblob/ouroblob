@@ -44,18 +44,24 @@ async fn plug_disk(number: u32, uuid: u128, kind: &str) {
     compio::fs::write(dir.with_extension("uuid"), content).await.0.expect("writes it");
 }
 
+/// Creates the directory `/ouroblob/disk<number>`, unless it exists.
+async fn create_directory(number: u32) {
+    compio::fs::create_dir_all(dir(number)).await.expect("creates it");
+}
+
 /// Takes away the disk at `/ouroblob/disk<number>` if there is one, and its
 /// directory.
 async fn unplug(number: u32) {
-    for parent in ["/ouroblob", "/unplugged"] {
-        compio::fs::create_dir_all(parent).await.expect("creates it");
-    }
+    compio::fs::create_dir_all("/unplugged").await.expect("creates it");
+    create_directory(number).await;
     let (dir, told) = (dir(number), dir(number).with_extension("uuid"));
     if let Ok(text) = compio::fs::read(&told).await {
         let text = String::from_utf8(text).expect("a UUID");
         let uuid = text.split_whitespace().next().expect("a UUID");
         compio::fs::rename(dir, format!("/unplugged/{uuid}")).await.expect("moves it");
         compio::fs::remove_file(told).await.expect("removes it");
+    } else {
+        compio::fs::remove_dir(dir).await.expect("is empty");
     }
 }
 
@@ -177,6 +183,7 @@ async fn test_a_node_is_refused_until_the_last_process_has_ended() {
 #[compio_sim::test]
 async fn test_a_disk_that_is_missing_doesnt_stop_the_others() {
     let store = MemoryStore::new();
+    create_directory(1).await;
     plug(2).await;
     let (_, ctl) = start(&store, &[1, 2]).await;
     assert_eq!(ids(&ctl), [1]);
@@ -185,9 +192,10 @@ async fn test_a_disk_that_is_missing_doesnt_stop_the_others() {
     assert!(matches!(*error, Error::Shelf(ouroblob_shelf::Error::Io { .. })), "{error}");
 }
 
-/// Starts and ends a process of another node that has just this disk. Returns why it can't use it.
-async fn refused(store: &MemoryStore, shelf: PathBuf) -> Arc<Error> {
-    let options = NodeOptions { id: NodeId::new(2), zone: "a".into(), shelves: vec![shelf] };
+/// Starts and ends a process of another node on the same machine, where only the
+/// disk 1 is. Returns why it can't use it.
+async fn refused(store: &MemoryStore) -> Arc<Error> {
+    let options = NodeOptions { id: NodeId::new(2), ..options(&[1]) };
     let meta = store.connect();
     let ctl = Ctl::start(meta.clone(), options).await.expect("starts");
     meta.end_session();
@@ -199,7 +207,7 @@ async fn test_a_disk_that_another_node_has_is_refused() {
     let store = MemoryStore::new();
     plug(1).await;
     let _first = start(&store, &[1]).await;
-    let error = refused(&store, dir(1)).await;
+    let error = refused(&store).await;
     let Error::Meta(ouroblob_meta::Error::ShelfClaimed { node, .. }) = *error else { panic!("{error}") };
     assert_eq!(node, NODE);
 }
@@ -222,7 +230,7 @@ async fn test_an_unknown_disk_is_left_alone_if_the_cluster_says_so() {
     plug(1).await;
     let meta = store.connect();
     meta.set_setting(AUTO_REGISTER_SHELVES, false).await.expect("sets it");
-    let error = refused(&store, dir(1)).await;
+    let error = refused(&store).await;
     assert!(matches!(*error, Error::NotRegistered { uuid, .. } if uuid == Uuid::from_u128(1)), "{error}");
     assert_eq!(meta.find_shelf(Uuid::from_u128(1)).await.expect("reads it"), None);
     assert!(is_empty(1).await, "nothing is created");
@@ -237,7 +245,7 @@ async fn test_a_removed_disk_is_refused() {
     meta.set_shelf_state(Uuid::from_u128(1), ShelfState::Active, ShelfState::Removed)
         .await
         .expect("removes it");
-    let error = refused(&store, dir(1)).await;
+    let error = refused(&store).await;
     assert!(matches!(*error, Error::Removed { shelf } if shelf.get() == 1), "{error}");
 }
 
@@ -248,7 +256,7 @@ async fn test_a_disk_that_lost_its_data_is_refused() {
     let (meta, _) = start(&store, &[1]).await;
     meta.end_session();
     wipe(1).await;
-    let error = refused(&store, dir(1)).await;
+    let error = refused(&store).await;
     assert!(matches!(*error, Error::Shelf(ouroblob_shelf::Error::Missing { .. })), "{error}");
 }
 
@@ -263,9 +271,11 @@ async fn test_a_disk_with_data_of_another_cluster_is_refused() {
     }
     drop(ctl);
     // Each gets the id 1 now, which only the first one had before
-    let error = refused(&MemoryStore::new(), dir(1)).await;
+    unplug(2).await;
+    let error = refused(&MemoryStore::new()).await;
     assert!(matches!(*error, Error::Foreign { .. }), "{error}");
-    let error = refused(&MemoryStore::new(), dir(2)).await;
+    plug_as(1, 2).await;
+    let error = refused(&MemoryStore::new()).await;
     assert!(matches!(*error, Error::Shelf(ouroblob_shelf::Error::Mismatch { .. })), "{error}");
 }
 
@@ -486,6 +496,7 @@ fn measured(process: &Process, index: usize) -> ShelfStats {
 #[compio_sim::test]
 async fn test_a_disk_is_used_as_soon_as_it_is_there() {
     let store = MemoryStore::new();
+    create_directory(1).await;
     plug(2).await;
     let process = run_as_it_is(&store, &[1, 2]).await;
     sleep(SOON * 3).await;
@@ -569,6 +580,7 @@ async fn test_a_shelf_that_cant_be_measured_gets_no_volumes_until_it_can_be() {
 async fn test_a_slow_disk_holds_up_neither_the_others_nor_the_claims() {
     let store = MemoryStore::new();
     plug(1).await;
+    create_directory(2).await;
     plug(3).await;
     // The second one is slow while it is tried again, the first one while it is measured
     let process = run_as_it_is(&store, &[1, 2, 3]).await;
@@ -592,6 +604,7 @@ fn assert_reported(store: &MemoryStore, shelf: u64, status: ShelfStatus, free_by
 async fn test_a_node_tells_how_much_room_it_has() {
     let store = MemoryStore::new();
     plug(1).await;
+    create_directory(2).await;
     // The second one is missing, and nobody knows its kind
     let process = run_as_it_is(&store, &[1, 2]).await;
     sleep(Duration::from_millis(1)).await;
