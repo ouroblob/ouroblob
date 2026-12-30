@@ -31,3 +31,7 @@ compio-dst.workspace = true
 
 [target.'cfg(not(compio_sim))'.dev-dependencies]
 compio = { workspace = true, features = ["macros"] }
+
+[target.'cfg(compio_sim)'.dev-dependencies]
+compio-dst = { workspace = true, features = ["macros", "time"] }
+compio-sim.workspace = true
