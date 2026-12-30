@@ -31,3 +31,7 @@ pub(crate) async fn create(dir: &Directory) -> Result<Uuid, Error> {
     dir.rename(NEW_UUID, dir, UUID).await?;
     Ok(uuid)
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/shelf_uuid.rs"]
+mod tests;

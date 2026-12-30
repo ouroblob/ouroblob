@@ -139,3 +139,31 @@ async fn test_what_an_open_finds_after_a_failure_survives_a_power_cut() {
         check(&dir, &shelf, &seen).await;
     }
 }
+
+/// Whatever was seen of the UUID of a directory must stay.
+#[compio_sim::test]
+async fn test_a_power_cut_leaves_no_wrong_uuid() {
+    let disk = Disk::current();
+    for n in 1.. {
+        for point in [CrashPoint::Before, CrashPoint::After] {
+            let dir = format!("/{n}-{point:?}");
+            compio::fs::create_dir(&dir).await.expect("creates it");
+            disk.crash_at(n, point, OpFilter::any());
+            let created = Shelf::uuid_create(&dir).await;
+            if !disk.is_crashed() {
+                disk.stop_failing();
+                assert!(n > 8, "only {n} operations");
+                return;
+            }
+            disk.restart();
+            // Its name may not be durable yet
+            compio::fs::create_dir_all(&dir).await.expect("creates it");
+            let found = Shelf::uuid_find(&dir).await.expect("is not damaged");
+            assert!(created.is_err() || found == created.ok(), "{dir}: the UUID is lost");
+            let uuid = Shelf::uuid_create(&dir).await.expect("finishes it");
+            assert!(found.is_none_or(|found| found == uuid));
+            disk.power_loss();
+            assert_eq!(Shelf::uuid_find(&dir).await.expect("reads it"), Some(uuid), "{dir}");
+        }
+    }
+}
