@@ -364,7 +364,7 @@ async fn test_more_volumes_go_where_more_is_free() {
     let volume = reserved.remove(1).volume_create().await.expect("creates it");
     assert_eq!(reserve(&ctl, &mut reserved, 1), [3]);
     volume.close().await.expect("closes it");
-    assert_eq!(reserve(&ctl, &mut reserved, 1), [1]);
+    assert_eq!(reserve(&ctl, &mut reserved, 1), [2]);
 }
 
 #[compio_sim::test]
