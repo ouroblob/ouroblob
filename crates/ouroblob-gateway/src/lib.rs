@@ -8,6 +8,8 @@ mod buckets;
 mod checksum;
 mod chunks;
 mod clock;
+#[allow(dead_code, reason = "what uses it is still to come")]
+mod conditions;
 mod content;
 mod encoding;
 mod error;
