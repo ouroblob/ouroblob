@@ -119,6 +119,30 @@ aws s3 cp README.md s3://bucket
 
 There can be many gateways, as they keep nothing themselves. They have no TLS, so put a proxy in front of them. [What works compared to S3](crates/ouroblob-gateway/README.md) is a list of its own.
 
+## Free the space of deleted objects
+
+Deleting an object leaves its data on the disks. A compactor frees that space, makes copies that are missing, and puts old data into groups: four volumes with data and two with parity, each on another node, from which any two lost ones are restored. That takes half as much space as three copies. With fewer than six nodes, there are only copies.
+
+```sh
+cat > compactor.toml <<EOF
+# interval = "10m"        # how often it looks
+# min_age = "24h"         # data must be so old before it is moved or deleted: never less
+# delete_delay = "1h"     # and unused for so long
+# max_used = 0.5          # volumes of which less is used are emptied
+# max_rate = 100          # how many MiB it reads in a second
+# repair_after = "1h"     # a disk must be away for so long before its data is restored
+
+[oxia]
+address = "localhost:6648"
+namespace = "default"
+EOF
+target/release/ouroblob compactor compactor.toml
+```
+
+It reaches the nodes at their `internal_listen`. Several can run, and one of them works. A deleted volume stays in the folder `trash` of its disk for one more day.
+
+The clocks of the nodes and of the compactor must be right, up to some hours. Of Oxia, use no backup that is older than the data: what it doesn't know is deleted.
+
 ## Install it on Kubernetes
 
 You need Helm, and Kubernetes 1.30 or later. There is no published image yet, so build one and bring it to your cluster. With [kind](https://kind.sigs.k8s.io), also the volumes are directories of one disk, which the nodes must be told to take:
