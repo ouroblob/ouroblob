@@ -661,7 +661,7 @@ async fn test_a_shelf_is_let_go_when_its_disk_is_unmounted() {
 }
 
 #[compio_sim::test]
-async fn test_a_shelf_stays_while_nobody_can_tell_which_disk_it_is_on() {
+async fn test_a_shelf_is_failing_while_nobody_can_tell_which_disk_it_is_on() {
     let store = MemoryStore::new();
     let process = run(&store, &[1, 2]).await;
     let looks = OpFilter::any().under("/ouroblob/disk1.uuid").kinds([DiskOp::Read]);
@@ -671,10 +671,12 @@ async fn test_a_shelf_stays_while_nobody_can_tell_which_disk_it_is_on() {
     }
     for _ in 0..3 {
         sleep(MEASURED).await;
-        assert_eq!((ids(&process.ctl), measured(&process, 0).status), (vec![1, 2], ShelfStatus::Online));
+        assert_eq!((ids(&process.ctl), measured(&process, 0).status), (vec![1, 2], ShelfStatus::Failing));
+        assert_eq!(reserve(&process.ctl, &mut Vec::new(), 1), [2]);
     }
-    assert_eq!(simulated_disk().ops(&looks), before.1 + 3);
-    assert!(writes() > before.0, "it was not measured");
+    assert_eq!((writes(), simulated_disk().ops(&looks)), (before.0, before.1 + 3), "it was measured");
+    sleep(MEASURED).await;
+    assert_eq!(measured(&process, 0).status, ShelfStatus::Online);
 }
 
 #[compio_sim::test]

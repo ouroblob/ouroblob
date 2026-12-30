@@ -358,22 +358,21 @@ impl<M: Meta> Ctl<M> {
         Ok(stats)
     }
 
-    /// Checks that the disk of a shelf is still at its directory. If nobody can tell just
-    /// now, it is as before.
+    /// Checks that the disk of a shelf is still at its directory. Any other error than
+    /// those that say that it isn't means that nobody can tell just now.
     async fn check_disk(&self, dir: &Path, shelf: &Shelf) -> Result<(), Error> {
         match self.look_at(dir).await {
             Ok(found) if found.uuid == shelf.info().uuid => Ok(()),
-            Ok(_) => Err(Error::OtherDisk { shelf: shelf.info().id, dir: dir.into() }),
+            Ok(_) | Err(Error::Shelf(ouroblob_shelf::Error::NoUuid { .. })) => {
+                Err(Error::OtherDisk { shelf: shelf.info().id, dir: dir.into() })
+            }
             Err(error @ Error::NotMounted { .. }) => Err(error),
             Err(Error::Shelf(ouroblob_shelf::Error::Io { path, source }))
                 if path == dir && source.kind() == io::ErrorKind::NotFound =>
             {
                 Err(Error::Gone { dir: path })
             }
-            Err(error) => {
-                tracing::debug!(dir = %dir.display(), %error, "can't tell which disk it is");
-                Ok(())
-            }
+            Err(error) => Err(error),
         }
     }
 

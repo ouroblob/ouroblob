@@ -57,7 +57,7 @@ pub(crate) async fn disk_kind(dir: &Path) -> Result<Disk, Error> {
 }
 
 /// A simulated file system tells nothing about itself, so the test writes it to a
-/// file next to the directory, `/disk1.uuid` for `/disk1`: the UUID, `ssd` or `hdd`,
+/// file next to the directory, `/disk1.uuid` for `/disk1`: the UUID or `none`, `ssd` or `hdd`,
 /// and `false` if nothing is mounted there. What is left out is as if it were an SSD
 /// that is mounted, and nobody knows what other words mean.
 ///
@@ -72,11 +72,16 @@ pub(crate) async fn probe(dir: &Path) -> Result<Found, Error> {
         told => told?,
     };
     let mut words = told.split_whitespace();
-    let uuid = Uuid::parse_str(words.next().unwrap_or_default())
-        .map_err(|error| Error::Io { path: dir.into(), source: io::Error::other(error) })?;
+    let uuid = words.next().unwrap_or_default();
+    let mount_point = words.nth(1).map_or(Some(true), |word| word.parse().ok());
+    if uuid == "none" {
+        let source = io::ErrorKind::Unsupported.into();
+        return Err(Error::NoUuid { dir: dir.into(), mount_point, source });
+    }
     Ok(Found {
-        uuid,
-        mount_point: words.nth(1).map_or(Some(true), |word| word.parse().ok()),
+        uuid: Uuid::parse_str(uuid)
+            .map_err(|error| Error::Io { path: dir.into(), source: io::Error::other(error) })?,
+        mount_point,
         capacity_bytes: 1 << 40,
         filesystem: "sim".to_owned(),
         device: String::new(),
