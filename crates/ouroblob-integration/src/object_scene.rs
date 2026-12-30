@@ -129,7 +129,7 @@ impl ObjectScene {
         self.missing.borrow_mut().remove(name);
         let result = close().await;
         if let Err(error) = &result
-            && !matches!(error, Error::Catalog(CatalogError::Meta(_)))
+            && !matches!(error, Error::Catalog(CatalogError::Meta(_) | CatalogError::Busy))
         {
             self.missing.borrow_mut().insert(name.to_owned());
         }

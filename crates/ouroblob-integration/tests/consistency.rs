@@ -94,7 +94,6 @@ async fn test_all_answers_can_be_true() {
 }
 
 #[compio_sim::test]
-#[ignore = "a change without a condition may be confirmed when one with a condition has overtaken it"]
 async fn test_all_answers_can_be_true_if_some_have_conditions() {
     run(true, false).await;
 }
