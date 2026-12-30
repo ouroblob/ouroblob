@@ -13,7 +13,9 @@ use ouroblob_catalog::MemoryCatalog;
 use ouroblob_compactor::Compactor;
 use ouroblob_compactor::CompactorOptions;
 use ouroblob_compactor::VolumeKey;
+use ouroblob_meta::GROUP_PARITY;
 use ouroblob_meta::MemoryStore;
+use ouroblob_meta::Meta;
 
 use crate::nodes::Hook;
 use crate::nodes::RemoteNodes;
@@ -139,7 +141,8 @@ async fn test_nothing_is_lost_whatever_happens() {
     // Few enough that there can't always be groups
     let scene = Scene::new(5 + below(4)).await;
     // Small ones, so that many are made
-    let options = CompactorOptions { group_volume: (8 << 10) << below(4), ..options() };
+    let group_volume = (8 << 10) << below(4);
+    let options = CompactorOptions { group_volume, check_interval: 200 * SECOND, ..options() };
     let compactors = scene.spawn_compactors(options, 0.02);
     let names: Vec<_> = (0..6).map(|index| format!("object{index}")).collect();
     let readers: Vec<_> = names
@@ -153,7 +156,19 @@ async fn test_nothing_is_lost_whatever_happens() {
         let scene = scene.clone();
         spawn(async move { trouble(&scene).await })
     };
+    let changes = {
+        let scene = scene.clone();
+        spawn(async move {
+            // Some groups become copies, and others get more parity
+            loop {
+                sleep(SECOND * below(300) as u32).await;
+                let parity = below(3) as u32;
+                scene.store.connect().config_set(GROUP_PARITY, parity).await.expect("the store works");
+            }
+        })
+    };
     join_all(names.iter().map(|name| scene.write(name, 15))).await;
+    drop(changes);
     drop(readers);
     drop(node_trouble);
     drop(compactors);
