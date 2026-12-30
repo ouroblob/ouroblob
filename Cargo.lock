@@ -2284,6 +2284,7 @@ dependencies = [
 name = "ouroblob-group"
 version = "0.0.1"
 dependencies = [
+ "fastrand",
  "rusty_erasure",
  "thiserror 2.0.27",
 ]

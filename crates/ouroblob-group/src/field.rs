@@ -25,3 +25,7 @@ pub(crate) fn divide(a: u8, b: u8) -> u8 {
     // b^255 is 1 for all but zero
     (0..254).fold(a, |quotient, _| multiply(quotient, b))
 }
+
+#[cfg(test)]
+#[path = "tests/field.rs"]
+mod tests;

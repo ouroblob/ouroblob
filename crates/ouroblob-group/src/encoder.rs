@@ -31,3 +31,7 @@ impl Encoder {
         Ok(self.mixer.mix(data, len))
     }
 }
+
+#[cfg(test)]
+#[path = "tests/encoder.rs"]
+mod tests;
