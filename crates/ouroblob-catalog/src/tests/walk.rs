@@ -3,10 +3,16 @@ use ouroblob_meta::MemoryStore;
 use super::*;
 use crate::Condition;
 use crate::MemoryCatalog;
+use crate::NewObject;
 use crate::NewPart;
 use crate::NewUpload;
+use crate::ObjectRecord;
 use crate::Read;
+use crate::UploadRecord;
 use crate::catalog::tests::chunk;
+use crate::encoding::StartedUpload;
+use crate::encoding::encode_object;
+use crate::encoding::encode_upload;
 
 const BUCKET: &str = "photos";
 const NAME: &str = "cat.jpg";
@@ -96,4 +102,45 @@ async fn test_what_a_process_left_of_a_deleted_bucket_is_never_seen_and_goes() {
     let parts = catalog.part_chunks(None, 10).await.expect("works");
     assert_eq!(parts.iter().map(|(upload, ..)| *upload).collect::<Vec<_>>(), [now; 2]);
     assert_eq!(catalog.bucket_clean(Duration::ZERO).await.expect("works"), 0);
+}
+
+/// Writes an object and an upload as another process has, under the id of a bucket that
+/// isn't in the list. Then cleans up what is a day old, and returns what is left of both.
+async fn left_after_clean(written_ms: u64) -> [bool; 2] {
+    let catalog = MemoryCatalog::new(MemoryStore::new().connect());
+    catalog.bucket_create(BUCKET).await.expect("creates it");
+    catalog.object_commit(BUCKET, NAME, NewObject::default(), Condition::None).await.expect("writes it");
+    let written = catalog.object_get(BUCKET, NAME, Read::Fresh).await.expect("works").expect("is there");
+    let object = ObjectRecord { created_ms: written_ms, ..written };
+    let record = UploadRecord { created_ms: written_ms, upload: NewUpload::default() };
+    let upload = StartedUpload { record, completing: None, aborted_ms: None };
+
+    let object_key = key::object(Uuid::from_u128(5), NAME).expect("a good name");
+    let upload_key = key::upload(&object_key, Uuid::from_u128(6));
+    let store = &catalog.store;
+    store.record_put(&object_key, encode_object(&object), None).await.expect("works").expect("is new");
+    store.record_put(&upload_key, encode_upload(&upload), None).await.expect("works").expect("is new");
+    let deleted = catalog.bucket_clean(DAY).await.expect("works");
+    let is_there = async |key: &str| store.record_get(key).await.expect("works").is_some();
+    let left = [is_there(&object_key).await, is_there(&upload_key).await];
+    assert_eq!(deleted, left.iter().filter(|left| !**left).count());
+    assert!(catalog.object_get(BUCKET, NAME, Read::Fresh).await.expect("works").is_some());
+    left
+}
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+const HOUR_MS: u64 = 60 * 60 * 1000;
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_what_is_young_stays_even_if_its_bucket_is_not_in_the_list() {
+    assert_eq!(left_after_clean(now_ms()).await, [true; 2]);
+    assert_eq!(left_after_clean(now_ms() - 23 * HOUR_MS).await, [true; 2]);
+    assert_eq!(left_after_clean(now_ms() + HOUR_MS).await, [true; 2], "its clock is wrong");
+}
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_what_is_old_goes_if_its_bucket_is_not_in_the_list() {
+    assert_eq!(left_after_clean(now_ms() - 25 * HOUR_MS).await, [false; 2]);
 }
