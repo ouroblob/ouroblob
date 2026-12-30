@@ -195,7 +195,7 @@ pub(crate) async fn test_uploads_are_listed_until_they_end(store: &impl Store) {
     let catalog = store.join().await;
     let bucket = new_bucket(store, &catalog).await;
     let mut started = Vec::new();
-    for name in ["a", "a", "a/b", "a:", "b"] {
+    for name in ["a", "a", "a/b", "a:", "b", "a-"] {
         started.push((name.to_owned(), start(&catalog, &bucket, name, &[(1, 1)]).await));
     }
     let list = async |prefix: &str, after: Option<&(String, Uuid)>, limit| {
@@ -204,7 +204,7 @@ pub(crate) async fn test_uploads_are_listed_until_they_end(store: &impl Store) {
         uploads.into_iter().map(|upload| (upload.name, upload.id)).collect::<Vec<_>>()
     };
     let all = list("", None, 10).await;
-    for (prefix, count) in [("", 5), ("a", 4), ("a/", 1), ("a:", 1), ("c", 0)] {
+    for (prefix, count) in [("", 6), ("a", 5), ("a/", 1), ("a:", 1), ("c", 0)] {
         let mut expected = started.clone();
         expected.retain(|(name, _)| name.starts_with(prefix));
         assert_eq!(expected.len(), count);
@@ -217,9 +217,18 @@ pub(crate) async fn test_uploads_are_listed_until_they_end(store: &impl Store) {
         assert!(all.iter().filter(|upload| expected.contains(upload)).eq(&found), "{prefix:?}: {found:?}");
         assert_eq!(found.len(), count);
     }
+    // Some with longer names come before those of `a`
+    let after = async |name| {
+        let uploads = catalog.upload_list(&bucket, "", Some((name, None)), 10).await.expect("lists them");
+        uploads.into_iter().map(|upload| upload.name).collect::<Vec<_>>()
+    };
+    assert_eq!(after("a").await, ["a-", "a/b", "a:", "b"]);
+    let rest = after("a:").await;
+    assert!(rest.ends_with(&["b".to_owned()]) && !rest.contains(&"a:".to_owned()), "{rest:?}");
+    assert_eq!(after("0").await.len(), 6);
     complete(&catalog, &bucket, "a/b", started[2].1, &[(1, 1)]).await.expect("completes it");
     catalog.upload_abort(&bucket, "b", started[4].1).await.expect("aborts it");
-    assert_eq!(list("", None, 10).await.len(), 3);
+    assert_eq!(list("", None, 10).await.len(), 4);
 }
 
 pub(crate) async fn test_an_object_has_all_its_parts_whatever_happens_at_once(store: &impl Store) {

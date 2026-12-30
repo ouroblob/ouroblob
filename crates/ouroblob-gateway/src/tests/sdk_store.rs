@@ -97,3 +97,14 @@ async fn test_uploads() {
     assert!(matches!(store.upload_abort(&unknown).await, Err(StoreError::NoUpload)));
     store.upload_abort(&uploads[1]).await.expect("aborts it");
 }
+
+#[compio::test]
+async fn test_uploads_of_longer_names_are_listed_after_a_name() {
+    let store = store().await;
+    for name in ["a", "a-b", "a/b", "b"] {
+        store.upload_create("bucket", name, WriterOptions::default()).await.expect("creates it");
+    }
+    let page = store.upload_list("bucket", "", Some(("a", None)), 9).await.expect("lists them");
+    let names: Vec<_> = page.uploads.iter().map(|upload| upload.name.as_str()).collect();
+    assert_eq!(names, ["a-b", "a/b", "b"]);
+}
