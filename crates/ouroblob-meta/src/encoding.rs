@@ -211,8 +211,7 @@ pub(crate) fn decode_shelf_online(key: &str, value: &[u8]) -> Result<NodeId, Err
 
 /// Reads which node has each shelf. Between them are their stats.
 pub(crate) fn decode_shelves_online(records: &[StoredRecord]) -> Result<Vec<(ShelfId, NodeId)>, Error> {
-    let shelf = |record: &StoredRecord| record.key.strip_prefix(key::SHELVES_ONLINE)?.parse().ok();
-    let online = records.iter().filter_map(|record| Some((ShelfId::new(shelf(record)?), record)));
+    let online = records.iter().filter_map(|record| Some((key::online_shelf(&record.key)?, record)));
     online.map(|(shelf, record)| Ok((shelf, decode_shelf_online(&record.key, &record.value)?))).collect()
 }
 

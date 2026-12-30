@@ -82,6 +82,14 @@ pub trait Meta {
     /// When the store fails. The claim may be gone all the same.
     async fn shelf_release(&self, shelf: ShelfId) -> Result<(), Error>;
 
+    /// Returns the shelves that this process has claimed. A claim whose answer never came
+    /// is among them once it has arrived, which can be long after others gave it up.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    async fn shelf_claims(&self) -> Result<Vec<ShelfId>, Error>;
+
     /// Says that this process is `node`. Doing it again changes nothing,
     /// unless the claim was lost.
     ///

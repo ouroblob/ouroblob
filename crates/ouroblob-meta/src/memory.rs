@@ -310,6 +310,13 @@ impl Meta for MemoryMeta {
         Ok(())
     }
 
+    async fn shelf_claims(&self) -> Result<Vec<ShelfId>, Error> {
+        self.check()?;
+        let state = self.store.lock();
+        let ours = state.records.iter().filter(|(_, record)| record.session == Some(self.session));
+        Ok(ours.filter_map(|(key, _)| key::online_shelf(key)).collect())
+    }
+
     async fn node_claim(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error> {
         self.check()?;
         self.claim(key::node_online(node), encoding::encode_node(record))

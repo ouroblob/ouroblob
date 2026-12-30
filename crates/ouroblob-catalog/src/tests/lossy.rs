@@ -140,6 +140,7 @@ impl<S: Meta> Meta for Lossy<S> {
         shelf_claim(shelf: ShelfId, node: NodeId) -> Claim;
         shelf_report(shelf: ShelfId, stats: ShelfStats) -> ();
         shelf_release(shelf: ShelfId) -> ();
+        shelf_claims() -> Vec<ShelfId>;
         node_claim(node: NodeId, record: NodeRecord) -> Claim;
         node_report(node: NodeId, stats: NodeStats) -> ();
         compactor_claim() -> Claim;

@@ -171,6 +171,20 @@ impl OxiaMeta {
         }
     }
 
+    async fn scan(&self, start: &str, end: &str, limit: usize) -> Result<Vec<GetResult>, Error> {
+        let scan = async {
+            let mut records = self.client.range_scan(start, end).stream().await?;
+            let mut found = Vec::new();
+            while found.len() < limit
+                && let Some(record) = records.next().await
+            {
+                found.push(record?);
+            }
+            Ok(found)
+        };
+        compio::time::timeout(SCAN_TIMEOUT, scan).await.unwrap_or(Err(OxiaError::Timeout)).map_err(store)
+    }
+
     fn is_ours(&self, record: &GetResult) -> bool {
         record.version.client_identity.as_ref() == Some(&self.identity)
     }
@@ -362,6 +376,12 @@ impl Meta for OxiaMeta {
         self.release(&key::shelf_online(shelf)).await
     }
 
+    async fn shelf_claims(&self) -> Result<Vec<ShelfId>, Error> {
+        let records = self.scan(key::SHELVES_ONLINE, key::SHELVES_ONLINE_END, usize::MAX).await?;
+        let ours = records.iter().filter(|record| self.is_ours(record));
+        Ok(ours.filter_map(|record| key::online_shelf(&record.key)).collect())
+    }
+
     async fn node_claim(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error> {
         let claim = self.claim(&key::node_online(node), encoding::encode_node(record)).await?;
         claim.map_err(|_| Error::NodeClaimed { node })
@@ -462,17 +482,7 @@ impl Records for OxiaMeta {
     }
 
     async fn record_scan(&self, start: &str, end: &str, limit: usize) -> Result<Vec<StoredRecord>, Error> {
-        let scan = async {
-            let mut records = self.client.range_scan(start, end).stream().await?;
-            let mut found = Vec::new();
-            while found.len() < limit
-                && let Some(record) = records.next().await
-            {
-                found.push(stored(record?));
-            }
-            Ok(found)
-        };
-        compio::time::timeout(SCAN_TIMEOUT, scan).await.unwrap_or(Err(OxiaError::Timeout)).map_err(store)
+        Ok(self.scan(start, end, limit).await?.into_iter().map(stored).collect())
     }
 }
 

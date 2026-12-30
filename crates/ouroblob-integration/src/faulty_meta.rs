@@ -123,6 +123,10 @@ impl Meta for FaultyMeta {
         self.run(self.meta.shelf_release(shelf)).await
     }
 
+    async fn shelf_claims(&self) -> Result<Vec<ShelfId>, Error> {
+        self.run(self.meta.shelf_claims()).await
+    }
+
     async fn node_claim(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error> {
         self.run(self.meta.node_claim(node, record)).await
     }

@@ -24,6 +24,12 @@ pub(crate) fn shelf_online(shelf: ShelfId) -> String {
     format!("{SHELVES_ONLINE}{}", digits(shelf.get()))
 }
 
+/// Returns the shelf that a key of [`shelf_online`] is about. None for other keys, such as
+/// that of its stats.
+pub(crate) fn online_shelf(key: &str) -> Option<ShelfId> {
+    key.strip_prefix(SHELVES_ONLINE)?.parse().ok().map(ShelfId::new)
+}
+
 /// Is there as long as the process lives that is the compactor.
 pub(crate) const COMPACTOR: &str = "compactor:online";
 

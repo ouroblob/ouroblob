@@ -325,6 +325,8 @@ pub(crate) async fn test_a_single_shelf_is_given_up(cluster: &impl Cluster) {
     assert_eq!(other.shelf_claim(shelves[0], other_node).await.expect("is free"), Claim::New);
     assert_shelf_claimed(other.shelf_claim(shelves[1], other_node).await, node);
     assert_shelf_claimed(owner.shelf_claim(shelves[0], node).await, other_node);
+    assert_eq!(owner.shelf_claims().await.expect("lists them"), [shelves[1]]);
+    assert_eq!(other.shelf_claims().await.expect("lists them"), [shelves[0]]);
 }
 
 pub(crate) async fn test_only_the_owner_of_a_shelf_can_give_it_up(cluster: &impl Cluster) {
