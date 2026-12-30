@@ -86,12 +86,9 @@ meta_tests! {
 
 #[compio::test]
 async fn test_an_address_where_nobody_listens_is_an_error_at_once() {
-    let address = {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
-        listener.local_addr().expect("its address").to_string()
-    };
+    // Not a free port that was just given back: another test may take it
     let started = Instant::now();
-    let error = OxiaMeta::connect(OxiaOptions::new(address)).await.expect_err("nobody listens");
+    let error = OxiaMeta::connect(OxiaOptions::new("127.0.0.1:1")).await.expect_err("nobody listens");
     assert!(matches!(error, Error::Unreachable(_)), "{error}");
     assert!(error.to_string().contains("refused"), "{error}");
     assert!(started.elapsed() < REACH_TIMEOUT);
