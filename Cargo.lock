@@ -2367,6 +2367,7 @@ dependencies = [
  "futures-util",
  "hyper",
  "ouroblob-signature",
+ "ouroblob-test-bucket",
  "quick-xml",
  "serde",
  "sha2",

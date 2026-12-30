@@ -487,3 +487,7 @@ async fn client_config(ca: Option<&[u8]>) -> Result<Arc<ClientConfig>, Error> {
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/bucket.rs"]
+mod tests;
