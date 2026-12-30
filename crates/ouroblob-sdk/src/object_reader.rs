@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::mem::replace;
 
 use bytes::Bytes;
 use ouroblob_catalog::Catalog;
@@ -38,15 +39,24 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Client<C, K> {
         name: &str,
         options: ReaderOptions,
     ) -> Result<ObjectReader<C, K>, Error> {
-        let record = self.object_find(bucket, name).await?;
-        let size = record.size;
-        let range = match options.range {
-            None => 0..size,
-            Some(range) => range.resolve(size).ok_or(Error::OutsideRange { size })?,
-        };
-        let plan = ReadPlan::new(bucket, name, &record, range);
-        let reading = VecDeque::with_capacity(MAX_READING);
-        Ok(ObjectReader { client: self.clone(), object: record.into(), plan, reading, has_failed: false })
+        let mut record = self.object_find(bucket, name).await?;
+        loop {
+            let size = record.size;
+            let range = match &options.range {
+                None => 0..size,
+                Some(range) => range.resolve(size).ok_or(Error::OutsideRange { size })?,
+            };
+            if let Some(plan) = ReadPlan::new(&*self.catalog, bucket, name, &record, range).await? {
+                let reading = VecDeque::with_capacity(MAX_READING);
+                let (client, object) = (self.clone(), record.into());
+                return Ok(ObjectReader { client, object, plan, reading, has_failed: false });
+            }
+            // Another one is there now, or none
+            let last = replace(&mut record, self.object_find(bucket, name).await?);
+            if last.id == record.id {
+                return Err(Error::Gone);
+            }
+        }
     }
 }
 
@@ -74,7 +84,7 @@ impl<C: Catalog + 'static, K: Cluster + 'static> ObjectReader<C, K> {
     async fn read_next(&mut self) -> Result<Option<Bytes>, Error> {
         loop {
             while self.reading.len() < MAX_READING
-                && let Some(read) = self.plan.next(&*self.client.catalog).await?
+                && let Some(read) = self.plan.next()
             {
                 let (catalog, nodes) = (self.client.catalog.clone(), self.client.nodes.clone());
                 self.reading.push_back(ChunkReader::start(catalog, nodes, read));

@@ -2,16 +2,23 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::rc::Rc;
 
+use futures_util::StreamExt;
+use futures_util::TryStreamExt;
+use futures_util::stream;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Chunk;
 use ouroblob_catalog::Contents;
+use ouroblob_catalog::Error;
 use ouroblob_catalog::ObjectRecord;
-use ouroblob_catalog::PartRef;
 use ouroblob_catalog::Read;
-use ouroblob_types::Uuid;
 
-use crate::Error;
 use crate::chunk_source::ChunkSource;
+
+/// How many parts to look up at once.
+const LOOKUPS: usize = 128;
+/// Up to so many parts are remembered for the next reader. More of them would only push
+/// out what others need.
+const MAX_CACHED: usize = 100;
 
 /// Some bytes of a chunk.
 #[derive(Debug)]
@@ -24,45 +31,54 @@ pub(crate) struct PlannedRead {
 }
 
 /// What is still to be read of an object, in order.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct ReadPlan {
     chunks: VecDeque<PlannedRead>,
-    /// The parts after them. What chunks they have is not known yet.
-    parts: VecDeque<(PartRef, Range<u64>)>,
-    upload: Uuid,
+    /// The parts after them, with their chunks.
+    parts: VecDeque<(ChunkSource, Vec<Chunk>, Range<u64>)>,
 }
 
 impl ReadPlan {
-    /// Plans to read these bytes of an object.
-    pub(crate) fn new(bucket: &str, name: &str, object: &ObjectRecord, range: Range<u64>) -> Self {
+    /// Plans to read these bytes of an object, or returns nothing if some of its parts
+    /// are gone, since it was replaced or deleted.
+    ///
+    /// It looks up all parts now. Their records are deleted with the object, but the
+    /// chunks stay for a while.
+    pub(crate) async fn new<C: Catalog>(
+        catalog: &C,
+        bucket: &str,
+        name: &str,
+        object: &ObjectRecord,
+        range: Range<u64>,
+    ) -> Result<Option<Self>, Error> {
         match &object.contents {
             Contents::Chunks(chunks) => {
                 let source = ChunkSource::Object { bucket: bucket.into(), name: name.into(), id: object.id };
-                Self {
-                    chunks: plan(source, chunks.clone(), range),
-                    parts: VecDeque::new(),
-                    upload: Uuid::nil(),
-                }
+                Ok(Some(Self { chunks: plan(source, chunks.clone(), range), ..Self::default() }))
             }
             Contents::Parts { upload, parts } => {
-                let parts = cut(parts.clone(), |part| part.size, range).map(|(_, part, range)| (part, range));
-                Self { chunks: VecDeque::new(), parts: parts.collect(), upload: *upload }
+                let parts: Vec<_> = cut(parts.clone(), |part| part.size, range).collect();
+                let read = if parts.len() <= MAX_CACHED { Read::Cached } else { Read::Fresh };
+                let find = async |(_, part, range)| {
+                    let source = ChunkSource::Part { upload: *upload, part };
+                    let chunks = source.chunks(catalog, read).await?;
+                    Ok::<_, Error>(chunks.map(|chunks| (source, chunks, range)))
+                };
+                let parts: Vec<_> = stream::iter(parts).map(find).buffered(LOOKUPS).try_collect().await?;
+                let parts: Option<_> = parts.into_iter().collect();
+                Ok(parts.map(|parts| Self { parts, ..Self::default() }))
             }
         }
     }
 
-    /// Returns what to read next. If the caller doesn't wait for the end of this, the
-    /// next call returns the same.
-    pub(crate) async fn next<C: Catalog>(&mut self, catalog: &C) -> Result<Option<PlannedRead>, Error> {
+    /// Returns what to read next.
+    pub(crate) fn next(&mut self) -> Option<PlannedRead> {
         while self.chunks.is_empty()
-            && let Some((part, range)) = self.parts.front()
+            && let Some((source, chunks, range)) = self.parts.pop_front()
         {
-            let source = ChunkSource::Part { upload: self.upload, part: part.clone() };
-            let chunks = source.chunks(catalog, Read::Cached).await?.ok_or(Error::Gone)?;
-            self.chunks = plan(source, chunks, range.clone());
-            self.parts.pop_front();
+            self.chunks = plan(source, chunks, range);
         }
-        Ok(self.chunks.pop_front())
+        self.chunks.pop_front()
     }
 }
 
