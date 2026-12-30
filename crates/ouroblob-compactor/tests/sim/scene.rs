@@ -67,7 +67,12 @@ impl Scene {
         catalog.bucket_create(BUCKET).await.expect("creates it");
         let client = Client {
             catalog,
-            nodes: RemoteNodes { nodes: Rc::new(nodes), faults: Rc::default(), after: Default::default() },
+            nodes: RemoteNodes {
+                nodes: Rc::new(nodes),
+                faults: Rc::default(),
+                after: Default::default(),
+                is_compactor: false,
+            },
         };
         Rc::new(Self { store, client, expected: RefCell::default(), writes: Cell::default() })
     }
@@ -78,7 +83,11 @@ impl Scene {
 
     /// Makes a compactor in a process of its own, whose calls to nodes can fail.
     pub fn compactor(&self, options: CompactorOptions, faults: f64) -> (MemoryMeta, SimCompactor) {
-        let nodes = RemoteNodes { faults: Rc::new(Cell::new(faults)), ..self.client.nodes.clone() };
+        let nodes = RemoteNodes {
+            faults: Rc::new(Cell::new(faults)),
+            is_compactor: true,
+            ..self.client.nodes.clone()
+        };
         self.compactor_with(options, nodes)
     }
 

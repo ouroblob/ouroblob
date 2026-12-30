@@ -17,6 +17,7 @@ use ouroblob_meta::GROUP_PARITY;
 use ouroblob_meta::MemoryStore;
 use ouroblob_meta::Meta;
 
+use crate::node::Sick;
 use crate::nodes::Hook;
 use crate::nodes::RemoteNodes;
 use crate::scene::SECOND;
@@ -136,6 +137,19 @@ async fn trouble(scene: &Scene) {
     }
 }
 
+/// Lets one node hang and another one fail all writes, for a while each.
+async fn sickness(scene: &Scene) {
+    loop {
+        sleep(SECOND * below(100) as u32).await;
+        let first = below(scene.nodes().len() as u64) as usize;
+        let second = (first + 1) % scene.nodes().len();
+        scene.nodes()[first].sick.set(Sick::Hangs);
+        scene.nodes()[second].sick.set(Sick::FailsWrites);
+        sleep(SECOND * below(300) as u32).await;
+        scene.nodes().iter().for_each(|node| node.sick.set(Sick::Nothing));
+    }
+}
+
 #[compio_sim::test]
 async fn test_nothing_is_lost_whatever_happens() {
     // Few enough that there can't always be groups
@@ -156,6 +170,10 @@ async fn test_nothing_is_lost_whatever_happens() {
         let scene = scene.clone();
         spawn(async move { trouble(&scene).await })
     };
+    let sick = {
+        let scene = scene.clone();
+        spawn(async move { sickness(&scene).await })
+    };
     let changes = {
         let scene = scene.clone();
         spawn(async move {
@@ -168,11 +186,12 @@ async fn test_nothing_is_lost_whatever_happens() {
         })
     };
     join_all(names.iter().map(|name| scene.write(name, 15))).await;
-    drop(changes);
+    drop((changes, sick));
     drop(readers);
     drop(node_trouble);
     drop(compactors);
     for node in scene.nodes() {
+        node.sick.set(Sick::Nothing);
         node.kill();
         node.start().await;
     }

@@ -24,6 +24,7 @@ use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 
 use crate::node::Node;
+use crate::node::Sick;
 use crate::node::damaged;
 use crate::node::failed;
 
@@ -35,6 +36,8 @@ pub struct RemoteNodes {
     pub faults: Rc<Cell<f64>>,
     /// What else happens after a call is done.
     pub after: Hook,
+    /// Whether it is told by nodes that are sick.
+    pub is_compactor: bool,
 }
 
 /// Is told the name and the shelf of some calls to nodes when they are done. The answer takes as long as
@@ -69,6 +72,17 @@ impl RemoteNodes {
         self.nodes.iter().find(|node| node.id == id).expect("there is such a node")
     }
 
+    /// Waits forever or fails if a node is sick.
+    async fn reach(&self, node: &Node, is_write: bool) -> Result<(), Error> {
+        match node.sick.get() {
+            Sick::Hangs if self.is_compactor => std::future::pending().await,
+            Sick::FailsWrites if self.is_compactor && is_write => {
+                Err(Error::Node("the disk takes nothing".into()))
+            }
+            _ => Ok(()),
+        }
+    }
+
     async fn call<T>(&self, call: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
         self.travel("the call").await?;
         let answer = call.await?;
@@ -82,6 +96,7 @@ impl RemoteNodes {
     }
 
     async fn chunks(&self, volume: VolumeKey) -> Result<Vec<Result<ListedChunk, Error>>, Error> {
+        self.reach(self.at(volume.shelf), false).await?;
         let running = self.at(volume.shelf).running()?;
         let open = running.shelf.volume_open(volume.volume).await.map_err(damaged(volume))?;
         let mut chunks = open.chunks().await;
@@ -121,6 +136,7 @@ impl VolumeWriter for RemoteWriter {
 
     async fn chunk_write(&mut self, owner: Bytes, data: Bytes) -> Result<Offset, Error> {
         let Writer::Data(writer) = &mut self.writer else { panic!("it has parity") };
+        self.nodes.reach(self.nodes.at(self.volume.shelf), true).await?;
         self.nodes.at(self.volume.shelf).running()?;
         let crc = crc32c::crc32c(&data);
         let written = self.nodes.call(async { writer.write(owner, data, crc).await.map_err(failed) }).await;
@@ -130,11 +146,13 @@ impl VolumeWriter for RemoteWriter {
 
     async fn bytes_write(&mut self, data: Bytes) -> Result<(), Error> {
         let Writer::Parity(writer) = &mut self.writer else { panic!("it has chunks") };
+        self.nodes.reach(self.nodes.at(self.volume.shelf), true).await?;
         self.nodes.at(self.volume.shelf).running()?;
         self.nodes.call(async { writer.write(&data).await.map_err(failed) }).await
     }
 
     async fn close(self) -> Result<u64, Error> {
+        self.nodes.reach(self.nodes.at(self.volume.shelf), true).await?;
         self.nodes.at(self.volume.shelf).running()?;
         let is_parity = matches!(self.writer, Writer::Parity(_));
         let close = async {
@@ -153,6 +171,7 @@ impl Nodes for RemoteNodes {
     type Writer = RemoteWriter;
 
     async fn volume_list(&self, shelf: ShelfId) -> Result<Vec<VolumeInfo>, Error> {
+        self.reach(self.at(shelf), false).await?;
         let volumes = self.call(self.at(shelf).volumes()).await;
         self.after.call("volume_list", shelf).await;
         volumes
@@ -168,6 +187,7 @@ impl Nodes for RemoteNodes {
     }
 
     async fn volume_delete(&self, volume: VolumeKey) -> Result<(), Error> {
+        self.reach(self.at(volume.shelf), true).await?;
         let delete = async {
             let running = self.at(volume.shelf).running()?;
             running.shelf.volume_delete(volume.volume).await.map_err(failed)
@@ -176,6 +196,7 @@ impl Nodes for RemoteNodes {
     }
 
     async fn chunk_read(&self, offset: Offset, crc32c: u32) -> Result<Bytes, Error> {
+        self.reach(self.at(offset.shelf), false).await?;
         let read = async {
             let running = self.at(offset.shelf).running()?;
             let volume = running.shelf.volume_open(offset.volume).await.map_err(damaged(offset.into()))?;
@@ -185,10 +206,12 @@ impl Nodes for RemoteNodes {
     }
 
     async fn chunk_write(&self, node: NodeId, owner: Bytes, data: Bytes) -> Result<Offset, Error> {
+        self.reach(self.node(node), true).await?;
         self.call(self.node(node).write(owner, data)).await
     }
 
     async fn volume_create(&self, node: NodeId, kind: VolumeKind, _: u64) -> Result<RemoteWriter, Error> {
+        self.reach(self.node(node), true).await?;
         let create = async {
             let shelf = self.node(node).running()?.shelf.clone();
             let place = shelf.volume_reserve();
@@ -207,6 +230,7 @@ impl Nodes for RemoteNodes {
     }
 
     async fn volume_read(&self, volume: VolumeKey, range: Range<u64>) -> Result<Bytes, Error> {
+        self.reach(self.at(volume.shelf), false).await?;
         let read = async {
             let running = self.at(volume.shelf).running()?;
             let raw = running.shelf.volume_open_raw(volume.volume).await.map_err(damaged(volume))?;

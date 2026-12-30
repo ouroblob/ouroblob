@@ -44,6 +44,18 @@ pub struct Node {
     /// The volume that the last process has left open.
     left_open: Cell<Option<VolumeId>>,
     pub free_bytes: Cell<u64>,
+    /// How it treats a compactor.
+    pub sick: Cell<Sick>,
+}
+
+/// What doesn't work on a node that is there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sick {
+    #[default]
+    Nothing,
+    /// It never answers.
+    Hangs,
+    FailsWrites,
 }
 
 #[derive(Debug)]
@@ -56,8 +68,8 @@ impl Node {
     /// Makes a node that doesn't run yet.
     pub fn new(id: u64, store: &MemoryStore) -> Self {
         let (running, session, left_open) = Default::default();
-        let free_bytes = Cell::new(1 << 40);
-        Self { id: NodeId::new(id), store: store.clone(), running, session, left_open, free_bytes }
+        let (free_bytes, sick) = (Cell::new(1 << 40), Cell::default());
+        Self { id: NodeId::new(id), store: store.clone(), running, session, left_open, free_bytes, sick }
     }
 
     pub fn shelf_id(&self) -> ShelfId {
