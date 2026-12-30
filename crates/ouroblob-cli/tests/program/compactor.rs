@@ -4,6 +4,7 @@ use rustix::process::Signal;
 use crate::client::free_address;
 use crate::metrics::get;
 use crate::process::Node;
+use crate::process::program;
 
 fn config(more: &str) -> String {
     format!("oxia = {{ address = \"{}\", namespace = \"default\" }}\n{more}", address())
@@ -40,4 +41,15 @@ fn test_a_compactor_that_would_lose_data_does_not_start() {
     let mut compactor = Node::start_compactor(&config("min_age = \"1h\"\n"));
     compactor.wait_for("`min_age` must be at least `24h`");
     assert_eq!(compactor.exit().code(), Some(1));
+}
+
+#[test]
+fn test_the_last_check_is_told() {
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let path = temp.path().join("any.toml");
+    // Any config will do that says where Oxia is
+    std::fs::write(&path, format!("id = 1\n{}", config(""))).expect("writes it");
+    let output = program().arg("check").arg(&path).output().expect("runs");
+    let text = String::from_utf8(output.stdout).expect("text");
+    assert!(output.status.success() && text.starts_with("SHELF    BEGUN"), "{text}");
 }

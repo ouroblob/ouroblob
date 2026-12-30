@@ -83,3 +83,7 @@ async fn tell(
     }
     Ok((told, is_bad))
 }
+
+#[cfg(test)]
+#[path = "tests/check.rs"]
+mod tests;
