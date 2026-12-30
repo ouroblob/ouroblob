@@ -291,8 +291,8 @@ async fn test_any_operation_of_a_node_that_runs_fails() {
     run(&ctl, ROUND).await;
     let (meta_ops, disk_ops) = (meta.ops() - before.0, disk.ops(&lists) - before.1);
     // Claims the node and three shelves three times, and reports all four. It
-    // measures the shelves once
-    assert_eq!((meta_ops, disk_ops), (16, 3));
+    // measures the shelves once, and reads their states
+    assert_eq!((meta_ops, disk_ops), (19, 3));
     for (n, point) in steps(meta_ops) {
         check_a_failure_later(|meta| meta.fail_at(n, point)).await;
     }

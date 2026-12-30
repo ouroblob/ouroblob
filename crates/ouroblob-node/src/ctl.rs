@@ -9,6 +9,7 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 use futures_util::future::Either;
+use futures_util::future::join;
 use futures_util::future::join_all;
 use futures_util::future::select;
 use ouroblob_meta::AUTO_REGISTER_SHELVES;
@@ -159,11 +160,14 @@ impl<M: Meta> Ctl<M> {
         }
     }
 
-    /// Measures a shelf. A disk that hangs counts as failing until it answers.
+    /// Measures a shelf, and reads its state again. A disk that hangs counts as
+    /// failing until it answers.
     async fn measure(&self, index: usize, shelf: &Shelf) {
         let mut measured = pin!(measure(shelf));
         let result = loop {
-            match compio::time::timeout(PATIENCE, measured.as_mut()).await {
+            let measured = compio::time::timeout(PATIENCE, measured.as_mut());
+            // The state may change while the disk hangs, too
+            match join(measured, self.read_state(index, shelf)).await.0 {
                 Ok(result) => break result.map_err(Error::from),
                 Err(_) => {
                     self.note_stats(index, Err(Error::NoAnswer { shelf: shelf.info().id }));
@@ -173,6 +177,32 @@ impl<M: Meta> Ctl<M> {
             }
         };
         self.note_stats(index, result);
+    }
+
+    /// Reads whether a shelf may still get new volumes, and lets go of it if it was
+    /// removed. Without an answer of the store, nothing changes.
+    async fn read_state(&self, index: usize, shelf: &Shelf) {
+        let (shelf, uuid) = (shelf.info().id, shelf.info().uuid);
+        let state = match compio::time::timeout(PATIENCE, self.meta.find_shelf(uuid)).await {
+            Ok(Ok(Some(record))) => record.state,
+            unknown => {
+                tracing::debug!(%shelf, ?unknown, "can't read the state of the shelf");
+                return;
+            }
+        };
+        // Another node may have taken it in the meantime
+        if self.shelf(index).is_none() {
+            return;
+        }
+        if state == ShelfState::Removed {
+            self.note(index, Err(Error::Removed { shelf }));
+        }
+        let Ok(open) = &mut self.slots.borrow_mut()[index].shelf else { return };
+        let active = state != ShelfState::Draining;
+        if open.active != active {
+            tracing::info!(%shelf, ?state, "the state of the shelf has changed");
+        }
+        open.active = active;
     }
 
     /// Notes how a shelf is, unless another node has taken it in the meantime.
