@@ -23,8 +23,8 @@ esac
 
 # How many objects there are to read: fewer if they are large
 case $size in
-    *KiB) objects=2000 ;;
-    1MiB) objects=500 ;;
+    *KiB) objects=500 ;;
+    1MiB) objects=200 ;;
     *) objects=64 ;;
 esac
 args=(--obj.size "$size")
@@ -32,9 +32,10 @@ case $workload in
     put) kind=put ;;
     get | stat | mixed) kind=$workload args+=(--objects "$objects") ;;
     range) kind=get args+=(--objects "$objects" --range-size "${PERF_RANGE:-65536}") ;;
-    list) kind=list args+=(--objects 5000 --max-keys 1000) ;;
+    # Each lists 200 objects of its own
+    list) kind=list args+=(--objects $((concurrency * 200)) --max-keys 1000) ;;
     # It ends when all are deleted
-    delete) kind=delete args+=(--objects $((concurrency * 200 + 2000)) --batch 1) ;;
+    delete) kind=delete args+=(--objects $((concurrency * 100 + 400)) --batch 1) ;;
     *) echo "there is no such workload: $workload" >&2 && exit 2 ;;
 esac
 
