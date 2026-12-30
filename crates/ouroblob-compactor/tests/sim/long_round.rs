@@ -13,6 +13,7 @@ use crate::group::old_objects;
 use crate::nodes::Hook;
 use crate::nodes::RemoteNodes;
 use crate::scene::SECOND;
+use crate::scene::Scene;
 use crate::scene::long;
 use crate::scene::options;
 
@@ -84,4 +85,25 @@ async fn copies_are_repaired_while_groups_are_made() {
 #[test]
 fn test_copies_are_repaired_while_groups_are_made() {
     long("copies_are_repaired_while_groups_are_made", copies_are_repaired_while_groups_are_made);
+}
+
+/// Two nodes are lost at once, and a third one before all can be repaired.
+#[compio_sim::test]
+async fn test_what_has_only_one_copy_left_is_repaired_first() {
+    let scene = Scene::new(8).await;
+    for index in 0..100 {
+        scene.put(&format!("{index}"), Duration::ZERO).await;
+    }
+    let (_, compactor) = scene.compactor(CompactorOptions { max_rate: 16 << 10, ..options() }, 0.0);
+    compactor.round().await.expect("works");
+    let work = spawn(async move { compactor.run().await });
+    for (index, wait) in [(0, 0), (1, 0), (2, 85)] {
+        sleep(wait * SECOND).await;
+        scene.nodes()[index].kill();
+        scene.nodes()[index].end_session();
+    }
+    drop(work);
+    for index in 0..100 {
+        scene.read_once(&format!("{index}"), Duration::ZERO).await;
+    }
 }
