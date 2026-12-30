@@ -20,12 +20,16 @@ struct Fixture {
     path: PathBuf,
 }
 
+async fn lock(dir: &tempfile::TempDir) -> Arc<Lock> {
+    Arc::new(Lock::take(dir.path()).await.expect("locks it"))
+}
+
 impl Fixture {
     async fn new() -> (Self, Rc<Volume>) {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let path = dir.path().join("3.vol");
         let header = VolumeHeader { shelf: UUID, id: ID, created_ms: 1 };
-        let volume = Volume::create(path.clone(), SHELF, header, Arc::default(), Health::default());
+        let volume = Volume::create(path.clone(), SHELF, header, lock(&dir).await, Health::default());
         let volume = volume.await.expect("creates it");
         (Self { _dir: dir, path }, Rc::new(volume))
     }
@@ -366,7 +370,7 @@ async fn test_errors_name_the_file_as_it_is_called_in_the_end() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let header = VolumeHeader { shelf: UUID, id: ID, created_ms: 1 };
     let path = dir.path().join("3.vol.new");
-    let volume = Volume::create(path, SHELF, header, Arc::default(), Health::default());
+    let volume = Volume::create(path, SHELF, header, lock(&dir).await, Health::default());
     let volume = volume.await.expect("creates it");
     assert_eq!(volume.path, dir.path().join("3.vol"));
 }

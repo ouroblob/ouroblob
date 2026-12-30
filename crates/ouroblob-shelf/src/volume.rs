@@ -15,6 +15,7 @@ use ouroblob_types::VolumeId;
 
 use crate::error::Error;
 use crate::health::Health;
+use crate::lock::Lock;
 use crate::volume_header::VolumeHeader;
 use crate::volume_reader;
 use crate::volume_reader::Reader;
@@ -37,8 +38,6 @@ pub struct Volume {
     opened_len: u64,
     /// None if it is open only for reading.
     writer: Option<Rc<Writer>>,
-    /// Tells the shelf that the volume is written to.
-    _writing: Option<Arc<()>>,
     /// Also without a writer it stays on its thread.
     _one_thread: PhantomData<Rc<()>>,
 }
@@ -50,7 +49,7 @@ impl Volume {
         path: PathBuf,
         shelf: ShelfId,
         header: VolumeHeader,
-        writing: Arc<()>,
+        lock: Arc<Lock>,
         health: Health,
     ) -> Result<Self, Error> {
         let mut file = OpenOptions::new()
@@ -66,24 +65,16 @@ impl Volume {
         // The caller may have created it with another one
         let path = path.with_file_name(format!("{id}.vol"));
         let reader = Reader::new(file.clone(), path.clone(), shelf, uuid, id);
-        let writer = Writer::new(file, path.clone(), shelf, uuid, id, health);
+        let writer = Writer::new(file, path.clone(), shelf, uuid, id, lock, health);
         let opened_len = writer.len();
-        Ok(Self {
-            id,
-            path,
-            reader,
-            opened_len,
-            writer: Some(writer),
-            _writing: Some(writing),
-            _one_thread: PhantomData,
-        })
+        Ok(Self { id, path, reader, opened_len, writer: Some(writer), _one_thread: PhantomData })
     }
 
     /// Opens an existing file only for reading, whether it is closed, was left
     /// by a crash, or is still written to elsewhere.
     pub(crate) async fn open(path: PathBuf, shelf: ShelfId, uuid: Uuid, id: VolumeId) -> Result<Self, Error> {
         let (reader, opened_len) = Reader::open(path.clone(), shelf, uuid, id).await?;
-        Ok(Self { id, path, reader, opened_len, writer: None, _writing: None, _one_thread: PhantomData })
+        Ok(Self { id, path, reader, opened_len, writer: None, _one_thread: PhantomData })
     }
 
     /// Returns the length of a file, and whether it is closed: all that was

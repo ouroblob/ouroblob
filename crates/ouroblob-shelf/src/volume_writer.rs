@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use compio::fs::File;
@@ -22,6 +23,7 @@ use crate::clock::now_ms;
 use crate::error::Error;
 use crate::format::PAGE;
 use crate::health::Health;
+use crate::lock::Lock;
 use crate::volume_footer::VolumeFooter;
 
 /// A batch takes no more chunks once it has this many bytes.
@@ -43,6 +45,8 @@ pub(crate) struct Writer {
     shelf: ShelfId,
     uuid: Uuid,
     id: VolumeId,
+    /// Keeps the shelf locked, and tells it that the volume is written to.
+    _lock: Arc<Lock>,
     health: Health,
     // Never borrowed across an await
     state: RefCell<State>,
@@ -89,6 +93,7 @@ impl Writer {
         shelf: ShelfId,
         uuid: Uuid,
         id: VolumeId,
+        lock: Arc<Lock>,
         health: Health,
     ) -> Rc<Self> {
         let state = State {
@@ -101,7 +106,7 @@ impl Writer {
             chunks_end: PAGE as u64,
             chunks: 0,
         };
-        Rc::new(Self { file, path, shelf, uuid, id, health, state: RefCell::new(state) })
+        Rc::new(Self { file, path, shelf, uuid, id, _lock: lock, health, state: RefCell::new(state) })
     }
 
     /// The length of the file.

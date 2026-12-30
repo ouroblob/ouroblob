@@ -87,7 +87,8 @@ pub struct VolumeInfo {
 /// A directory that holds volumes.
 ///
 /// Open it once and clone it to every thread that uses it: the clones are the
-/// same shelf. It is locked until the last one is dropped.
+/// same shelf. It is locked until the last one is dropped, and nobody writes to a
+/// volume of it any more.
 #[derive(Clone, Debug)]
 pub struct Shelf(Arc<Inner>);
 
@@ -99,10 +100,10 @@ struct Inner {
     /// a lower one any more.
     first_new: u64,
     next_volume: AtomicU64,
-    /// Every volume that is written to has a clone.
-    writing: Arc<()>,
     health: Health,
-    lock: Lock,
+    /// Every volume that is written to, or reserved, has a clone. So the shelf
+    /// stays locked as long as somebody writes.
+    lock: Arc<Lock>,
 }
 
 impl Shelf {
@@ -158,9 +159,8 @@ impl Shelf {
             info: ShelfInfo { id: meta.id, uuid: meta.uuid, disk: meta.disk },
             first_new: highest + 1,
             next_volume: AtomicU64::new(highest + 1),
-            writing: Arc::default(),
             health: Health::default(),
-            lock,
+            lock: Arc::new(lock),
         })))
     }
 
@@ -205,10 +205,11 @@ impl Shelf {
 
     /// Returns the number of volumes that are being written: those of
     /// [`new_volume`](Self::new_volume) that aren't closed or dropped yet, and
-    /// those that are [reserved](Self::reserve), on any thread.
+    /// those that are [reserved](Self::reserve), on any thread. A dropped one counts
+    /// until what was started is written.
     pub fn writing(&self) -> usize {
         // One is the shelf's own
-        Arc::strong_count(&self.0.writing) - 1
+        Arc::strong_count(&self.0.lock) - 1
     }
 
     /// Returns whether the disk has failed to take new data since the shelf was
@@ -221,7 +222,7 @@ impl Shelf {
     /// Promises to create a volume soon, on this thread or another one. It counts
     /// as [`writing`](Self::writing) from now on, so that others can go elsewhere.
     pub fn reserve(&self) -> Reservation {
-        Reservation { shelf: self.clone(), writing: self.0.writing.clone() }
+        Reservation { shelf: self.clone(), lock: self.0.lock.clone() }
     }
 
     /// Creates a volume, for the calling thread to write to.
@@ -235,7 +236,7 @@ impl Shelf {
         self.reserve().new_volume().await
     }
 
-    async fn create_volume(&self, writing: Arc<()>) -> Result<Volume, Error> {
+    async fn create_volume(&self, lock: Arc<Lock>) -> Result<Volume, Error> {
         // Only the uniqueness of the id matters
         let id = VolumeId::new(self.0.next_volume.fetch_add(1, Ordering::Relaxed));
         let volumes = self.0.dir.join(VOLUMES);
@@ -245,7 +246,7 @@ impl Shelf {
         let header = VolumeHeader { shelf: self.0.info.uuid, id, created_ms: now_ms() };
         let created = async {
             let health = self.0.health.clone();
-            let volume = Volume::create(new_path.clone(), self.0.info.id, header, writing, health).await?;
+            let volume = Volume::create(new_path.clone(), self.0.info.id, header, lock, health).await?;
             compio::fs::rename(&new_path, &path).await.map_err(Error::io(&path))?;
             Ok(volume)
         };
@@ -366,7 +367,7 @@ impl Shelf {
 #[derive(Debug)]
 pub struct Reservation {
     shelf: Shelf,
-    writing: Arc<()>,
+    lock: Arc<Lock>,
 }
 
 impl Reservation {
@@ -381,7 +382,7 @@ impl Reservation {
     ///
     /// When the file can't be created.
     pub async fn new_volume(self) -> Result<Volume, Error> {
-        let volume = self.shelf.create_volume(self.writing).await;
+        let volume = self.shelf.create_volume(self.lock).await;
         if let Err(Error::Io { source, .. }) = &volume {
             self.shelf.0.health.note(source);
         }

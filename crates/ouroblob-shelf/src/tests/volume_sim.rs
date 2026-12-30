@@ -73,7 +73,8 @@ impl Log {
 
 async fn create(path: &str) -> Result<Volume, Error> {
     let header = VolumeHeader { shelf: UUID, id: ID, created_ms: 1 };
-    let volume = Volume::create(path.into(), SHELF, header, Arc::default(), Health::default()).await?;
+    let lock = Arc::new(Lock::take(Path::new("/")).await?);
+    let volume = Volume::create(path.into(), SHELF, header, lock, Health::default()).await?;
     directory::sync(Path::new("/")).await.map_err(Error::io("/"))?;
     Ok(volume)
 }
