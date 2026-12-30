@@ -176,3 +176,7 @@ fn malformed() -> S3Error {
 fn wrong_signature() -> S3Error {
     S3Error::new(Code::SignatureDoesNotMatch, "The signature of a chunk or of the trailers does not match.")
 }
+
+#[cfg(test)]
+#[path = "tests/chunks.rs"]
+mod tests;
