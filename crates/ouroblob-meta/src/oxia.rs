@@ -12,6 +12,7 @@ use ::oxia::OxiaError;
 use compio::net::TcpStream;
 use compio::runtime::JoinHandle;
 use compio::runtime::spawn;
+use futures_util::StreamExt;
 use futures_util::future::join_all;
 use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
@@ -25,9 +26,12 @@ use crate::Meta;
 use crate::NewShelf;
 use crate::NodeRecord;
 use crate::NodeStats;
+use crate::RecordVersion;
+use crate::Records;
 use crate::ShelfRecord;
 use crate::ShelfState;
 use crate::ShelfStats;
+use crate::StoredRecord;
 use crate::cache::Cache;
 use crate::clock::now_ms;
 use crate::config;
@@ -39,6 +43,8 @@ use crate::listener::listen;
 const SHELF_ID_INDEX: &str = "shelf-id";
 /// How long to wait for the service to take a connection.
 const REACH_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a list of records may take.
+const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
 /// How many records to remember.
 const CACHE_LIMIT: NonZeroUsize = NonZeroUsize::new(10_000).expect("not zero");
 /// How old a remembered record can be when Oxia can't tell of its changes.
@@ -383,6 +389,58 @@ impl Meta for OxiaMeta {
     }
 }
 
+impl Records for OxiaMeta {
+    async fn record_get(&self, key: &str) -> Result<Option<StoredRecord>, Error> {
+        Ok(self.get(key).await?.map(stored))
+    }
+
+    async fn record_get_cached(&self, key: &str) -> Result<Option<Bytes>, Error> {
+        self.get_cached(key).await
+    }
+
+    async fn record_put(
+        &self,
+        key: &str,
+        value: Vec<u8>,
+        expected: Option<RecordVersion>,
+    ) -> Result<Option<RecordVersion>, Error> {
+        let _forget = self.forget_after(key);
+        let put = self.client.put(key, value);
+        let put = match expected {
+            Some(version) => put.expected_version_id(version.0),
+            None => put.expected_record_not_exists(),
+        };
+        match put.await {
+            Ok(put) => Ok(Some(RecordVersion(put.version.version_id))),
+            Err(OxiaError::UnexpectedVersionId) => Ok(None),
+            Err(error) => Err(store(error)),
+        }
+    }
+
+    async fn record_delete(&self, key: &str, expected: RecordVersion) -> Result<bool, Error> {
+        let _forget = self.forget_after(key);
+        match self.client.delete(key).expected_version_id(expected.0).await {
+            Ok(()) => Ok(true),
+            Err(OxiaError::UnexpectedVersionId | OxiaError::KeyNotFound) => Ok(false),
+            Err(error) => Err(store(error)),
+        }
+    }
+
+    async fn record_scan(&self, start: &str, end: &str, limit: usize) -> Result<Vec<StoredRecord>, Error> {
+        let scan = async {
+            let mut records = self.client.range_scan(start, end).stream().await?;
+            let mut found = Vec::new();
+            while found.len() < limit
+                && let Some(record) = records.next().await
+            {
+                found.push(stored(record?));
+            }
+            Ok(found)
+        };
+        compio::time::timeout(SCAN_TIMEOUT, scan).await.unwrap_or(Err(OxiaError::Timeout)).map_err(store)
+    }
+}
+
 /// See [`OxiaMeta::forget_after`].
 struct Forget<'a> {
     cache: &'a RefCell<Cache>,
@@ -392,6 +450,14 @@ struct Forget<'a> {
 impl Drop for Forget<'_> {
     fn drop(&mut self) {
         self.cache.borrow_mut().forget(self.key);
+    }
+}
+
+fn stored(record: GetResult) -> StoredRecord {
+    StoredRecord {
+        key: record.key,
+        value: record.value.unwrap_or_default(),
+        version: RecordVersion(record.version.version_id),
     }
 }
 
