@@ -47,4 +47,4 @@ The rest is for finding out why:
 - **Gateways:** `ouroblob_gateway_requests_total` and `_seconds` by `kind`, `ouroblob_gateway_bytes_total`, and `ouroblob_cache_reads_total` with its `hit` and `miss`. A request counts until its answer begins.
 - **Nodes:** `ouroblob_node_calls_total`, `_seconds` and `ouroblob_node_bytes_total` by `kind`, and `ouroblob_sync_seconds`.
 - **The compactor:** what it has done, in `ouroblob_compactor_*_total`.
-- **All:** `ouroblob_info` has the version. `ouroblob_log_lines_left_out_total` goes up if nobody reads the log fast enough.
+- **All:** `ouroblob_info` has the version, and `process_resident_memory_bytes` and `process_open_fds` say what the process takes. `ouroblob_log_lines_left_out_total` goes up if nobody reads the log fast enough.
