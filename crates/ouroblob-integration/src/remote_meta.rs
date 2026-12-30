@@ -32,7 +32,7 @@ pub struct RemoteMeta {
     meta: MemoryMeta,
     /// Whether some of the questions and the answers get lost.
     lossy: Rc<Cell<bool>>,
-    /// The shelves that can't be claimed.
+    /// The shelves of which no claims are answered.
     unanswered: Rc<RefCell<Vec<ShelfId>>>,
 }
 
@@ -43,7 +43,8 @@ impl RemoteMeta {
         Self { meta, lossy, unanswered: Rc::default() }
     }
 
-    /// Answers no claims of these shelves from now on, but those of all others.
+    /// Answers no claims of these shelves from now on, but those of all others. Nor
+    /// does it answer when one is given up, but the store does that in the end.
     /// It is the same for all clones.
     pub fn leave_unanswered(&self, shelves: &[ShelfId]) {
         self.unanswered.replace(shelves.to_vec());
@@ -91,6 +92,12 @@ impl Meta for RemoteMeta {
     }
 
     async fn shelf_release(&self, shelf: ShelfId) -> Result<(), Error> {
+        let unanswered = self.unanswered.borrow().contains(&shelf);
+        if unanswered {
+            sleep(TIME_LIMIT).await;
+            self.meta.shelf_release(shelf).await?;
+            return Err(Error::Unreachable("no answer".into()));
+        }
         self.ask(self.meta.shelf_release(shelf)).await
     }
 

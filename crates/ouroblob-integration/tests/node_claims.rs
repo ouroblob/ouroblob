@@ -8,6 +8,7 @@ use compio::time::sleep;
 use ouroblob_integration::RemoteMeta;
 use ouroblob_integration::node_options;
 use ouroblob_integration::plug;
+use ouroblob_integration::unplug;
 use ouroblob_meta::MemoryStore;
 use ouroblob_node::Ctl;
 use ouroblob_types::Disk;
@@ -41,5 +42,36 @@ async fn test_a_claim_without_an_answer_holds_up_no_other() {
     meta.leave_unanswered(&[]);
     sleep(Duration::from_secs(10)).await;
     assert_eq!(owners(), [Some(NODE); 4]);
+    drop(run);
+}
+
+#[compio_sim::test]
+async fn test_a_shelf_that_comes_back_while_it_is_given_up_keeps_its_claim() {
+    let shelf = ShelfId::new(1);
+    let store = MemoryStore::new();
+    plug("/ouroblob/disk1", 1, Disk::Ssd).await.expect("the disk works");
+    let meta = RemoteMeta::new(store.connect(), Rc::default());
+    let ctl = Rc::new(Ctl::start(meta.clone(), node_options(NODE.get())).await.expect("starts"));
+    let running = ctl.clone();
+    let run = compio::runtime::spawn(async move { running.run().await });
+
+    meta.leave_unanswered(&[shelf]);
+    unplug("/ouroblob/disk1", 1).await.expect("the disk works");
+    while !ctl.shelves().is_empty() {
+        sleep(Duration::from_secs(1)).await;
+    }
+    // Now the claim is about to be given up, for 30 seconds
+    sleep(Duration::from_secs(11)).await;
+    meta.leave_unanswered(&[]);
+    plug("/ouroblob/disk1", 1, Disk::Ssd).await.expect("the disk works");
+    let mut used = 0;
+    for _ in 0..100 {
+        sleep(Duration::from_secs(1)).await;
+        if !ctl.shelves().is_empty() {
+            used += 1;
+            assert_eq!(store.shelf_owner(shelf), Some(NODE), "it is used without a claim");
+        }
+    }
+    assert!(used > 50, "it was used for only {used} seconds");
     drop(run);
 }
