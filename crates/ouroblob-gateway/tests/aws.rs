@@ -35,3 +35,19 @@ async fn test_requests() {
 async fn test_presigned_urls() {
     run(ouroblob_test_s3::presigned_urls).await;
 }
+
+#[compio::test]
+async fn test_checksums() {
+    run(ouroblob_test_s3::checksums).await;
+}
+
+#[compio::test]
+async fn test_uploads() {
+    run(ouroblob_test_s3::uploads).await;
+}
+
+#[compio::test]
+#[ignore = "it takes long"]
+async fn test_many_files() {
+    run(ouroblob_test_s3::many_files).await;
+}
