@@ -111,3 +111,7 @@ pub(crate) fn access_control() -> String {
 fn not_implemented(setting: &str) -> S3Error {
     S3Error::not_implemented(&format!("The configuration of {setting}"))
 }
+
+#[cfg(test)]
+#[path = "tests/bucket_settings.rs"]
+mod tests;

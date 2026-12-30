@@ -61,3 +61,7 @@ impl<S: Store> Gateway<S> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/object_settings.rs"]
+mod tests;
