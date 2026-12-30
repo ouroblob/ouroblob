@@ -11,3 +11,4 @@ mod nodes;
 mod other_chunk;
 mod repair;
 mod scene;
+mod walk;

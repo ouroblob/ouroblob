@@ -1,0 +1,81 @@
+//! What is found by going through everything.
+
+use std::time::Duration;
+
+use compio::time::sleep;
+use ouroblob_catalog::Catalog;
+use ouroblob_catalog::ChunkOwner;
+use ouroblob_catalog::Condition;
+use ouroblob_catalog::Contents;
+use ouroblob_catalog::NewPart;
+use ouroblob_catalog::NewUpload;
+use ouroblob_compactor::VolumeKey;
+use ouroblob_meta::Records;
+use ouroblob_meta::WriteFault;
+
+use crate::client::BUCKET;
+use crate::group::rounds;
+use crate::scene::SECOND;
+use crate::scene::Scene;
+use crate::scene::options;
+
+#[compio_sim::test]
+async fn test_an_object_without_any_part_is_deleted() {
+    let scene = Scene::new(3).await;
+    scene.upload("broken").await;
+    scene.upload("whole").await;
+    scene.put("simple", Duration::ZERO).await;
+    let object = scene.client.object_get("broken").await.expect("it is there");
+    let Contents::Parts { upload, parts } = object.contents else { panic!("it was uploaded") };
+    let store = scene.store.connect();
+    for part in parts {
+        let key = format!("part:{upload}:{:05}", part.number);
+        let record = store.record_get(&key).await.expect("works").expect("it is there");
+        assert!(store.record_delete(&key, record.version).await.expect("works"));
+    }
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    rounds(&compactor, 40).await;
+    assert!(scene.client.object_get("broken").await.is_some(), "it is too young");
+    rounds(&compactor, 60).await;
+    assert!(scene.client.object_get("broken").await.is_none());
+    for name in ["whole", "simple"] {
+        scene.read_once(name, Duration::ZERO).await;
+    }
+}
+
+#[compio_sim::test]
+async fn test_a_damaged_volume_stays_while_an_upload_with_it_is_completed() {
+    let scene = Scene::new(3).await;
+    let (catalog, name) = (&scene.client.catalog, "cat.jpg");
+    let upload = catalog.upload_create(BUCKET, name, NewUpload::default()).await.expect("works");
+    let owner = ChunkOwner::part(upload, 1).expect("the number is fine");
+    let (chunks, _) = scene.client.chunks_write(&owner, Duration::ZERO).await.expect("works");
+    let part = NewPart { etag: "a".into(), chunks, ..NewPart::default() };
+    catalog.part_commit(BUCKET, name, upload, 1, part).await.expect("works");
+    let complete = async || {
+        let parts = [(1, "a".to_owned())];
+        let etag = "all".to_owned();
+        catalog.upload_complete(BUCKET, name, upload, &parts, etag, None, Condition::None).await
+    };
+    let node = &scene.nodes()[0];
+    node.kill();
+    let torn = VolumeKey { shelf: node.shelf_id(), volume: node.tear().await.expect("there is one") };
+    node.start().await;
+
+    sleep(61 * SECOND).await;
+    // It stops after it has said that it begins
+    scene.store.fail_write(2, WriteFault::Away);
+    complete().await.expect_err("the store is away");
+    scene.store.set_away(false);
+    // The volume is old, and the upload isn't
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    rounds(&compactor, 50).await;
+    let is_there = async || {
+        let volumes = node.volumes().await.expect("it runs");
+        volumes.iter().any(|volume| volume.key == torn)
+    };
+    assert!(is_there().await, "it may still be used");
+    complete().await.expect("goes on");
+    rounds(&compactor, 200).await;
+    assert!(is_there().await, "it is used");
+}

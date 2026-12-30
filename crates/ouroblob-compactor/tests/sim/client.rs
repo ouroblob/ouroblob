@@ -66,7 +66,7 @@ fn etag(data: &[u8]) -> String {
 impl Client {
     /// Writes chunks to three nodes each, or two if there are no more. All together
     /// take up to `slow`.
-    async fn chunks_write(
+    pub async fn chunks_write(
         &self,
         owner: &ChunkOwner,
         slow: Duration,
