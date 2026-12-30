@@ -5,6 +5,7 @@ use ouroblob_types::VolumeId;
 
 use super::*;
 use crate::Chunk;
+use crate::Contents;
 use crate::Headers;
 
 /// A store that processes can join.
@@ -23,6 +24,9 @@ macro_rules! catalog_tests {
         crate::catalog::tests::catalog_tests! { @each catalog, $store, { $(#[$attr])+ },
             test_a_bucket_is_there_from_its_creation_to_its_deletion
             test_a_bucket_with_anything_in_it_is_not_deleted
+            test_nothing_is_written_without_a_bucket
+            test_an_object_is_there_until_it_is_replaced_or_deleted
+            test_an_object_is_written_only_if_the_condition_is_met
         }
     };
     (@each $module:ident, $store:expr, $attrs:tt, $($name:ident)+) => {
@@ -61,6 +65,10 @@ pub(crate) fn object(number: u64) -> NewObject {
         metadata,
         chunks: vec![chunk(number)],
     }
+}
+
+pub(crate) fn etag(object: Option<ObjectRecord>) -> Option<String> {
+    object.map(|object| object.etag)
 }
 
 fn assert_no_bucket<T: std::fmt::Debug>(result: Result<T, Error>) {
@@ -111,4 +119,61 @@ pub(crate) async fn test_a_bucket_with_anything_in_it_is_not_deleted(store: &imp
     refused().await;
     catalog.upload_abort(&bucket, "a", upload).await.expect("aborts it");
     catalog.bucket_delete(&bucket).await.expect("it is empty");
+}
+
+pub(crate) async fn test_nothing_is_written_without_a_bucket(store: &impl Store) {
+    let (catalog, other) = (store.join().await, store.join().await);
+    let bucket = new_bucket(store, &catalog).await;
+    // It may still remember the bucket
+    assert!(other.bucket_get(&bucket, Read::Cached).await.expect("reads it").is_some());
+    catalog.bucket_delete(&bucket).await.expect("it is empty");
+    for catalog in [&catalog, &other] {
+        assert_no_bucket(catalog.object_commit(&bucket, "a", object(1), Condition::None).await);
+        assert_no_bucket(catalog.upload_create(&bucket, "a", NewUpload::default()).await);
+    }
+    assert_eq!(catalog.object_get(&bucket, "a", Read::Fresh).await.expect("reads it"), None);
+    assert!(catalog.upload_list(&bucket, "", None, 10).await.expect("lists them").is_empty());
+}
+
+pub(crate) async fn test_an_object_is_there_until_it_is_replaced_or_deleted(store: &impl Store) {
+    let catalog = store.join().await;
+    let bucket = new_bucket(store, &catalog).await;
+    let get = async |name| catalog.object_get(&bucket, name, Read::Cached).await.expect("reads it");
+    assert_eq!(get("a/b.c").await, None);
+    let mut before = None;
+    for number in [1, 2] {
+        let new = object(number);
+        let replaced = catalog.object_commit(&bucket, "a/b.c", new.clone(), Condition::None).await;
+        assert_eq!(replaced.expect("writes it"), before);
+        let found = get("a/b.c").await.expect("it is there");
+        assert_ne!(found.created_ms, 0);
+        assert_eq!((found.size, &found.etag, &found.checksum), (new.size, &new.etag, &new.checksum));
+        assert_eq!((&found.headers, &found.metadata), (&new.headers, &new.metadata));
+        assert_eq!(found.contents, Contents::Chunks(new.chunks));
+        before = Some(found);
+    }
+    assert_eq!(get("a.b/c").await, None);
+    assert_eq!(catalog.object_delete(&bucket, "a/b.c", None).await.expect("deletes it"), before);
+    assert_eq!(get("a/b.c").await, None);
+    assert_eq!(catalog.object_delete(&bucket, "a/b.c", None).await.expect("nothing to do"), None);
+}
+
+pub(crate) async fn test_an_object_is_written_only_if_the_condition_is_met(store: &impl Store) {
+    let catalog = store.join().await;
+    let bucket = new_bucket(store, &catalog).await;
+    let commit = async |number, condition| match catalog
+        .object_commit(&bucket, "a", object(number), condition)
+        .await
+    {
+        Ok(replaced) => Ok(etag(replaced)),
+        Err(Error::ConditionFailed { found }) => Err(found),
+        Err(error) => panic!("another error: {error}"),
+    };
+    let text = |text: &str| Some(text.to_owned());
+    assert_eq!(commit(1, Condition::IfMatch("1")).await, Err(None));
+    assert_eq!(commit(1, Condition::IfNotExists).await, Ok(None));
+    assert_eq!(commit(2, Condition::IfNotExists).await, Err(text("1")));
+    assert_eq!(commit(2, Condition::IfMatch("2")).await, Err(text("1")));
+    assert_eq!(commit(2, Condition::IfMatch("1")).await, Ok(text("1")));
+    assert_eq!(etag(catalog.object_get(&bucket, "a", Read::Fresh).await.expect("reads it")), text("2"));
 }
