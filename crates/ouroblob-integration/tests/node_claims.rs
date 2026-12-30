@@ -74,3 +74,34 @@ async fn test_a_shelf_that_comes_back_while_it_is_given_up_keeps_its_claim() {
     assert!(used > 50, "it was used for only {used} seconds");
     drop(run);
 }
+
+#[compio_sim::test]
+async fn test_a_claim_that_arrives_late_is_given_up() {
+    let shelf = ShelfId::new(1);
+    let store = MemoryStore::new();
+    plug("/ouroblob/disk1", 1, Disk::Ssd).await.expect("the disk works");
+    let meta = RemoteMeta::new(store.connect(), Rc::default());
+    let ctl = Ctl::start(meta.clone(), node_options(NODE.get())).await.expect("starts");
+    let run = compio::runtime::spawn(async move { ctl.run().await });
+    let unplugged = async || {
+        unplug("/ouroblob/disk1", 1).await.expect("the disk works");
+        // Until the node has given it up
+        sleep(Duration::from_secs(60)).await;
+        assert_eq!(store.shelf_owner(shelf), None);
+    };
+    unplugged().await;
+
+    // Now the disk is gone again before its claim arrives
+    meta.delay_claims(Some(Duration::from_secs(105)));
+    plug("/ouroblob/disk1", 1, Disk::Ssd).await.expect("the disk works");
+    sleep(Duration::from_secs(25)).await;
+    unplugged().await;
+    meta.delay_claims(None);
+    while store.shelf_owner(shelf).is_none() {
+        sleep(Duration::from_secs(1)).await;
+    }
+    sleep(Duration::from_secs(60)).await;
+    // Another node can have it
+    assert_eq!(store.shelf_owner(shelf), None);
+    drop(run);
+}

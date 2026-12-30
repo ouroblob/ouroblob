@@ -555,10 +555,18 @@ impl<M: Meta> Ctl<M> {
     /// nodes can have them. Those that fail are tried again the next time.
     async fn release_unused(&self) -> Result<(), ouroblob_meta::Error> {
         self.drop_given_up();
+        // A claim can arrive long after nobody waits for it any more, and after it was
+        // given up
+        let listed = self.meta.shelf_claims().await.map(|shelves| {
+            let mut claims = self.claims.borrow_mut();
+            for shelf in shelves {
+                claims.entry(shelf).or_default();
+            }
+        });
         let claims: Vec<_> =
             self.claims.borrow().iter().map(|(shelf, claim)| (*shelf, claim.clone())).collect();
         let released = claims.into_iter().map(|(shelf, claim)| self.release(shelf, claim));
-        join_all(released).await.into_iter().collect()
+        join_all(released).await.into_iter().fold(listed, Result::and)
     }
 
     async fn release(&self, shelf: ShelfId, claim: ShelfClaim) -> Result<(), ouroblob_meta::Error> {

@@ -41,9 +41,9 @@ const DISKS: [(&str, u128); 3] = [("/ouroblob/disk1", 11), ("/ouroblob/disk2", 7
 const SOON: Duration = Duration::from_secs(25);
 /// Enough for a node to do everything that it does from time to time.
 const ROUND: Duration = Duration::from_secs(39);
-/// What a node does in a round: it claims itself and three shelves three times, and
-/// reports all four. It measures the shelves once, and reads their states.
-const META_OPS: u64 = 19;
+/// What a node does in a round: it claims itself and three shelves, and lists its claims,
+/// three times. It reports all four, measures the shelves once, and reads their states.
+const META_OPS: u64 = 22;
 /// Those of [`lists`]: it measures three shelves and looks into their trash once, and
 /// looks for disks three times.
 const LISTS: u64 = 9;
@@ -321,8 +321,16 @@ async fn test_a_node_that_runs_does_as_much_as_expected() {
 
 #[compio_sim::test]
 async fn test_any_operation_of_a_node_that_runs_fails_on_the_cluster_state() {
-    for (n, point) in steps(META_OPS) {
-        check_a_failure_later(|meta| meta.fail_at(n, point)).await;
+    for n in 1..=META_OPS {
+        check_a_failure_later(|meta| meta.fail_at(n, CrashPoint::Before)).await;
+    }
+}
+
+/// Apart from the test above, as a simulation takes at most an hour.
+#[compio_sim::test]
+async fn test_any_answer_of_the_cluster_state_to_a_node_that_runs_gets_lost() {
+    for n in 1..=META_OPS {
+        check_a_failure_later(|meta| meta.fail_at(n, CrashPoint::After)).await;
     }
 }
 
