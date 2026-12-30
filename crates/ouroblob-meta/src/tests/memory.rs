@@ -27,19 +27,11 @@ impl Cluster for MemoryCluster {
     }
 
     async fn node(&self, id: NodeId) -> Option<NodeRecord> {
-        let key = key::node_online(id);
-        let state = self.store.lock();
-        state.value(&key).map(|value| encoding::read::node(&key, value).expect("a node"))
+        self.store.node(id)
     }
 
     async fn stats(&self, node: NodeId, shelf: ShelfId) -> (Option<NodeStats>, Option<ShelfStats>) {
-        let state = self.store.lock();
-        let node = key::stats(&key::node_online(node));
-        let shelf = key::stats(&key::shelf_online(shelf));
-        (
-            state.value(&node).map(|value| encoding::read::node_stats(&node, value).expect("stats")),
-            state.value(&shelf).map(|value| encoding::read::shelf_stats(&shelf, value).expect("stats")),
-        )
+        (self.store.node_stats(node), self.store.shelf_stats(shelf))
     }
 
     fn unique(&self) -> u64 {

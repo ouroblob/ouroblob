@@ -238,8 +238,7 @@ pub(crate) fn encode_shelf_stats(stats: ShelfStats) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Reads what a node only writes so far.
-#[cfg_attr(not(test), expect(dead_code, reason = "for those that look for a node"))]
+/// Reads what a node only writes: so far, just tests want to know it.
 pub(crate) mod read {
     use super::*;
 

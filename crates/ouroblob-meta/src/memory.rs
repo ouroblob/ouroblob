@@ -63,6 +63,31 @@ impl MemoryStore {
         self.lock().away = away;
     }
 
+    /// Returns the record of a node that some process has claimed.
+    pub fn node(&self, node: NodeId) -> Option<NodeRecord> {
+        self.read(&key::node_online(node), encoding::read::node)
+    }
+
+    /// Returns what a claimed node has reported.
+    pub fn node_stats(&self, node: NodeId) -> Option<NodeStats> {
+        self.read(&key::stats(&key::node_online(node)), encoding::read::node_stats)
+    }
+
+    /// Returns the node that has claimed the shelf.
+    pub fn shelf_owner(&self, shelf: ShelfId) -> Option<NodeId> {
+        self.read(&key::shelf_online(shelf), encoding::decode_shelf_online)
+    }
+
+    /// Returns what was reported about a claimed shelf.
+    pub fn shelf_stats(&self, shelf: ShelfId) -> Option<ShelfStats> {
+        self.read(&key::stats(&key::shelf_online(shelf)), encoding::read::shelf_stats)
+    }
+
+    fn read<T>(&self, key: &str, decode: impl Fn(&str, &[u8]) -> Result<T, Error>) -> Option<T> {
+        let state = self.lock();
+        state.value(key).map(|value| decode(key, value).expect("this module has encoded it"))
+    }
+
     fn check(&self) -> Result<(), Error> {
         if self.lock().away { Err(Error::Store("the store is away".into())) } else { Ok(()) }
     }
