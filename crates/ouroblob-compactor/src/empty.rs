@@ -13,7 +13,7 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeInfo;
-use crate::placement::node_pick;
+use crate::view::node_pick;
 use crate::volume_chunks::UsedChunk;
 
 /// How many chunks are moved at the same time.

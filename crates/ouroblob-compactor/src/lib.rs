@@ -2,7 +2,6 @@
 //! copies that are missing.
 
 mod check;
-mod cluster_view;
 mod compactor;
 mod empty;
 mod error;
@@ -19,8 +18,6 @@ mod look;
 mod mend;
 mod nodes;
 mod pause;
-mod placement;
-mod presence;
 mod repair;
 mod rescue;
 mod restoration;
@@ -28,6 +25,7 @@ mod restored;
 mod scatter;
 mod survey;
 mod trouble;
+mod view;
 mod volume_chunks;
 mod walk;
 mod watched;

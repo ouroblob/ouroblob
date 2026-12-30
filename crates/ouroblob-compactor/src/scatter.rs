@@ -17,7 +17,7 @@ use crate::Nodes;
 use crate::group_make::Moves;
 use crate::group_source::Source;
 use crate::group_source::Taken;
-use crate::placement::node_pick;
+use crate::view::node_pick;
 use crate::volume_chunks::UsedChunk;
 
 /// How many chunks are written at the same time.

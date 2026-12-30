@@ -13,7 +13,7 @@ use crate::Compactor;
 use crate::Nodes;
 use crate::VolumeKey;
 use crate::known::Known;
-use crate::presence::Presence;
+use crate::view::Presence;
 
 /// How often to look which nodes there are, and what can be deleted.
 pub(crate) const PAUSE_EVERY: Duration = Duration::from_secs(5);

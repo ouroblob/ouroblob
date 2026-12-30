@@ -19,8 +19,8 @@ use crate::group_source::Restored;
 use crate::group_source::Source;
 use crate::known::Known;
 use crate::known::Usage;
-use crate::presence::Presence;
 use crate::restored::Way;
+use crate::view::Presence;
 
 /// The length of a volume without chunks.
 const EMPTY: u64 = 8192;

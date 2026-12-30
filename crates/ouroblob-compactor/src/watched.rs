@@ -23,7 +23,7 @@ use crate::VolumeInfo;
 use crate::VolumeKey;
 use crate::VolumeKind;
 use crate::VolumeWriter;
-use crate::cluster_view::ClusterView;
+use crate::view::ClusterView;
 
 /// How long a call may take that needs little of the disk.
 const QUICK: Duration = Duration::from_secs(10);

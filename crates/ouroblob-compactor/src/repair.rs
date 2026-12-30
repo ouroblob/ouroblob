@@ -15,8 +15,8 @@ use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
 use crate::known::Known;
-use crate::placement::node_pick;
-use crate::presence::Presence;
+use crate::view::Presence;
+use crate::view::node_pick;
 use crate::watched::Purpose;
 
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {

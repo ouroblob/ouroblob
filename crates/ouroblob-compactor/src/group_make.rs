@@ -32,7 +32,7 @@ use crate::group_source::Taken;
 use crate::group_writer::GroupWriter;
 use crate::known::Known;
 use crate::known::Usage;
-use crate::placement::node_pick;
+use crate::view::node_pick;
 use crate::watched::Watched;
 
 /// How often to try with other nodes if one fails, or damages the new group.

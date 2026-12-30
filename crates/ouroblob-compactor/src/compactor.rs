@@ -24,12 +24,12 @@ use ouroblob_types::NodeId;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
-use crate::cluster_view::ClusterView;
 use crate::known::KnownVolumes;
 use crate::mend::Mended;
-use crate::presence::Shelves;
 use crate::survey::Survey;
 use crate::trouble::Troubles;
+use crate::view::ClusterView;
+use crate::view::Shelves;
 use crate::watched::Watched;
 
 /// How often to look whether this process is still the compactor.
