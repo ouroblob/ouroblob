@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::PathBuf;
 
 use futures_util::future::join_all;
@@ -111,4 +112,102 @@ async fn test_a_volume_that_is_written_ends_where_it_is_now() {
         }
         assert!(chunks.next().await.is_none());
     }
+}
+
+/// Three batches of three chunks, on two pages each.
+const BATCHES: [&[usize]; 3] = [&[1000, 5000, 100]; 3];
+
+#[compio::test]
+async fn test_only_what_is_damaged_is_missing() {
+    let fixture = Fixture::new(&BATCHES, true).await;
+    let at = fixture.chunks[4].offset.position;
+    let owner = (chunk::data_start(5000) + 5000) as u64;
+    let bytes = fs::read(fixture.path()).expect("reads it");
+    // Where it is damaged, and what is found without the data and with it
+    let after_header = [Ok(0), Ok(1), Ok(2), Ok(3), Err(at), Ok(6), Ok(7), Ok(8)];
+    let only_it = [Ok(0), Ok(1), Ok(2), Ok(3), Err(at), Ok(5), Ok(6), Ok(7), Ok(8)];
+    let nothing: Vec<_> = (0..9).map(Ok).collect();
+    let cases: [(u64, &[_], &[_]); 5] = [
+        (0, &after_header, &after_header),
+        (HEADER as u64 - 1, &after_header, &after_header),
+        (HEADER as u64, &nothing, &only_it),
+        (owner - 1, &nothing, &only_it),
+        (owner, &only_it, &only_it),
+    ];
+    for (place, without, with) in cases {
+        let mut damaged = bytes.clone();
+        damaged[(at + place) as usize] ^= 1;
+        fs::write(fixture.path(), damaged).expect("damages it");
+        assert_eq!(fixture.walk(false).await, without, "{place}");
+        assert_eq!(fixture.walk(true).await, with, "{place}");
+    }
+}
+
+#[compio::test]
+async fn test_chunks_that_became_zeros_are_missed() {
+    let fixture = Fixture::new(&BATCHES, true).await;
+    let bytes = fs::read(fixture.path()).expect("reads it");
+    let position = |index: usize| fixture.chunks[index].offset.position;
+    let last = position(8) + chunk::chunk_size(100, fixture.chunks[8].owner.len()) as u64;
+    // From a chunk on to the end of its batch: the last one, or all of them
+    for (first, end, batch) in [(5, 6, 1), (8, 9, 2), (0, 3, 0), (3, 6, 1), (6, 9, 2)] {
+        let from = position(first) as usize;
+        let to = if batch == 2 { bytes.len() - PAGE } else { position(3 * batch + 3) as usize };
+        let mut damaged = bytes.clone();
+        damaged[from..to].fill(0);
+        fs::write(fixture.path(), damaged).expect("damages it");
+        let mut expected: Vec<_> = (0..first).map(Ok).collect();
+        // An empty rest of a page is noticed only at the end
+        let noticed = first % 3 == 0 || batch == 2;
+        expected.extend(noticed.then_some(Err(from as u64)));
+        expected.extend((end..9).map(Ok));
+        expected.extend((!noticed).then_some(Err(last)));
+        assert_eq!(fixture.walk(true).await, expected, "{first}..{end}");
+    }
+}
+
+#[compio::test]
+async fn test_a_volume_without_a_footer_may_end_anywhere() {
+    let fixture = Fixture::new(&BATCHES, false).await;
+    let bytes = fs::read(fixture.path()).expect("reads it");
+    let ends: Vec<_> = fixture
+        .chunks
+        .iter()
+        .map(|chunk| {
+            let len = chunk.len as usize;
+            chunk.offset.position as usize + chunk::chunk_size(len, chunk.owner.len())
+        })
+        .collect();
+    for len in (PAGE..=bytes.len()).step_by(61) {
+        fs::write(fixture.path(), &bytes[..len]).expect("cuts it");
+        let whole = ends.iter().filter(|end| **end <= len).count();
+        let mut found = fixture.walk(true).await;
+        if found.last().is_some_and(Result::is_err) {
+            found.pop();
+        }
+        assert_eq!(found, (0..whole).map(Ok).collect::<Vec<_>>(), "{len} bytes");
+    }
+}
+
+/// The data of a chunk may be anything, also a volume.
+#[compio::test]
+async fn test_no_chunk_is_found_in_the_data_of_another() {
+    let fixture = Fixture::new(&BATCHES, true).await;
+    let shelf = Shelf::open(fixture.dir.path(), SHELF).await.expect("opens it");
+    let volume = shelf.volume_create().await.expect("creates it");
+    let bytes = fs::read(fixture.path()).expect("reads it");
+    let start = chunk::data_start(bytes.len() + PAGE);
+    // At the start of a page of the new volume, as they were in the old one
+    let data = Bytes::from([vec![0; PAGE - start], bytes].concat());
+    let offset = volume.write(Bytes::new(), data.clone(), crc32c::crc32c(&data)).await.expect("writes it");
+    let id = volume.id();
+    volume.close().await.expect("closes it");
+    let path = fixture.dir.path().join("volumes/2.vol");
+    let mut bytes = fs::read(&path).expect("reads it");
+    bytes[offset.position as usize] ^= 1;
+    fs::write(&path, bytes).expect("damages it");
+    let volume = shelf.volume_open(id).await.expect("opens it");
+    let mut chunks = volume.chunks().await;
+    assert!(matches!(chunks.next().await, Some(Err(Error::Damaged { .. }))));
+    assert!(chunks.next().await.is_none());
 }
