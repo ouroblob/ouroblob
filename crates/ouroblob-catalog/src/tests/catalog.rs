@@ -9,13 +9,21 @@ use super::*;
 use crate::Chunk;
 use crate::Contents;
 use crate::Headers;
+use crate::RecordCatalog;
+use ouroblob_meta::Meta;
+use ouroblob_meta::Records;
 
 /// A store that processes can join.
 pub(crate) trait Store {
-    type Catalog: Catalog + Clone + 'static;
+    type Records: Meta + Records + Clone + 'static;
 
     /// Starts a process.
-    async fn join(&self) -> Self::Catalog;
+    async fn records(&self) -> Self::Records;
+
+    /// Starts a process with a catalog.
+    async fn join(&self) -> RecordCatalog<Self::Records> {
+        RecordCatalog::new(self.records().await)
+    }
 
     /// Returns whether there is a record with this key.
     async fn has_record(&self, key: &str) -> bool;

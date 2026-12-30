@@ -3,7 +3,6 @@
 
 use futures_util::future::join_all;
 
-use crate::Catalog;
 use crate::Condition;
 use crate::NewObject;
 use crate::catalog::tests::Store;

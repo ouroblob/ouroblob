@@ -17,14 +17,14 @@ mod memory {
     }
 
     impl Store for InMemory {
-        type Catalog = MemoryCatalog;
+        type Records = MemoryMeta;
 
-        async fn join(&self) -> MemoryCatalog {
-            RecordCatalog::new(self.store.connect())
+        async fn records(&self) -> MemoryMeta {
+            self.store.connect()
         }
 
         async fn has_record(&self, key: &str) -> bool {
-            self.join().await.store.record_get(key).await.expect("reads it").is_some()
+            self.records().await.record_get(key).await.expect("reads it").is_some()
         }
 
         async fn remove_record(&self, key: &str) {
@@ -57,17 +57,17 @@ mod oxia {
     struct InOxia;
 
     impl Store for InOxia {
-        type Catalog = OxiaCatalog;
+        type Records = OxiaMeta;
 
-        async fn join(&self) -> OxiaCatalog {
+        async fn records(&self) -> OxiaMeta {
             let address = ouroblob_test_oxia::address();
             // The only namespace of a standalone server
             let options = OxiaOptions { namespace: "default".into(), ..OxiaOptions::new(address) };
-            RecordCatalog::new(OxiaMeta::connect(options).await.expect("connects"))
+            OxiaMeta::connect(options).await.expect("connects")
         }
 
         async fn has_record(&self, key: &str) -> bool {
-            self.join().await.store.record_get(key).await.expect("reads it").is_some()
+            self.records().await.record_get(key).await.expect("reads it").is_some()
         }
 
         async fn remove_record(&self, key: &str) {

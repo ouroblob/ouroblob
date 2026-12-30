@@ -104,3 +104,7 @@ impl<S: Records> Pages<'_, S> {
         Ok(Some(page))
     }
 }
+
+#[cfg(test)]
+#[path = "tests/retries.rs"]
+pub(crate) mod tests;

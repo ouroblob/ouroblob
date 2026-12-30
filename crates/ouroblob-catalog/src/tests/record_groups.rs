@@ -13,7 +13,7 @@ fn group(shelves: u64, created_ms: u64) -> GroupRecord {
     GroupRecord { id: Uuid::from_u64_pair(shelves, created_ms), created_ms, data, parity }
 }
 
-pub(crate) async fn test_a_group_is_found_by_each_of_its_volumes(store: &impl Store<Catalog: Groups>) {
+pub(crate) async fn test_a_group_is_found_by_each_of_its_volumes(store: &impl Store) {
     let (first, second) = (store.join().await, store.join().await);
     let group = group(store.unique().wrapping_mul(8), 5);
     let find = async |shelf, volume| {
@@ -36,7 +36,7 @@ pub(crate) async fn test_a_group_is_found_by_each_of_its_volumes(store: &impl St
     }
 }
 
-pub(crate) async fn test_all_groups_are_listed(store: &impl Store<Catalog: Groups>) {
+pub(crate) async fn test_all_groups_are_listed(store: &impl Store) {
     let catalog = store.join().await;
     let groups: Vec<_> =
         (0..20).map(|created_ms| group(store.unique().wrapping_mul(8), created_ms)).collect();
