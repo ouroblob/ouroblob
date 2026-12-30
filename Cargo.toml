@@ -23,6 +23,7 @@ compio-sim = "0.4.12"
 crc32c = "0.6"
 futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false }
+rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
 tempfile = "3"
 thiserror = "2"
 uuid = "1"

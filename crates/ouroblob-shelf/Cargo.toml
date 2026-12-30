@@ -25,6 +25,7 @@ tempfile.workspace = true
 
 [target.'cfg(not(compio_sim))'.dependencies]
 compio.workspace = true
+rustix.workspace = true
 
 [target.'cfg(compio_sim)'.dependencies]
 compio-dst.workspace = true

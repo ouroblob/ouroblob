@@ -13,6 +13,7 @@ mod error;
 mod format;
 mod shelf;
 mod shelf_meta;
+mod space;
 #[allow(dead_code, reason = "only the shelf creates and opens volumes")]
 mod volume;
 mod volume_footer;
@@ -24,4 +25,5 @@ pub use error::Error;
 pub use shelf::Shelf;
 pub use shelf::ShelfInfo;
 pub use shelf::ShelfOptions;
+pub use shelf::Stats;
 pub use volume::Volume;

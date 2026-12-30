@@ -700,6 +700,7 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "ouroblob-types",
+ "rustix",
  "tempfile",
  "thiserror",
 ]

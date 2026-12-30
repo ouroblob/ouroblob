@@ -14,6 +14,7 @@ use crate::clock::now_ms;
 use crate::directory;
 use crate::error::Error;
 use crate::shelf_meta::ShelfMeta;
+use crate::space::Space;
 use crate::volume::Volume;
 use crate::volume_header::VolumeHeader;
 
@@ -53,6 +54,18 @@ pub struct ShelfInfo {
     pub uuid: Uuid,
     /// The kind of disk it is on.
     pub disk: Disk,
+}
+
+/// How full a shelf is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Stats {
+    /// The size of its file system, without what that keeps for root.
+    pub total_bytes: u64,
+    /// The space that is left on its file system for a normal user.
+    pub free_bytes: u64,
+    /// The number of volume files, without those in the trash.
+    pub volumes: u64,
 }
 
 /// A directory that holds volumes.
@@ -129,6 +142,21 @@ impl Shelf {
     /// Returns what the shelf is.
     pub fn info(&self) -> &ShelfInfo {
         &self.0.info
+    }
+
+    /// Returns how full the shelf is. In a simulation, the disk is always an
+    /// empty one of 1 TiB.
+    ///
+    /// # Errors
+    ///
+    /// When the file system fails.
+    pub async fn stats(&self) -> Result<Stats, Error> {
+        let dir = &self.0.dir;
+        let space = Space::of(dir).await.map_err(Error::io(dir))?;
+        let volumes = dir.join(VOLUMES);
+        let names = directory::list(&volumes).await.map_err(Error::io(&volumes))?;
+        let count = names.iter().filter(|name| volume_number(name).is_some()).count();
+        Ok(Stats { total_bytes: space.total, free_bytes: space.free, volumes: count as u64 })
     }
 
     /// Creates a volume, for the calling thread to write to.
