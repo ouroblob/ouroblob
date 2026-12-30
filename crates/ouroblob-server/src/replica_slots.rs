@@ -25,6 +25,7 @@ use crate::replica_slot::ReplicaSlot;
 pub(crate) struct ReplicaSlots {
     pub(crate) handle: SlotsHandle<ReplicaSlot>,
     pub(crate) requests: UnboundedReceiver<PlaceRequest>,
+    pub(crate) address: SocketAddr,
 }
 
 impl ReplicaSlots {
@@ -42,7 +43,8 @@ impl ReplicaSlots {
             })
             .serve();
         handle.ready().await?;
-        Ok(Self { handle, requests })
+        let address = *handle.local_addrs().first().expect("it has a server");
+        Ok(Self { handle, requests, address })
     }
 
     /// Where to tell which shelves there are.

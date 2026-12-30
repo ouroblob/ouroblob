@@ -74,9 +74,14 @@ impl Server {
         Ok(Self { slots, requests, count, address, replicas })
     }
 
-    /// Returns where it listens.
+    /// Returns where it listens for clients.
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// Returns where it listens for other nodes, if it does.
+    pub fn internal_address(&self) -> Option<SocketAddr> {
+        self.replicas.as_ref().map(|replicas| replicas.address)
     }
 
     /// Gives the slots what they need of the node, for as long as they run. Returns why

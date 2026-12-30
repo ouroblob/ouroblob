@@ -3,4 +3,5 @@
 
 mod node;
 mod read;
+mod replica;
 mod write;

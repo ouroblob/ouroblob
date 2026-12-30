@@ -10,7 +10,9 @@ use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MemoryStore;
 use ouroblob_node::Ctl;
 use ouroblob_node::NodeOptions;
+use ouroblob_proto::MAX_MESSAGE;
 use ouroblob_proto::ouroblob_client::OuroblobClient;
+use ouroblob_proto::replica::replica_client::ReplicaClient;
 use ouroblob_server::Server;
 use ouroblob_server::ServerOptions;
 use ouroblob_types::NodeId;
@@ -20,6 +22,7 @@ use tempfile::TempDir;
 pub struct Node {
     pub ctl: Rc<Ctl<MemoryMeta>>,
     address: String,
+    internal_address: String,
     stop: oneshot::Sender<()>,
     server: JoinHandle<()>,
     dir: TempDir,
@@ -46,22 +49,29 @@ impl Node {
         let options = ServerOptions {
             listen: "127.0.0.1:0".parse().expect("an address"),
             slots: slots.try_into().expect("at least one"),
-            internal_listen: None,
+            internal_listen: Some("127.0.0.1:0".parse().expect("an address")),
         };
         let mut server = Server::start(options).await.expect("starts");
         let address = format!("http://{}", server.address());
+        let internal_address = format!("http://{}", server.internal_address().expect("it serves them"));
         let (stop, stopped) = oneshot::channel::<()>();
         let run_on = ctl.clone();
         let server = compio::runtime::spawn(async move {
             select(pin!(server.run(&run_on)), stopped).await;
             server.stop(&run_on).await.expect("no slot has failed");
         });
-        Some(Self { ctl, address, stop, server, dir })
+        Some(Self { ctl, address, internal_address, stop, server, dir })
     }
 
     /// Connects a client.
     pub async fn client(&self) -> OuroblobClient<Channel> {
         OuroblobClient::connect(self.address.clone()).await.expect("connects")
+    }
+
+    /// Connects another node.
+    pub async fn replica_client(&self) -> ReplicaClient<Channel> {
+        let client = ReplicaClient::connect(self.internal_address.clone()).await.expect("connects");
+        client.max_encoding_message_size(MAX_MESSAGE)
     }
 
     /// Returns the directory of the shelf.
