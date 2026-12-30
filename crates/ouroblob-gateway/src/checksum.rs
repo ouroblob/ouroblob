@@ -230,6 +230,7 @@ impl Sum {
             return Some(Self { value: format!("{}-{}", sum.value, parts.len()), ..sum });
         }
         let crc = algorithm.crc()?;
+        let number = |bytes: &Vec<u8>| bytes.iter().fold(0, |number, byte| number << 8 | u64::from(*byte));
         let mut sums = bytes.iter().zip(parts).map(|(sum, (_, size))| (number(sum), *size));
         let (first, _) = sums.next()?;
         let whole = sums.fold(first, |whole, (sum, size)| crc_fast::checksum_combine(crc, whole, sum, size));
@@ -242,11 +243,6 @@ impl Sum {
         let start = if algorithm.crc() == Some(CrcAlgorithm::Crc64Nvme) { 0 } else { 4 };
         Self::of_bytes(algorithm, &bytes[start..])
     }
-}
-
-/// Reads up to 8 bytes as a number.
-fn number(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0, |number, byte| number << 8 | u64::from(*byte))
 }
 
 #[cfg(test)]

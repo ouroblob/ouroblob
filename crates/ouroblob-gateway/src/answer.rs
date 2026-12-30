@@ -231,12 +231,6 @@ impl Body {
         });
         Self::Pieces(Box::pin(pieces), Some(size))
     }
-
-    /// Sends pieces after a first one. How many they are isn't known.
-    pub(crate) fn from_pieces(first: Bytes, pieces: impl Stream<Item = Bytes> + 'static) -> Self {
-        let pieces = stream::once(async { first }).chain(pieces);
-        Self::Pieces(Box::pin(pieces.map(Ok)), None)
-    }
 }
 
 impl Default for Body {
@@ -328,7 +322,8 @@ async fn answer_within(
     });
     let mut answer = xml(String::new());
     // Nothing may come before it, not even a space
-    *answer.body_mut() = Body::from_pieces(Bytes::from_static(DECLARATION.as_bytes()), spaces);
+    let start = stream::once(async { Bytes::from_static(DECLARATION.as_bytes()) });
+    *answer.body_mut() = Body::Pieces(Box::pin(start.chain(spaces).map(Ok)), None);
     Ok(answer)
 }
 
