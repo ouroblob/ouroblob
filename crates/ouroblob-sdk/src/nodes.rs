@@ -12,6 +12,7 @@ use grpc_compio::client::Endpoint;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Error;
 use ouroblob_meta::Node;
+use ouroblob_proto::MAX_FRAME;
 use ouroblob_proto::MAX_MESSAGE;
 use ouroblob_proto::ouroblob_client::OuroblobClient;
 use ouroblob_types::NodeId;
@@ -166,6 +167,7 @@ impl<K: Cluster> Nodes<K> {
 fn connect(address: &str) -> Option<OuroblobClient<Channel>> {
     let endpoint = Endpoint::from_shared(format!("http://{address}")).ok()?;
     // Nodes are reached directly, whatever the environment says
-    let channel = endpoint.connect_timeout(CONNECT_TIMEOUT).proxy(None).connect_lazy();
+    let channel =
+        endpoint.connect_timeout(CONNECT_TIMEOUT).max_frame_size(MAX_FRAME).proxy(None).connect_lazy();
     Some(OuroblobClient::new(channel).max_decoding_message_size(MAX_MESSAGE))
 }

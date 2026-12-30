@@ -15,3 +15,7 @@ pub const MAX_CHUNK: usize = 8 << 20;
 /// What a server and a client must accept as one message: a whole chunk, with
 /// its owner.
 pub const MAX_MESSAGE: usize = MAX_CHUNK + (64 << 10);
+
+/// The largest frame of HTTP/2 that both ask for. With the 16 KiB of the default, large
+/// messages take many more steps. Larger ones make others wait longer.
+pub const MAX_FRAME: u32 = 256 << 10;

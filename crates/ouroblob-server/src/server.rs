@@ -13,6 +13,7 @@ use grpc_compio::server::Slots;
 use grpc_compio::server::SlotsHandle;
 use ouroblob_meta::Meta;
 use ouroblob_node::Ctl;
+use ouroblob_proto::MAX_FRAME;
 use ouroblob_proto::MAX_MESSAGE;
 use ouroblob_proto::ouroblob_server::OuroblobServer;
 use ouroblob_types::Disk;
@@ -65,6 +66,7 @@ impl Server {
                 grpc_compio::server::Server::builder()
                     .listen(options.listen)
                     .http2_keepalive_interval(KEEPALIVE)
+                    .max_frame_size(MAX_FRAME)
                     .add_service(service)
             })
             .serve();
