@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use bytes::Bytes;
+use compio::io::AsyncWriteAtExt;
 use futures_util::lock::Mutex;
 use ouroblob_compactor::Error;
 use ouroblob_compactor::VolumeInfo;
@@ -22,6 +23,7 @@ use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
+use ouroblob_types::VolumeId;
 
 /// The size at which a volume is closed.
 const FULL: u64 = 64 << 10;
@@ -81,6 +83,19 @@ impl Node {
     /// Ends the process, which leaves its volume open, and its claims.
     pub fn kill(&self) {
         self.running.take();
+    }
+
+    /// Leaves half a chunk at the end of the last volume, which was left open, as a power
+    /// cut can do. The node must not run. Returns the volume, if there is one.
+    pub async fn tear(&self) -> Option<VolumeId> {
+        let volumes = compio::fs::read_dir(format!("{}/volumes", self.dir())).await.expect("lists them");
+        let number = |name: &str| name.strip_suffix(".vol")?.parse::<u64>().ok();
+        let last = volumes.filter_map(|entry| number(entry.file_name().to_str()?)).max()?;
+        let path = format!("{}/volumes/{last}.vol", self.dir());
+        let mut file = compio::fs::OpenOptions::new().write(true).open(path).await.expect("opens it");
+        let len = file.metadata().await.expect("has a length").len();
+        file.write_all_at(vec![7; 1000], len).await.0.expect("writes it");
+        Some(VolumeId::new(last))
     }
 
     /// Lets the store forget the process.

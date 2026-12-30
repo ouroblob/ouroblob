@@ -88,6 +88,9 @@ async fn trouble(scene: &Scene) {
         sleep(SECOND * below(60) as u32).await;
         let node = &scene.nodes()[below(scene.nodes().len() as u64) as usize];
         node.kill();
+        if chance(0.3) {
+            node.tear().await;
+        }
         sleep(SECOND * below(15) as u32).await;
         // The store notices it later, or not before it is back
         node.end_session();
@@ -149,4 +152,36 @@ async fn test_it_refuses_times_that_would_lose_data() {
         let result = Compactor::new(catalog, store.connect(), nodes.clone(), options);
         assert_eq!(result.is_ok(), is_fine, "{min_age}: {result:?}");
     }
+}
+
+#[compio_sim::test]
+async fn test_a_volume_with_a_torn_end_is_freed_once_no_record_lists_it() {
+    let scene = Scene::new(3).await;
+    let names: Vec<_> = (0..4).map(|index| format!("{index}")).collect();
+    for name in &names {
+        scene.put(name, Duration::ZERO).await;
+    }
+    scene.upload("upload").await;
+    let node = &scene.nodes()[0];
+    node.kill();
+    let torn = VolumeKey { shelf: node.shelf_id(), volume: node.tear().await.expect("there is one") };
+    node.start().await;
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    scene.abort_uploads().await;
+    // It is there as long as something in it is used
+    let check = async || {
+        for _ in 0..40 {
+            sleep(5 * SECOND).await;
+            compactor.round().await.expect("works");
+        }
+        let is_used = scene.check(3).await.into_iter().any(|offset| VolumeKey::from(offset) == torn);
+        assert_eq!(volumes(&scene).await.contains(&torn), is_used);
+    };
+    check().await;
+    for name in &names {
+        scene.delete(name).await;
+    }
+    check().await;
+    scene.delete("upload").await;
+    check().await;
 }
