@@ -112,7 +112,9 @@ async fn test_a_group_that_waits_to_be_deleted_is_not_read_again_and_again() {
     let rare = CompactorOptions { repair_interval: hour, look_again: hour, ..options() };
     let (_, compactor) = scene.compactor(rare, 0.0);
     rounds(&compactor, 20).await;
-    let shelf = groups(&scene).await[0].data[3].shelf;
+    // One with something in its last volume
+    let mut volumes = groups(&scene).await.into_iter().map(|group| group.data[3]);
+    let shelf = volumes.find(|volume| volume.length > 8192).expect("there is one").shelf;
     let node = scene.nodes().iter().find(|node| node.shelf_id() == shelf).expect("there is one");
     node.kill();
     node.end_session();

@@ -150,7 +150,9 @@ async fn test_a_compactor_that_was_paused_makes_no_group() {
         noted.set(true);
         31 * SECOND
     });
-    let (_, compactor) = scene.compactor_with(options(), nodes);
+    // One group after the other
+    let options = CompactorOptions { max_memory: 0, ..options() };
+    let (_, compactor) = scene.compactor_with(options, nodes);
     while !paused.get() {
         compactor.round().await.expect("works");
         assert_eq!(groups(&scene).await, []);
