@@ -85,3 +85,7 @@ fn without_extra_spaces(value: &[u8]) -> Vec<u8> {
     let words: Vec<_> = value.split(|byte| *byte == b' ').filter(|word| !word.is_empty()).collect();
     words.join(&b' ')
 }
+
+#[cfg(test)]
+#[path = "tests/signature.rs"]
+mod tests;
