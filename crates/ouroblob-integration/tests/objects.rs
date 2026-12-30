@@ -13,12 +13,16 @@ use ouroblob_catalog::Condition;
 use ouroblob_catalog::Contents;
 use ouroblob_catalog::MemoryCatalog;
 use ouroblob_catalog::NewObject;
+use ouroblob_catalog::NewPart;
+use ouroblob_catalog::NewUpload;
 use ouroblob_catalog::Read;
 use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
+use ouroblob_sdk::ByteRange;
 use ouroblob_sdk::Error;
 use ouroblob_sdk::ReaderOptions;
+use ouroblob_sdk::UploadOptions;
 use ouroblob_sdk::WriterOptions;
 use ouroblob_types::Offset;
 use ouroblob_types::VolumeId;
@@ -58,6 +62,46 @@ async fn test_a_reader_goes_on_with_an_object_that_is_replaced_or_deleted() {
     second.check(reader, 0..second.size).await.expect("reads the one it has opened");
 }
 
+/// Writes an object from parts of these sizes, which have its bytes one after the other.
+async fn write_parts(scene: &ObjectScene, seed: u64, sizes: &[u64]) -> Content {
+    let options = UploadOptions::default();
+    let upload = scene.client.upload_create(BUCKET, "a", options).await.expect("the store works");
+    let content = Content { seed, size: sizes.iter().sum() };
+    let (mut parts, mut start) = (Vec::new(), 0);
+    for (size, number) in sizes.iter().zip(1..) {
+        let mut writer = scene.client.upload_writer(&upload, number).await.expect("it is there");
+        writer.write(content.bytes(start..start + size)).await.expect("the nodes work");
+        writer.close("part", None).await.expect("the store works");
+        parts.push((number, "part".to_owned()));
+        start += size;
+    }
+    scene.client.upload_complete(&upload, &parts, "etag", None, None).await.expect("the store works");
+    content
+}
+
+#[compio_sim::test]
+async fn test_a_reader_goes_on_with_parts_that_are_replaced_or_deleted() {
+    let scene = ObjectScene::start(3, 3).await;
+    let sizes = || (0..below(20) + 1).map(|_| 1 + below(1 << 16)).collect::<Vec<_>>();
+    for is_deleted in [false, true] {
+        let content = write_parts(&scene, 1, &sizes()).await;
+        let range = below(content.size)..content.size;
+        let options = ReaderOptions { range: Some(ByteRange::From(range.start)) };
+        let mut readers = Vec::new();
+        for options in [ReaderOptions::default(), options] {
+            readers.push(scene.client.object_reader(BUCKET, "a", options).await.expect("it is there"));
+        }
+        if is_deleted {
+            scene.client.object_delete(BUCKET, "a", None).await.expect("the store works");
+        } else {
+            write_parts(&scene, 2, &sizes()).await;
+        }
+        for (reader, range) in readers.into_iter().zip([0..content.size, range]) {
+            content.check(reader, range).await.expect("reads the one it has opened");
+        }
+    }
+}
+
 #[compio_sim::test]
 async fn test_a_reader_finds_chunks_that_have_moved() {
     let scene = ObjectScene::start(3, 3).await;
@@ -73,18 +117,28 @@ async fn test_a_reader_finds_chunks_that_have_moved() {
     }
     let new = NewObject { size: content.size, chunks: before.clone(), ..NewObject::default() };
     catalog.object_commit(BUCKET, "b", new, Condition::None).await.expect("works");
+    let upload = catalog.upload_create(BUCKET, "c", NewUpload::default()).await.expect("works");
+    let new = NewPart { size: content.size, chunks: before.clone(), ..NewPart::default() };
+    catalog.part_commit(BUCKET, "c", upload, 1, new).await.expect("works");
+    let parts = [(1, String::new())];
+    let etag = String::new();
+    catalog.upload_complete(BUCKET, "c", upload, &parts, etag, None, Condition::None).await.expect("works");
 
-    let open = async || {
-        scene.client.object_reader(BUCKET, "b", ReaderOptions::default()).await.expect("it is there")
-    };
-    let error = content.check(open().await, 0..content.size).await.expect_err("nothing is there");
-    assert!(matches!(error, Error::Unreadable { .. }), "{error:?}");
-    let reader = open().await;
-    let owner = ChunkOwner::object(BUCKET, "b").expect("the names are fine");
-    for (old, new) in before.iter().zip(&chunks) {
-        assert!(catalog.chunk_replace(&owner, &old.offsets, &new.offsets).await.expect("works"));
+    let owners = [ChunkOwner::object(BUCKET, "b"), ChunkOwner::part(upload, 1)];
+    for (name, owner) in ["b", "c"].into_iter().zip(owners) {
+        let open = async || {
+            let reader = scene.client.object_reader(BUCKET, name, ReaderOptions::default()).await;
+            reader.expect("it is there")
+        };
+        let error = content.check(open().await, 0..content.size).await.expect_err("nothing is there");
+        assert!(matches!(error, Error::Unreadable { .. }), "{error:?}");
+        let reader = open().await;
+        let owner = owner.expect("the names are fine");
+        for (old, new) in before.iter().zip(&chunks) {
+            assert!(catalog.chunk_replace(&owner, &old.offsets, &new.offsets).await.expect("works"));
+        }
+        content.check(reader, 0..content.size).await.expect("finds them");
     }
-    content.check(reader, 0..content.size).await.expect("finds them");
 }
 
 #[compio_sim::test]
