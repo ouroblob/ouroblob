@@ -161,6 +161,10 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
         parts.truncate(limit);
         Ok(PartList { parts: parts.into_iter().map(Part::from).collect(), more })
     }
+
+    async fn until_settled(&self) {
+        self.until_copied().await;
+    }
 }
 
 impl<C: Catalog + 'static, K: Cluster + 'static> Writer for ouroblob_sdk::ObjectWriter<C, K> {

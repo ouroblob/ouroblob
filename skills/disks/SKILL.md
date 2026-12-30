@@ -30,7 +30,7 @@ Whoever reaches the internal address can delete data: keep users away from it.
 
 An object is written to three nodes, and confirmed once two of them have it. The compactor or the client adds the third.
 
-- **`sync = false`**, the default: a node confirms what the system has in memory, and puts it on the disk every 5 seconds. A node that crashes loses nothing. A machine that loses its power can lose the last seconds, and they are only gone if the machines with the other copies lose their power at the same time.
+- **`sync = false`**, the default: a node confirms what the system has in memory, and puts it on the disk every 5 seconds. A node that crashes loses nothing. A machine that loses its power can lose the last seconds, and they are only gone if the machines with the other copies lose their power at the same time. An object counts as stored once two nodes have it, and the third copy comes at the same time or a moment later.
 - **`sync = true`**: everything is on the disk before it is confirmed. Small writes are much slower.
 
 ## Move a disk

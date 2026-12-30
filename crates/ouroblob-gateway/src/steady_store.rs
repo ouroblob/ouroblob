@@ -29,8 +29,8 @@ pub(crate) struct SteadyStore<S> {
 }
 
 impl<S> SteadyStore<S> {
-    pub(crate) fn new(store: S, background: Background) -> Self {
-        Self { store: Rc::new(store), background }
+    pub(crate) fn new(store: Rc<S>, background: Background) -> Self {
+        Self { store, background }
     }
 }
 
@@ -148,6 +148,10 @@ impl<S: Store> Store for SteadyStore<S> {
 
     async fn part_list(&self, upload: &Upload, after: u32, limit: usize) -> Result<PartList, StoreError> {
         self.store.part_list(upload, after, limit).await
+    }
+
+    async fn until_settled(&self) {
+        self.store.until_settled().await;
     }
 }
 

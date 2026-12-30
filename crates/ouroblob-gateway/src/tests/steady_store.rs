@@ -20,7 +20,7 @@ const MAX_POLLS: usize = 30;
 async fn store() -> impl Store {
     let meta = MemoryStore::new().connect();
     let client = Client::new(MemoryCatalog::new(meta.clone()), meta, "");
-    let store = SteadyStore::new(client, Background::new().0);
+    let store = SteadyStore::new(Rc::new(client), Background::new().0);
     store.bucket_create("bucket").await.expect("creates it");
     store
 }

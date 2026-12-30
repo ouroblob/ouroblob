@@ -133,6 +133,10 @@ pub trait Store: 'static {
     ) -> Result<UploadList, StoreError>;
     /// Lists the parts of an upload with numbers higher than `after`.
     async fn part_list(&self, upload: &Upload, after: u32, limit: usize) -> Result<PartList, StoreError>;
+
+    /// Waits until what earlier changes still do in the background is done. It is safe to
+    /// stop before that.
+    async fn until_settled(&self) {}
 }
 
 /// Writes an object or a part, which exists only once this is closed. If it is dropped

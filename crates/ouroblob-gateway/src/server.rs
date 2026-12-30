@@ -236,7 +236,8 @@ fn run_thread<S: Store>(
             return;
         }
         let (background, mut running) = Background::new();
-        let gateway = Rc::new(Gateway { store: SteadyStore::new(store, background), settings });
+        let store = Rc::new(store);
+        let gateway = Rc::new(Gateway { store: SteadyStore::new(store.clone(), background), settings });
         let mut tasks = FuturesUnordered::new();
         let log_panic = |ended: Result<(), _>| {
             if ended.is_err() {
@@ -290,6 +291,9 @@ fn run_thread<S: Store>(
         if compio::time::timeout(GRACE_OF_CHANGES, running.next()).await.is_err() {
             tracing::warn!("a change didn't end in time, and is cut off");
         }
+        if compio::time::timeout(GRACE_OF_STORE, store.until_settled()).await.is_err() {
+            tracing::info!("some work in the background is left to others");
+        }
     });
 }
 
@@ -305,6 +309,8 @@ const MAX_HEADERS: usize = 64 << 10;
 const GRACE: Duration = Duration::from_secs(10);
 /// How long the changes may still take after that whose clients have gone.
 const GRACE_OF_CHANGES: Duration = Duration::from_secs(5);
+/// How long the store may still take after that for what it does in the background.
+const GRACE_OF_STORE: Duration = Duration::from_secs(3);
 /// How long to wait when no connection can be accepted, as without free files.
 const ACCEPT_AGAIN: Duration = Duration::from_millis(100);
 
