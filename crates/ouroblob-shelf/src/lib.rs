@@ -13,6 +13,7 @@ mod error;
 #[cfg(not(compio_sim))]
 mod file_system;
 mod format;
+mod health;
 mod shelf;
 mod shelf_meta;
 mod space;

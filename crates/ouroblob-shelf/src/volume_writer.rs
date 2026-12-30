@@ -21,6 +21,7 @@ use crate::chunk::chunk_size;
 use crate::clock::now_ms;
 use crate::error::Error;
 use crate::format::PAGE;
+use crate::health::Health;
 use crate::volume_footer::VolumeFooter;
 
 /// A batch takes no more chunks once it has this many bytes.
@@ -42,6 +43,7 @@ pub(crate) struct Writer {
     shelf: ShelfId,
     uuid: Uuid,
     id: VolumeId,
+    health: Health,
     // Never borrowed across an await
     state: RefCell<State>,
 }
@@ -81,7 +83,14 @@ struct Batch {
 
 impl Writer {
     /// The file has just its header, which is on disk.
-    pub(crate) fn new(file: File, path: PathBuf, shelf: ShelfId, uuid: Uuid, id: VolumeId) -> Rc<Self> {
+    pub(crate) fn new(
+        file: File,
+        path: PathBuf,
+        shelf: ShelfId,
+        uuid: Uuid,
+        id: VolumeId,
+        health: Health,
+    ) -> Rc<Self> {
         let state = State {
             writes: VecDeque::new(),
             syncs: Vec::new(),
@@ -92,7 +101,7 @@ impl Writer {
             chunks_end: PAGE as u64,
             chunks: 0,
         };
-        Rc::new(Self { file, path, shelf, uuid, id, state: RefCell::new(state) })
+        Rc::new(Self { file, path, shelf, uuid, id, health, state: RefCell::new(state) })
     }
 
     /// The length of the file.
@@ -212,6 +221,7 @@ impl Writer {
                 }
             }
             Err(error) => {
+                self.health.note(&error);
                 // Some of the pages may be written, and must not be again
                 self.stop("an earlier write failed");
                 for (answer, _) in batch.answers {
@@ -223,7 +233,8 @@ impl Writer {
 
     async fn sync_for(&self, answers: Vec<Answer<()>>) {
         let result = self.file.sync_data().await;
-        if result.is_err() {
+        if let Err(error) = &result {
+            self.health.note(error);
             self.stop("an earlier sync failed");
         }
         for answer in answers {
@@ -232,7 +243,7 @@ impl Writer {
     }
 
     /// Writes the footer, once all before it is on disk.
-    async fn finish(&self) -> Result<(), Error> {
+    async fn finish(&self) -> io::Result<()> {
         let (footer, end) = {
             let state = self.state.borrow();
             let footer = VolumeFooter {
@@ -244,9 +255,9 @@ impl Writer {
             };
             (footer, state.end)
         };
-        self.file.sync_data().await.map_err(|error| self.io(&error))?;
-        self.write_at(footer.encode(), end).await.map_err(|error| self.io(&error))?;
-        self.file.sync_data().await.map_err(|error| self.io(&error))
+        self.file.sync_data().await?;
+        self.write_at(footer.encode(), end).await?;
+        self.file.sync_data().await
     }
 
     async fn write_at(&self, buf: Vec<u8>, position: u64) -> io::Result<()> {
@@ -306,9 +317,9 @@ impl Task {
                 state.close.take()
             };
             let Some(answer) = close else { return };
-            let result = writer.finish().await;
+            let result = writer.finish().await.inspect_err(|error| writer.health.note(error));
             writer.stop("it is closed");
-            let _ = answer.send(result);
+            let _ = answer.send(result.map_err(|error| writer.io(&error)));
         }
     }
 }

@@ -14,6 +14,7 @@ use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
 
 use crate::error::Error;
+use crate::health::Health;
 use crate::volume_header::VolumeHeader;
 use crate::volume_reader;
 use crate::volume_reader::Reader;
@@ -50,6 +51,7 @@ impl Volume {
         shelf: ShelfId,
         header: VolumeHeader,
         writing: Arc<()>,
+        health: Health,
     ) -> Result<Self, Error> {
         let mut file = OpenOptions::new()
             .read(true)
@@ -64,7 +66,7 @@ impl Volume {
         // The caller may have created it with another one
         let path = path.with_file_name(format!("{id}.vol"));
         let reader = Reader::new(file.clone(), path.clone(), shelf, uuid, id);
-        let writer = Writer::new(file, path.clone(), shelf, uuid, id);
+        let writer = Writer::new(file, path.clone(), shelf, uuid, id, health);
         let opened_len = writer.len();
         Ok(Self {
             id,

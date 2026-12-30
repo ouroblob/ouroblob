@@ -13,6 +13,7 @@ use ouroblob_types::VolumeId;
 use crate::clock::now_ms;
 use crate::directory;
 use crate::error::Error;
+use crate::health::Health;
 use crate::shelf_meta::ShelfMeta;
 use crate::space::Space;
 use crate::volume::Volume;
@@ -98,6 +99,7 @@ struct Inner {
     next_volume: AtomicU64,
     /// Every volume that is written to has a clone.
     writing: Arc<()>,
+    health: Health,
     _lock: Lock,
 }
 
@@ -155,6 +157,7 @@ impl Shelf {
             first_new: highest + 1,
             next_volume: AtomicU64::new(highest + 1),
             writing: Arc::default(),
+            health: Health::default(),
             _lock: lock,
         })))
     }
@@ -187,6 +190,13 @@ impl Shelf {
         Arc::strong_count(&self.0.writing) - 1
     }
 
+    /// Returns whether the disk has failed to take new data since the shelf was
+    /// opened, for any thread. Reads may still work, but new data should go
+    /// elsewhere. A full disk doesn't count as a failing one.
+    pub fn failing(&self) -> bool {
+        self.0.health.failing()
+    }
+
     /// Creates a volume, for the calling thread to write to.
     ///
     /// Its file is on disk when this returns.
@@ -195,6 +205,14 @@ impl Shelf {
     ///
     /// When the file can't be created.
     pub async fn new_volume(&self) -> Result<Volume, Error> {
+        let volume = self.create_volume().await;
+        if let Err(Error::Io { source, .. }) = &volume {
+            self.0.health.note(source);
+        }
+        volume
+    }
+
+    async fn create_volume(&self) -> Result<Volume, Error> {
         // Only the uniqueness of the id matters
         let id = VolumeId::new(self.0.next_volume.fetch_add(1, Ordering::Relaxed));
         let volumes = self.0.dir.join(VOLUMES);
@@ -203,8 +221,8 @@ impl Shelf {
         let new_path = volumes.join(volume_name(id) + NEW);
         let header = VolumeHeader { shelf: self.0.info.uuid, id, created_ms: now_ms() };
         let created = async {
-            let volume =
-                Volume::create(new_path.clone(), self.0.info.id, header, self.0.writing.clone()).await?;
+            let (writing, health) = (self.0.writing.clone(), self.0.health.clone());
+            let volume = Volume::create(new_path.clone(), self.0.info.id, header, writing, health).await?;
             compio::fs::rename(&new_path, &path).await.map_err(Error::io(&path))?;
             Ok(volume)
         };
