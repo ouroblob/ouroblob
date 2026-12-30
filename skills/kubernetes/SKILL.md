@@ -28,6 +28,10 @@ There the volumes are folders of one disk, which `allowUnmounted` lets the nodes
 
 All of them are in [values.yaml](../../charts/ouroblob/values.yaml). The chart runs three nodes, two gateways and a [compactor](../compactor/SKILL.md).
 
+## Watch it
+
+Each pod shows [metrics](../metrics/SKILL.md) at port 7002, and is ready once it can do its work. With the Prometheus operator, `--set metrics.serviceMonitor.enabled=true` lets Prometheus find them. Add the labels that yours looks for in `metrics.serviceMonitor.labels`.
+
 ## Rules
 
 - **Port 7001:** who reaches it can delete data. The chart has a `NetworkPolicy` that lets only the pods of the release in, but not every network of Kubernetes enforces those: check that yours does.
