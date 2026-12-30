@@ -1,0 +1,82 @@
+//! How groups are saved that have lost volumes, or have damaged ones.
+
+use std::cmp::Reverse;
+use std::collections::VecDeque;
+
+use ouroblob_catalog::Catalog;
+use ouroblob_catalog::GroupRecord;
+use ouroblob_group::Scheme;
+use ouroblob_meta::Cluster;
+use ouroblob_meta::GROUP_DATA;
+use ouroblob_meta::GROUP_PARITY;
+use ouroblob_meta::Meta;
+
+use crate::Compactor;
+use crate::Error;
+use crate::Nodes;
+use crate::group_source::Source;
+use crate::survey::Survey;
+
+/// How often to try with other nodes if one damages the new group.
+const ATTEMPTS: u32 = 3;
+
+impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
+    /// Writes anew what is used of the groups that have lost or damaged volumes, first of
+    /// those with the fewest volumes left. One that fails doesn't stop the others.
+    pub(crate) async fn groups_rescue(&self, survey: &mut Survey) {
+        let mut groups: Vec<(usize, GroupRecord)> = Vec::new();
+        for group in &survey.groups {
+            let lost = self.group_lost(survey, group);
+            if lost > 0 || self.has_damaged(group) {
+                groups.push((lost, group.clone()));
+            }
+        }
+        groups.sort_by_key(|(lost, _)| Reverse(*lost));
+        for (lost, group) in groups {
+            let sources = self.group_sources(survey, &group, true);
+            // Without any, it only waits to be deleted
+            if sources.is_empty() {
+                continue;
+            }
+            let result = self.group_rescue(survey, &sources).await;
+            if !matches!(result, Ok(true)) {
+                self.note_problem();
+                let error = result.err();
+                tracing::error!(group = %group.id, lost, ?error, "can't save all that a group has");
+            }
+        }
+    }
+
+    /// Moves what is used in these volumes of a group. Returns whether that was all.
+    async fn group_rescue(&self, survey: &mut Survey, sources: &[Source]) -> Result<bool, Error> {
+        let mut attempt = 1;
+        loop {
+            match self.sources_move(survey, sources.iter().cloned().collect()).await {
+                // It is another node the next time
+                Err(Error::Damaged { .. }) if attempt < ATTEMPTS => attempt += 1,
+                result => return result,
+            }
+        }
+    }
+
+    async fn sources_move(&self, survey: &mut Survey, mut sources: VecDeque<Source>) -> Result<bool, Error> {
+        let scheme = self.scheme().await?;
+        let mut is_whole = true;
+        while !sources.is_empty() {
+            let writer = scheme.and_then(|scheme| self.group_begin(scheme, &sources));
+            let writer = writer.ok_or(Error::NoRoom)?;
+            is_whole &= self.group_make(survey, writer, &mut sources).await?;
+        }
+        Ok(is_whole)
+    }
+
+    /// Returns what the config says about groups, if there should be any.
+    pub(crate) async fn scheme(&self) -> Result<Option<Scheme>, Error> {
+        let data = self.cluster.config_get(GROUP_DATA).await.map_err(Error::Cluster)?;
+        let parity = self.cluster.config_get(GROUP_PARITY).await.map_err(Error::Cluster)?;
+        if parity == 0 {
+            return Ok(None);
+        }
+        Ok(Some(Scheme::new(data.get() as usize, parity as usize)?))
+    }
+}

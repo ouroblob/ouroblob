@@ -63,7 +63,7 @@ impl Default for Moves {
 
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Makes groups of the sources and of the old volumes that are in none, as long as
-    /// there is enough for a full one, or something is urgent.
+    /// there is enough for a full one.
     pub(crate) async fn groups_make(
         &self,
         survey: &mut Survey,
@@ -73,8 +73,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         sources.extend(self.old_sources(survey));
         let full = self.options.group_volume * scheme.data() as u64;
         loop {
-            let bytes = sources.iter().map(|source| source.bytes).sum::<u64>();
-            if bytes < full && !sources.iter().any(|source| source.is_urgent) {
+            if sources.iter().map(|source| source.bytes).sum::<u64>() < full {
                 return Ok(());
             }
             let Some(writer) = self.group_begin(scheme, &sources) else { return Ok(()) };
@@ -106,7 +105,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                 Known::Damaged { is_unused: false, .. } if !self.is_saved(volume.key) => 0,
                 _ => return None,
             };
-            Some(Source { volume: volume.key, bytes, is_urgent: false, restored: None })
+            Some(Source { volume: volume.key, bytes, restored: None })
         });
         sources.collect()
     }

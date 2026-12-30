@@ -30,8 +30,6 @@ pub(crate) struct Source {
     pub(crate) volume: VolumeKey,
     /// About how much data it gives.
     pub(crate) bytes: u64,
-    /// Whether it must not wait until there is enough data for a full group.
-    pub(crate) is_urgent: bool,
     /// How its bytes are found if it is lost or damaged.
     pub(crate) restored: Option<Restored>,
 }

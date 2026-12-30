@@ -11,11 +11,10 @@ use compio::time::sleep;
 use compio::time::timeout;
 use futures_util::future::select;
 use ouroblob_catalog::Catalog;
-use ouroblob_group::Scheme;
+
 use ouroblob_meta::Claim;
 use ouroblob_meta::Cluster;
-use ouroblob_meta::GROUP_DATA;
-use ouroblob_meta::GROUP_PARITY;
+
 use ouroblob_meta::Meta;
 use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
@@ -49,6 +48,7 @@ pub struct Compactor<C, M, N> {
     pub(crate) known: KnownVolumes,
     /// The damaged and lost volumes whose used chunks were moved, and when.
     pub(crate) saved: RefCell<HashMap<VolumeKey, Instant>>,
+
     /// When a group could not be made.
     group_failed: Cell<Option<Instant>>,
     /// The nodes that have damaged a new volume of a group, and when.
@@ -82,6 +82,7 @@ impl<C, M, N> Compactor<C, M, N> {
             rate,
             known: KnownVolumes::default(),
             saved: RefCell::default(),
+
             group_failed: Cell::default(),
             distrusted: RefCell::default(),
             view: RefCell::default(),
@@ -112,6 +113,7 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
         let mut survey = self.survey().await?;
         self.free_all(&survey).await;
         let sources = self.groups_look(&survey).await;
+        self.groups_rescue(&mut survey).await;
         // What a group leaves that fails takes space until it is old
         let may_make = self.group_failed.get().is_none_or(|at| at.elapsed() >= self.options.repair_interval);
         if let Some(scheme) = self.scheme().await?.filter(|_| may_make)
@@ -124,16 +126,6 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
         // What fills no group stays as copies
         self.empty_all(&survey).await;
         self.repair_all(&survey).await
-    }
-
-    /// Returns what the config says about groups, if there should be any.
-    async fn scheme(&self) -> Result<Option<Scheme>, Error> {
-        let data = self.cluster.config_get(GROUP_DATA).await.map_err(Error::Cluster)?;
-        let parity = self.cluster.config_get(GROUP_PARITY).await.map_err(Error::Cluster)?;
-        if parity == 0 {
-            return Ok(None);
-        }
-        Ok(Some(Scheme::new(data.get() as usize, parity as usize)?))
     }
 }
 
