@@ -80,6 +80,8 @@ pub enum Error {
     NoUuid {
         /// A directory on the file system.
         dir: PathBuf,
+        /// Whether something is mounted exactly there, if the kernel can tell.
+        mount_point: Option<bool>,
         /// What the kernel answered.
         source: io::Error,
     },

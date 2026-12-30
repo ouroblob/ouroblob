@@ -88,15 +88,15 @@ impl FileSystem {
     fn read(dir: &Path) -> Result<Self, Error> {
         let file = File::open(dir).map_err(Error::io(dir))?;
         let device_number = file.metadata().map_err(Error::io(dir))?.dev();
+        let mount_point = is_mount_point(&file);
         let uuid = match uuid_from_kernel(&file) {
             Ok(uuid) => uuid,
             // The kernel is older than 6.9, or the file system can't say
             Err(source) => uuid_from_links(Path::new(BY_UUID), device_number)
-                .ok_or_else(|| Error::NoUuid { dir: dir.into(), source })?,
+                .ok_or_else(|| Error::NoUuid { dir: dir.into(), mount_point, source })?,
         };
         let capacity_bytes = Space::of(&file).map_err(Error::io(dir))?.total;
 
-        let mount_point = is_mount_point(&file);
         let mount = Mount::of(&file).unwrap_or_default();
         let device = device_name(Path::new(SYSFS), device_number, &mount.source).unwrap_or_default();
         let serial = fs::canonicalize(Path::new(SYSFS).join("class/block").join(&device))
