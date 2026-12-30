@@ -31,21 +31,21 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         let mut shelves: Vec<_> = view.shelves.keys().copied().collect();
         shelves.sort_unstable();
         for shelf in shelves {
-            if let Err(error) = self.shelf_free(shelf).await {
+            if let Err(error) = self.shelf_free(view, shelf).await {
                 self.note_problem();
                 tracing::warn!(%shelf, %error, "can't look for unused volumes");
             }
         }
     }
 
-    async fn shelf_free(&self, shelf: ShelfId) -> Result<(), Error> {
+    async fn shelf_free(&self, view: &ClusterView, shelf: ShelfId) -> Result<(), Error> {
         let volumes = self.nodes.volume_list(shelf).await?;
         self.known.retain(shelf, &volumes.iter().map(|volume| volume.key).collect());
         for volume in volumes {
             if !self.is_old(&volume) || volume.kind != VolumeKind::Data {
                 continue;
             }
-            if let Err(error) = self.volume_free(&volume).await {
+            if let Err(error) = self.volume_free(view, &volume).await {
                 if !error.may_pass() {
                     self.known.set(volume.key, Known::Used { at: Instant::now() });
                 }
@@ -64,16 +64,20 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     }
 
     /// Does the next step to free an old volume. An error leaves it as it is.
-    async fn volume_free(&self, volume: &VolumeInfo) -> Result<(), Error> {
+    async fn volume_free(&self, view: &ClusterView, volume: &VolumeInfo) -> Result<(), Error> {
         let known = self.known.get(volume.key);
         match known {
             Some(Known::Unused { since }) if since.elapsed() < self.options.delete_delay => return Ok(()),
             Some(Known::Used { at }) if at.elapsed() < self.options.look_again => return Ok(()),
             _ => {}
         }
-        let usage = self.volume_look(volume).await?;
+        let mut usage = self.volume_look(volume).await?;
         if usage.chunks == 0 && matches!(known, Some(Known::Unused { .. })) {
             return self.volume_delete(volume).await;
+        }
+        if usage.chunks > 0 && (usage.bytes as f64) < self.options.max_used * volume.length as f64 {
+            self.volume_empty(view, volume).await?;
+            usage = self.volume_look(volume).await?;
         }
         let now = Instant::now();
         let known = if usage.chunks == 0 { Known::Unused { since: now } } else { Known::Used { at: now } };

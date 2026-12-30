@@ -4,7 +4,9 @@
 
 mod cluster_view;
 mod compactor;
+mod empty;
 mod error;
+mod fetch;
 mod free;
 mod grpc_nodes;
 mod known;
