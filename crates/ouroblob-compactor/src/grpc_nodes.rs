@@ -1,17 +1,41 @@
+//! The nodes as they are reached over the network.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::Range;
+use std::time::Duration;
 
 use bytes::Bytes;
 use bytes::BytesMut;
+use compio::time::timeout;
+use futures_channel::mpsc;
+use futures_util::SinkExt;
 use futures_util::StreamExt;
 use futures_util::TryStreamExt;
 use futures_util::stream;
 use futures_util::stream::LocalBoxStream;
+use grpc_compio::Code;
+use grpc_compio::Status;
+use grpc_compio::client::Channel;
+use grpc_compio::client::Endpoint;
 use grpc_compio::codec::Streaming;
 use ouroblob_meta::Cluster;
+use ouroblob_meta::NodeRecord;
+use ouroblob_proto::MAX_FRAME;
+use ouroblob_proto::MAX_MESSAGE;
 use ouroblob_proto::ReadRequest;
 use ouroblob_proto::WriteRequest;
+use ouroblob_proto::ouroblob_client::OuroblobClient;
 use ouroblob_proto::replica;
+use ouroblob_proto::replica::VolumeWriteRequest;
+use ouroblob_proto::replica::VolumeWriteResponse;
+use ouroblob_proto::replica::VolumeWriteStart;
+use ouroblob_proto::replica::WriteBytes;
+use ouroblob_proto::replica::WriteChunk;
 use ouroblob_proto::replica::chunk::Result as Found;
+use ouroblob_proto::replica::replica_client::ReplicaClient;
+use ouroblob_proto::replica::volume_write_request::Part;
+use ouroblob_proto::replica::volume_write_response::Part as Answer;
 use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
@@ -24,10 +48,7 @@ use crate::Nodes;
 use crate::VolumeInfo;
 use crate::VolumeKey;
 use crate::VolumeKind;
-use crate::grpc_writer::GrpcWriter;
-use crate::node_clients::NodeClients;
-use crate::node_clients::in_time;
-use crate::node_clients::in_volume;
+use crate::VolumeWriter;
 
 /// The nodes of the cluster, over the network.
 #[derive(Debug)]
@@ -174,5 +195,170 @@ fn volume_info(volume: &replica::Volume) -> Option<VolumeInfo> {
         length: volume.length,
         closed_ms: (is_known && volume.closed).then_some(volume.closed_ms),
         is_abandoned: volume.abandoned,
+    })
+}
+
+/// How many messages may wait to be sent.
+const WAITING: usize = 2;
+
+/// Writes a volume to a node.
+#[derive(Debug)]
+pub struct GrpcWriter {
+    parts: mpsc::Sender<VolumeWriteRequest>,
+    answers: Streaming<VolumeWriteResponse>,
+    volume: VolumeKey,
+}
+
+impl GrpcWriter {
+    pub(crate) async fn start(
+        client: ReplicaClient<Channel>,
+        kind: VolumeKind,
+        length: u64,
+    ) -> Result<Self, Error> {
+        let kind = match kind {
+            VolumeKind::Data => replica::VolumeKind::Data,
+            VolumeKind::Parity => replica::VolumeKind::Parity,
+        };
+        let start = VolumeWriteStart { kind: kind.into(), length, avoid_shelves: Vec::new() };
+        let (parts, receiver) = mpsc::channel(WAITING);
+        let answers = in_time(client.volume_write(receiver)).await?.into_inner();
+        // Known once the node has answered
+        let volume = VolumeKey { shelf: ShelfId::new(0), volume: VolumeId::new(0) };
+        let mut writer = Self { parts, answers, volume };
+        writer.send(Part::Start(start)).await?;
+        let Answer::Start(id) = writer.answer().await? else { return Err(unexpected()) };
+        writer.volume = VolumeKey { shelf: ShelfId::new(id.shelf), volume: VolumeId::new(id.volume) };
+        Ok(writer)
+    }
+
+    async fn send(&mut self, part: Part) -> Result<(), Error> {
+        let request = VolumeWriteRequest { part: Some(part) };
+        let sent =
+            async { self.parts.send(request).await.map_err(|_| Status::cancelled("it takes no more")) };
+        match in_time(sent).await {
+            Ok(()) => Ok(()),
+            // The node may have said why
+            Err(error) => match in_time(self.answers.message()).await {
+                Err(reason) => Err(reason),
+                Ok(_) => Err(error),
+            },
+        }
+    }
+
+    async fn answer(&mut self) -> Result<Answer, Error> {
+        in_time(self.answers.message()).await?.and_then(|answer| answer.part).ok_or_else(unexpected)
+    }
+}
+
+impl VolumeWriter for GrpcWriter {
+    fn volume(&self) -> VolumeKey {
+        self.volume
+    }
+
+    async fn chunk_write(&mut self, owner: Bytes, data: Bytes) -> Result<Offset, Error> {
+        let crc32c = crc32c(&data);
+        self.send(Part::Chunk(WriteChunk { owner, data, crc32c })).await?;
+        let Answer::Position(position) = self.answer().await? else { return Err(unexpected()) };
+        let VolumeKey { shelf, volume } = self.volume;
+        Ok(Offset { shelf, volume, position })
+    }
+
+    async fn bytes_write(&mut self, data: Bytes) -> Result<(), Error> {
+        self.send(Part::Bytes(WriteBytes { crc32c: crc32c(&data), data })).await
+    }
+
+    async fn close(mut self) -> Result<u64, Error> {
+        self.send(Part::End(replica::VolumeWriteEnd {})).await?;
+        let Answer::ClosedLength(length) = self.answer().await? else { return Err(unexpected()) };
+        Ok(length)
+    }
+}
+
+fn unexpected() -> Error {
+    Error::Node("it has answered something else than it should".to_owned())
+}
+
+/// How long a node may take for the next message.
+const PATIENCE: Duration = Duration::from_secs(60);
+/// How long a node may take to accept a connection.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Finds nodes, and keeps a connection to each address that was used.
+#[derive(Debug)]
+pub(crate) struct NodeClients<K> {
+    cluster: K,
+    channels: RefCell<HashMap<String, Channel>>,
+}
+
+impl<K: Cluster> NodeClients<K> {
+    pub(crate) fn new(cluster: K) -> Self {
+        Self { cluster, channels: RefCell::default() }
+    }
+
+    /// Returns a client of what the node with a volume does for users.
+    pub(crate) async fn users_of(&self, volume: VolumeKey) -> Result<OuroblobClient<Channel>, Error> {
+        self.users(self.owner(volume).await?).await
+    }
+
+    /// Returns a client of what a node does for users.
+    pub(crate) async fn users(&self, node: NodeId) -> Result<OuroblobClient<Channel>, Error> {
+        let channel = self.channel(&self.record(node).await?.data_address)?;
+        Ok(OuroblobClient::new(channel).max_decoding_message_size(MAX_MESSAGE))
+    }
+
+    /// Returns a client of what the node with a volume does for others.
+    pub(crate) async fn replica_of(&self, volume: VolumeKey) -> Result<ReplicaClient<Channel>, Error> {
+        self.replica(self.owner(volume).await?).await
+    }
+
+    /// Returns a client of what a node does for others.
+    pub(crate) async fn replica(&self, node: NodeId) -> Result<ReplicaClient<Channel>, Error> {
+        let channel = self.channel(&self.record(node).await?.replica_address)?;
+        Ok(ReplicaClient::new(channel).max_decoding_message_size(MAX_MESSAGE))
+    }
+
+    async fn owner(&self, volume: VolumeKey) -> Result<NodeId, Error> {
+        let owner = self.cluster.shelf_owner(volume.shelf).await.map_err(Error::Cluster)?;
+        owner.ok_or(Error::Away(volume))
+    }
+
+    async fn record(&self, id: NodeId) -> Result<NodeRecord, Error> {
+        let nodes = self.cluster.node_list().await.map_err(Error::Cluster)?;
+        let node = nodes.into_iter().find(|node| node.id == id);
+        node.map(|node| node.record).ok_or_else(|| Error::Node(format!("node {id} doesn't run")))
+    }
+
+    fn channel(&self, address: &str) -> Result<Channel, Error> {
+        let mut channels = self.channels.borrow_mut();
+        if let Some(channel) = channels.get(address) {
+            return Ok(channel.clone());
+        }
+        let endpoint = Endpoint::from_shared(format!("http://{address}"))
+            .map_err(|error| Error::Node(format!("wrong address {address:?}: {error}")))?;
+        // Nodes are reached directly, whatever the environment says
+        let channel =
+            endpoint.connect_timeout(CONNECT_TIMEOUT).max_frame_size(MAX_FRAME).proxy(None).connect_lazy();
+        channels.insert(address.to_owned(), channel.clone());
+        Ok(channel)
+    }
+}
+
+/// Waits for the next message of a node, but not forever.
+pub(crate) async fn in_time<T>(answer: impl Future<Output = Result<T, Status>>) -> Result<T, Error> {
+    let too_slow = |_| Err(Status::deadline_exceeded("no answer"));
+    let answer = timeout(PATIENCE, answer).await.unwrap_or_else(too_slow);
+    answer.map_err(|status| Error::Node(status.to_string()))
+}
+
+/// Like [`in_time`], but tells when a volume, or what should be in it, isn't what it was. To
+/// try again doesn't help then.
+pub(crate) async fn in_volume<T>(
+    volume: VolumeKey,
+    answer: impl Future<Output = Result<T, Status>>,
+) -> Result<T, Error> {
+    let too_slow = |_| Err(Status::deadline_exceeded("no answer"));
+    timeout(PATIENCE, answer).await.unwrap_or_else(too_slow).map_err(|status| match status.code() {
+        Code::DataLoss | Code::NotFound => Error::Damaged { volume, reason: status.to_string() },
+        _ => Error::Node(status.to_string()),
     })
 }
