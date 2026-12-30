@@ -1,9 +1,15 @@
 //! Nodes in several zones, of which one can be lost.
 
+use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
 use compio::time::sleep;
+use compio_sim::rand::below;
+use compio_sim::rand::chance;
+use futures_util::future::join;
+use futures_util::future::join_all;
+use futures_util::future::select;
 use ouroblob_compactor::CompactorOptions;
 use ouroblob_types::ShelfId;
 
@@ -158,4 +164,53 @@ async fn test_missing_copies_go_to_other_zones_and_back() {
     zone_start(&scene, "c").await;
     rounds(&compactor, 200).await;
     check_copies(&scene, 1).await;
+}
+
+#[compio_sim::test]
+async fn test_groups_move_when_nodes_get_zones() {
+    let scene = old_objects(&["a", "a", "a", "a", "a", "a", "b", "b", "c", "c"], 60).await;
+    // The nodes of the other zones are not there yet
+    ["b", "c"].iter().for_each(|zone| zone_kill(&scene, zone));
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    rounds(&compactor, 300).await;
+    check_groups(&scene, 6).await;
+    for zone in ["b", "c"] {
+        zone_start(&scene, zone).await;
+    }
+    rounds(&compactor, 400).await;
+    check_groups(&scene, 2).await;
+    let numbers = rounds(&compactor, 100).await;
+    assert_eq!(numbers.iter().map(|round| round.groups_made).sum::<u64>(), 0, "it goes on forever");
+    scene.check(3).await;
+    check_without_each(&scene, &["a", "b", "c"], (0..60).map(|index| index.to_string())).await;
+}
+
+/// Writes, replaces and deletes objects while compactors work and die, and loses a zone in
+/// between. It comes back later with what it had, or never.
+#[compio_sim::test]
+async fn test_a_zone_is_lost_while_clients_write() {
+    let scene = old_objects(&THREE, 30).await;
+    scene.client.is_lazy.set(chance(0.5));
+    let compactors = scene.spawn_compactors(options(), 0.01);
+    let zone = ["a", "b", "c"][below(3) as usize];
+    let lose = async {
+        sleep(SECOND * below(600) as u32).await;
+        zone_kill(&scene, zone);
+        if chance(0.5) {
+            sleep(SECOND * below(600) as u32).await;
+            zone_start(&scene, zone).await;
+        }
+    };
+    let names: Vec<_> = (0..6).map(|index| format!("new{index}")).collect();
+    let write = join_all(names.iter().map(|name| scene.write(name, 10)));
+    let read = join_all(["1", "2", "new1"].map(|name| scene.read(name)));
+    select(pin!(join(write, lose)), pin!(read)).await;
+    drop(compactors);
+
+    scene.abort_uploads().await;
+    scene.client.is_lazy.set(false);
+    sleep(60 * SECOND).await;
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    rounds(&compactor, 600).await;
+    scene.check(3).await;
 }
