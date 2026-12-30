@@ -11,6 +11,8 @@ pub struct NodeOptions {
     pub zone: String,
     /// Where users reach it, such as `10.0.0.5:7000`. Empty without a service.
     pub data_address: String,
+    /// Where other nodes reach it. Empty without a service for them.
+    pub replica_address: String,
     /// Where its disks are: each directory in it is a shelf, and its name is only
     /// for people.
     pub dir: PathBuf,

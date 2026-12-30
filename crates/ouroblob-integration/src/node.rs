@@ -69,6 +69,7 @@ pub fn node_options(id: u64) -> NodeOptions {
         id: NodeId::new(id),
         zone: "a".into(),
         data_address: String::new(),
+        replica_address: String::new(),
         dir: "/ouroblob".into(),
         allow_unmounted: false,
     }

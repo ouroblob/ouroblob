@@ -96,6 +96,7 @@ fn options() -> NodeOptions {
         id: NODE,
         zone: "a".into(),
         data_address: "node:7000".into(),
+        replica_address: "node:7001".into(),
         dir: "/ouroblob".into(),
         allow_unmounted: false,
     }
@@ -482,6 +483,7 @@ async fn run_with(store: &MemoryStore, options: NodeOptions) -> Process {
 fn assert_claimed(store: &MemoryStore, shelves: &[u64]) {
     let node = store.node(NODE).expect("the node is claimed");
     assert_eq!((node.zone.as_str(), node.data_address.as_str()), ("a", "node:7000"));
+    assert_eq!(node.replica_address, "node:7001");
     for shelf in shelves {
         assert_eq!(store.shelf_owner(ShelfId::new(*shelf)), Some(NODE));
     }

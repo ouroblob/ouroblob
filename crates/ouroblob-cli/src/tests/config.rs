@@ -37,6 +37,7 @@ fn test_a_config_with_everything() {
         id: NodeId::new(7),
         zone: "a".into(),
         data_address: String::new(),
+        replica_address: String::new(),
         dir: "/data".into(),
         allow_unmounted: true,
     };

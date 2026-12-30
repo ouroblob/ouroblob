@@ -34,6 +34,7 @@ impl Node {
             id: NodeId::new(1),
             zone: String::new(),
             data_address: String::new(),
+            replica_address: String::new(),
             dir: dir.path().into(),
             allow_unmounted: true,
         };

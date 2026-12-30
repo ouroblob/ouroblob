@@ -7,6 +7,7 @@ fn node(zone: &str) -> NodeOptions {
         id: NodeId::new(7),
         zone: zone.into(),
         data_address: String::new(),
+        replica_address: String::new(),
         dir: "/data".into(),
         allow_unmounted: false,
     }

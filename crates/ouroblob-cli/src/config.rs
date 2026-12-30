@@ -93,6 +93,7 @@ impl Config {
             id: self.node_id().expect("it was checked when it was read"),
             zone: self.zone.clone(),
             data_address: self.server.as_ref().map(Listener::address).unwrap_or_default(),
+            replica_address: String::new(),
             dir: self.dir.clone(),
             allow_unmounted: self.allow_unmounted,
         }

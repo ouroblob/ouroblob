@@ -831,10 +831,10 @@ impl<M: Meta> Ctl<M> {
     fn record(&self) -> NodeRecord {
         NodeRecord {
             data_address: self.options.data_address.clone(),
+            replica_address: self.options.replica_address.clone(),
             zone: self.options.zone.clone(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             started_ms: self.started_ms,
-            ..NodeRecord::default()
         }
     }
 }
