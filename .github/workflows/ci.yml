@@ -27,4 +27,4 @@ jobs:
         with:
           tool: just@1.40.0
       - uses: Swatinem/rust-cache@v2
-      - run: just check
+      - run: just check 32
