@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::future::pending;
 use std::rc::Rc;
 
 use compio_sim::fs::CrashPoint;
@@ -19,7 +20,7 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
 /// The cluster state as one process sees it, which counts its operations and can
-/// fail one of them. Clones are the same process.
+/// fail one of them, or end the process there. Clones are the same process.
 #[derive(Clone, Debug)]
 pub struct FaultyMeta {
     meta: MemoryMeta,
@@ -29,8 +30,15 @@ pub struct FaultyMeta {
 #[derive(Debug, Default)]
 struct Faults {
     ops: Cell<u64>,
-    /// The number of the operation that fails, and when.
-    next: Cell<Option<(u64, CrashPoint)>>,
+    /// The number of the operation that is hit, when, and how.
+    next: Cell<Option<(u64, CrashPoint, Fault)>>,
+    dead: Cell<bool>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    Fail,
+    Die,
 }
 
 impl FaultyMeta {
@@ -46,10 +54,21 @@ impl FaultyMeta {
 
     /// Fails the `n`-th operation from now, before or after the store does it.
     pub fn fail_at(&self, n: u64, point: CrashPoint) {
-        self.faults.next.set(Some((self.ops() + n, point)));
+        self.faults.next.set(Some((self.ops() + n, point, Fault::Fail)));
     }
 
-    /// Whether the operation that was to fail is still to come.
+    /// Ends the process at the `n`-th operation from now, before or after the
+    /// store does it. It never gets an answer: see [`until_dead`](crate::until_dead).
+    pub fn die_at(&self, n: u64, point: CrashPoint) {
+        self.faults.next.set(Some((self.ops() + n, point, Fault::Die)));
+    }
+
+    /// Whether the process has ended at an operation.
+    pub fn is_dead(&self) -> bool {
+        self.faults.dead.get()
+    }
+
+    /// Whether the operation that is to be hit is still to come.
     pub fn is_armed(&self) -> bool {
         self.faults.next.get().is_some()
     }
@@ -57,14 +76,20 @@ impl FaultyMeta {
     async fn run<T>(&self, operation: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
         let faults = &self.faults;
         faults.ops.update(|ops| ops + 1);
-        let Some((_, point)) = faults.next.get().filter(|(n, _)| *n == faults.ops.get()) else {
+        let Some((_, point, fault)) = faults.next.get().filter(|(n, ..)| *n == faults.ops.get()) else {
             return operation.await;
         };
         faults.next.set(None);
         if point == CrashPoint::After {
-            operation.await?;
+            let _ = operation.await;
         }
-        Err(Error::Store("the test fails this operation".into()))
+        match fault {
+            Fault::Fail => Err(Error::Store("the test fails this operation".into())),
+            Fault::Die => {
+                faults.dead.set(true);
+                pending().await
+            }
+        }
     }
 }
 
