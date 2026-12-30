@@ -391,11 +391,12 @@ impl<M: Meta> Ctl<M> {
     }
 
     /// Reads whether a shelf may still get new volumes, and lets go of it if it was
-    /// removed. Without an answer of the store, nothing changes.
+    /// removed, or the cluster doesn't know it any more. Without an answer of the
+    /// store, nothing changes.
     async fn read_state(&self, dir: &Path, shelf: &Shelf) {
         let (shelf, uuid) = (shelf.info().id, shelf.info().uuid);
         let state = match compio::time::timeout(PATIENCE, self.meta.shelf_find(uuid)).await {
-            Ok(Ok(Some(record))) => record.state,
+            Ok(Ok(record)) => record.map(|record| record.state),
             unknown => {
                 tracing::debug!(%shelf, ?unknown, "can't read the state of the shelf");
                 return;
@@ -405,9 +406,11 @@ impl<M: Meta> Ctl<M> {
         if self.shelf(dir).is_none() {
             return;
         }
-        if state == ShelfState::Removed {
-            self.note(dir, Err(Error::Removed { shelf }));
-        }
+        let state = match state {
+            None => return self.note(dir, Err(Error::UnknownShelf { shelf, dir: dir.into() })),
+            Some(ShelfState::Removed) => return self.note(dir, Err(Error::Removed { shelf })),
+            Some(state) => state,
+        };
         let mut slots = self.slots.borrow_mut();
         let Some(open) = open_at(&mut slots, dir) else { return };
         let active = state != ShelfState::Draining;
@@ -738,8 +741,12 @@ impl<M: Meta> Ctl<M> {
         Ok(Open { shelf, claim, active: record.state != ShelfState::Draining, stats, reported: None })
     }
 
-    /// Registers the disk at `dir`, if the config allows it.
+    /// Registers the disk at `dir`, if it has no shelf yet and the config allows it.
     async fn register(&self, dir: &Path, found: Found) -> Result<ShelfRecord, Error> {
+        // First, as the disk gets an id for good
+        if let Some(shelf) = Shelf::find(dir).await? {
+            return Err(Error::UnknownShelf { shelf: shelf.id, dir: dir.into() });
+        }
         let disk = disk_kind(dir).await?;
         self.note_kind(dir, disk);
         if !self.meta.config_get(AUTO_REGISTER_SHELVES).await? {

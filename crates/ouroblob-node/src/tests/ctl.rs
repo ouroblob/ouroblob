@@ -150,12 +150,10 @@ async fn test_a_disk_keeps_its_id_wherever_it_is() {
     ctl.shelves()[0].open_volume(volume).await.expect("came with its disk");
 }
 
-#[compio_sim::test]
-async fn test_a_registration_that_was_cut_off_is_finished() {
-    let store = MemoryStore::new();
-    plug(1).await;
+/// Registers the disk with that UUID, and does nothing else.
+async fn register(store: &MemoryStore, uuid: u128) -> ShelfRecord {
     let shelf = NewShelf {
-        uuid: Uuid::from_u128(1),
+        uuid: Uuid::from_u128(uuid),
         disk: Disk::Ssd,
         zone: "a".into(),
         capacity_bytes: 1,
@@ -163,7 +161,14 @@ async fn test_a_registration_that_was_cut_off_is_finished() {
         device: String::new(),
         serial: String::new(),
     };
-    let record = store.connect().shelf_register(shelf).await.expect("registers it");
+    store.connect().shelf_register(shelf).await.expect("registers it")
+}
+
+#[compio_sim::test]
+async fn test_a_registration_that_was_cut_off_is_finished() {
+    let store = MemoryStore::new();
+    plug(1).await;
+    let record = register(&store, 1).await;
     assert_eq!(record.state, ShelfState::Registered);
 
     let (meta, ctl) = start(&store).await;
@@ -274,13 +279,23 @@ async fn test_a_disk_with_data_of_another_cluster_is_refused() {
         shelf.new_volume().await.expect("creates one");
     }
     drop(ctl);
-    // Each gets the id 1 now, which only the first one had before
     unplug(2).await;
-    let error = refused(&MemoryStore::new()).await;
-    assert!(matches!(*error, Error::Foreign { .. }), "{error}");
-    plug_as(1, 2).await;
-    let error = refused(&MemoryStore::new()).await;
-    assert!(matches!(*error, Error::Shelf(ouroblob_shelf::Error::Mismatch { .. })), "{error}");
+    for number in [1, 2] {
+        plug_as(1, number).await;
+        let store = MemoryStore::new();
+        let error = refused(&store).await;
+        let unknown =
+            matches!(*error, Error::UnknownShelf { shelf, .. } if u128::from(shelf.get()) == number);
+        assert!(unknown, "{error}");
+        // Somebody registers it all the same. It gets the id 1, which only one had before
+        assert_eq!(register(&store, number).await.id.get(), 1, "it was registered");
+        let error = refused(&store).await;
+        match &*error {
+            Error::Foreign { .. } => assert_eq!(number, 1),
+            Error::Shelf(ouroblob_shelf::Error::Mismatch { .. }) => assert_eq!(number, 2),
+            error => panic!("{error}"),
+        }
+    }
 }
 
 const GIB: u64 = 1 << 30;
@@ -584,6 +599,7 @@ async fn test_a_directory_must_be_a_mount_point() {
 async fn test_a_directory_may_be_unmounted_if_the_options_say_so() {
     for kind in ["ssd false", "ssd what"] {
         plug_disk(1, 7, kind).await;
+        wipe(1).await;
         plug_disk(2, 7, kind).await;
         let options = NodeOptions { allow_unmounted: true, ..options() };
         let ctl = Ctl::start(MemoryStore::new().connect(), options).await.expect("starts");
@@ -1140,6 +1156,7 @@ async fn test_a_disk_that_failed_gets_no_volumes_when_its_shelf_comes_back() {
         assert_eq!(ids(&process.ctl), [3, 2]);
         assert_eq!(reserve(&process.ctl, &mut Vec::new(), 1), [3]);
         process.task.cancel().await;
+        wipe(1).await;
         plug(1).await;
         for number in [1, 2] {
             wipe(number).await;

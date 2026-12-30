@@ -65,6 +65,18 @@ pub enum Error {
         /// The UUID of its file system.
         uuid: Uuid,
     },
+    /// The disk has a shelf that isn't registered. If the cluster gave its id out again,
+    /// the data of two shelves would get mixed up.
+    #[error(
+        "the cluster doesn't know shelf {shelf} of {}. It is from another cluster, or this one has lost its data",
+        dir.display()
+    )]
+    UnknownShelf {
+        /// The shelf, as its disk says.
+        shelf: ShelfId,
+        /// Its directory.
+        dir: PathBuf,
+    },
     /// The shelf was removed from the cluster.
     #[error("shelf {shelf} was removed from the cluster")]
     Removed {
