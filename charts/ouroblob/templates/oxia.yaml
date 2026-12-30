@@ -34,7 +34,7 @@ spec:
       containers:
         - name: oxia
           image: {{ .Values.oxia.image }}
-          command: [oxia, standalone, --data-dir=/data/db, --wal-dir=/data/wal]
+          command: [oxia, standalone, --shards={{ .Values.oxia.shards }}, --data-dir=/data/db, --wal-dir=/data/wal]
           ports:
             - {name: oxia, containerPort: 6648}
             - {name: metrics, containerPort: 8080}

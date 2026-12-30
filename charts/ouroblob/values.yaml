@@ -97,6 +97,8 @@ oxia:
   size: 8Gi
   # Keeps the state in a directory of the machine, which is gone with the pod. Only for tests.
   emptyDir: false
+  # How many parts it is in, which work at the same time. It can not be changed later.
+  shards: 1
   nodeSelector: {}
   resources:
     requests: {cpu: 100m, memory: 256Mi}
