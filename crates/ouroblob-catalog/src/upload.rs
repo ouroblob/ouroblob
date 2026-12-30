@@ -136,7 +136,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
             found.extend(join_all(finds).await);
         }
         // Only after that, as the parts go away after the upload
-        if self.upload_find_going(&key, upload).await?.is_none() && !self.object_is_from(&key, upload).await?
+        if self.upload_find_going(&key, upload).await?.is_none()
+            && !self.object_is_of(&key, upload, parts).await?
         {
             return Err(Error::NoSuchUpload { upload });
         }
@@ -161,7 +162,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         let object = async || self.upload_object(bucket, name, upload).await;
         let (bucket, key) = self.until(end, object).await?;
         match self.upload_make(bucket, &key, upload, parts, etag, checksum, condition).await {
-            Err(Error::NoSuchUpload { .. }) if self.object_is_from(&key, upload).await? => Ok(None),
+            Err(Error::NoSuchUpload { .. }) if self.object_is_of(&key, upload, parts).await? => Ok(None),
             result => result,
         }
     }
@@ -243,6 +244,13 @@ impl<S: Meta + Records> RecordCatalog<S> {
     async fn object_is_from(&self, key: &str, upload: Uuid) -> Result<bool, Error> {
         let found = self.object_find(key).await?;
         Ok(found.is_some_and(|found| found.object.upload() == Some(upload)))
+    }
+
+    /// Returns whether the object with this key was made from these parts of this upload.
+    async fn object_is_of(&self, key: &str, upload: Uuid, parts: &[(u32, String)]) -> Result<bool, Error> {
+        let Some(found) = self.object_find(key).await? else { return Ok(false) };
+        let ids = parts.iter().map(|(number, etag)| (*number, etag.as_str()));
+        Ok(found.object.upload() == Some(upload) && found.object.part_ids().eq(ids))
     }
 
     pub(crate) async fn upload_abort(&self, bucket: &str, name: &str, upload: Uuid) -> Result<(), Error> {

@@ -48,7 +48,7 @@ pub(crate) enum Placed {
     /// Somebody else has written or deleted an object at the same moment. It counts
     /// as if this one had been there just before that.
     Overtaken,
-    /// Another object that was made from the same upload is there.
+    /// Another object that was made from the same parts of the same upload is there.
     AlreadyMade,
 }
 
@@ -172,16 +172,18 @@ impl<S: Meta + Records> RecordCatalog<S> {
         let value = encode_object(object);
         let id = |found: &Option<FoundObject>| found.as_ref().map(|found| found.object.id);
         let find = async || self.until(end, async || self.object_find(key).await).await;
-        // Whether another process has made an object from the same upload
-        let is_made = |found: &Option<FoundObject>| {
-            object.upload().is_some()
-                && found.as_ref().is_some_and(|found| found.object.upload() == object.upload())
+        // What to say if another process has made an object from the same upload
+        let made = |found: &Option<FoundObject>| {
+            let upload = object.upload()?;
+            let found = &found.as_ref().filter(|found| found.object.upload() == Some(upload))?.object;
+            let is_same = found.part_ids().eq(object.part_ids());
+            Some(if is_same { Ok(Placed::AlreadyMade) } else { Err(Error::NoSuchUpload { upload }) })
         };
         let mut current = find().await?;
         let placed = loop {
             if let Some(upload) = object.upload() {
-                if is_made(&current) {
-                    return Ok(Placed::AlreadyMade);
+                if let Some(made) = made(&current) {
+                    return made;
                 }
                 // Only after reading the object: if the upload is still there now, then
                 // no object from it was there and replaced before
@@ -209,8 +211,10 @@ impl<S: Meta + Records> RecordCatalog<S> {
             {
                 break Placed::There(now.stored.version, current.map(Box::new));
             }
+            if let Some(made) = made(&now) {
+                return made;
+            }
             match put {
-                _ if is_made(&now) => return Ok(Placed::AlreadyMade),
                 _ if id(&now) != id(&current) => break condition.overtaken()?,
                 // If nothing was there and nothing is, then it was never written, or it
                 // was and is deleted already

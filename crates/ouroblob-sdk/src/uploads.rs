@@ -33,7 +33,7 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
     }
 
     /// Returns the parts with these numbers and etags, to complete the upload with them.
-    /// It also works when the object was already made from this upload.
+    /// It also works when the object was already made from the same parts.
     ///
     /// # Errors
     ///

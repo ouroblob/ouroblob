@@ -37,6 +37,15 @@ impl Part {
 }
 
 impl ObjectRecord {
+    /// Returns the numbers and etags of the parts that the object was made from.
+    pub(crate) fn part_ids(&self) -> impl Iterator<Item = (u32, &str)> {
+        let parts = match &self.contents {
+            Contents::Chunks(_) => &[][..],
+            Contents::Parts { parts, .. } => parts,
+        };
+        parts.iter().map(|part| (part.number, part.etag.as_str()))
+    }
+
     /// Returns the etag with which the object refers to a part of the upload, if it
     /// does.
     pub(crate) fn part_etag(&self, of: Uuid, number: u32) -> Option<&str> {

@@ -232,7 +232,7 @@ pub trait Catalog: Groups {
 
     /// Returns the parts with these numbers and etags, to complete an upload with them.
     /// Unlike [`Self::part_list`], it also works when the object was already made from
-    /// this upload: then it has only the parts of the object.
+    /// these parts.
     ///
     /// # Errors
     ///
@@ -251,8 +251,8 @@ pub trait Catalog: Groups {
     /// `checksum` are those of the object. The upload is gone then, and so are its
     /// other parts.
     ///
-    /// If the object was already made from this upload, that is fine, and it returns
-    /// nothing.
+    /// If the object was already made from the same parts of this upload, that is fine, and
+    /// it returns nothing.
     ///
     /// # Errors
     ///
