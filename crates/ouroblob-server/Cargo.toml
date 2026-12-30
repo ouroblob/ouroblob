@@ -14,8 +14,8 @@ workspace = true
 [dependencies]
 bytes.workspace = true
 crc32c.workspace = true
-futures-channel.workspace = true
-futures-util = { workspace = true, features = ["std"] }
+futures-channel = { workspace = true, features = ["sink"] }
+futures-util = { workspace = true, features = ["sink", "std"] }
 grpc-compio.workspace = true
 lru.workspace = true
 ouroblob-meta.workspace = true

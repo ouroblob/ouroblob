@@ -1,5 +1,8 @@
 use std::future::ready;
 
+use futures_channel::mpsc;
+use futures_util::SinkExt;
+use futures_util::future::FutureExt;
 use futures_util::stream;
 use futures_util::stream::LocalBoxStream;
 use futures_util::stream::Pending;
@@ -11,6 +14,7 @@ use grpc_compio::codec::Streaming;
 use grpc_compio::server::SlotContext;
 use ouroblob_proto::replica;
 use ouroblob_proto::replica::Chunk;
+use ouroblob_proto::replica::ChunkInfo;
 use ouroblob_proto::replica::ChunkListRequest;
 use ouroblob_proto::replica::VolumeDeleteRequest;
 use ouroblob_proto::replica::VolumeDeleteResponse;
@@ -19,9 +23,11 @@ use ouroblob_proto::replica::VolumeReadRequest;
 use ouroblob_proto::replica::VolumeReadResponse;
 use ouroblob_proto::replica::VolumeWriteRequest;
 use ouroblob_proto::replica::VolumeWriteResponse;
+use ouroblob_proto::replica::chunk::Result as Found;
 use ouroblob_proto::replica::replica_server::Replica;
 use ouroblob_shelf::Error;
 use ouroblob_shelf::Shelf;
+use ouroblob_shelf::Volume;
 use ouroblob_shelf::VolumeKind;
 use ouroblob_types::ShelfId;
 use ouroblob_types::VolumeId;
@@ -30,6 +36,8 @@ use crate::replica_slot::ReplicaSlot;
 
 /// How many volumes are looked at, at the same time.
 const VOLUMES: usize = 16;
+/// How many chunks are found before the client takes them.
+const CHUNKS: usize = 64;
 
 /// What a node does for the others.
 #[derive(Debug)]
@@ -62,13 +70,25 @@ impl Replica for ReplicaService {
         Ok(Response::new(volumes.filter_map(|volume| ready(volume.map(Ok))).boxed_local()))
     }
 
-    type ChunkListStream = Pending<Result<Chunk, Status>>;
+    type ChunkListStream = LocalBoxStream<'static, Result<Chunk, Status>>;
 
     async fn chunk_list(
         &self,
-        _request: Request<ChunkListRequest>,
+        request: Request<ChunkListRequest>,
     ) -> Result<Response<Self::ChunkListStream>, Status> {
-        Err(Status::unimplemented("not there yet"))
+        let (shelf, id) = self.find(request.into_inner().id)?;
+        let info = shelf.volume_info(id).await.map_err(|error| status(&error))?;
+        if info.in_use {
+            return Err(Status::failed_precondition("the volume may still be written to"));
+        }
+        if info.kind == VolumeKind::Parity {
+            return Err(Status::failed_precondition("the volume has parity, and no chunks"));
+        }
+        let volume = shelf.volume_open(id).await.map_err(|error| status(&error))?;
+        let (sender, chunks) = mpsc::channel(CHUNKS);
+        // It goes on only while somebody asks for the chunks
+        let send = send_chunks(volume, sender).into_stream().filter_map(|()| ready(None));
+        Ok(Response::new(stream::select(chunks.map(Ok), send).boxed_local()))
     }
 
     async fn volume_delete(
@@ -119,6 +139,24 @@ async fn look_at(shelf: Shelf, id: VolumeId) -> Option<replica::Volume> {
             // The others must be found all the same
             tracing::warn!(%error, "can't look at volume {id}");
             Some(replica::Volume { id: place, ..replica::Volume::default() })
+        }
+    }
+}
+
+/// Goes through the chunks of a volume.
+async fn send_chunks(volume: Volume, mut sender: mpsc::Sender<Chunk>) {
+    let mut chunks = volume.chunks().await;
+    while let Some(chunk) = chunks.next().await {
+        let found = match chunk {
+            Ok(chunk) => Found::Chunk(ChunkInfo {
+                position: chunk.offset.position,
+                length: u32::try_from(chunk.len).expect("no chunk is so long"),
+                owner: chunk.owner,
+            }),
+            Err(error) => Found::Damaged(error.to_string()),
+        };
+        if sender.send(Chunk { result: Some(found) }).await.is_err() {
+            return;
         }
     }
 }
