@@ -3,21 +3,16 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods, reason = "a test may block its thread"))]
 
 mod buffer_budget;
-mod chunk_reader;
-mod chunk_restore;
-mod chunk_source;
 mod chunk_writer;
 mod client;
 #[cfg(not(compio_sim))]
 mod connect;
 mod copies;
-mod copy_reader;
 mod error;
 mod nodes;
 mod object;
 mod object_reader;
 mod object_writer;
-mod read_plan;
 
 pub use buffer_budget::BufferBudget;
 pub use buffer_budget::memory;
