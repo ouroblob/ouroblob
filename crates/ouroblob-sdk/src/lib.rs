@@ -2,6 +2,7 @@
 #![allow(dead_code, reason = "what uses it is still to come")]
 
 mod chunk_writer;
+mod client;
 mod copies;
 mod error;
 mod health;
@@ -11,6 +12,7 @@ mod object;
 mod options;
 mod picker;
 
+pub use client::Client;
 pub use error::Error;
 pub use object::Bucket;
 pub use object::Object;
