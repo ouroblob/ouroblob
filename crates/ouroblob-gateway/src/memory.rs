@@ -37,6 +37,8 @@ pub(crate) struct MemoryStore {
 struct State {
     buckets: BTreeMap<String, MemoryBucket>,
     uploads_made: u64,
+    /// What every question about an object is answered with, if anything.
+    head_error: Option<fn() -> StoreError>,
 }
 
 #[derive(Debug)]
@@ -64,6 +66,11 @@ impl MemoryStore {
     /// Makes an empty store.
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// Has it fail to say anything about an object, or answer again.
+    pub(crate) fn set_head_error(&self, error: Option<fn() -> StoreError>) {
+        self.lock().head_error = error;
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -187,7 +194,11 @@ impl Store for MemoryStore {
     }
 
     async fn object_head(&self, bucket: &str, name: &str) -> Result<Object, StoreError> {
-        Ok(self.lock().bucket(bucket)?.object(name)?.object.clone())
+        let mut state = self.lock();
+        if let Some(error) = state.head_error {
+            return Err(error());
+        }
+        Ok(state.bucket(bucket)?.object(name)?.object.clone())
     }
 
     async fn object_list(

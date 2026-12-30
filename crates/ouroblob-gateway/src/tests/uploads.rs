@@ -1,6 +1,9 @@
+use ouroblob_meta::Records;
+
 use super::*;
 use crate::client::Answer;
 use crate::client::Client;
+use crate::memory::MemoryStore;
 
 /// Makes a bucket, and an upload whose URI is returned.
 async fn client() -> (Client, String) {
@@ -194,4 +197,77 @@ async fn test_parts_are_listed_in_pages() {
     let page = client.send("GET", &format!("{upload}&part-number-marker=2"), &[], "");
     assert_eq!((page.text("PartNumber"), page.text("IsTruncated")), (Some("3"), Some("false")));
     assert_eq!(client.send("GET", "/bucket/a?uploadId=x", &[], "").error(), (404, "NoSuchUpload"));
+}
+
+#[compio::test]
+async fn test_an_upload_is_only_unknown_if_the_store_says_so() {
+    let store = MemoryStore::new();
+    let opened = store.clone();
+    let client = Client::start_on(async move || Ok(opened.clone()), |_| {}).await;
+    client.send("PUT", "/bucket", &[], "");
+    let created = client.send("POST", "/bucket/a?uploads", &[], "");
+    let upload = format!("/bucket/a?uploadId={}", created.text("UploadId").expect("it is made"));
+    let parts = document(&[(1, &put_part(&client, &upload, "1", "1"))]);
+    let complete = || client.send("POST", &upload, &[], &parts);
+    assert_eq!(complete().status, 200);
+
+    // The client hasn't heard that, and asks again. The upload is gone, and whether the object
+    // is there can't be found out
+    store.set_head_error(Some(|| StoreError::Unavailable("away".into())));
+    assert_eq!(complete().error(), (503, "ServiceUnavailable"));
+    store.set_head_error(Some(|| StoreError::Other("damaged".into())));
+    assert_eq!(complete().error(), (500, "InternalError"));
+    for gone in [|| StoreError::NoObject, || StoreError::NoBucket] {
+        store.set_head_error(Some(gone));
+        assert_eq!(complete().error(), (404, "NoSuchUpload"));
+    }
+    store.set_head_error(None);
+    assert_eq!(complete().status, 200);
+}
+
+#[compio::test]
+async fn test_what_only_a_newer_version_can_read_is_not_missing() {
+    let records = ouroblob_meta::MemoryStore::new();
+    let opened = records.clone();
+    let open = async move || {
+        let meta = opened.connect();
+        Ok(ouroblob_sdk::Client::new(ouroblob_catalog::MemoryCatalog::new(meta.clone()), meta, ""))
+    };
+    let client = Client::start_on(open, |_| {}).await;
+    client.send("PUT", "/bucket", &[], "");
+    let created = client.send("POST", "/bucket/a?uploads", &[], "");
+    let upload = format!("/bucket/a?uploadId={}", created.text("UploadId").expect("it is made"));
+    let parts = document(&[(1, &put_part(&client, &upload, "1", ""))]);
+    assert_eq!(client.send("PUT", "/bucket/a", &[], "").status, 200);
+    // Gives the records that start with it the format 2, as if a newer gateway had written them
+    let meta = records.connect();
+    let make_newer = async |start: &str| {
+        let found = meta.record_scan(start, &format!("{start}~"), 10).await.expect("the store works");
+        assert_eq!(found.len(), 1);
+        for record in found {
+            let value = [&*record.value, b"\xa0\x06\x02"].concat();
+            let put = meta.record_put(&record.key, value, Some(record.version)).await;
+            put.expect("the store works").expect("nobody else writes it");
+        }
+    };
+
+    make_newer("object:").await;
+    assert_eq!(client.send("HEAD", "/bucket/a", &[], "").status, 500);
+    for (method, uri, body) in [
+        ("GET", "/bucket/a", ""),
+        ("GET", "/bucket", ""),
+        ("GET", "/bucket?list-type=2", ""),
+        ("PUT", "/bucket/a", ""),
+        ("DELETE", "/bucket/a", ""),
+        ("POST", &upload, &parts),
+    ] {
+        assert_eq!(client.send(method, uri, &[], body).error(), (500, "InternalError"), "{method} {uri}");
+    }
+    make_newer("upload:").await;
+    assert_eq!(client.send("POST", &upload, &[], &parts).error(), (500, "InternalError"));
+    assert_eq!(client.send("GET", "/bucket?uploads", &[], "").error(), (500, "InternalError"));
+    make_newer("bucket:").await;
+    for uri in ["/", "/bucket", "/bucket/other"] {
+        assert_eq!(client.send("GET", uri, &[], "").error(), (500, "InternalError"), "{uri}");
+    }
 }
