@@ -9,6 +9,7 @@ use hyper::header::HeaderValue;
 
 use crate::checksum::Algorithm;
 use crate::checksum::Checksum;
+use crate::xml::Xml;
 
 /// A checksum of an object or a part, as it is stored and sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,9 +43,10 @@ impl Sum {
         if self.value.contains('-') { "COMPOSITE" } else { "FULL_OBJECT" }
     }
 
-    /// Returns the name of its element in XML.
-    pub(crate) fn element(&self) -> String {
-        format!("Checksum{}", self.algorithm.name())
+    /// Writes the elements that have it.
+    pub(crate) fn write_xml(&self, xml: &mut Xml) {
+        xml.text(&format!("Checksum{}", self.algorithm.name()), &self.value);
+        xml.text("ChecksumType", self.kind());
     }
 
     /// Writes the headers that have it.

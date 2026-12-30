@@ -21,6 +21,7 @@ use crate::gateway::Gateway;
 use crate::object_headers;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
+use crate::sum::Sum;
 use crate::unsupported;
 
 impl<S: Store> Gateway<S> {
@@ -83,6 +84,14 @@ fn describe(
         let text = HeaderValue::try_from(text).expect("it has only plain characters");
         answer.headers_mut().insert(CONTENT_RANGE, text);
         *answer.status_mut() = StatusCode::PARTIAL_CONTENT;
+    }
+    // With a part of the data, a client would take it for the checksum of that part
+    let wants_checksum = call.headers.get("x-amz-checksum-mode").is_some_and(|mode| mode == "ENABLED");
+    if wants_checksum
+        && size == object.size
+        && let Some(sum) = object.checksum.as_deref().and_then(Sum::parse)
+    {
+        sum.write(answer.headers_mut());
     }
     answer.headers_mut().insert(CONTENT_LENGTH, size.into());
     Ok((answer, Some(size)))

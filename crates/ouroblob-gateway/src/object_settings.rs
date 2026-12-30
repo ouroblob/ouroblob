@@ -10,6 +10,7 @@ use crate::gateway::Gateway;
 use crate::object_headers;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
+use crate::sum::Sum;
 use crate::unsupported;
 use crate::xml::Xml;
 
@@ -43,6 +44,11 @@ impl<S: Store> Gateway<S> {
                 let mut answer = answer::xml(Xml::document("GetObjectAttributesResponse", |xml| {
                     if is_wanted("ETag") {
                         xml.text("ETag", &object.etag);
+                    }
+                    if is_wanted("Checksum")
+                        && let Some(sum) = object.checksum.as_deref().and_then(Sum::parse)
+                    {
+                        xml.element("Checksum", |xml| sum.write_xml(xml));
                     }
                     if is_wanted("StorageClass") {
                         xml.text("StorageClass", "STANDARD");
