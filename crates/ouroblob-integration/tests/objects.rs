@@ -124,7 +124,8 @@ async fn test_a_reader_finds_chunks_that_have_moved() {
     let etag = String::new();
     catalog.upload_complete(BUCKET, "c", upload, &parts, etag, None, Condition::None).await.expect("works");
 
-    let owners = [ChunkOwner::object(BUCKET, "b"), ChunkOwner::part(upload, 1)];
+    let bucket = catalog.bucket_get(BUCKET, Read::Fresh).await.expect("works").expect("is there");
+    let owners = [ChunkOwner::object(bucket.id, "b"), ChunkOwner::part(upload, 1)];
     for (name, owner) in ["b", "c"].into_iter().zip(owners) {
         let open = async || {
             let reader = scene.client.object_reader(BUCKET, name, ReaderOptions::default()).await;

@@ -73,7 +73,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         key::check_name(name)?;
         let end = Instant::now() + self.patience;
         let bucket = self.until(end, async || self.bucket_known(bucket).await).await?;
-        let key = key::object(bucket, name)?;
+        let key = key::object(bucket.id, name)?;
         if object.owner.is_some_and(|owner| owner.as_str() != key) {
             return Err(Error::NoSuchBucket { bucket: bucket.name.to_owned() });
         }
@@ -104,7 +104,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
     ) -> Result<Option<ObjectRecord>, Error> {
         key::check_name(name)?;
         let search = async |bucket: BucketRef<'_>| {
-            let key = key::object(bucket, name)?;
+            let key = key::object(bucket.id, name)?;
             self.read(&key, read).await?.map(|value| decode_object(&key, &value)).transpose()
         };
         self.bucket_search(bucket, search).await
@@ -127,7 +127,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         name: &str,
         etag: Option<&str>,
     ) -> Result<Option<ObjectRecord>, Error> {
-        let key = key::object(bucket, name)?;
+        let key = key::object(bucket.id, name)?;
         let mut current = self.object_find(&key).await?;
         if current.is_none() && etag.is_some() {
             return Err(Error::ConditionFailed { found: None });

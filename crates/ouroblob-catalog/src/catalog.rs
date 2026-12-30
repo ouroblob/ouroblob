@@ -83,9 +83,9 @@ pub trait Catalog: Groups {
     /// Deletes a bucket without objects and uploads.
     ///
     /// Of this and a commit at the same moment, only one succeeds, so no object is
-    /// lost that somebody was told is there. If the process of the commit stops
-    /// right then, its object can stay without a bucket. Nobody was told that it is
-    /// there, but it shows up if the bucket is created again.
+    /// lost that somebody was told is there. If the process of the commit stops right
+    /// then, its object can stay without a bucket. It is in no list, and never gets into
+    /// another bucket with this name.
     ///
     /// # Errors
     ///

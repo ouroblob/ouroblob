@@ -24,7 +24,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
     ) -> Result<bool, Error> {
         key::check_name(name)?;
         let Some(bucket) = self.bucket_ref(bucket, Read::Fresh).await? else { return Ok(false) };
-        let key = key::object(bucket, name)?;
+        let key = key::object(bucket.id, name)?;
         let Some(found) = self.object_find(&key).await? else { return Ok(false) };
         let Contents::Parts { upload, parts } = &found.object.contents else { return Ok(false) };
         let age = Duration::from_millis(now_ms().saturating_sub(found.object.created_ms));

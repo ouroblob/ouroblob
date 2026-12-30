@@ -80,7 +80,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 continue;
             }
             let this = BucketRef { name: bucket, id: found.record.id };
-            if self.has_any(&key::objects(this)).await? || self.has_uploads(this).await? {
+            if self.has_any(&key::objects(this.id)).await? || self.has_uploads(this).await? {
                 found.deleting = false;
                 put(&found, &stored).await?;
                 return Err(Error::BucketNotEmpty { bucket: bucket.to_owned() });
@@ -166,7 +166,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
 
     /// Returns whether the bucket has uploads that aren't aborted.
     async fn has_uploads(&self, bucket: BucketRef<'_>) -> Result<bool, Error> {
-        let mut pages = self.pages(&key::uploads(bucket));
+        let mut pages = self.pages(&key::uploads(bucket.id));
         while let Some(page) = pages.next().await? {
             for stored in &page {
                 if decode_upload(&stored.key, &stored.value)?.aborted_ms.is_none() {

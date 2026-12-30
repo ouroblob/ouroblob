@@ -25,7 +25,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         let Some(bucket) = self.bucket_ref(bucket, Read::Fresh).await? else {
             return Ok(ObjectPage::default());
         };
-        let objects = key::objects(bucket);
+        let objects = key::objects(bucket.id);
         let key = |name: &str| format!("{objects}{}", key::encode_name(name));
         // The part of the name up to the first delimiter after the prefix
         let common = |name: &str| {

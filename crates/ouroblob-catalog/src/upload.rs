@@ -52,7 +52,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         let id = Uuid::new_v4();
         key::check_name(name)?;
         let bucket = self.bucket_known(bucket).await?;
-        let key = key::upload(&key::object(bucket, name)?, id);
+        let key = key::upload(&key::object(bucket.id, name)?, id);
         let record = UploadRecord { created_ms: now_ms(), upload };
         // If it is there, then it is from our own write, whose reply was lost
         self.store
@@ -77,7 +77,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
     ) -> Result<Option<UploadRecord>, Error> {
         key::check_name(name)?;
         let Some(bucket) = self.bucket_ref(bucket, Read::Fresh).await? else { return Ok(None) };
-        let found = self.upload_find_going(&key::object(bucket, name)?, upload).await?;
+        let found = self.upload_find_going(&key::object(bucket.id, name)?, upload).await?;
         Ok(found.map(|(found, _)| found.record))
     }
 
@@ -89,16 +89,16 @@ impl<S: Meta + Records> RecordCatalog<S> {
         limit: usize,
     ) -> Result<Vec<Upload>, Error> {
         let Some(bucket) = self.bucket_ref(bucket, Read::Fresh).await? else { return Ok(Vec::new()) };
-        let mut pages = self.pages(&(key::uploads(bucket) + &key::encode_name(prefix)));
+        let mut pages = self.pages(&(key::uploads(bucket.id) + &key::encode_name(prefix)));
         let mut left_out = None;
         if let Some((name, id)) = start_after {
-            let object = key::object(bucket, name)?;
+            let object = key::object(bucket.id, name)?;
             pages.skip_to(match id {
                 Some(id) => key::upload(&object, id) + "\0",
                 // Longer names come before its own uploads if they go on with less than a `:`
                 None => {
                     left_out = Some(name);
-                    key::uploads(bucket) + &key::encode_name(name)
+                    key::uploads(bucket.id) + &key::encode_name(name)
                 }
             });
         }
@@ -108,11 +108,11 @@ impl<S: Meta + Records> RecordCatalog<S> {
         {
             for StoredRecord { key, value, .. } in &page {
                 let found = decode_upload(key, value)?;
-                if let Some((name, id)) = key::parse_upload(bucket, key)
+                if let Some((name, id)) = key::parse_upload(bucket.id, key)
                     // The prefix may also match the `:` and the id
                     && name.starts_with(prefix)
                     && Some(name.as_str()) != left_out
-                    && self.upload_is_going(&key::object(bucket, &name)?, id, &found).await?
+                    && self.upload_is_going(&key::object(bucket.id, &name)?, id, &found).await?
                 {
                     uploads.push(Upload { name, id, record: found.record });
                 }
@@ -291,7 +291,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
     ) -> Result<(BucketRef<'a>, String), Error> {
         key::check_name(name)?;
         let bucket = self.bucket_ref(bucket, Read::Fresh).await?.ok_or(Error::NoSuchUpload { upload })?;
-        Ok((bucket, key::object(bucket, name)?))
+        Ok((bucket, key::object(bucket.id, name)?))
     }
 
     /// Fails if an upload is completed or aborted.

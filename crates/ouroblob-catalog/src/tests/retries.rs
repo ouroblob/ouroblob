@@ -105,10 +105,11 @@ pub(crate) async fn test_an_object_from_an_upload_never_comes_back_either(store:
                 other.object_commit(&bucket, "a", object(0), Condition::None).await.expect("writes it");
             }
             let upload = start(&other, &bucket, "a", &[(1, 10)]).await;
-            let (process, of) = (store.records().await, bucket.clone());
+            let id = other.bucket_known(&bucket).await.expect("it is there").id;
+            let process = store.records().await;
             // Its process stops before it cleans up after the object from the upload
             let replace = async move {
-                let key = format!("object:{of}:a");
+                let key = format!("object:{id}:a");
                 let found = Records::record_get(&process, &key).await;
                 let found = found.expect("reads it").expect("it is there");
                 let made = decode_object(&key, &found.value).expect("an object");

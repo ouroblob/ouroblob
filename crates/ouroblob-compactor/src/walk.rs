@@ -14,6 +14,7 @@ use ouroblob_catalog::Read;
 use ouroblob_catalog::Upload;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::now_ms;
+use ouroblob_types::Uuid;
 
 use crate::Compactor;
 use crate::Error;
@@ -33,6 +34,7 @@ struct Walk<'a> {
     survey: &'a Survey,
     listed: &'a ListedVolumes,
     bucket: &'a str,
+    bucket_id: Uuid,
     /// How many copies its chunks should have.
     replicas: usize,
 }
@@ -52,8 +54,14 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         let listed = ListedVolumes::new(self.known.damaged());
         self.parts_note(&listed).await?;
         for (bucket, record) in self.catalog.bucket_list().await? {
-            let walk =
-                Walk { view, survey, listed: &listed, bucket: &bucket, replicas: record.replicas as usize };
+            let walk = Walk {
+                view,
+                survey,
+                listed: &listed,
+                bucket: &bucket,
+                bucket_id: record.id,
+                replicas: record.replicas as usize,
+            };
             // First, as an upload can become an object in the meantime
             self.uploads_repair(walk).await?;
             self.objects_repair(walk).await?;
@@ -117,7 +125,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         while let Some(start) = after {
             let page = self.catalog.object_list(walk.bucket, "", "", &start, PAGE).await?;
             for (name, object) in &page.objects {
-                let owner = ChunkOwner::object(walk.bucket, name)?;
+                let owner = ChunkOwner::object(walk.bucket_id, name)?;
                 if !self.object_repair(walk, &owner, object).await?
                     && self.catalog.object_drop_empty(walk.bucket, name, self.options.min_age).await?
                 {

@@ -96,6 +96,12 @@ impl Client {
         Ok((chunks, all))
     }
 
+    /// Returns the owner of the chunks of an object without parts.
+    async fn object_owner(&self, name: &str) -> Result<ChunkOwner, NotWritten> {
+        let bucket = self.catalog.bucket_get(BUCKET, Read::Cached).await.map_err(|_| NotWritten)?;
+        Ok(ChunkOwner::object(bucket.ok_or(NotWritten)?.id, name).expect("the name is fine"))
+    }
+
     /// Writes an object, and returns its etag. After an error of the store it may be
     /// there or not.
     pub async fn object_put(&self, name: &str, slow: Duration) -> Result<String, NotWritten> {
@@ -109,7 +115,7 @@ impl Client {
         slow: Duration,
         first: impl Future<Output = ()>,
     ) -> Result<String, NotWritten> {
-        let owner = ChunkOwner::object(BUCKET, name).expect("the name is fine");
+        let owner = self.object_owner(name).await?;
         let (chunks, data) = self.chunks_write(&owner, slow).await?;
         first.await;
         let etag = etag(&data);
@@ -122,7 +128,7 @@ impl Client {
     /// Writes an object whose first copy is that of another one, as on a disk that was put
     /// back to an older state and written to again. Returns its etag.
     pub async fn object_put_wrong(&self, name: &str) -> String {
-        let owner = ChunkOwner::object(BUCKET, name).expect("the name is fine");
+        let owner = self.object_owner(name).await.expect("the store works");
         let owner = Bytes::copy_from_slice(owner.as_str().as_bytes());
         let right = Bytes::from(vec![below(255) as u8; 5000]);
         let mut nodes: Vec<_> = self.nodes.nodes.iter().map(|node| node.id).collect();
@@ -182,7 +188,7 @@ impl Client {
     pub async fn chunks(&self, name: &str, object: &ObjectRecord) -> Option<Vec<(ChunkOwner, Chunk)>> {
         let (upload, parts) = match &object.contents {
             Contents::Chunks(chunks) => {
-                let owner = ChunkOwner::object(BUCKET, name).expect("the name is fine");
+                let owner = self.object_owner(name).await.expect("the store works");
                 return Some(chunks.iter().map(|chunk| (owner.clone(), chunk.clone())).collect());
             }
             Contents::Parts { upload, parts } => (*upload, parts),

@@ -6,6 +6,7 @@ use std::time::Duration;
 use super::*;
 use crate::Catalog;
 use crate::Condition;
+use crate::Read;
 use crate::catalog::tests::Store;
 use crate::catalog::tests::chunk;
 use crate::catalog::tests::new_bucket;
@@ -21,7 +22,8 @@ const MIN_AGE: Duration = Duration::from_secs(3);
 pub(crate) async fn test_a_chunk_is_used_while_its_owner_lists_it(store: &impl Store) {
     let catalog = store.join().await;
     let bucket = new_bucket(store, &catalog).await;
-    let owner = ChunkOwner::object(&bucket, "a/b").expect("good names");
+    let id = catalog.bucket_get(&bucket, Read::Fresh).await.expect("reads it").expect("it is there").id;
+    let owner = ChunkOwner::object(id, "a/b").expect("good names");
     let used = async |data| {
         let offsets = chunk(data).offsets;
         let first = catalog.chunk_is_used(&owner, offsets[0]).await.expect("looks");

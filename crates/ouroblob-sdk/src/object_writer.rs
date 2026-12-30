@@ -1,6 +1,7 @@
 use std::time::SystemTime;
 
 use bytes::Bytes;
+use ouroblob_catalog::BucketRecord;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::ChunkOwner;
 use ouroblob_catalog::NewObject;
@@ -39,9 +40,9 @@ impl<C: Catalog, K: Cluster + 'static> Client<C, K> {
         name: &str,
         options: WriterOptions,
     ) -> Result<ObjectWriter<C, K>, Error> {
-        let owner = ChunkOwner::object(bucket, name)?;
-        let replicas = self.replicas(bucket).await?;
-        let chunks = ChunkWriter::new(self.nodes.clone(), replicas, &owner);
+        let record = self.bucket_record(bucket).await?;
+        let owner = ChunkOwner::object(record.id, name)?;
+        let chunks = ChunkWriter::new(self.nodes.clone(), record.replicas, &owner);
         Ok(ObjectWriter {
             client: self.clone(),
             bucket: bucket.to_owned(),
@@ -52,15 +53,13 @@ impl<C: Catalog, K: Cluster + 'static> Client<C, K> {
         })
     }
 
-    /// Returns how many copies the chunks of a bucket have.
-    pub(crate) async fn replicas(&self, bucket: &str) -> Result<u32, Error> {
-        let known = self.catalog.bucket_get(bucket, Read::Cached).await?;
-        let record = match known {
-            Some(record) => record,
+    /// Returns what is known of a bucket.
+    pub(crate) async fn bucket_record(&self, bucket: &str) -> Result<BucketRecord, Error> {
+        match self.catalog.bucket_get(bucket, Read::Cached).await? {
+            Some(record) => Ok(record),
             // It may have been created just now
-            None => self.bucket_find(bucket, Read::Fresh).await?,
-        };
-        Ok(record.replicas)
+            None => self.bucket_find(bucket, Read::Fresh).await,
+        }
     }
 }
 

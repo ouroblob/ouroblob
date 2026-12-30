@@ -1,6 +1,6 @@
 use super::*;
 
-const BUCKET: BucketRef<'_> = BucketRef { name: "abc", id: Uuid::from_u128(5) };
+const BUCKET: Uuid = Uuid::from_u128(5);
 
 /// Returns numbers that look random, but are the same in each run.
 fn numbers() -> impl Iterator<Item = usize> {
@@ -27,9 +27,12 @@ fn names(count: usize) -> Vec<String> {
 fn test_keys() {
     let id = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
     let object = object(BUCKET, "x/y.z:").expect("good names");
-    assert_eq!(object, "object:abc:x.\u{2}y.\u{1}z:");
+    assert_eq!(object, "object:00000000-0000-0000-0000-000000000005:x.\u{2}y.\u{1}z:");
     assert_eq!(bucket("a.b").expect("a good name"), "bucket:a.b");
-    assert_eq!(upload(&object, id), "upload:abc:x.\u{2}y.\u{1}z::01234567-89ab-cdef-0123-456789abcdef");
+    assert_eq!(
+        upload(&object, id),
+        "upload:00000000-0000-0000-0000-000000000005:x.\u{2}y.\u{1}z::01234567-89ab-cdef-0123-456789abcdef"
+    );
     assert_eq!(part(id, 7).expect("a good number"), "part:01234567-89ab-cdef-0123-456789abcdef:00007");
 }
 
@@ -42,7 +45,7 @@ fn test_keys_have_the_order_of_the_names_and_no_slash() {
     assert!(keys.is_sorted_by(|a, b| a < b));
     assert!(keys.iter().all(|key| !key.contains('/')));
     for (name, key) in names.iter().zip(&keys) {
-        assert_eq!(parse_object(key), Some(("abc", name.clone())));
+        assert_eq!(parse_object(key), Some((BUCKET, name.clone())));
     }
 }
 

@@ -1,5 +1,8 @@
 //! The keys of the records, and the names in them.
 //!
+//! What is in a bucket has its id in the key. So nothing is ever in another bucket that
+//! gets the same name later.
+//!
 //! A name in a key has `.` 0x01 for `.` and `.` 0x02 for `/`. The order of the
 //! bytes stays the same, and no `/` is left, whose number would come first in the
 //! order of Oxia.
@@ -7,7 +10,6 @@
 use ouroblob_types::Uuid;
 
 use crate::Error;
-use crate::bucket::BucketRef;
 
 /// The keys of all buckets start with it, and no others.
 pub(crate) const BUCKETS: &str = "bucket:";
@@ -28,18 +30,18 @@ pub(crate) fn bucket(bucket: &str) -> Result<String, Error> {
 }
 
 /// Returns what the keys of all objects in a bucket start with.
-pub(crate) fn objects(bucket: BucketRef<'_>) -> String {
-    format!("{OBJECTS}{}:", bucket.name)
+pub(crate) fn objects(bucket: Uuid) -> String {
+    format!("{OBJECTS}{bucket}:")
 }
 
-pub(crate) fn object(bucket: BucketRef<'_>, name: &str) -> Result<String, Error> {
+pub(crate) fn object(bucket: Uuid, name: &str) -> Result<String, Error> {
     check_name(name)?;
     Ok(objects(bucket) + &encode_name(name))
 }
 
 /// Returns what the keys of all uploads in a bucket start with.
-pub(crate) fn uploads(bucket: BucketRef<'_>) -> String {
-    format!("{UPLOADS}{}:", bucket.name)
+pub(crate) fn uploads(bucket: Uuid) -> String {
+    format!("{UPLOADS}{bucket}:")
 }
 
 /// Returns the key of an upload of the object with this key.
@@ -67,16 +69,14 @@ pub(crate) fn parse_part(key: &str) -> Option<(Uuid, u32)> {
 }
 
 /// Reads the key of an object.
-pub(crate) fn parse_object(key: &str) -> Option<(&str, String)> {
+pub(crate) fn parse_object(key: &str) -> Option<(Uuid, String)> {
     let (bucket, name) = key.strip_prefix(OBJECTS)?.split_once(':')?;
-    let name = decode_name(name);
-    check_bucket(bucket).ok()?;
-    let found = BucketRef { name: bucket, id: Uuid::nil() };
-    object(found, &name).is_ok_and(|same| same == key).then_some((bucket, name))
+    let (bucket, name) = (bucket.parse().ok()?, decode_name(name));
+    object(bucket, &name).is_ok_and(|same| same == key).then_some((bucket, name))
 }
 
 /// Reads the key of an upload in the bucket.
-pub(crate) fn parse_upload(bucket: BucketRef<'_>, key: &str) -> Option<(String, Uuid)> {
+pub(crate) fn parse_upload(bucket: Uuid, key: &str) -> Option<(String, Uuid)> {
     // The name may have more of these
     let (name, id) = key.strip_prefix(&uploads(bucket))?.rsplit_once(':')?;
     Some((decode_name(name), id.parse().ok()?))
