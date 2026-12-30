@@ -26,7 +26,7 @@ const BY_UUID: &str = "/dev/disk/by-uuid";
 pub struct FileSystem {
     /// Its UUID.
     pub uuid: Uuid,
-    /// Its size, without what it keeps for root.
+    /// Its size, also of what it keeps for root. It doesn't change with its use.
     pub capacity_bytes: u64,
     /// For people: its type, such as `ext4`. Empty if unknown.
     pub kind: String,

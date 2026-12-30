@@ -61,7 +61,8 @@ pub struct ShelfInfo {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Stats {
-    /// The size of its file system, without what that keeps for root.
+    /// The size of its file system, also of what that keeps for root. It doesn't
+    /// change with its use.
     pub total_bytes: u64,
     /// The space that is left on its file system for a normal user.
     pub free_bytes: u64,
