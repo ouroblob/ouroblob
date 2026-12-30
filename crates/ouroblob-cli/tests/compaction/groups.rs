@@ -111,6 +111,10 @@ async fn test_old_data_takes_less_space_and_survives_a_lost_node() {
     let gone = usize::try_from(owner.expect("a node has it").1.get()).expect("it is small") - 1;
     cluster.nodes[gone].signal(Signal::KILL);
     cluster.nodes[gone].exit();
+    // Its data can be read before anything else is done
+    for size in kept {
+        check(&client, *size).await;
+    }
     let is_restored = async |_: &Numbers| {
         for size in kept {
             if offsets(&catalog, *size).await.iter().flatten().any(|offset| offset.shelf == lost) {
