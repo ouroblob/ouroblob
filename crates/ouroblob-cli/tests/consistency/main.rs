@@ -19,6 +19,7 @@ use std::time::Instant;
 use compio::time::sleep;
 use futures_util::future::join;
 use futures_util::future::join3;
+use ouroblob_shelf::Directory;
 use ouroblob_shelf::FileSystem;
 use ouroblob_test_history::Round;
 use ouroblob_test_history::Target;
@@ -105,7 +106,7 @@ async fn test_all_answers_can_be_true() {
     eprintln!("the seed is {seed}, but the processes go their own ways");
 
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temporary directory");
-    if let Err(error) = FileSystem::disk(dir.path()).await {
+    if let Err(error) = FileSystem::disk(&Directory::open(dir.path()).await.expect("opens it")).await {
         eprintln!("skipped: {error}");
         return;
     }
