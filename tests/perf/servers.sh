@@ -53,6 +53,7 @@ build_server() {
         cluster) cargo build --release --package ouroblob-cli ;;
         memory) cargo build --release --package ouroblob-gateway --example memory ;;
         rustfs) docker pull --quiet "$RUSTFS" > /dev/null ;;
+        disk) command -v fio jq > /dev/null || { echo "the disk needs fio and jq" >&2 && return 2; } ;;
         *) echo "there is no such target: $1" >&2 && return 2 ;;
     esac
 }

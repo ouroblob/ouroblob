@@ -3,8 +3,9 @@
 # Usage: run.sh TARGET[,TARGET...] [WORKLOAD...]
 #
 # A target is one of those in servers.sh, which this starts, or `endpoint`, which runs
-# already: see workload.sh for how the environment says where it is. The workloads are
-# put, get, range, stat, delete, list and mixed: all if none is given.
+# already: see workload.sh for how the environment says where it is. `disk` is only the
+# disk, without a server. The workloads are put, get, range, stat, delete, list and mixed:
+# all if none is given.
 #
 # PERF_ROUNDS, PERF_DURATION, PERF_SIZES and PERF_CONCURRENCY change what is run. What was
 # measured is added to PERF_RESULTS, a file. Several targets take turns in each round, so
@@ -57,8 +58,24 @@ fits() {
     esac
 }
 
+# Prints a line of a target with what is known of the round
+record() {
+    while read -r line; do printf '%s\t%s\t%s\t%s\n' "$target" "$round" "$load" "$line"; done | tee -a "$results"
+}
+
+measure_disk() {
+    for size in "${sizes[@]/128MiB/}"; do
+        [ -n "$size" ] || continue
+        for many in "${concurrency[@]}"; do
+            load=$(cut -d ' ' -f 1 /proc/loadavg)
+            "$here/disk.sh" "$size" "$many" "$work" | record
+        done
+    done
+}
+
 measure() {
     local target=$1 workload size many load
+    if [ "$target" = disk ]; then measure_disk; return; fi
     for workload in "${workloads[@]}"; do
         for size in $(sizes_of "$workload"); do
             # A new one each time, as what was deleted may still need its space
@@ -66,9 +83,7 @@ measure() {
             for many in "${concurrency[@]}"; do
                 fits "$target" "$size" "$many" || continue
                 load=$(cut -d ' ' -f 1 /proc/loadavg)
-                "$here/workload.sh" "$workload" "$size" "$many" "$work" |
-                    while read -r line; do printf '%s\t%s\t%s\t%s\n' "$target" "$round" "$load" "$line"; done |
-                    tee -a "$results"
+                "$here/workload.sh" "$workload" "$size" "$many" "$work" | record
                 rm -f "$work"/*.csv.zst
             done
             stop_server
@@ -76,6 +91,8 @@ measure() {
     done
 }
 
+# Its keys are in the same variables as those of the others
+[[ " ${targets[*]} " != *" endpoint "* || ${#targets[@]} = 1 ]] || { echo "measure an endpoint alone" >&2 && exit 2; }
 for target in "${targets[@]}"; do
     if [ "$target" = endpoint ]; then check_endpoint; else build_server "$target"; fi
 done
