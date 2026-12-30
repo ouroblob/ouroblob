@@ -67,10 +67,11 @@ impl Node {
         self.dir.path().join("disk1")
     }
 
-    /// Stops the node, which must let go of its shelf.
-    pub async fn stop(self) {
+    /// Stops the node, which must let go of its shelf. Returns the directory it had.
+    pub async fn stop(self) -> TempDir {
         self.stop.send(()).expect("it runs");
         self.server.await.expect("doesn't panic");
         self.ctl.stop().await.expect("the store works");
+        self.dir
     }
 }

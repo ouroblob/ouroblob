@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::future::join_all;
@@ -78,4 +80,25 @@ async fn test_a_wrong_chunk_ends_its_stream_only() {
         }
     }
     node.stop().await;
+}
+
+#[compio::test]
+async fn test_a_full_volume_is_closed_and_the_next_one_goes_on() {
+    let Some(node) = Node::start(1).await else { return };
+    let client = node.client().await;
+    let chunk = chunk(0, MAX_CHUNK);
+    let (offsets, ended) = write(&client, vec![chunk.clone(); 40]).await;
+    ended.expect("writes them");
+    assert_eq!(offsets.len(), 40);
+    let volumes: BTreeSet<_> = offsets.iter().map(|offset| offset.volume).collect();
+    assert_eq!(volumes.len(), 2);
+    assert_eq!(read(&client, offsets[39]).await, chunk.data);
+
+    let shelf = node.ctl.shelves().remove(0);
+    let _dir = node.stop().await;
+    let volumes = shelf.volume_list().await.expect("lists them");
+    assert_eq!(volumes.len(), 2);
+    for volume in volumes {
+        assert!(volume.closed && volume.len < 260 << 20, "{volume:?}");
+    }
 }
