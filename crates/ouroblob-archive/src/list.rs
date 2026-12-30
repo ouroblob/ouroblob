@@ -151,3 +151,7 @@ fn parse_time(text: &str) -> Result<SystemTime, Error> {
     let wrong = || Error::Unavailable(format!("the server has a time that makes no sense: {text:?}"));
     parse_basic(&format!("{seconds}Z")).ok_or_else(wrong)
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/list.rs"]
+mod tests;
