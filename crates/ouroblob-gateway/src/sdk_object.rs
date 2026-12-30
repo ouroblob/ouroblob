@@ -88,6 +88,7 @@ impl From<Error> for StoreError {
                 // Only an etag can't be that of nothing
                 CatalogError::ConditionFailed { found: None } => Self::NoObject,
                 CatalogError::ConditionFailed { .. } => Self::ConditionFailed,
+                CatalogError::Conflict => Self::Conflict,
                 CatalogError::NoSuchUpload { .. } => Self::NoUpload,
                 CatalogError::InvalidPart { .. } => Self::NoPart,
                 CatalogError::Meta(MetaError::Unreachable(_)) => Self::Unavailable(error.into()),

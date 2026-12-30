@@ -14,6 +14,7 @@ pub(crate) enum Code {
     BadDigest,
     BucketAlreadyOwnedByYou,
     BucketNotEmpty,
+    ConditionalRequestConflict,
     EntityTooLarge,
     EntityTooSmall,
     IncompleteBody,
@@ -79,7 +80,9 @@ impl Code {
             | Self::ReplicationConfigurationNotFoundError
             | Self::ServerSideEncryptionConfigurationNotFoundError => StatusCode::NOT_FOUND,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
-            Self::BucketAlreadyOwnedByYou | Self::BucketNotEmpty => StatusCode::CONFLICT,
+            Self::BucketAlreadyOwnedByYou | Self::BucketNotEmpty | Self::ConditionalRequestConflict => {
+                StatusCode::CONFLICT
+            }
             Self::MissingContentLength => StatusCode::LENGTH_REQUIRED,
             Self::PreconditionFailed => StatusCode::PRECONDITION_FAILED,
             Self::InvalidPartNumber | Self::InvalidRange => StatusCode::RANGE_NOT_SATISFIABLE,
@@ -135,6 +138,10 @@ impl From<StoreError> for S3Error {
             StoreError::ConditionFailed => {
                 Self::new(Code::PreconditionFailed, "A precondition of the request does not hold.")
             }
+            StoreError::Conflict => Self::new(
+                Code::ConditionalRequestConflict,
+                "Something else has changed the object at the same moment. Please try again.",
+            ),
             StoreError::Unavailable(source) => {
                 tracing::warn!(%source, "the store is busy or away");
                 Self::new(Code::ServiceUnavailable, "Please try again.")
@@ -146,3 +153,7 @@ impl From<StoreError> for S3Error {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/s3_error.rs"]
+mod tests;
