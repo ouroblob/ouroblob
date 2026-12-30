@@ -56,6 +56,7 @@ impl<S: Store> Gateway<S> {
     /// Answers a request that is about an upload.
     pub(crate) async fn upload_call(&self, upload: &Upload, call: Call<'_>) -> Result<Answer, S3Error> {
         match *call.method {
+            Method::GET => self.list_parts(upload, call.query).await,
             Method::PUT => self.upload_part(upload, call).await,
             Method::POST => self.complete_upload(upload, call).await,
             Method::DELETE => {

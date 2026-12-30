@@ -29,6 +29,7 @@ mod signature;
 mod store;
 mod stream;
 mod unsupported;
+mod upload_lists;
 mod uploads;
 mod worker;
 mod xml;
