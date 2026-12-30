@@ -137,3 +137,17 @@ async fn test_a_checksum_comes_back_if_the_client_wants_it() {
     let attributes = client.send("GET", "/bucket/a?attributes", &wanted, "");
     assert_eq!(attributes.text("ChecksumCRC32"), Some("y/Q5Jg=="));
 }
+
+#[compio::test]
+async fn test_an_object_is_deleted_if_it_has_the_etag() {
+    let client = client().await;
+    let delete = |etag| client.send("DELETE", "/bucket/a", &[("if-match", etag)], "");
+    assert_eq!(delete("\"other\"").status, 204, "there is none");
+    let put = client.send("PUT", "/bucket/a", &[], "1");
+    assert_eq!(delete("\"other\"").error(), (412, "PreconditionFailed"));
+    assert_eq!(delete(put.header("etag").expect("it is written")).status, 204);
+    assert_eq!(client.send("HEAD", "/bucket/a", &[], "").status, 404);
+    client.send("PUT", "/bucket/a", &[], "1");
+    assert_eq!(delete("*").status, 204);
+    assert_eq!(client.send("HEAD", "/bucket/a", &[], "").status, 404);
+}
