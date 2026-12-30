@@ -1,42 +1,72 @@
+use std::pin::Pin;
+use std::pin::pin;
 use std::time::Duration;
 
 use compio::runtime::Runtime;
+use compio::signal::unix::signal;
+use futures_util::future::Either;
+use futures_util::future::select;
 use ouroblob_meta::Meta;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
 use ouroblob_node::Ctl;
 use ouroblob_node::NodeOptions;
+use rustix::process::Signal;
 
 use crate::config::Config;
 use crate::error::Error;
 
 /// How long to wait before it tries again to reach the cluster state.
 const RETRY_EVERY: Duration = Duration::from_secs(3);
-/// How long to wait for the cluster state when the start has failed.
+/// How long to wait for the cluster state when the start was cut off.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// Runs a node, and returns why it can't go on.
+/// Runs a node until a signal stops it. An error is why it can't go on.
 pub(crate) fn run(config: &Config) -> Result<(), Error> {
     let runtime = Runtime::new().map_err(Error::Runtime)?;
     runtime.block_on(run_node(config.oxia(), config.node()))
 }
 
 async fn run_node(oxia: OxiaOptions, options: NodeOptions) -> Result<(), Error> {
-    let meta = until_reachable(async || Ok(OxiaMeta::connect(oxia.clone()).await?)).await?;
+    let mut stop = pin!(stop_signal());
+    let connect = until_reachable(async || Ok(OxiaMeta::connect(oxia.clone()).await?));
+    let Some(meta) = unless_stopped(stop.as_mut(), connect).await? else { return Ok(()) };
     // Always with the same connection, as one attempt may leave claims to the next
-    let ctl = match until_reachable(async || Ctl::start(meta.clone(), options.clone()).await).await {
-        Ok(ctl) => ctl,
-        Err(error) => {
+    let start = until_reachable(async || Ctl::start(meta.clone(), options.clone()).await);
+    let ctl = match unless_stopped(stop.as_mut(), start).await {
+        Ok(Some(ctl)) => ctl,
+        stopped => {
             give_up_claims(&meta).await;
-            return Err(error);
+            return stopped.map(drop);
         }
     };
     tracing::info!(node = %options.id, "the node runs");
-    let error = ctl.run().await;
+    let result = unless_stopped(stop, async { Err::<(), _>(ctl.run().await.into()) }).await;
     if let Err(error) = ctl.stop().await {
         tracing::warn!(%error, "can't give up the claims");
     }
-    Err(error.into())
+    result.map(drop)
+}
+
+/// Waits for SIGTERM or SIGINT. After that, another one ends the program at once.
+async fn stop_signal() -> Result<(), Error> {
+    let terminate = pin!(signal(Signal::TERM.as_raw()));
+    let interrupt = pin!(signal(Signal::INT.as_raw()));
+    let (received, _) = select(terminate, interrupt).await.factor_first();
+    received.map_err(Error::Signal)?;
+    tracing::info!("stop, as a signal says");
+    Ok(())
+}
+
+/// Does some work, or drops it and returns nothing once `stop` is done.
+async fn unless_stopped<T>(
+    stop: Pin<&mut impl Future<Output = Result<(), Error>>>,
+    work: impl Future<Output = Result<T, Error>>,
+) -> Result<Option<T>, Error> {
+    match select(stop, pin!(work)).await {
+        Either::Left((stopped, _)) => stopped.map(|()| None),
+        Either::Right((done, _)) => done.map(Some),
+    }
 }
 
 /// Tries again and again while the cluster state can't be reached.

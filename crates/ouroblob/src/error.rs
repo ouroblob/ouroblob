@@ -21,6 +21,9 @@ pub(crate) enum Error {
     /// The program can't do anything without its runtime.
     #[error("can't start the runtime: {0}")]
     Runtime(#[source] io::Error),
+    /// Signals can't be received.
+    #[error("can't wait for signals: {0}")]
+    Signal(#[source] io::Error),
     /// The node can't start or go on.
     #[error(transparent)]
     Node(#[from] ouroblob_node::Error),
