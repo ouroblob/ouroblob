@@ -87,7 +87,8 @@ impl<S: Store> Gateway<S> {
 
     async fn complete_upload(&self, upload: &Upload, call: Call<'_>) -> Result<Answer, S3Error> {
         let condition = object_headers::write_condition(call.headers)?;
-        let CompleteMultipartUpload { parts } = xml_request::read(call.payload).await?;
+        // The checksum would be that of the object, but those of the parts aren't stored
+        let CompleteMultipartUpload { parts } = xml_request::read(call.payload.without_checksum()).await?;
         let trim = |CompletedPart { part_number, etag }| PartId {
             number: part_number,
             etag: etag.trim_matches('"').to_ascii_lowercase(),

@@ -68,6 +68,11 @@ impl<'a> Payload<'a> {
         Ok(Self { body, chunks, size, left: size, md5: Md5::new(), expected_md5, sha256, checksum })
     }
 
+    /// Ignores the checksum in the headers, as it is of something else than the body.
+    pub(crate) fn without_checksum(self) -> Self {
+        Self { checksum: None, ..self }
+    }
+
     /// Returns how many bytes it has once it is decoded.
     pub(crate) fn size(&self) -> u64 {
         self.size
