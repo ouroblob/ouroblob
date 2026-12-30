@@ -1,9 +1,9 @@
 use std::num::NonZeroUsize;
 use std::time::Duration;
-use std::time::Instant;
 
 use ::oxia::Bytes;
 use lru::LruCache;
+use ouroblob_types::Stopwatch;
 
 use crate::key;
 
@@ -28,8 +28,9 @@ pub(crate) struct ReadId(u64);
 #[derive(Debug)]
 struct Record {
     read: ReadId,
-    /// When the read began. The value may have changed at any time after it.
-    since: Instant,
+    /// Since the read began. The value may have changed at any time after it, also while
+    /// the machine slept.
+    since: Stopwatch,
     /// Nothing until the read has its answer.
     answer: Option<Option<Bytes>>,
 }
@@ -66,7 +67,7 @@ impl Cache {
     pub(crate) fn begin_read(&mut self, key: &str) -> ReadId {
         self.last_read.0 += 1;
         if self.on {
-            let record = Record { read: self.last_read, since: Instant::now(), answer: None };
+            let record = Record { read: self.last_read, since: Stopwatch::start(), answer: None };
             self.records.put(key.to_owned(), record);
         }
         self.last_read

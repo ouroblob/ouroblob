@@ -114,3 +114,13 @@ fn test_the_list_of_the_nodes_is_forgotten_with_each_of_its_records() {
         assert_eq!(cache.get(key::NODES).is_some(), stays, "{changed}");
     }
 }
+
+#[test]
+fn test_a_record_gets_old_while_the_machine_sleeps() {
+    let mut cache = cache(10, LONG);
+    read(&mut cache, "a", value("1"));
+    let record = cache.records.get_mut("a").expect("it was read");
+    // Only the clock has gone on
+    record.since = Stopwatch::started_before(LONG);
+    assert_eq!(cache.get("a"), None);
+}

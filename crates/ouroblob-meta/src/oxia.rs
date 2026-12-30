@@ -3,7 +3,6 @@ use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::time::Duration;
-use std::time::Instant;
 
 use ::oxia::Bytes;
 use ::oxia::GetResult;
@@ -16,6 +15,7 @@ use futures_util::StreamExt;
 use futures_util::future::join_all;
 use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
+use ouroblob_types::Stopwatch;
 use ouroblob_types::Uuid;
 
 use crate::Claim;
@@ -218,7 +218,7 @@ impl OxiaMeta {
     /// the claim to last has to claim again from time to time.
     async fn claim(&self, key: &str, value: Vec<u8>) -> Result<Result<Claim, GetResult>, Error> {
         let value = Bytes::from(value);
-        let started = Instant::now();
+        let started = Stopwatch::start();
         let mut claim = Claim::Kept;
         loop {
             match self.get(key).await? {
