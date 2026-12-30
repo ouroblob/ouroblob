@@ -5,6 +5,7 @@ use ouroblob_types::Stopwatch;
 use ouroblob_types::Uuid;
 
 use crate::ChunkOwner;
+use crate::ExpiryRule;
 
 /// Names and their values, such as `content-type` and `text/plain`.
 pub type Headers = BTreeMap<String, String>;
@@ -20,6 +21,8 @@ pub struct BucketRecord {
     pub replicas: u32,
     /// Which pages of other origins may use it. The first rule that fits counts.
     pub cors: Vec<CorsRule>,
+    /// Which objects and uploads are deleted once they are old. Each rule counts.
+    pub expiry: Vec<ExpiryRule>,
 }
 
 /// Says that browsers may send some requests from pages of other origins. In an origin or a
@@ -45,6 +48,8 @@ pub struct CorsRule {
 pub enum BucketChange {
     /// Goes to [`BucketRecord::cors`].
     Cors(Vec<CorsRule>),
+    /// Goes to [`BucketRecord::expiry`].
+    Expiry(Vec<ExpiryRule>),
 }
 
 /// A piece of the data of an object or a part.

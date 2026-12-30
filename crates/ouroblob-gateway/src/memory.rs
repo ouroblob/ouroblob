@@ -139,7 +139,8 @@ impl Store for MemoryStore {
             return Err(StoreError::BucketExists);
         }
         let name = bucket.to_owned();
-        let new = Bucket { name: name.clone(), created: SystemTime::now(), cors: Vec::new() };
+        let new =
+            Bucket { name: name.clone(), created: SystemTime::now(), cors: Vec::new(), expiry: Vec::new() };
         let empty = MemoryBucket { bucket: new, objects: BTreeMap::new(), uploads: BTreeMap::new() };
         state.buckets.insert(name, empty);
         Ok(())
@@ -168,6 +169,7 @@ impl Store for MemoryStore {
         let bucket = &mut state.bucket(bucket)?.bucket;
         match change {
             BucketChange::Cors(rules) => bucket.cors = rules,
+            BucketChange::Expiry(rules) => bucket.expiry = rules,
         }
         Ok(())
     }

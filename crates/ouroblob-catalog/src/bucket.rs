@@ -37,9 +37,10 @@ impl<S: Meta + Records> RecordCatalog<S> {
     pub(crate) async fn bucket_create(&self, bucket: &str) -> Result<BucketRecord, Error> {
         let key = key::bucket(bucket)?;
         let replicas = self.store.config_get(BUCKET_REPLICAS).await?.get();
-        let record = BucketRecord { id: Uuid::new_v4(), created_ms: now_ms(), replicas, cors: Vec::new() };
-        let value =
-            encode_bucket(&Bucket { record: record.clone(), deleting: false, cors_change: None }, &[]);
+        let (id, created_ms) = (Uuid::new_v4(), now_ms());
+        let record = BucketRecord { id, created_ms, replicas, cors: Vec::new(), expiry: Vec::new() };
+        let new = Bucket { record: record.clone(), deleting: false, cors_change: None, expiry_change: None };
+        let value = encode_bucket(&new, &[]);
         if self.store.record_put(&key, value, None).await?.is_some() {
             return Ok(record);
         }
@@ -107,6 +108,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         let find = async || self.until(end, async || self.bucket_find(&key).await).await;
         let last = |found: &Bucket| match change {
             BucketChange::Cors(_) => (found.record.id, found.cors_change),
+            BucketChange::Expiry(_) => (found.record.id, found.expiry_change),
         };
         let found = find().await?;
         let (mut found, mut stored) =
@@ -117,6 +119,10 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 BucketChange::Cors(rules) => {
                     found.record.cors = rules.clone();
                     found.cors_change = Some(id);
+                }
+                BucketChange::Expiry(rules) => {
+                    found.record.expiry = rules.clone();
+                    found.expiry_change = Some(id);
                 }
             }
             let put =

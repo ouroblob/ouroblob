@@ -234,7 +234,8 @@ fn numbers_and_etags(parts: &[PartId]) -> Vec<(u32, String)> {
 
 impl From<ouroblob_sdk::Bucket> for Bucket {
     fn from(bucket: ouroblob_sdk::Bucket) -> Self {
-        Self { name: bucket.name, created: bucket.created, cors: bucket.cors }
+        let ouroblob_sdk::Bucket { name, created, cors, expiry, .. } = bucket;
+        Self { name, created, cors, expiry }
     }
 }
 

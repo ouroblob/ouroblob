@@ -4,6 +4,7 @@ use std::time::SystemTime;
 use bytes::Bytes;
 use ouroblob_sdk::BucketChange;
 use ouroblob_sdk::CorsRule;
+use ouroblob_sdk::ExpiryRule;
 
 /// Why a store can't do what it was asked for.
 #[must_use]
@@ -195,6 +196,8 @@ pub struct Bucket {
     pub created: SystemTime,
     /// Which pages of other origins may use it.
     pub cors: Vec<CorsRule>,
+    /// Which objects and uploads are deleted once they are old.
+    pub expiry: Vec<ExpiryRule>,
 }
 
 /// What is known about an object.

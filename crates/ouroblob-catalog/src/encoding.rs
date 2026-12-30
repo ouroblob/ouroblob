@@ -17,6 +17,7 @@ use crate::Chunk;
 use crate::Contents;
 use crate::CorsRule;
 use crate::Error;
+use crate::ExpiryRule;
 use crate::NewPart;
 use crate::NewUpload;
 use crate::ObjectRecord;
@@ -40,6 +41,33 @@ struct StoredBucket {
     /// Empty if nobody has set them.
     #[prost(bytes = "vec", tag = "6")]
     cors_change: Vec<u8>,
+    #[prost(message, repeated, tag = "7")]
+    expiry: Vec<StoredExpiryRule>,
+    /// Empty if nobody has set them.
+    #[prost(bytes = "vec", tag = "8")]
+    expiry_change: Vec<u8>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct StoredExpiryRule {
+    #[prost(string, tag = "1")]
+    id: String,
+    #[prost(bool, tag = "2")]
+    is_enabled: bool,
+    #[prost(string, tag = "3")]
+    prefix: String,
+    #[prost(btree_map = "string, string", tag = "4")]
+    tags: BTreeMap<String, String>,
+    #[prost(uint64, optional, tag = "5")]
+    larger_than: Option<u64>,
+    #[prost(uint64, optional, tag = "6")]
+    smaller_than: Option<u64>,
+    #[prost(uint32, optional, tag = "7")]
+    object_days: Option<u32>,
+    #[prost(uint32, optional, tag = "8")]
+    upload_days: Option<u32>,
+    #[prost(bool, tag = "9")]
+    has_filter: bool,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -177,6 +205,8 @@ pub(crate) struct Bucket {
     pub(crate) deleting: bool,
     /// Tells the last change of the rules for other origins from others, if there was one.
     pub(crate) cors_change: Option<Uuid>,
+    /// The same for the rules by which things are deleted.
+    pub(crate) expiry_change: Option<Uuid>,
 }
 
 /// All that the record of an upload has.
@@ -262,10 +292,24 @@ fn to_chunks(chunks: Vec<StoredChunk>) -> Vec<Chunk> {
 // one, whatever it replaces.
 
 pub(crate) fn encode_bucket(bucket: &Bucket, old: &[u8]) -> Vec<u8> {
-    let Bucket { record, deleting, cors_change } = bucket;
+    let Bucket { record, deleting, cors_change, expiry_change } = bucket;
     let rule = |rule: &CorsRule| {
         let CorsRule { id, origins, methods, headers, exposed, max_age } = rule.clone();
         StoredCorsRule { id, origins, methods, headers, exposed, max_age }
+    };
+    let expiry_rule = |rule: &ExpiryRule| {
+        let rule = rule.clone();
+        StoredExpiryRule {
+            id: rule.id,
+            is_enabled: rule.is_enabled,
+            prefix: rule.prefix,
+            tags: rule.tags,
+            larger_than: rule.larger_than,
+            smaller_than: rule.smaller_than,
+            object_days: rule.object_days,
+            upload_days: rule.upload_days,
+            has_filter: rule.has_filter,
+        }
     };
     let stored = StoredBucket {
         id: record.id.into(),
@@ -274,6 +318,8 @@ pub(crate) fn encode_bucket(bucket: &Bucket, old: &[u8]) -> Vec<u8> {
         deleting: *deleting,
         cors: record.cors.iter().map(rule).collect(),
         cors_change: cors_change.map(Vec::from).unwrap_or_default(),
+        expiry: record.expiry.iter().map(expiry_rule).collect(),
+        expiry_change: expiry_change.map(Vec::from).unwrap_or_default(),
     };
     keep_unknown::<StoredBucket>(stored.encode_to_vec(), old)
 }
@@ -284,14 +330,27 @@ pub(crate) fn decode_bucket(key: &str, value: &[u8]) -> Result<Bucket, Error> {
         let StoredCorsRule { id, origins, methods, headers, exposed, max_age } = rule;
         CorsRule { id, origins, methods, headers, exposed, max_age }
     };
+    let expiry_rule = |rule: StoredExpiryRule| ExpiryRule {
+        id: rule.id,
+        is_enabled: rule.is_enabled,
+        prefix: rule.prefix,
+        tags: rule.tags,
+        larger_than: rule.larger_than,
+        smaller_than: rule.smaller_than,
+        object_days: rule.object_days,
+        upload_days: rule.upload_days,
+        has_filter: rule.has_filter,
+    };
     let record = BucketRecord {
         id: id(key, &bucket.id)?,
         created_ms: bucket.created_ms,
         replicas: bucket.replicas,
         cors: bucket.cors.into_iter().map(rule).collect(),
+        expiry: bucket.expiry.into_iter().map(expiry_rule).collect(),
     };
     let cors_change = optional_id(key, &bucket.cors_change)?;
-    Ok(Bucket { record, deleting: bucket.deleting, cors_change })
+    let expiry_change = optional_id(key, &bucket.expiry_change)?;
+    Ok(Bucket { record, deleting: bucket.deleting, cors_change, expiry_change })
 }
 
 pub(crate) fn encode_object(object: &ObjectRecord, old: &[u8]) -> Vec<u8> {

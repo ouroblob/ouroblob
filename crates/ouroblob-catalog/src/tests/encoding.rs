@@ -53,8 +53,20 @@ fn bucket() -> Bucket {
         exposed: vec!["e".into()],
         max_age: Some(9),
     };
-    let record = BucketRecord { id: ID, created_ms: 6, replicas: 3, cors: vec![rule] };
-    Bucket { record, deleting: true, cors_change: Some(ID) }
+    let expiry_rule = ExpiryRule {
+        id: "i".into(),
+        is_enabled: true,
+        prefix: "p".into(),
+        tags: headers("t"),
+        larger_than: Some(1),
+        smaller_than: Some(9),
+        object_days: Some(2),
+        upload_days: Some(3),
+        has_filter: true,
+    };
+    let (cors, expiry) = (vec![rule], vec![expiry_rule]);
+    let record = BucketRecord { id: ID, created_ms: 6, replicas: 3, cors, expiry };
+    Bucket { record, deleting: true, cors_change: Some(ID), expiry_change: Some(ID) }
 }
 
 fn upload(completing: Option<Completing>) -> StartedUpload {
@@ -82,12 +94,15 @@ fn test_the_bytes_of_the_records_do_not_change() {
     let replaced = "\x72\x100123456789abcdef";
     // As 0.1.0 has written it
     let old = format!("{id}\x10\x06\x18\x03\x20\x01");
-    let mut without = Bucket { cors_change: None, ..bucket() };
+    let mut without = Bucket { cors_change: None, expiry_change: None, ..bucket() };
     without.record.cors.clear();
+    without.record.expiry.clear();
     assert_eq!(encode_bucket(&without, &[]), old.as_bytes());
     assert_eq!(decode_bucket(KEY, old.as_bytes()).expect("a bucket"), without);
     let rule = "\x2a\x11\x0a\x01i\x12\x01o\x1a\x01m\x22\x01h\x2a\x01e\x30\x09";
-    let new = format!("{old}{rule}\x32\x100123456789abcdef");
+    let with_cors = format!("{old}{rule}\x32\x100123456789abcdef");
+    let rule = "\x3a\x1a\x0a\x01i\x10\x01\x1a\x01p\x22\x06\x0a\x01k\x12\x01t\x28\x01\x30\x09\x38\x02\x40\x03\x48\x01";
+    let new = format!("{with_cors}{rule}\x42\x100123456789abcdef");
     assert_eq!(encode_bucket(&bucket(), &[]), new.as_bytes());
     let start = format!("{id}\x10\x06\x18\x05\x22\x01e{maps}");
     let part_ref = "\x42\x100123456789abcdef\x4a\x0a\x08\x03\x10\x05\x1a\x01p\x22\x01d";
