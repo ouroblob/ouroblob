@@ -92,10 +92,10 @@ impl<T: Target> Workload<T> {
                 (Request::Write(version, _), Answer::Done) => {
                     known.borrow_mut().insert(name.to_owned(), *version);
                 }
-                (Request::Read, Answer::Found(Some(version))) => {
+                (Request::Read | Request::List, Answer::Found(Some(version))) => {
                     known.borrow_mut().insert(name.to_owned(), *version);
                 }
-                (Request::Read, Answer::Found(None)) | (Request::Delete(_), Answer::Done) => {
+                (Request::Read | Request::List, Answer::Found(None)) | (Request::Delete(_), Answer::Done) => {
                     known.borrow_mut().remove(name);
                 }
                 _ => {}
@@ -108,7 +108,7 @@ impl<T: Target> Workload<T> {
             let Some(mut found) = self.target.list(gateway, &prefix).await else { return false };
             // It says something about each of them
             for name in &names {
-                note(name, gateway, start, Request::Read, Answer::Found(found.remove(name)));
+                note(name, gateway, start, Request::List, Answer::Found(found.remove(name)));
             }
             assert!(found.is_empty(), "nobody has written these: {found:?}");
             true

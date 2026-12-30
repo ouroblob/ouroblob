@@ -33,8 +33,9 @@ impl fmt::Display for Wrong {
 ///
 /// So there must be an order of all requests in which each answer is right, and in which
 /// a request that ended before another one began comes first. A read may see what
-/// was replaced up to `staleness` before it began, but nothing older than what its
-/// own gateway has said before. Requests without an answer may count at any time after
+/// was replaced or deleted up to `staleness` before it began, but nothing older than what its
+/// own gateway has said before. Only a version can be too old: that there is none is always true
+/// at that moment, and so is a list. Requests without an answer may count at any time after
 /// their start, or never.
 ///
 /// # Errors
@@ -107,7 +108,7 @@ fn check_object(events: &[Event], staleness: Duration) -> Result<(), String> {
                 .enumerate()
                 .take_while(|(_, event)| event.start <= first.saturating_add(staleness))
                 .filter(|(index, event)| {
-                    let late = if event.request == Request::Read { staleness } else { Duration::ZERO };
+                    let late = if may_be_late(event) { staleness } else { Duration::ZERO };
                     !state.done[*index]
                         && event.start <= first.saturating_add(late)
                         && event.start <= ends[event.gateway]
@@ -117,7 +118,7 @@ fn check_object(events: &[Event], staleness: Duration) -> Result<(), String> {
             // second try
             let mut found_any = false;
             for (index, event) in &possible {
-                if (event.request == Request::Read || event.answer == Answer::Refused)
+                if (matches!(event.request, Request::Read | Request::List) || event.answer == Answer::Refused)
                     && next(event, state.version).is_some()
                 {
                     state.done[*index] = true;
@@ -174,11 +175,16 @@ fn check_object(events: &[Event], staleness: Duration) -> Result<(), String> {
     ))
 }
 
+/// Whether an answer may come from what a gateway remembers.
+fn may_be_late(event: &Event) -> bool {
+    event.request == Request::Read && event.answer != Answer::Found(None)
+}
+
 /// Returns the version after a request, or nothing if its answer can't be true then.
 #[allow(clippy::option_option, reason = "no version is also one")]
 fn next(event: &Event, version: Option<u64>) -> Option<Option<u64>> {
     let (condition, after) = match event.request {
-        Request::Read => return (event.answer == Answer::Found(version)).then_some(version),
+        Request::Read | Request::List => return (event.answer == Answer::Found(version)).then_some(version),
         Request::Write(new, condition) => (condition, Some(new)),
         Request::Delete(condition) => (condition, None),
     };

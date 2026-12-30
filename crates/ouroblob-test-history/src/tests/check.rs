@@ -136,6 +136,9 @@ fn test_other_gateways_may_be_late() {
     assert!(!is_right(&[at(2, read(8, 9, Some(2)))]), "it isn't written yet");
     let refused = event(12, 13, Request::Write(3, Condition::Is(2)), Answer::Refused);
     assert!(!is_right(&[at(2, refused)]), "a refusal is never late");
+    let list = event(12, 13, Request::List, Answer::Found(Some(1)));
+    assert!(!is_right(&[at(2, list)]), "a list is never late");
+    assert!(!is_right(&[at(2, read(12, 13, None))]), "nor that there is none");
 }
 
 /// Tries every order of every choice of requests, as the checker says that it does.
@@ -147,7 +150,7 @@ fn has_order(events: &[Event], done: &mut Vec<usize>, version: Option<u64>, stal
     (0..events.len()).any(|index| {
         let event = &events[index];
         let comes_before = |other: &Event| {
-            let is_late = event.request == Request::Read && event.gateway != other.gateway;
+            let is_late = may_be_late(event) && event.gateway != other.gateway;
             is_required(other) && other.end + if is_late { staleness } else { ZERO } < event.start
         };
         if done.contains(&index)
@@ -185,7 +188,10 @@ fn test_random_histories_against_every_order() {
                 let (request, answer) = match below(5) {
                     _ if index < 3 => (Request::Write(index + 1, condition), answer),
                     0 => (Request::Delete(condition), answer),
-                    _ => (Request::Read, Answer::Found(found.filter(|version| *version <= index))),
+                    one => {
+                        let request = if one == 1 { Request::List } else { Request::Read };
+                        (request, Answer::Found(found.filter(|version| *version <= index)))
+                    }
                 };
                 let (one, other) = (times[2 * index as usize], times[2 * index as usize + 1]);
                 at(below(2) as usize, event(one.min(other), one.max(other), request, answer))

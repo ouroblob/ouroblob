@@ -21,8 +21,10 @@ pub struct Event {
 /// What a client asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    /// To read the object, to hear about it, or to list it with others.
+    /// To read the object, or to hear about it.
     Read,
+    /// To list it with others.
+    List,
     /// To write this version of the object. No two writes have the same.
     Write(u64, Condition),
     /// To delete the object.
