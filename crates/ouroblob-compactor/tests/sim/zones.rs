@@ -214,3 +214,34 @@ async fn test_a_zone_is_lost_while_clients_write() {
     rounds(&compactor, 600).await;
     scene.check(3).await;
 }
+
+/// Volumes with copies of the same chunks are emptied at the same time, and only one zone has
+/// room.
+#[compio_sim::test]
+async fn test_two_copies_never_move_into_the_same_zone() {
+    let scene = Scene::in_zones(&["a", "b", "c", "d", "d"]).await;
+    let (full, empty) = scene.nodes().split_at(3);
+    empty.iter().for_each(Node::lose);
+    for index in 0..20 {
+        scene.put(&format!("{index}"), Duration::ZERO).await;
+    }
+    for index in 1..20 {
+        scene.delete(&format!("{index}")).await;
+    }
+    for node in full {
+        node.close().await;
+        node.free_bytes.set(0);
+        node.kill();
+    }
+    for node in scene.nodes() {
+        node.start().await;
+    }
+    sleep(61 * SECOND).await;
+    let (_, compactor) = scene.compactor(CompactorOptions { max_used: 0.99, ..options() }, 0.0);
+    for _ in 0..20 {
+        rounds(&compactor, 5).await;
+        check_copies(&scene, 1).await;
+    }
+    let left = scene.check(3).await;
+    assert!(left.iter().any(|offset| offset.shelf.get() > 3), "nothing has moved");
+}
