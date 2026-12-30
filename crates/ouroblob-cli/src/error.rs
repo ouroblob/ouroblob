@@ -30,6 +30,9 @@ pub(crate) enum Error {
     /// The node can't start or go on.
     #[error(transparent)]
     Node(#[from] ouroblob_node::Error),
+    /// The node can't serve its users.
+    #[error(transparent)]
+    Server(#[from] ouroblob_server::Error),
     /// The output can't be written.
     #[error("can't write the output: {0}")]
     Output(#[source] io::Error),

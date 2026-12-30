@@ -1,14 +1,19 @@
 use std::env;
 use std::fs;
 use std::net::Ipv6Addr;
+use std::net::SocketAddr;
 use std::num::NonZeroU16;
 use std::num::NonZeroU64;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::path::PathBuf;
+use std::thread;
 
 use ouroblob_meta::OxiaOptions;
 use ouroblob_node::NodeOptions;
+use ouroblob_server::ServerOptions;
 use ouroblob_types::NodeId;
+use rustix::system::uname;
 use serde::Deserialize;
 use serde::Deserializer;
 use serde::de::Error as _;
@@ -32,6 +37,35 @@ pub(crate) struct Config {
     /// For tests, and to try it out without disks to mount.
     #[serde(default)]
     allow_unmounted: bool,
+    /// Without it, the node only takes care of its disks.
+    server: Option<Listener>,
+}
+
+/// How users reach the node.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Listener {
+    #[serde(deserialize_with = "listen_address")]
+    listen: SocketAddr,
+    /// What they connect to, if that is another address.
+    #[serde(default, deserialize_with = "advertised_address")]
+    advertise: Option<String>,
+    /// The number of threads that serve them: one for each core if it is left out.
+    slots: Option<NonZeroUsize>,
+}
+
+impl Listener {
+    /// Where users reach the node. An address that stands for all of the machine says
+    /// nothing to others, so its name is told then.
+    fn address(&self) -> String {
+        match &self.advertise {
+            Some(address) => address.clone(),
+            None if self.listen.ip().is_unspecified() => {
+                format!("{}:{}", uname().nodename().to_string_lossy(), self.listen.port())
+            }
+            None => self.listen.to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -56,6 +90,16 @@ fn address<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Erro
         let expected = "expected a host and a port, such as `localhost:6648` or `[::1]:6648`";
         Err(D::Error::custom(format!("wrong address `{address}`, {expected}")))
     }
+}
+
+fn advertised_address<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    address(deserializer).map(Some)
+}
+
+fn listen_address<'de, D: Deserializer<'de>>(deserializer: D) -> Result<SocketAddr, D::Error> {
+    let address = SocketAddr::deserialize(deserializer)?;
+    // Nobody would know which one it gets
+    if address.port() == 0 { Err(D::Error::custom("port 0 can't be used")) } else { Ok(address) }
 }
 
 /// Whether it is a host, or an IPv6 address in brackets, with a port.
@@ -107,10 +151,17 @@ impl Config {
         NodeOptions {
             id: self.node_id().expect("it was checked when it was read"),
             zone: self.zone.clone(),
-            data_address: String::new(),
+            data_address: self.server.as_ref().map(Listener::address).unwrap_or_default(),
             dir: self.dir.clone(),
             allow_unmounted: self.allow_unmounted,
         }
+    }
+
+    /// How to serve users, if it does.
+    pub(crate) fn server(&self) -> Option<ServerOptions> {
+        let Listener { listen, slots, .. } = self.server.as_ref()?;
+        let cores = || thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
+        Some(ServerOptions { listen: *listen, slots: slots.unwrap_or_else(cores) })
     }
 }
 

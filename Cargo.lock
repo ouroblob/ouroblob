@@ -2238,6 +2238,7 @@ dependencies = [
  "futures-util",
  "ouroblob-meta",
  "ouroblob-node",
+ "ouroblob-server",
  "ouroblob-shelf",
  "ouroblob-test-oxia",
  "ouroblob-types",

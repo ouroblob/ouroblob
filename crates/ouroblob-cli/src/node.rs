@@ -11,6 +11,8 @@ use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
 use ouroblob_node::Ctl;
 use ouroblob_node::NodeOptions;
+use ouroblob_server::Server;
+use ouroblob_server::ServerOptions;
 
 use crate::config::Config;
 use crate::error::Error;
@@ -28,10 +30,14 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// Runs a node until a signal stops it. An error is why it can't go on.
 pub(crate) fn run(config: &Config) -> Result<(), Error> {
     let runtime = Runtime::new().map_err(Error::Runtime)?;
-    runtime.block_on(run_node(config.oxia(), config.node()))
+    runtime.block_on(run_node(config.oxia(), config.node(), config.server()))
 }
 
-async fn run_node(oxia: OxiaOptions, options: NodeOptions) -> Result<(), Error> {
+async fn run_node(
+    oxia: OxiaOptions,
+    options: NodeOptions,
+    listener: Option<ServerOptions>,
+) -> Result<(), Error> {
     let mut stop = pin!(stop_signal());
     let claimed_for = oxia.session_timeout + SESSION_GRACE;
     let connect = until_possible(claimed_for, async || Ok(OxiaMeta::connect(oxia.clone()).await?));
@@ -45,8 +51,25 @@ async fn run_node(oxia: OxiaOptions, options: NodeOptions) -> Result<(), Error> 
             return stopped.map(drop);
         }
     };
-    tracing::info!(node = %options.id, "the node runs");
-    let result = unless_stopped(stop, async { Err::<(), _>(ctl.run().await.into()) }).await;
+    let mut server = None;
+    let run = async {
+        if let Some(listener) = listener {
+            server = Some(Server::start(listener).await?);
+            tracing::info!(address = options.data_address, slots = listener.slots, "serves its users");
+        }
+        tracing::info!(node = %options.id, "the node runs");
+        let Some(server) = &mut server else { return Err::<(), Error>(ctl.run().await.into()) };
+        match select(pin!(ctl.run()), pin!(server.run(&ctl))).await {
+            Either::Left((error, _)) => Err(error.into()),
+            Either::Right((error, _)) => Err(error.into()),
+        }
+    };
+    let result = unless_stopped(stop, run).await;
+    if let Some(server) = server
+        && let Err(error) = server.stop(&ctl).await
+    {
+        tracing::warn!(%error, "the service has not stopped cleanly");
+    }
     if let Err(error) = ctl.stop().await {
         tracing::warn!(%error, "can't give up the claims");
     }

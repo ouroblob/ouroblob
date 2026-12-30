@@ -20,8 +20,9 @@ compio = { workspace = true, features = ["signal", "time"] }
 futures-util.workspace = true
 ouroblob-meta.workspace = true
 ouroblob-node.workspace = true
+ouroblob-server.workspace = true
 ouroblob-types.workspace = true
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["process", "system"] }
 serde.workspace = true
 thiserror.workspace = true
 tikv-jemallocator.workspace = true
