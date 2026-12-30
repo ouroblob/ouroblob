@@ -61,6 +61,8 @@ const SEARCH_EVERY: Duration = Duration::from_secs(10);
 const RETRY_EVERY: Duration = Duration::from_secs(10);
 /// How often to measure a shelf.
 const MEASURE_EVERY: Duration = Duration::from_secs(30);
+/// How long deleted volumes stay in the trash.
+const TRASH_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long to wait for a disk that is opened at the start or measured, and for
 /// the cluster state when the node stops.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -327,8 +329,8 @@ impl<M: Meta> Ctl<M> {
         }
     }
 
-    /// Measures a shelf, and reads its state again. A disk that hangs counts as
-    /// failing until it answers.
+    /// Measures a shelf, reads its state again, and empties its trash. A disk that hangs
+    /// counts as failing until it answers.
     async fn measure(&self, dir: &Path, shelf: &Shelf) {
         let mut measured = pin!(self.stats(dir, shelf));
         let result = loop {
@@ -349,7 +351,11 @@ impl<M: Meta> Ctl<M> {
             Err(error @ (Error::OtherDisk { .. } | Error::NotMounted { .. })) => self.note(dir, Err(error)),
             // The next search lets go of it
             Err(Error::Gone { .. }) => {}
-            result => self.note_stats(dir, result),
+            Err(error) => self.note_stats(dir, Err(error)),
+            Ok(stats) => {
+                self.note_stats(dir, Ok(stats));
+                clean_trash(shelf).await;
+            }
         }
     }
 
@@ -817,6 +823,17 @@ impl<M: Meta> Ctl<M> {
             started_ms: self.started_ms,
             ..NodeRecord::default()
         }
+    }
+}
+
+/// Removes old volumes from the trash of a shelf. If it can't, the next time will do.
+async fn clean_trash(shelf: &Shelf) {
+    let id = shelf.info().id;
+    match compio::time::timeout(PATIENCE, shelf.trash_clean(TRASH_AGE)).await {
+        Ok(Ok(0)) => {}
+        Ok(Ok(volumes)) => tracing::info!(shelf = %id, volumes, "emptied the trash"),
+        Ok(Err(error)) => tracing::debug!(shelf = %id, %error, "can't empty the trash"),
+        Err(_) => tracing::debug!(shelf = %id, "can't empty the trash: no answer"),
     }
 }
 
