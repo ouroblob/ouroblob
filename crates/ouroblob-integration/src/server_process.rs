@@ -76,6 +76,27 @@ impl ServerProcess {
         }
     }
 
+    /// Runs something else on its machine, such as what a person does with the disks.
+    ///
+    /// # Panics
+    ///
+    /// When the power is cut in the meantime.
+    pub async fn beside<T: 'static>(&self, work: impl Future<Output = T> + 'static) -> T {
+        let (done, result) = oneshot::channel();
+        let once = RefCell::new(Some((done, work)));
+        let main = move || {
+            let once = once.take();
+            async move {
+                if let Some((done, work)) = once {
+                    // The caller may be gone
+                    let _ = done.send(work.await);
+                }
+            }
+        };
+        Builder::new("beside").machine(self.machine()).spawn(main);
+        result.await.expect("the machine runs")
+    }
+
     /// Cuts the power of the machine, and starts it again.
     pub fn cut_power(&self) {
         machine::reboot(self.machine());
