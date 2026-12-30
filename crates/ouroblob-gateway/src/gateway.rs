@@ -17,11 +17,11 @@ use crate::address::Address;
 use crate::address::bucket_of_host;
 use crate::answer;
 use crate::answer::Answer;
+use crate::auth;
 use crate::auth::Keys;
 use crate::encoding::Query;
 use crate::encoding::decode_path;
 use crate::payload::Payload;
-use crate::presigned;
 use crate::request_body::RequestBody;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
@@ -112,9 +112,9 @@ impl<S: Store> Gateway<S> {
         let access = self.settings.keys.check(method, &decoded_path, &query, headers, SystemTime::now())?;
         let mut with_query = headers.clone();
         if access.is_presigned {
-            presigned::take_headers(&mut query, &mut with_query)?;
+            auth::take_headers(&mut query, &mut with_query)?;
         } else {
-            presigned::refuse_headers(&query)?;
+            auth::refuse_headers(&query)?;
         }
         let headers = &with_query;
         let address = Address::find(host, &decoded_path, self.settings.domain.as_deref())?;

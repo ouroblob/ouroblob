@@ -1,5 +1,5 @@
 use super::*;
-use crate::signature::Signer;
+use crate::auth::Signer;
 
 // The examples of uploads in chunks in the documentation of S3
 const SECRET: &str = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";

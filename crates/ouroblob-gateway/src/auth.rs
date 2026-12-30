@@ -1,22 +1,27 @@
 use std::collections::HashMap;
+use std::fmt;
 use std::time::Duration;
 use std::time::SystemTime;
 
+use hmac::Hmac;
+use hmac::Mac;
 use hyper::HeaderMap;
 use hyper::Method;
 use hyper::header::AUTHORIZATION;
+use hyper::header::HeaderName;
+use hyper::header::HeaderValue;
+use sha2::Digest;
+use sha2::Sha256;
 
 use crate::AccessKey;
-use crate::content::ChunkSigner;
-use crate::content::Content;
 use crate::encoding::Query;
+use crate::encoding::encode_path;
+use crate::encoding::encode_query;
+use crate::encoding::hex;
 use crate::encoding::parse_basic;
+use crate::encoding::unhex;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
-use crate::signature::ALGORITHM;
-use crate::signature::SIGNATURE_PARAMETER;
-use crate::signature::Signer;
-use crate::signature::hash_request;
 
 /// How wrong the clock of a client may be.
 const MAX_SKEW: Duration = Duration::from_secs(15 * 60);
@@ -198,6 +203,259 @@ fn other_algorithm() -> S3Error {
         Code::InvalidRequest,
         format!("This way of signing is not supported. Please use {ALGORITHM}."),
     )
+}
+
+/// What all signatures and their keys start with.
+pub(crate) const ALGORITHM: &str = "AWS4-HMAC-SHA256";
+/// The query parameter that has the signature, and so isn't signed.
+pub(crate) const SIGNATURE_PARAMETER: &str = "X-Amz-Signature";
+
+/// Checks signatures of version 4: those of one key, at one time.
+#[derive(Clone)]
+pub(crate) struct Signer {
+    key: Hmac<Sha256>,
+    /// What the text to sign has after its kind: the time and the scope.
+    context: String,
+}
+
+impl Signer {
+    /// `time` is such as `20130524T000000Z`.
+    pub(crate) fn new(secret_key: &str, time: &str, region: &str) -> Self {
+        let date = time.split('T').next().unwrap_or_default();
+        let mut key = mac(format!("AWS4{secret_key}").as_bytes());
+        for text in [date, region, "s3", "aws4_request"] {
+            key.update(text.as_bytes());
+            key = mac(&key.finalize().into_bytes());
+        }
+        Self { key, context: format!("{time}\n{date}/{region}/s3/aws4_request") }
+    }
+
+    fn mac(&self, kind: &str, text: &str) -> Hmac<Sha256> {
+        self.key.clone().chain_update(format!("{kind}\n{}\n{text}", self.context))
+    }
+
+    /// Signs a text of that kind.
+    #[cfg(test)]
+    pub(crate) fn sign(&self, kind: &str, text: &str) -> String {
+        hex(self.mac(kind, text).finalize().into_bytes())
+    }
+
+    /// Whether `signature` is right for a text of that kind. How long it takes doesn't
+    /// tell how much of it is right.
+    pub(crate) fn verify(&self, kind: &str, text: &str, signature: &str) -> bool {
+        unhex::<32>(signature).is_some_and(|signature| self.mac(kind, text).verify_slice(&signature).is_ok())
+    }
+}
+
+fn mac(key: &[u8]) -> Hmac<Sha256> {
+    Hmac::new_from_slice(key).expect("a key can have any length")
+}
+
+/// Returns the hash of what a client signs of a request. `path` and `query` are
+/// decoded, and `content` is what the client says about the body.
+pub(crate) fn hash_request(
+    method: &Method,
+    path: &str,
+    query: &Query,
+    headers: &HeaderMap,
+    signed_headers: &[&str],
+    content: &str,
+) -> String {
+    let mut pairs: Vec<_> = (query.iter().filter(|(name, _)| *name != SIGNATURE_PARAMETER))
+        .map(|(name, value)| (encode_query(name), encode_query(value)))
+        .collect();
+    pairs.sort();
+    let pairs: Vec<_> = pairs.into_iter().map(|(name, value)| format!("{name}={value}")).collect();
+    let mut hash = Sha256::new();
+    hash.update(format!("{method}\n{}\n{}\n", encode_path(path), pairs.join("&")));
+    for name in signed_headers {
+        hash.update(format!("{name}:"));
+        for (index, value) in headers.get_all(*name).iter().enumerate() {
+            hash.update(if index > 0 { "," } else { "" });
+            hash.update(without_extra_spaces(value.as_bytes()));
+        }
+        hash.update("\n");
+    }
+    hash.update(format!("\n{}\n{content}", signed_headers.join(";")));
+    hex(hash.finalize())
+}
+
+/// Removes spaces at the start and the end, and makes several into one.
+fn without_extra_spaces(value: &[u8]) -> Vec<u8> {
+    let words: Vec<_> = value.split(|byte| *byte == b' ').filter(|word| !word.is_empty()).collect();
+    words.join(&b' ')
+}
+
+/// What a signature says about the body of a request.
+#[derive(Debug)]
+pub(crate) enum Content {
+    /// Nothing.
+    Unsigned,
+    /// Its hash.
+    Hash([u8; 32]),
+    /// It is in chunks, maybe with trailers. If the client signs them, this checks it.
+    Chunks { signer: Option<ChunkSigner>, trailers: bool },
+}
+
+impl Content {
+    pub(crate) const UNSIGNED: &str = "UNSIGNED-PAYLOAD";
+
+    /// Reads what the `x-amz-content-sha256` header says.
+    pub(crate) fn parse(text: &str, signer: ChunkSigner) -> Result<Self, S3Error> {
+        match text {
+            Self::UNSIGNED => Ok(Self::Unsigned),
+            "STREAMING-UNSIGNED-PAYLOAD-TRAILER" => Ok(Self::Chunks { signer: None, trailers: true }),
+            "STREAMING-AWS4-HMAC-SHA256-PAYLOAD" => {
+                Ok(Self::Chunks { signer: Some(signer), trailers: false })
+            }
+            "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER" => {
+                Ok(Self::Chunks { signer: Some(signer), trailers: true })
+            }
+            _ => unhex(text).map(Self::Hash).ok_or_else(Self::wrong),
+        }
+    }
+
+    /// The error when the header can't be read.
+    pub(crate) fn wrong() -> S3Error {
+        S3Error::invalid_argument(
+            "x-amz-content-sha256 must be UNSIGNED-PAYLOAD, STREAMING-UNSIGNED-PAYLOAD-TRAILER, \
+             STREAMING-AWS4-HMAC-SHA256-PAYLOAD, STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER or a SHA-256.",
+        )
+    }
+}
+
+/// Checks the signatures of chunks. Each covers the one before.
+pub(crate) struct ChunkSigner {
+    signer: Signer,
+    previous: String,
+}
+
+impl ChunkSigner {
+    /// `signature` is that of the request.
+    pub(crate) fn new(signer: Signer, signature: &str) -> Self {
+        Self { signer, previous: signature.to_owned() }
+    }
+
+    /// Whether a chunk whose data has this hash comes next.
+    pub(crate) fn verify_chunk(&mut self, hash: Sha256, signature: &str) -> bool {
+        let empty = hex(Sha256::digest(""));
+        self.verify("AWS4-HMAC-SHA256-PAYLOAD", &format!("{empty}\n{}", hex(hash.finalize())), signature)
+    }
+
+    /// Whether these trailers come next, each written as `name:value` and a line feed.
+    pub(crate) fn verify_trailers(&mut self, trailers: &str, signature: &str) -> bool {
+        self.verify("AWS4-HMAC-SHA256-TRAILER", &hex(Sha256::digest(trailers)), signature)
+    }
+
+    fn verify(&mut self, kind: &str, text: &str, signature: &str) -> bool {
+        let is_right = self.signer.verify(kind, &format!("{}\n{text}", self.previous), signature);
+        signature.clone_into(&mut self.previous);
+        is_right
+    }
+}
+
+impl fmt::Debug for ChunkSigner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChunkSigner").finish_non_exhaustive()
+    }
+}
+
+const PREFIX: &str = "x-amz-";
+
+/// The parameters that are about the signature itself, without the prefix.
+const OF_SIGNATURE: [&str; 8] = [
+    "algorithm",
+    "content-sha256",
+    "credential",
+    "date",
+    "expires",
+    "security-token",
+    "signature",
+    "signedheaders",
+];
+
+/// The headers that can be in a URL, without the prefix: those that do something here or
+/// are refused, and those that change nothing. A `-` at the end stands for any more.
+const KNOWN: [&str; 30] = [
+    "acl",
+    "bucket-object-lock-enabled",
+    "checksum-",
+    "copy-source",
+    "copy-source-",
+    "decoded-content-length",
+    "expected-bucket-owner",
+    "grant-",
+    "if-match-last-modified-time",
+    "if-match-size",
+    "max-parts",
+    "meta-",
+    "metadata-directive",
+    "mp-object-size",
+    "object-attributes",
+    "object-lock-",
+    "object-ownership",
+    "optional-object-attributes",
+    "part-number-marker",
+    "request-payer",
+    "sdk-checksum-algorithm",
+    "server-side-encryption",
+    "server-side-encryption-",
+    "source-expected-bucket-owner",
+    "storage-class",
+    "tagging",
+    "tagging-directive",
+    "trailer",
+    "user-agent",
+    "website-redirect-location",
+];
+
+/// Takes the headers out of the query of a presigned URL, and adds them to the others, as
+/// they mean the same there. Refuses those that nobody knows, and those that say something
+/// else than a header.
+pub(crate) fn take_headers(query: &mut Query, headers: &mut HeaderMap) -> Result<(), S3Error> {
+    for (name, value) in query.take_all(|name| amz_name(name).is_some()) {
+        let name = name.to_ascii_lowercase();
+        let short = &name[PREFIX.len()..];
+        let same = |header: &HeaderValue| header.as_bytes() == value.as_bytes();
+        if headers.contains_key(&name) {
+            if !headers.get_all(&name).iter().all(same) {
+                let message = format!("{name} is there twice, with different values.");
+                return Err(S3Error::invalid_argument(message));
+            }
+            continue;
+        }
+        if OF_SIGNATURE.contains(&short) {
+            continue;
+        }
+        let is_known = |known: &str| {
+            known == short || known.ends_with('-') && short.starts_with(known) && known != short
+        };
+        if !KNOWN.into_iter().any(is_known) {
+            return Err(S3Error::not_implemented(&format!("The query parameter {name}")));
+        }
+        let wrong = |_| S3Error::invalid_argument(format!("The value of {name} can't be a header."));
+        let value = HeaderValue::from_bytes(value.as_bytes()).map_err(wrong)?;
+        let name = HeaderName::try_from(&name)
+            .map_err(|_| S3Error::invalid_argument("A query parameter can't be a header."))?;
+        headers.insert(name, value);
+    }
+    Ok(())
+}
+
+/// Refuses headers in the query of any other request, as they would mean nothing.
+pub(crate) fn refuse_headers(query: &Query) -> Result<(), S3Error> {
+    match query.iter().find(|(name, _)| amz_name(name).is_some()) {
+        None => Ok(()),
+        Some((name, _)) => {
+            Err(S3Error::invalid_argument(format!("{name} can only be in the query of a presigned URL.")))
+        }
+    }
+}
+
+/// Returns a name without the prefix, if it has it.
+fn amz_name(name: &str) -> Option<&str> {
+    let (prefix, rest) = name.split_at_checked(PREFIX.len())?;
+    prefix.eq_ignore_ascii_case(PREFIX).then_some(rest)
 }
 
 #[cfg(test)]

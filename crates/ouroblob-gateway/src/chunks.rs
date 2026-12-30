@@ -2,7 +2,7 @@ use bytes::Bytes;
 use sha2::Digest;
 use sha2::Sha256;
 
-use crate::content::ChunkSigner;
+use crate::auth::ChunkSigner;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
 

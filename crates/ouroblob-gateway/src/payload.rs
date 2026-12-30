@@ -6,10 +6,10 @@ use md5::Digest;
 use md5::Md5;
 use sha2::Sha256;
 
+use crate::auth::Content;
 use crate::checksum::Checksum;
 use crate::checksum::Sum;
 use crate::chunks::Chunks;
-use crate::content::Content;
 use crate::request_body::RequestBody;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
