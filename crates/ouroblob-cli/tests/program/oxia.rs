@@ -116,3 +116,18 @@ fn test_two_nodes_with_the_same_id() {
     assert_eq!(last, "ouroblob: another process runs as node 4");
     assert_eq!(second.exit().code(), Some(1));
 }
+
+#[compio::test]
+async fn test_a_closed_terminal_leaves_no_claim() {
+    let client = OxiaClient::builder().service_address(address()).build().await.expect("connects");
+    let mut node = start(5, Path::new("/missing"));
+    node.wait_for("the node runs");
+    let keys = ["node:online:00000000000000000005"];
+    assert_eq!(present(&client, keys).await, [true]);
+    node.signal(Signal::HUP);
+    node.wait_for("stop, as a signal says");
+    // Both the shell and the kernel can send one
+    node.signal(Signal::HUP);
+    assert_eq!(node.exit().code(), Some(0));
+    assert_eq!(present(&client, keys).await, [false]);
+}

@@ -36,11 +36,16 @@ pub struct Node {
 impl Node {
     /// Starts a node with that config.
     pub fn start(config: &str) -> Self {
+        Self::start_as(program(), config)
+    }
+
+    /// Starts a node with that config, as `program`.
+    pub fn start_as(mut program: Command, config: &str) -> Self {
         let temp = tempfile::tempdir().expect("a temporary directory");
         let path = temp.path().join("node.toml");
         fs::write(&path, config).expect("writes the config");
         let mut child =
-            program().arg("node").arg(path).stderr(Stdio::piped()).spawn().expect("starts the program");
+            program.arg("node").arg(path).stderr(Stdio::piped()).spawn().expect("starts the program");
         let stderr = BufReader::new(child.stderr.take().expect("it is piped"));
         let (sender, logs) = mpsc::channel();
         thread::spawn(move || stderr.lines().map_while(Result::ok).try_for_each(|line| sender.send(line)));
@@ -62,6 +67,11 @@ impl Node {
 
     pub fn signal(&self, signal: Signal) {
         kill_process(Pid::from_child(&self.child), signal).expect("the process is there");
+    }
+
+    /// Whether the process goes on.
+    pub fn runs(&mut self) -> bool {
+        self.child.try_wait().expect("its status").is_none()
     }
 
     /// Waits for the end of the process.
