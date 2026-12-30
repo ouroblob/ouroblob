@@ -120,9 +120,13 @@ impl Part {
     }
 }
 
+/// The last millisecond of the year 9999. Later ones, as in a damaged record, can't be written
+/// as a date.
+const LAST_MS: u64 = 253_402_300_799_999;
+
 /// Returns the time that is so many milliseconds after 1970.
 pub(crate) fn time(ms: u64) -> SystemTime {
-    UNIX_EPOCH + Duration::from_millis(ms)
+    UNIX_EPOCH + Duration::from_millis(ms.min(LAST_MS))
 }
 
 /// What to store with an object, and when.
@@ -194,3 +198,7 @@ pub struct UploadOptions {
     /// What the user says about it.
     pub metadata: Headers,
 }
+
+#[cfg(test)]
+#[path = "tests/object.rs"]
+mod tests;
