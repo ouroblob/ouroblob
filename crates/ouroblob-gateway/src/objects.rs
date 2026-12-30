@@ -31,6 +31,7 @@ impl<S: Store> Gateway<S> {
         name: &str,
         call: Call<'_>,
     ) -> Result<Answer, S3Error> {
+        unsupported::check_query(call.query)?;
         match *call.method {
             Method::PUT => self.put_object(bucket, name, call).await,
             Method::DELETE => self.delete_object(bucket, name, &call).await,

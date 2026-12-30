@@ -78,6 +78,7 @@ impl<S: Store> Gateway<S> {
                 Ok(answer)
             }
             Method::DELETE => {
+                unsupported::check_query(call.query)?;
                 self.store.bucket_delete(bucket).await?;
                 Ok(answer::empty(StatusCode::NO_CONTENT))
             }
@@ -86,6 +87,7 @@ impl<S: Store> Gateway<S> {
     }
 
     async fn create_bucket(&self, bucket: &str, call: Call<'_>) -> Result<Answer, S3Error> {
+        unsupported::check_query(call.query)?;
         unsupported::check_headers(call.headers)?;
         if call.payload.size() > 0 {
             xml_request::read::<CreateBucketConfiguration>(call.payload).await?;
