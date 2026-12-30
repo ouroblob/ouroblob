@@ -12,4 +12,6 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+ouroblob-meta.workspace = true
 ouroblob-types.workspace = true
+thiserror.workspace = true

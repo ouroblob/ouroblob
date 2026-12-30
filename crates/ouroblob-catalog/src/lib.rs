@@ -1,7 +1,11 @@
 //! The buckets, objects and uploads of ouroblob, and where their data is.
 
+mod error;
+mod owner;
 mod record;
 
+pub use error::Error;
+pub use owner::ChunkOwner;
 pub use record::BucketRecord;
 pub use record::Chunk;
 pub use record::Contents;

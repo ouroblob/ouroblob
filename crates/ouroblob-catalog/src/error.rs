@@ -1,0 +1,72 @@
+use ouroblob_types::Uuid;
+
+/// Why an operation on the catalog failed.
+#[must_use]
+#[non_exhaustive]
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The name breaks the rules of S3 for buckets.
+    #[error("{name:?} can't be the name of a bucket")]
+    InvalidBucketName {
+        /// The name.
+        name: String,
+    },
+    /// The name of an object is empty or longer than 1024 bytes.
+    #[error("the name of an object has 1 to 1024 bytes, not {length}")]
+    InvalidObjectName {
+        /// How many bytes it has.
+        length: usize,
+    },
+    /// There is no such bucket.
+    #[error("there is no bucket {bucket}")]
+    NoSuchBucket {
+        /// The bucket.
+        bucket: String,
+    },
+    /// The bucket is there already.
+    #[error("bucket {bucket} exists")]
+    BucketExists {
+        /// The bucket.
+        bucket: String,
+    },
+    /// The bucket has objects, or uploads that are neither completed nor aborted.
+    #[error("bucket {bucket} is not empty")]
+    BucketNotEmpty {
+        /// The bucket.
+        bucket: String,
+    },
+    /// The object isn't as the condition wants it.
+    #[error("the condition isn't met: the etag of the object is {found:?}")]
+    ConditionFailed {
+        /// The etag of the object that is there, if there is one.
+        found: Option<String>,
+    },
+    /// There is no such upload, or not any more.
+    #[error("there is no upload {upload}")]
+    NoSuchUpload {
+        /// The upload.
+        upload: Uuid,
+    },
+    /// The number of a part isn't from 1 to 10000.
+    #[error("the number of a part is from 1 to 10000, not {number}")]
+    InvalidPartNumber {
+        /// The number.
+        number: u32,
+    },
+    /// An upload can't be completed with a part that isn't there or has another
+    /// etag.
+    #[error("the upload has no part {number} with this etag")]
+    InvalidPart {
+        /// The number of the part.
+        number: u32,
+    },
+    /// An upload can't be completed without parts, or with parts out of order.
+    #[error("the parts must be in ascending order, and at least one")]
+    InvalidPartOrder,
+    /// The text isn't the owner of a chunk.
+    #[error("{0:?} is not the owner of a chunk")]
+    InvalidOwner(String),
+    /// The store of the catalog failed.
+    #[error(transparent)]
+    Meta(#[from] ouroblob_meta::Error),
+}
