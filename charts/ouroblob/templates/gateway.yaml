@@ -54,14 +54,11 @@ spec:
             {{- end }}
           ports:
             - {name: s3, containerPort: 9000}
+          # It listens once it reaches Oxia. There is no check that restarts it: that would end
+          # one that waits for Oxia, or has as many connections as it may have
           readinessProbe:
             httpGet: {path: /-/healthy, port: s3}
             periodSeconds: 5
-          livenessProbe:
-            httpGet: {path: /-/healthy, port: s3}
-            initialDelaySeconds: 30
-            timeoutSeconds: 10
-            failureThreshold: 6
           lifecycle:
             # Until the service sends nothing new to it
             preStop: {sleep: {seconds: 5}}
