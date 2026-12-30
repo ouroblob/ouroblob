@@ -315,3 +315,73 @@ async fn test_a_cancelled_close_goes_on() {
     assert!(Volume::inspect(Path::new("/3.vol"), UUID, ID).await.expect("inspects it").1);
     log.check(&open("/3.vol").await.expect("opens it"), true).await;
 }
+
+#[compio_sim::test]
+async fn test_a_full_disk_stops_the_volume() {
+    let disk = Disk::current();
+    let volume = create("/3.vol").await.expect("creates it");
+    let log = Log::default();
+    log.write(&volume, 100).await.expect("writes it");
+    disk.set_capacity(disk.usage() + 5000);
+    let error = log.write(&volume, 5000).await.expect_err("the disk is full");
+    assert!(matches!(error, Error::Io { .. }), "{error}");
+    disk.set_capacity(None);
+    let error = log.write(&volume, 100).await.expect_err("a write failed");
+    assert!(matches!(error, Error::NotWritable { .. }), "{error}");
+    log.check(&volume, true).await;
+}
+
+#[compio_sim::test]
+async fn test_reads_from_a_bad_disk_give_no_wrong_data() {
+    let disk = Disk::current();
+    let log = Rc::default();
+    work("/3.vol", &log).await.expect("nothing fails");
+    let volume = open("/3.vol").await.expect("opens it");
+    // The bit may also be in an owner, which isn't checked
+    disk.set_faults(DiskFaults::new().bit_flip(0.8));
+    for chunk in log.chunks.borrow_mut().iter_mut() {
+        chunk.synced = false;
+    }
+    for _ in 0..5 {
+        log.check(&volume, false).await;
+    }
+    disk.set_faults(DiskFaults::new());
+    log.check(&volume, true).await;
+
+    let first = log.chunks.borrow()[0].offset;
+    disk.latent_error("/3.vol", first.position, 1).expect("it is there");
+    let error = volume.read(first).await.expect_err("the disk can't read it");
+    assert!(matches!(error, Error::Io { .. }), "{error}");
+}
+
+#[compio_sim::test]
+async fn test_no_more_is_read_than_needed() {
+    let disk = Disk::current();
+    let block = 64 * 1024;
+    let volume = create("/3.vol").await.expect("creates it");
+    let log = Log::default();
+    log.write(&volume, 5000).await.expect("writes it");
+    log.write(&volume, 10 * block as usize).await.expect("writes it");
+    let (small, large) = (log.chunks.borrow()[0].offset, log.chunks.borrow()[1].offset);
+    let reads = OpFilter::any().kinds([DiskOp::Read]);
+
+    let before = disk.ops(&reads);
+    volume.read(small).await.expect("reads it");
+    volume.read_range(large, 5..block).await.expect("reads it");
+    assert_eq!(disk.ops(&reads) - before, 2, "one each");
+
+    let before = disk.trace("/3.vol").len();
+    volume.read_range(large, 5 * block + 1..5 * block + 2).await.expect("reads it");
+    let trace = disk.trace("/3.vol").split_off(before);
+    let sizes: Vec<_> = trace.iter().map(|read| read.len.expect("a read has it")).collect();
+    assert_eq!(trace.len(), 2);
+    assert_eq!(trace[0].at, trace[1].at, "at the same time");
+    assert!(sizes.iter().sum::<usize>() < 2 * block as usize, "{sizes:?}");
+
+    // Bad bytes right after the block, which were read with it
+    let after = large.position + 64 + 10 * 4 + 6 * block;
+    disk.latent_error("/3.vol", after, 1).expect("it is there");
+    volume.read_range(large, 5 * block + 1..5 * block + 2).await.expect("doesn't need them");
+    let error = volume.read_range(large, 6 * block..6 * block + 1).await.expect_err("needs them");
+    assert!(matches!(error, Error::Io { .. }), "{error}");
+}
