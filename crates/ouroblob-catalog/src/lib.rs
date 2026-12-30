@@ -1,12 +1,11 @@
 //! The buckets, objects and uploads of ouroblob, and where their data is.
 
-#![allow(dead_code, reason = "the catalog isn't complete yet")]
-
 mod bucket;
 mod catalog;
 mod chunk;
 mod encoding;
 mod error;
+mod implementation;
 mod key;
 mod list;
 mod object;
@@ -21,6 +20,9 @@ pub use catalog::Condition;
 pub use catalog::ObjectPage;
 pub use catalog::Read;
 pub use error::Error;
+pub use implementation::MemoryCatalog;
+#[cfg(not(compio_sim))]
+pub use implementation::OxiaCatalog;
 pub use owner::ChunkOwner;
 pub use record::BucketRecord;
 pub use record::Chunk;

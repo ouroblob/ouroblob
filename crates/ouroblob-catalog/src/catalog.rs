@@ -224,8 +224,9 @@ pub trait Catalog {
     /// # Errors
     ///
     /// When there is no such upload, a part isn't there or has another etag, they
-    /// aren't in order, the condition isn't met, or the store fails. Unless the
-    /// store failed, the upload stays as it is.
+    /// aren't in order, the condition isn't met, or the store fails. If the store
+    /// has failed, or two do this at once, then it can happen that the upload can only
+    /// be completed any more. In all other cases it stays as it is.
     #[allow(clippy::too_many_arguments, reason = "each of them is something else")]
     async fn upload_complete(
         &self,
@@ -243,12 +244,15 @@ pub trait Catalog {
     ///
     /// # Errors
     ///
-    /// When there is no such upload, or the store fails.
+    /// When there is no such upload, somebody completes it, or the store fails.
     async fn upload_abort(&self, bucket: &str, name: &str, upload: Uuid) -> Result<(), Error>;
 
     /// Deletes the parts that belong to no upload and no object and are older than
-    /// `min_age`, and returns how many. Processes that stop at the wrong moment
-    /// leave them. It reads all parts there are.
+    /// `min_age`, and returns how many. It also ends uploads that somebody has begun
+    /// to complete so long ago. Processes that stop at the wrong moment leave them.
+    /// It reads all parts there are.
+    ///
+    /// No commit may take as long as `min_age`: a day is a good choice.
     ///
     /// # Errors
     ///
