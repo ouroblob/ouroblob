@@ -92,6 +92,9 @@ pub struct Shelf(Arc<Inner>);
 struct Inner {
     dir: PathBuf,
     info: ShelfInfo,
+    /// The first id that this process gives out. Nobody writes to a volume with
+    /// a lower one any more.
+    first_new: u64,
     next_volume: AtomicU64,
     _lock: Lock,
 }
@@ -147,6 +150,7 @@ impl Shelf {
         Ok(Self(Arc::new(Inner {
             dir: dir.to_path_buf(),
             info: ShelfInfo { id: meta.id, uuid: meta.uuid, disk: meta.disk },
+            first_new: highest + 1,
             next_volume: AtomicU64::new(highest + 1),
             _lock: lock,
         })))
@@ -236,6 +240,53 @@ impl Shelf {
             }
         }
         Ok(volumes)
+    }
+
+    /// Moves a volume to the trash. It is there for good when this returns.
+    ///
+    /// It must be closed, unless it was left by an earlier process, which can't
+    /// write to it any more.
+    ///
+    /// After an error or a crash, call it again: a volume that is in the trash
+    /// already is fine.
+    ///
+    /// # Errors
+    ///
+    /// When the shelf has no such volume, not even in the trash, or the file
+    /// can't be moved. When it isn't closed.
+    pub async fn delete_volume(&self, id: VolumeId) -> Result<(), Error> {
+        if id.get() >= self.0.first_new {
+            match self.inspect(id).await {
+                Ok(VolumeInfo { closed: false, .. }) => {
+                    return Err(Error::NotClosed { dir: self.0.dir.clone(), id });
+                }
+                // It may be in the trash already
+                Ok(_) | Err(Error::NoVolume { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let (volumes, trash) = (self.0.dir.join(VOLUMES), self.0.dir.join(TRASH));
+        let (path, trashed) = (volumes.join(volume_name(id)), trash.join(volume_name(id)));
+        match compio::fs::rename(&path, &trashed).await {
+            // After a crash the file may have both names, and then the rename
+            // does nothing
+            Ok(()) => directory::remove_file(&path).await.map_err(Error::io(&path))?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                match compio::fs::metadata(&trashed).await {
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        return Err(Error::NoVolume { dir: self.0.dir.clone(), id });
+                    }
+                    Err(error) => return Err(Error::io(trashed)(error)),
+                }
+            }
+            Err(error) => return Err(Error::io(path)(error)),
+        }
+        // The new name first: a crash must not leave the file without one
+        for dir in [trash, volumes] {
+            directory::sync(&dir).await.map_err(Error::io(&dir))?;
+        }
+        Ok(())
     }
 
     async fn inspect(&self, id: VolumeId) -> Result<VolumeInfo, Error> {

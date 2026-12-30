@@ -67,6 +67,14 @@ pub enum Error {
         /// The volume.
         id: VolumeId,
     },
+    /// The volume may still be written to.
+    #[error("volume {id} of {} is not closed", dir.display())]
+    NotClosed {
+        /// The directory of the shelf.
+        dir: PathBuf,
+        /// The volume.
+        id: VolumeId,
+    },
     /// No chunk starts at the offset. Either the offset is wrong, or the file
     /// lost what was there.
     #[error("no chunk at {offset}")]
