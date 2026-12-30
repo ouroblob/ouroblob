@@ -2257,6 +2257,7 @@ dependencies = [
  "futures-util",
  "ouroblob-meta",
  "ouroblob-test-oxia",
+ "ouroblob-test-random",
  "ouroblob-types",
  "prost 0.14.6",
  "thiserror 2.0.27",
@@ -2405,6 +2406,7 @@ dependencies = [
  "futures-util",
  "lru",
  "ouroblob-test-oxia",
+ "ouroblob-test-random",
  "ouroblob-types",
  "oxia-client",
  "prost 0.14.6",
@@ -2493,6 +2495,7 @@ dependencies = [
  "crc32c",
  "futures-channel",
  "futures-util",
+ "ouroblob-test-random",
  "ouroblob-types",
  "rustix",
  "tempfile",
@@ -2513,6 +2516,13 @@ version = "0.1.0"
 dependencies = [
  "testcontainers",
  "uuid",
+]
+
+[[package]]
+name = "ouroblob-test-random"
+version = "0.1.0"
+dependencies = [
+ "fastrand",
 ]
 
 [[package]]
