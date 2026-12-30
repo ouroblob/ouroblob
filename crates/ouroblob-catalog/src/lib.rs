@@ -3,6 +3,7 @@
 mod archive;
 mod bucket;
 mod catalog;
+mod check;
 mod chunk;
 mod encoding;
 mod error;
@@ -28,6 +29,9 @@ pub use catalog::Condition;
 pub use catalog::ObjectPage;
 pub use catalog::Read;
 pub use catalog::WalkPage;
+pub use check::Checks;
+pub use check::RunningCheck;
+pub use check::ShelfCheck;
 pub use error::Error;
 pub use expiry::ExpiryRule;
 pub use group::GroupRecord;
