@@ -3,6 +3,14 @@ use std::io::Write;
 use std::net::TcpStream;
 use std::time::Duration;
 
+use futures_rustls::TlsConnector;
+use futures_rustls::rustls::ClientConfig;
+use futures_rustls::rustls::RootCertStore;
+use futures_util::AsyncReadExt;
+use futures_util::AsyncWriteExt;
+use rcgen::CertifiedKey;
+use rcgen::generate_simple_self_signed;
+
 use super::*;
 use crate::memory::MemoryStore;
 
@@ -127,4 +135,71 @@ async fn test_a_client_that_asks_first_sends_no_body_in_vain() {
     let request = "PUT /bucket/a HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nExpect: 100-continue\r\n\r\n";
     let answer = ask(&mut connect(&server), request, "</Error>");
     assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+}
+
+fn certificate() -> ServerCertificate {
+    let CertifiedKey { cert, signing_key } =
+        generate_simple_self_signed(["s3.test".to_owned()]).expect("makes it");
+    ServerCertificate { certificate: cert.pem().into(), key: signing_key.serialize_pem().into() }
+}
+
+/// Asks over TLS whether the server is healthy, and trusts only that certificate.
+async fn ask_encrypted(server: &Server, trusted: &ServerCertificate) -> io::Result<String> {
+    let mut roots = RootCertStore::empty();
+    let trusted = CertificateDer::from_pem_slice(&trusted.certificate).expect("it is one");
+    roots.add(trusted).expect("it is one");
+    #[allow(deprecated, reason = "as in the server")]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions();
+    let config = config.expect("they fit").with_root_certificates(roots).with_no_client_auth();
+    let stream = Box::pin(AsyncStream::new(compio::net::TcpStream::connect(server.address()).await?));
+    let name = "s3.test".try_into().expect("a name");
+    let mut stream = TlsConnector::from(Arc::new(config)).connect(name, stream).await?;
+    let request = HEALTHY.replace("Host: a", "Host: a\r\nConnection: close");
+    stream.write_all(request.as_bytes()).await?;
+    stream.flush().await?;
+    let mut answer = String::new();
+    // The server says that it is the end: otherwise this fails
+    stream.read_to_string(&mut answer).await?;
+    Ok(answer)
+}
+
+#[compio::test]
+async fn test_with_a_certificate_connections_are_encrypted() {
+    let (first, second) = (certificate(), certificate());
+    let mut options = options(2);
+    options.certificate = Some(first.clone());
+    let server = start(options).await;
+    let answer = ask_encrypted(&server, &first).await.expect("it trusts it");
+    assert!(answer.starts_with("HTTP/1.1 200 OK") && answer.ends_with("ok\n"), "{answer}");
+    ask_encrypted(&server, &second).await.expect_err("it is another one");
+
+    // Whoever doesn't know that gets no answer, and holds nobody up
+    let mut plain = connect(&server);
+    plain.write_all(HEALTHY.as_bytes()).expect("sends");
+    let mut answer = Vec::new();
+    let _ = plain.read_to_end(&mut answer);
+    assert!(!answer.starts_with(b"HTTP"));
+    let _silent = connect(&server);
+
+    // A new certificate
+    let mixed = ServerCertificate { key: first.key.clone(), ..second.clone() };
+    assert!(matches!(server.set_certificate(&mixed), Err(Error::Certificate(_))));
+    ask_encrypted(&server, &first).await.expect("the first one stays");
+    server.set_certificate(&second).expect("they belong together");
+    ask_encrypted(&server, &second).await.expect("it trusts it");
+    ask_encrypted(&server, &first).await.expect_err("it is another one now");
+    server.stop().await;
+}
+
+#[compio::test]
+async fn test_a_wrong_certificate_is_an_error() {
+    for (certificate, key) in
+        [(&b""[..], &b""[..]), (&certificate().certificate, b"a"), (b"a", &certificate().key)]
+    {
+        let mut options = options(1);
+        options.certificate = Some(ServerCertificate { certificate: certificate.into(), key: key.into() });
+        let error = Server::start(options, async || Ok(MemoryStore::new())).await.expect_err("it is wrong");
+        assert!(matches!(error, Error::Certificate(_)), "{error}");
+    }
 }

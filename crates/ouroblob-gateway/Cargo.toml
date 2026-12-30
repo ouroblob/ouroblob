@@ -40,5 +40,6 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
+rcgen.workspace = true
 compio = { workspace = true, features = ["macros"] }
 ouroblob-test-random.workspace = true
