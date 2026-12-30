@@ -48,3 +48,7 @@ pub use record::ShelfStatus;
 pub use records::RecordVersion;
 pub use records::Records;
 pub use records::StoredRecord;
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/random.rs"]
+mod random;
