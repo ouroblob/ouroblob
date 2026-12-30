@@ -2344,6 +2344,7 @@ dependencies = [
  "grpc-compio",
  "ouroblob-catalog",
  "ouroblob-meta",
+ "ouroblob-proto",
  "ouroblob-types",
  "thiserror 2.0.27",
 ]
