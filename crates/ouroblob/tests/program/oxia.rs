@@ -1,6 +1,5 @@
-//! These need an Oxia server that no other run has used: `just oxia-test`.
+//! They need Docker, for an Oxia server.
 
-use std::env;
 use std::path::Path;
 use std::time::Duration;
 use std::time::Instant;
@@ -8,13 +7,10 @@ use std::time::Instant;
 use ::oxia::OxiaClient;
 use ::oxia::OxiaError;
 use ouroblob_shelf::FileSystem;
+use ouroblob_test_oxia::address;
 use rustix::process::Signal;
 
 use crate::process::Node;
-
-fn address() -> String {
-    env::var("OUROBLOB_TEST_OXIA").expect("OUROBLOB_TEST_OXIA is the address of a server")
-}
 
 /// Starts a node, in the only namespace of a standalone server.
 fn start(id: u64, shelves: &str) -> Node {
@@ -37,7 +33,6 @@ async fn present<const N: usize>(client: &OxiaClient, keys: [&str; N]) -> [bool;
 
 /// The only test with a shelf, as the disk can be that of one node at a time.
 #[compio::test]
-#[ignore = "needs an Oxia server"]
 async fn test_a_disk_keeps_its_id_and_is_free_after_a_clean_stop() {
     let temp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temporary directory");
     let uuid = match FileSystem::of(temp.path()).await {
@@ -66,7 +61,6 @@ async fn test_a_disk_keeps_its_id_and_is_free_after_a_clean_stop() {
 }
 
 #[test]
-#[ignore = "needs an Oxia server"]
 fn test_after_a_crash_a_node_is_refused_until_its_session_has_ended() {
     let mut node = start(2, "");
     node.wait_for("the node runs");

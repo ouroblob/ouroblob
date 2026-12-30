@@ -2028,6 +2028,7 @@ dependencies = [
  "ouroblob-meta",
  "ouroblob-node",
  "ouroblob-shelf",
+ "ouroblob-test-oxia",
  "ouroblob-types",
  "oxia-client",
  "rustix",
