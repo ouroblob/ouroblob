@@ -11,7 +11,6 @@ mod memory;
 mod object_read;
 mod object_write;
 mod payload;
-mod sdk_object;
 mod sdk_store;
 mod server;
 mod steady_store;
