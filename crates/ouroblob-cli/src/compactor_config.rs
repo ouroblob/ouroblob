@@ -83,3 +83,7 @@ impl CompactorConfig {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/compactor_config.rs"]
+mod tests;

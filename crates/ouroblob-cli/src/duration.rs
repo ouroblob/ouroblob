@@ -23,3 +23,7 @@ fn parse(text: &str) -> Option<Duration> {
     let number = text.strip_suffix(unit).filter(|number| number.bytes().all(|byte| byte.is_ascii_digit()))?;
     Some(Duration::from_secs(number.parse::<u64>().ok()?.checked_mul(seconds)?))
 }
+
+#[cfg(test)]
+#[path = "tests/duration.rs"]
+mod tests;
