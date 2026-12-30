@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::GroupRecord;
 use ouroblob_meta::Cluster;
+use ouroblob_meta::now_ms;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
@@ -18,6 +20,10 @@ use crate::VolumeKind;
 /// The volumes and groups as they were at some time, and the groups that were made since.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Survey {
+    /// When it was begun, in milliseconds since 1970.
+    began_ms: u64,
+    /// Those that got copies since, and may not be in the lists.
+    written: HashSet<VolumeKey>,
     /// Those of the shelves that could be asked.
     pub(crate) volumes: BTreeMap<ShelfId, BTreeMap<VolumeKey, VolumeInfo>>,
     pub(crate) groups: BTreeMap<Uuid, Rc<GroupRecord>>,
@@ -61,6 +67,19 @@ impl Survey {
         self.volumes.get(&volume.shelf)?.get(&volume).copied()
     }
 
+    /// Notes that a volume has got a copy, so that it is there.
+    pub(crate) fn note_written(&mut self, volume: VolumeKey) {
+        self.written.insert(volume);
+    }
+
+    /// Whether the volume of a copy isn't on its shelf any more, though that is there. A
+    /// record of the time `written_ms` lists it.
+    pub(crate) fn is_gone(&self, volume: VolumeKey, written_ms: u64) -> bool {
+        let is_listed = self.volumes.get(&volume.shelf).is_none_or(|volumes| volumes.contains_key(&volume));
+        // One that was made later is in no list
+        !is_listed && written_ms < self.began_ms && !self.written.contains(&volume)
+    }
+
     /// Whether a volume is still there, and in no group.
     pub(crate) fn is_free(&self, volume: VolumeKey) -> bool {
         self.volume(volume).is_some() && !self.is_grouped(volume)
@@ -84,7 +103,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Finds out which volumes and groups there are now. A shelf that fails is left out, but
     /// without the groups nothing can be done.
     pub(crate) async fn survey_take(&self) -> Result<(), Error> {
-        let mut survey = Survey::default();
+        let mut survey = Survey { began_ms: now_ms(), ..Survey::default() };
         for shelf in self.view().shelves.keys().copied() {
             match self.nodes.volume_list(shelf).await {
                 Ok(volumes) => {

@@ -56,6 +56,8 @@ struct Walk<'a> {
     listed: &'a ListedVolumes,
     /// Whether all records could be read so far.
     is_complete: &'a Cell<bool>,
+    /// How many chunks have too few copies, as there are no nodes for more.
+    short: &'a Cell<u64>,
     bucket: &'a str,
     bucket_id: Uuid,
     /// How many copies its chunks should have.
@@ -76,12 +78,14 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
         };
         let is_complete = Cell::new(self.parts_note(&listed).await?);
+        let short = Cell::new(0);
         for (bucket, record) in self.again.call(async || self.catalog.bucket_list().await).await? {
             let walk = Walk {
                 aim,
                 lost,
                 listed: &listed,
                 is_complete: &is_complete,
+                short: &short,
                 bucket: &bucket,
                 bucket_id: record.id,
                 replicas: record.replicas as usize,
@@ -91,6 +95,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             if !is_done || !self.objects_repair(walk).await? {
                 return Ok(false);
             }
+        }
+        if short.get() > 0 {
+            let chunks = short.get();
+            tracing::warn!(chunks, "there are too few nodes with room for all copies of some chunks");
         }
         // One that can't be read may list anything
         if aim != Aim::LastCopies && is_complete.get() {
@@ -279,15 +287,25 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let is_grouped = |chunk: &&Chunk| {
             chunk.offsets.iter().any(|offset| self.survey.borrow().is_grouped(VolumeKey::from(*offset)))
         };
-        let is_meant = |chunk: &&Chunk| walk.aim == Aim::All || self.copies_left(chunk) <= 1;
+        // The clock of whoever has written it may not be right
+        let margin = u64::try_from(self.options.repair_after.as_millis()).unwrap_or(u64::MAX);
+        let written_ms = created_ms.saturating_add(margin);
+        let is_meant = |chunk: &&Chunk| walk.aim == Aim::All || self.copies_left(chunk, written_ms) <= 1;
         for chunk in chunks.iter().filter(|chunk| !is_grouped(chunk) && is_meant(chunk)) {
             // The next walk begins at once if this ends early
-            if self.copies_left(chunk) < walk.replicas && !self.may_go_on(walk).await {
+            if self.copies_left(chunk, written_ms) < walk.replicas && !self.may_go_on(walk).await {
                 return;
             }
-            if let Err(error) = self.chunk_repair(owner, chunk, walk.replicas).await {
-                self.note_problem();
-                tracing::warn!(%owner, %error, "can't repair a chunk");
+            match self.chunk_repair(owner, (chunk, written_ms), walk.replicas).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.note_problem();
+                    walk.short.set(walk.short.get() + 1);
+                }
+                Err(error) => {
+                    self.note_problem();
+                    tracing::warn!(%owner, %error, "can't repair a chunk");
+                }
             }
         }
     }

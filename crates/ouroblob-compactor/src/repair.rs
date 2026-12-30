@@ -21,24 +21,28 @@ use crate::presence::Presence;
 
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Makes the copies that a chunk should have and hasn't, and forgets those that are lost
-    /// or in damaged volumes once there are enough others.
+    /// or in damaged volumes once there are enough others. `written_ms` is the time of the
+    /// record. Returns whether there are enough now.
     pub(crate) async fn chunk_repair(
         &self,
         owner: &ChunkOwner,
-        chunk: &Chunk,
+        (chunk, written_ms): (&Chunk, u64),
         replicas: usize,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let (lost, mut kept): (Vec<Offset>, Vec<_>) =
-            chunk.offsets.iter().partition(|offset| !self.is_good(offset));
+            chunk.offsets.iter().partition(|offset| !self.is_good(offset, written_ms));
         if lost.is_empty() && kept.len() >= replicas {
-            return Ok(());
+            return Ok(true);
         }
         let started = Stopwatch::start();
-        let added = self.copies_add(owner, chunk, &kept, replicas).await?;
+        // Also not where one is that is lost, as that shelf may come back
+        let others = chunk.offsets.iter().copied().filter(|offset| !self.is_broken(offset, written_ms));
+        let added = self.copies_add(owner, chunk, (&kept, others.collect()), replicas).await?;
         kept.extend(&added);
-        if kept.len() < replicas {
+        let is_enough = kept.len() >= replicas;
+        if !is_enough {
             if added.is_empty() {
-                return Ok(());
+                return Ok(false);
             }
             // They may come back, after all
             let is_new_shelf = |lost: &&Offset| added.iter().all(|new| new.shelf != lost.shelf);
@@ -49,31 +53,34 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         if self.again.call(async || self.catalog.chunk_replace(owner, &chunk.offsets, &kept).await).await? {
             self.count(|numbers| numbers.copies_made += added.len() as u64);
         }
-        Ok(())
+        Ok(is_enough)
     }
 
     /// Returns how many good copies a chunk has.
-    pub(crate) fn copies_left(&self, chunk: &Chunk) -> usize {
-        chunk.offsets.iter().filter(|offset| self.is_good(offset)).count()
+    pub(crate) fn copies_left(&self, chunk: &Chunk, written_ms: u64) -> usize {
+        chunk.offsets.iter().filter(|offset| self.is_good(offset, written_ms)).count()
     }
 
     /// Whether a copy is on a shelf that isn't lost, and in a volume that isn't damaged.
-    fn is_good(&self, offset: &Offset) -> bool {
-        self.shelves.presence(offset.shelf) != Presence::Lost && !self.is_in_damaged(offset)
+    fn is_good(&self, offset: &Offset, written_ms: u64) -> bool {
+        self.shelves.presence(offset.shelf) != Presence::Lost && !self.is_broken(offset, written_ms)
     }
 
-    /// Whether a copy is in a volume that has some damage. The copy itself may be fine.
-    fn is_in_damaged(&self, offset: &Offset) -> bool {
-        matches!(self.known.get(VolumeKey::from(*offset)), Some(Known::Damaged { .. }))
+    /// Whether a copy is in a volume that is gone, or has some damage. The copy itself may be
+    /// fine then.
+    fn is_broken(&self, offset: &Offset, written_ms: u64) -> bool {
+        let volume = VolumeKey::from(*offset);
+        matches!(self.known.get(volume), Some(Known::Damaged { .. }))
+            || self.survey.borrow().is_gone(volume, written_ms)
     }
 
     /// Writes more copies of a chunk next to those that are `kept`, as far as there are
-    /// nodes for them, and returns where they are.
+    /// nodes for them, and returns where they are. None comes to where one of the `others` is.
     async fn copies_add(
         &self,
         owner: &ChunkOwner,
         chunk: &Chunk,
-        kept: &[Offset],
+        (kept, others): (&[Offset], Vec<Offset>),
         replicas: usize,
     ) -> Result<Vec<Offset>, Error> {
         let used = self.nodes_of(kept);
@@ -83,9 +90,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         }
         let data = self.chunk_fetch(chunk).await?;
         let owner = Bytes::copy_from_slice(owner.as_str().as_bytes());
-        // Also not where one is that is lost, as that shelf may come back
-        let others = chunk.offsets.iter().copied().filter(|offset| !self.is_in_damaged(offset));
-        Ok(self.copies_write((owner, data), missing, (used, None), others.collect()).await)
+        Ok(self.copies_write((owner, data), missing, (used, None), others).await)
     }
 
     /// Returns the nodes that have these copies.
@@ -145,6 +150,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         others: &[Offset],
     ) -> Result<Offset, Error> {
         let offset = self.nodes.chunk_write(node, owner, data).await?;
+        self.survey.borrow_mut().note_written(offset.into());
         for other in others {
             let owner = self.cluster.shelf_owner(other.shelf).await.map_err(Error::Cluster)?;
             if other.shelf == offset.shelf || owner == Some(node) {
