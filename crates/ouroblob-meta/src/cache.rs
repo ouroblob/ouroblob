@@ -5,6 +5,8 @@ use std::time::Instant;
 use ::oxia::Bytes;
 use lru::LruCache;
 
+use crate::key;
+
 /// Remembers what records hold, or that there are none, by their keys.
 ///
 /// It is only as good as what it is told about changes, so it remembers nothing
@@ -81,8 +83,11 @@ impl Cache {
     }
 
     /// Forgets a record that has changed, along with the reads of it that have no
-    /// answer yet.
+    /// answer yet. The list of the nodes changes with each of its records.
     pub(crate) fn forget(&mut self, key: &str) {
+        if key.starts_with(key::NODES) {
+            self.records.pop(key::NODES);
+        }
         self.records.pop(key);
     }
 

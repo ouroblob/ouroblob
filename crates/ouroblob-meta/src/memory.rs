@@ -12,11 +12,13 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
 use crate::Claim;
+use crate::Cluster;
 use crate::ConfigKey;
 use crate::ConfigValue;
 use crate::Error;
 use crate::Meta;
 use crate::NewShelf;
+use crate::Node;
 use crate::NodeRecord;
 use crate::NodeStats;
 use crate::RecordVersion;
@@ -285,6 +287,18 @@ impl Meta for MemoryMeta {
         self.store.check()?;
         self.end_session();
         Ok(())
+    }
+}
+
+impl Cluster for MemoryMeta {
+    async fn node_list(&self) -> Result<Vec<Node>, Error> {
+        let records = self.record_scan(key::NODES, key::NODES_END, usize::MAX).await?;
+        encoding::decode_nodes(&encoding::encode_list(records))
+    }
+
+    async fn shelf_owner(&self, shelf: ShelfId) -> Result<Option<NodeId>, Error> {
+        self.store.check()?;
+        Ok(self.store.shelf_owner(shelf))
     }
 }
 

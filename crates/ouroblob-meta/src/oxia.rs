@@ -19,11 +19,13 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
 use crate::Claim;
+use crate::Cluster;
 use crate::ConfigKey;
 use crate::ConfigValue;
 use crate::Error;
 use crate::Meta;
 use crate::NewShelf;
+use crate::Node;
 use crate::NodeRecord;
 use crate::NodeStats;
 use crate::RecordVersion;
@@ -386,6 +388,26 @@ impl Meta for OxiaMeta {
         // Even then, since it would keep them alive
         let closed = self.client.close().await.map_err(store);
         released.and(closed)
+    }
+}
+
+impl Cluster for OxiaMeta {
+    async fn node_list(&self) -> Result<Vec<Node>, Error> {
+        let known = self.cache.borrow_mut().get(key::NODES).flatten();
+        if let Some(list) = known {
+            return encoding::decode_nodes(&list);
+        }
+        let read = self.cache.borrow_mut().begin_read(key::NODES);
+        let records = self.record_scan(key::NODES, key::NODES_END, usize::MAX).await?;
+        let list = Bytes::from(encoding::encode_list(records));
+        self.cache.borrow_mut().end_read(key::NODES, read, Some(list.clone()));
+        encoding::decode_nodes(&list)
+    }
+
+    async fn shelf_owner(&self, shelf: ShelfId) -> Result<Option<NodeId>, Error> {
+        let key = key::shelf_online(shelf);
+        let found = self.get_cached(&key).await?;
+        found.map(|found| encoding::decode_shelf_online(&key, &found)).transpose()
     }
 }
 

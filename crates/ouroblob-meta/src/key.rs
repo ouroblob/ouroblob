@@ -18,9 +18,14 @@ pub(crate) fn shelf_online(shelf: ShelfId) -> String {
     format!("shelf:online:{}", digits(shelf.get()))
 }
 
+/// The keys of the live nodes and their stats start with it, and no others.
+pub(crate) const NODES: &str = "node:online:";
+/// Comes after all keys that start with [`NODES`].
+pub(crate) const NODES_END: &str = "node:online;";
+
 /// Holds the record of a node, as long as the node lives.
 pub(crate) fn node_online(node: NodeId) -> String {
-    format!("node:online:{}", digits(node.get()))
+    format!("{NODES}{}", digits(node.get()))
 }
 
 /// Holds how a node or shelf is doing, next to its claim. In a store with

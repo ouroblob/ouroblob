@@ -1,6 +1,7 @@
 //! The values of the records, in protobuf. The numbers of the fields and of
 //! the enum values are stored, so they must never change.
 
+use bytes::Bytes;
 use ouroblob_types::Disk;
 use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
@@ -10,12 +11,15 @@ use prost::Message;
 use crate::DiskStats;
 use crate::Error;
 use crate::NewShelf;
+use crate::Node;
 use crate::NodeRecord;
 use crate::NodeStats;
 use crate::ShelfRecord;
 use crate::ShelfState;
 use crate::ShelfStats;
 use crate::ShelfStatus;
+use crate::StoredRecord;
+use crate::key;
 
 #[derive(Clone, PartialEq, Message)]
 struct ShelfSequence {
@@ -238,7 +242,44 @@ pub(crate) fn encode_shelf_stats(stats: ShelfStats) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Reads what a node only writes: so far, just tests want to know it.
+/// Some records as they are, to remember them as one. This is never stored.
+#[derive(Clone, PartialEq, Message)]
+struct RecordList {
+    #[prost(message, repeated, tag = "1")]
+    records: Vec<ListedRecord>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct ListedRecord {
+    #[prost(string, tag = "1")]
+    key: String,
+    #[prost(bytes = "bytes", tag = "2")]
+    value: Bytes,
+}
+
+pub(crate) fn encode_list(records: Vec<StoredRecord>) -> Vec<u8> {
+    let records = records.into_iter().map(|record| ListedRecord { key: record.key, value: record.value });
+    RecordList { records: records.collect() }.encode_to_vec()
+}
+
+/// Reads the nodes from a list of their records. The stats of a node come after it.
+pub(crate) fn decode_nodes(list: &[u8]) -> Result<Vec<Node>, Error> {
+    let list: RecordList = decode(key::NODES, list)?;
+    let mut nodes: Vec<Node> = Vec::new();
+    for ListedRecord { key, value } in list.records {
+        if let Some(node) = nodes.last_mut()
+            && key == key::stats(&key::node_online(node.id))
+        {
+            node.stats = Some(read::node_stats(&key, &value)?);
+        } else if let Some(Ok(id)) = key.strip_prefix(key::NODES).map(str::parse) {
+            nodes.push(Node { id: NodeId::new(id), record: read::node(&key, &value)?, stats: None });
+        }
+        // Stats without a node are left when it goes away between the two
+    }
+    Ok(nodes)
+}
+
+/// Reads what a node only writes.
 pub(crate) mod read {
     use super::*;
 

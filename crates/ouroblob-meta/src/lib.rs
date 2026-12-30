@@ -4,6 +4,7 @@
 #[cfg(not(compio_sim))]
 mod cache;
 mod clock;
+mod cluster;
 mod config;
 mod encoding;
 mod error;
@@ -17,6 +18,8 @@ mod oxia;
 mod record;
 mod records;
 
+pub use cluster::Cluster;
+pub use cluster::Node;
 pub use config::AUTO_REGISTER_SHELVES;
 pub use config::BUCKET_REPLICAS;
 pub use config::ConfigKey;

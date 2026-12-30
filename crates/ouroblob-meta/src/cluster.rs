@@ -1,0 +1,39 @@
+use ouroblob_types::NodeId;
+use ouroblob_types::ShelfId;
+
+use crate::Error;
+use crate::NodeRecord;
+use crate::NodeStats;
+
+/// A live node, as others see it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Node {
+    /// Its id.
+    pub id: NodeId,
+    /// What it said when it started, such as its addresses and its zone.
+    pub record: NodeRecord,
+    /// How much room it has, once it has reported that.
+    pub stats: Option<NodeStats>,
+}
+
+/// What others have to know about the nodes, to read and write data on them.
+///
+/// It comes from what this process remembers. A change is seen a moment later, or
+/// up to 10 seconds later while the connection to the store is lost. A node that
+/// has crashed stays until its session times out.
+#[allow(async_fn_in_trait, reason = "it is used on one thread, so its futures need no Send")]
+pub trait Cluster {
+    /// Returns all live nodes, in the order of their ids.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails or has a damaged record.
+    async fn node_list(&self) -> Result<Vec<Node>, Error>;
+
+    /// Returns the node that has the shelf now, if one has.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails or has a damaged record.
+    async fn shelf_owner(&self, shelf: ShelfId) -> Result<Option<NodeId>, Error>;
+}
