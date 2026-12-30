@@ -9,6 +9,7 @@ use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::pin::pin;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::SystemTime;
@@ -18,6 +19,7 @@ use futures_util::future::Either;
 use futures_util::future::join;
 use futures_util::future::join_all;
 use futures_util::future::select;
+use futures_util::lock::Mutex;
 use futures_util::stream;
 use futures_util::stream::StreamExt;
 use ouroblob_meta::AUTO_REGISTER_SHELVES;
@@ -33,6 +35,7 @@ use ouroblob_meta::ShelfStatus;
 use ouroblob_shelf::Reservation;
 use ouroblob_shelf::Shelf;
 use ouroblob_types::Disk;
+use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
 use crate::Error;
@@ -72,7 +75,10 @@ pub struct Ctl<M> {
     /// One for each directory. Never borrowed across an await.
     slots: RefCell<BTreeMap<PathBuf, Slot>>,
     /// The shelves that were given up while somebody still wrote to them.
-    given_up: RefCell<Vec<Shelf>>,
+    given_up: RefCell<Vec<Open>>,
+    /// The shelves that this process may have claimed, also those that it has let go
+    /// of since.
+    claims: RefCell<BTreeMap<ShelfId, ShelfClaim>>,
     /// The file systems that had an error of the disk. A shelf that is opened anew
     /// doesn't know about it.
     failed: RefCell<HashSet<Uuid>>,
@@ -108,10 +114,15 @@ impl Slot {
     }
 }
 
+/// Whoever needs the claim of a shelf has a clone of this. Once nobody has one any
+/// more, the claim is given up, and this is locked until that is done.
+type ShelfClaim = Rc<Mutex<()>>;
+
 /// A shelf that is open and claimed.
 #[derive(Debug)]
 struct Open {
     shelf: Shelf,
+    claim: ShelfClaim,
     /// Whether it may get new volumes: not while it is being emptied.
     active: bool,
     /// How it was when it was last measured.
@@ -133,9 +144,21 @@ impl<M: Meta> Ctl<M> {
     pub async fn start(meta: M, options: NodeOptions) -> Result<Self, Error> {
         let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let started_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
-        let (slots, given_up, failed) = (RefCell::default(), RefCell::default(), RefCell::default());
+        let (slots, given_up, claims) = (RefCell::default(), RefCell::default(), RefCell::default());
+        let failed = RefCell::default();
         let (reported, found_nothing, away) = (Cell::default(), RefCell::default(), Cell::default());
-        let ctl = Self { meta, options, started_ms, slots, given_up, failed, reported, found_nothing, away };
+        let ctl = Self {
+            meta,
+            options,
+            started_ms,
+            slots,
+            given_up,
+            claims,
+            failed,
+            reported,
+            found_nothing,
+            away,
+        };
         ctl.meta.node_claim(ctl.options.id, ctl.record()).await?;
         for dir in ctl.search().await {
             ctl.open_in_time(&dir).await;
@@ -359,10 +382,10 @@ impl<M: Meta> Ctl<M> {
     /// Drops the shelves that were given up and that nobody writes to any more.
     /// Until then, the disk may still fail.
     fn drop_given_up(&self) {
-        self.given_up.borrow_mut().retain(|shelf| {
+        self.given_up.borrow_mut().retain(|open| {
             // First, as it may fail just before the last writer ends
-            let written = shelf.writing() > 0;
-            self.remember_failure(shelf);
+            let written = open.shelf.writing() > 0;
+            self.remember_failure(&open.shelf);
             written
         });
     }
@@ -415,7 +438,8 @@ impl<M: Meta> Ctl<M> {
 
     /// Tells the cluster how a shelf is, if that has changed enough.
     async fn report_shelf(&self, dir: &Path) {
-        let (shelf, stats) = {
+        // The claim must stay until the report is there, which goes away with it
+        let (_claim, shelf, stats) = {
             let mut slots = self.slots.borrow_mut();
             let Some(open) = open_at(&mut slots, dir) else { return };
             if open.reported.is_some_and(|last| !shelf_changed(&last, &open.stats)) {
@@ -423,7 +447,7 @@ impl<M: Meta> Ctl<M> {
             }
             // Before the await, during which it may be lost along with the claim
             open.reported = Some(open.stats);
-            (open.shelf.info().id, open.stats)
+            (open.claim.clone(), open.shelf.info().id, open.stats)
         };
         if let Err(error) = self.meta.shelf_report(shelf, stats).await {
             tracing::debug!(%shelf, %error, "can't report the shelf");
@@ -473,8 +497,9 @@ impl<M: Meta> Ctl<M> {
         }
     }
 
-    /// Claims the node and its shelves again. This only reads, unless a claim was
-    /// lost: the store drops them if it doesn't hear from a process for a while.
+    /// Claims the node and its shelves again, and gives up the claims of those that are
+    /// not in use any more. The first only reads, unless a claim was lost: the store
+    /// drops them if it doesn't hear from a process for a while.
     ///
     /// One that can't be claimed doesn't stop the others. Returns the first error.
     async fn claim_again(&self) -> Result<(), ouroblob_meta::Error> {
@@ -496,7 +521,39 @@ impl<M: Meta> Ctl<M> {
         // only once
         let dirs = self.dirs();
         let shelves = dirs.iter().map(|dir| self.claim_shelf_again(dir));
-        node.and(join_all(shelves).await.into_iter().collect())
+        let (claimed, released) = join(join_all(shelves), self.release_unused()).await;
+        claimed.into_iter().fold(node, Result::and).and(released)
+    }
+
+    /// Gives up the claims of the shelves that nobody uses any more, so that other
+    /// nodes can have them. Those that fail are tried again the next time.
+    async fn release_unused(&self) -> Result<(), ouroblob_meta::Error> {
+        self.drop_given_up();
+        let claims: Vec<_> =
+            self.claims.borrow().iter().map(|(shelf, claim)| (*shelf, claim.clone())).collect();
+        let released = claims.into_iter().map(|(shelf, claim)| self.release(shelf, claim));
+        join_all(released).await.into_iter().collect()
+    }
+
+    async fn release(&self, shelf: ShelfId, claim: ShelfClaim) -> Result<(), ouroblob_meta::Error> {
+        // One is in the map, and one is this
+        let unused = || Rc::strong_count(&claim) == 2;
+        let Some(_releasing) = claim.try_lock().filter(|_| unused()) else { return Ok(()) };
+        self.meta.shelf_release(shelf).await?;
+        tracing::info!(%shelf, "gave up the shelf");
+        // Somebody may wait to claim it again
+        if unused() {
+            self.claims.borrow_mut().remove(&shelf);
+        }
+        Ok(())
+    }
+
+    /// Keeps the claim of a shelf from being given up, for as long as the result is
+    /// there. If that has begun already, this waits until it is done.
+    async fn need_claim(&self, shelf: ShelfId) -> ShelfClaim {
+        let claim = self.claims.borrow_mut().entry(shelf).or_default().clone();
+        drop(claim.lock().await);
+        claim
     }
 
     /// Claims a shelf again, or lets go of it if another node has it.
@@ -603,7 +660,7 @@ impl<M: Meta> Ctl<M> {
         let mut slots = self.slots.borrow_mut();
         let Some(slot) = slots.get_mut(dir) else { return };
         if let Ok(last) = std::mem::replace(&mut slot.shelf, shelf.map_err(Arc::new)) {
-            self.given_up.borrow_mut().push(last.shelf);
+            self.given_up.borrow_mut().push(last);
             self.drop_given_up();
         }
     }
@@ -659,7 +716,7 @@ impl<M: Meta> Ctl<M> {
         if record.state == ShelfState::Removed {
             return Err(Error::Removed { shelf: id });
         }
-        if self.given_up.borrow().iter().any(|shelf| shelf.info().uuid == uuid) {
+        if self.given_up.borrow().iter().any(|open| open.shelf.info().uuid == uuid) {
             // Somebody still writes to it
             return Err(ouroblob_shelf::Error::Locked { dir: dir.into() }.into());
         }
@@ -675,8 +732,10 @@ impl<M: Meta> Ctl<M> {
             }
             self.meta.shelf_set_state(uuid, ShelfState::Registered, ShelfState::Active).await?;
         }
+        // Before it is claimed, as that may be done also if there is no answer
+        let claim = self.need_claim(id).await;
         self.meta.shelf_claim(id, self.options.id).await?;
-        Ok(Open { shelf, active: record.state != ShelfState::Draining, stats, reported: None })
+        Ok(Open { shelf, claim, active: record.state != ShelfState::Draining, stats, reported: None })
     }
 
     /// Registers the disk at `dir`, if the config allows it.

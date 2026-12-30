@@ -10,7 +10,6 @@ use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MemoryStore;
 use ouroblob_types::Disk;
 use ouroblob_types::NodeId;
-use ouroblob_types::ShelfId;
 
 use super::*;
 
