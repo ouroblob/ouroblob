@@ -2,6 +2,8 @@ use std::rc::Rc;
 
 use compio::runtime::JoinHandle;
 use compio::time::sleep;
+use compio_sim::fs::DiskOp;
+use compio_sim::fs::OpFilter;
 use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MemoryStore;
 use ouroblob_types::Disk;
@@ -13,6 +15,9 @@ use super::*;
 const NODE: NodeId = NodeId::new(1);
 /// Enough to notice that something has changed.
 const SOON: Duration = Duration::from_secs(11);
+/// Enough to measure every shelf again.
+const MEASURED: Duration = Duration::from_secs(31);
+const EIO: i32 = 5;
 
 /// Puts the disk with that UUID at `/disk<number>`.
 async fn plug_as(number: u32, uuid: u128) {
@@ -26,6 +31,11 @@ async fn plug(number: u32) {
 
 fn shelf(number: u32) -> ShelfOptions {
     ShelfOptions { dir: format!("/disk{number}").into(), disk: Disk::Ssd }
+}
+
+/// The one that has all directories of a test.
+fn simulated_disk() -> compio_sim::fs::Disk {
+    compio_sim::fs::Disk::current()
 }
 
 fn options(disks: &[u32]) -> NodeOptions {
@@ -281,7 +291,7 @@ async fn test_no_volume_goes_to_a_disk_that_fails() {
     let ctl = start_with_disks(&[1, 2]).await;
     let mut reserved = Vec::new();
     assert_eq!(reserve(&ctl, &mut reserved, 1), [1]);
-    compio_sim::fs::Disk::current().fail_at(1, 5, compio_sim::fs::OpFilter::any());
+    simulated_disk().fail_at(1, EIO, OpFilter::any());
     assert!(reserved.remove(0).new_volume().await.is_err(), "the disk fails");
     assert_eq!(reserve(&ctl, &mut reserved, 3), [2, 2, 2]);
     assert_no_shelf(&ctl, Disk::Hdd);
@@ -312,6 +322,11 @@ async fn run(store: &MemoryStore, disks: &[u32]) -> Process {
     for number in disks {
         plug(*number).await;
     }
+    run_as_it_is(store, disks).await
+}
+
+/// Like [`run`], but some disks may be missing.
+async fn run_as_it_is(store: &MemoryStore, disks: &[u32]) -> Process {
     let (meta, ctl) = start(store, disks).await;
     let ctl = Rc::new(ctl);
     let task = compio::runtime::spawn({
@@ -380,4 +395,80 @@ async fn test_a_shelf_that_another_node_has_taken_is_not_used_any_more() {
     assert!(matches!(*error, Error::Meta(ouroblob_meta::Error::ShelfClaimed { node, .. }) if node == other));
     assert_claimed(&store, &[2]);
     assert_eq!(store.shelf_owner(ShelfId::new(1)), Some(other));
+}
+
+/// How the shelf at that place in the options was when it was last measured.
+fn measured(process: &Process, index: usize) -> ShelfStats {
+    process.ctl.slots.borrow()[index].shelf.as_ref().expect("is open").stats
+}
+
+#[compio_sim::test]
+async fn test_a_disk_is_used_as_soon_as_it_is_there() {
+    let store = MemoryStore::new();
+    plug(2).await;
+    let process = run_as_it_is(&store, &[1, 2]).await;
+    sleep(SOON * 3).await;
+    assert_eq!(ids(&process.ctl), [1]);
+    plug(1).await;
+    sleep(SOON).await;
+    assert_eq!(ids(&process.ctl), [2, 1]);
+    assert_claimed(&store, &[1, 2]);
+}
+
+#[compio_sim::test]
+async fn test_an_unknown_disk_is_used_as_soon_as_the_cluster_allows_it() {
+    let store = MemoryStore::new();
+    store.connect().set_setting(AUTO_REGISTER_SHELVES, false).await.expect("sets it");
+    let process = run(&store, &[1]).await;
+    sleep(SOON).await;
+    assert_eq!(ids(&process.ctl), [0; 0]);
+    store.connect().set_setting(AUTO_REGISTER_SHELVES, true).await.expect("sets it");
+    sleep(SOON).await;
+    assert_eq!(ids(&process.ctl), [1]);
+}
+
+#[compio_sim::test]
+async fn test_a_shelf_is_measured_again_and_again() {
+    let process = run(&MemoryStore::new(), &[1]).await;
+    let shelf = process.ctl.shelves().remove(0);
+    let steps =
+        [(5 * GIB, ShelfStatus::Online), (GIB / 2, ShelfStatus::Full), (2 * GIB, ShelfStatus::Online)];
+    for (volumes, (free_bytes, status)) in steps.into_iter().enumerate() {
+        shelf.set_free_bytes(free_bytes);
+        sleep(MEASURED).await;
+        let stats = ShelfStats { status, total_bytes: 1 << 40, free_bytes, volumes: volumes as u64 };
+        assert_eq!(measured(&process, 0), stats);
+        shelf.new_volume().await.expect("creates one");
+    }
+}
+
+#[compio_sim::test]
+async fn test_a_shelf_that_cant_be_measured_gets_no_volumes_until_it_can_be() {
+    let process = run(&MemoryStore::new(), &[1]).await;
+    let before = measured(&process, 0);
+    simulated_disk().fail_at(1, EIO, OpFilter::any().kinds([DiskOp::ReadDir]));
+    sleep(MEASURED).await;
+    assert_eq!(measured(&process, 0), ShelfStats { status: ShelfStatus::Failing, ..before });
+    assert_no_shelf(&process.ctl, Disk::Ssd);
+    sleep(MEASURED).await;
+    assert_eq!(measured(&process, 0), before);
+    process.ctl.reserve(Disk::Ssd).expect("works again");
+}
+
+#[compio_sim::test]
+async fn test_a_slow_disk_holds_up_neither_the_others_nor_the_claims() {
+    let store = MemoryStore::new();
+    plug(1).await;
+    plug(3).await;
+    // The second one is slow while it is tried again, the first one while it is measured
+    let process = run_as_it_is(&store, &[1, 2, 3]).await;
+    for dir in ["/disk1", "/disk2.uuid"] {
+        simulated_disk().pause_at(1, Duration::from_secs(600), OpFilter::any().under(dir));
+    }
+    sleep(MEASURED).await;
+    process.ctl.shelves()[1].set_free_bytes(0);
+    process.meta.end_session();
+    sleep(MEASURED).await;
+    assert_claimed(&store, &[1, 2]);
+    assert_eq!(measured(&process, 2).status, ShelfStatus::Full);
 }
