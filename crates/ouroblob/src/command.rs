@@ -1,13 +1,16 @@
 use std::ffi::OsString;
 use std::io;
 use std::io::Write;
+use std::path::PathBuf;
 
+use crate::config::Config;
 use crate::error::Error;
 
 const HELP: &str = "\
 Usage:
-  ouroblob --help       Print this help
-  ouroblob --version    Print the version
+  ouroblob node <config file>    Read the config of a node, and print it
+  ouroblob --help                Print this help
+  ouroblob --version             Print the version
 ";
 
 const VERSION: &str = concat!("ouroblob ", env!("CARGO_PKG_VERSION"), "\n");
@@ -17,6 +20,7 @@ const VERSION: &str = concat!("ouroblob ", env!("CARGO_PKG_VERSION"), "\n");
 pub(crate) enum Command {
     Help,
     Version,
+    Node { config: PathBuf },
 }
 
 impl Command {
@@ -25,6 +29,7 @@ impl Command {
         match args {
             [flag] if flag == "--help" => Ok(Self::Help),
             [flag] if flag == "--version" => Ok(Self::Version),
+            [node, config] if node == "node" => Ok(Self::Node { config: config.into() }),
             _ => Err(Error::Arguments),
         }
     }
@@ -33,6 +38,10 @@ impl Command {
         match self {
             Self::Help => print(HELP),
             Self::Version => print(VERSION),
+            Self::Node { config } => {
+                let config = Config::read(&config)?;
+                print(&format!("{:?}\n{:?}\n", config.oxia(), config.node()))
+            }
         }
     }
 }

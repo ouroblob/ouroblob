@@ -1,6 +1,7 @@
 //! The program `ouroblob`: see `ouroblob --help`.
 
 mod command;
+mod config;
 mod error;
 
 use std::env;

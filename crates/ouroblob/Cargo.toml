@@ -12,4 +12,9 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+ouroblob-meta.workspace = true
+ouroblob-node.workspace = true
+ouroblob-types.workspace = true
+serde.workspace = true
 thiserror.workspace = true
+toml.workspace = true
