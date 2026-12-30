@@ -21,8 +21,8 @@ pub(crate) type VolumeRequest = oneshot::Sender<Result<Reservation, ouroblob_nod
 /// next one, if there is one that works.
 const ATTEMPTS: u32 = 2;
 
-/// Writes the chunks of all streams of a slot to one volume, and gets the next one when
-/// it is full.
+/// Writes the chunks of all streams of a slot to one volume, and gets the next one
+/// before it is full.
 #[derive(Debug)]
 pub(crate) struct SlotWriter {
     node: UnboundedSender<VolumeRequest>,
@@ -84,6 +84,10 @@ impl SlotWriter {
     async fn volume_for(self: &Rc<Self>, chunk: &WriteRequest) -> Result<Rc<OpenVolume>, Status> {
         loop {
             if let Some(volume) = self.volume.borrow().as_ref().filter(|volume| volume.has_room(chunk)) {
+                if volume.is_nearly_full() {
+                    // Everyone goes there once it is ready. Without it, this one goes on.
+                    drop(self.open_next());
+                }
                 return Ok(volume.clone());
             }
             self.open_next().await.map_err(|_| stopping())??;

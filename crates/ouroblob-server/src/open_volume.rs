@@ -8,6 +8,8 @@ use ouroblob_types::Offset;
 
 /// About the most that a volume gets.
 const FULL: u64 = 256 << 20;
+/// Leaves room for the chunks that come while the next volume is opened.
+const NEARLY_FULL: u64 = 192 << 20;
 
 /// A volume that takes the chunks of a slot. It is closed once nobody uses it any more.
 #[derive(Debug)]
@@ -32,6 +34,11 @@ impl OpenVolume {
     /// Whether a chunk still fits.
     pub(crate) fn has_room(&self, chunk: &WriteRequest) -> bool {
         self.volume().len() + self.waiting.get() + size(chunk) <= FULL
+    }
+
+    /// Whether it is time to open the next one.
+    pub(crate) fn is_nearly_full(&self) -> bool {
+        self.volume().len() >= NEARLY_FULL
     }
 
     /// Writes a chunk. It is on disk when this returns. Those that are written at the same
