@@ -26,11 +26,11 @@ pub(crate) struct DataSlot {
 }
 
 impl DataSlot {
-    pub(crate) fn new(node: UnboundedSender<VolumeRequest>) -> Self {
+    pub(crate) fn new(node: UnboundedSender<VolumeRequest>, sync: bool) -> Self {
         let (stop, stopped) = oneshot::channel();
         Self {
             reader: SlotReader::new(),
-            writer: SlotWriter::new(node),
+            writer: SlotWriter::new(node, sync),
             stop: RefCell::new(Some(stop)),
             stopped: stopped.shared(),
         }

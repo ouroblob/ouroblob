@@ -53,6 +53,9 @@ struct Listener {
     /// What other nodes connect to, if that is another address.
     #[serde(default, deserialize_with = "config_file::advertised_address")]
     internal_advertise: Option<String>,
+    /// Whether each chunk is on disk before it is confirmed.
+    #[serde(default)]
+    sync: bool,
 }
 
 impl Listener {
@@ -129,12 +132,13 @@ impl Config {
 
     /// How to serve users, if it does.
     pub(crate) fn server(&self) -> Option<ServerOptions> {
-        let Listener { listen, slots, internal_listen, .. } = self.server.as_ref()?;
+        let Listener { listen, slots, internal_listen, sync, .. } = self.server.as_ref()?;
         let cores = || thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
         Some(ServerOptions {
             listen: *listen,
             slots: slots.unwrap_or_else(cores),
             internal_listen: *internal_listen,
+            sync: *sync,
         })
     }
 }

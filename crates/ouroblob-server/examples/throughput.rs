@@ -1,5 +1,5 @@
 //! Measures how fast a node on this machine writes and reads: `cargo run --release -p
-//! ouroblob-server --example throughput <directory>`. It leaves nothing in the directory,
+//! ouroblob-server --example throughput <directory> [sync]`. It leaves nothing in the directory,
 //! whose disk is the one that is measured.
 
 use std::path::Path;
@@ -35,9 +35,11 @@ const LASTS: Duration = Duration::from_secs(5);
 #[compio::main]
 async fn main() {
     let Some(parent) = std::env::args_os().nth(1) else {
-        eprintln!("usage: throughput <directory>");
+        eprintln!("usage: throughput <directory> [sync]");
         exit(2);
     };
+    // Whether each chunk is on disk before it is confirmed
+    let sync = std::env::args_os().nth(2).is_some_and(|word| word == "sync");
     let dir = tempfile::tempdir_in(parent).expect("a temporary directory");
     std::fs::create_dir(dir.path().join("disk1")).expect("creates it");
     let ctl = Ctl::start(MemoryStore::new().connect(), options(dir.path())).await.expect("starts");
@@ -45,7 +47,7 @@ async fn main() {
     let listen = ([127, 0, 0, 1], 0).into();
     let slots = SLOTS.try_into().expect("isn't zero");
     let mut server =
-        Server::start(ServerOptions { listen, slots, internal_listen: None }).await.expect("starts");
+        Server::start(ServerOptions { listen, slots, internal_listen: None, sync }).await.expect("starts");
     let address = format!("http://{}", server.address());
     let (done, all_done) = oneshot::channel::<()>();
     let clients = thread::spawn(move || {
@@ -98,7 +100,7 @@ async fn client(address: String, len: usize) -> (f64, f64) {
     let client = OuroblobClient::new(endpoint.connect().await.expect("connects"));
     let data = Bytes::from(vec![7; len]);
     let crc32c = crc32c::crc32c(&data);
-    let chunk = WriteRequest { crc32c, data, owner: Bytes::from_static(b"owner") };
+    let chunk = WriteRequest { crc32c, data, owner: Bytes::from_static(b"owner"), sync: false };
     let start = Instant::now();
     let chunks = stream::repeat(chunk).take_while(move |_| {
         let goes_on = start.elapsed() < LASTS;

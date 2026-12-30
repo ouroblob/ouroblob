@@ -50,6 +50,7 @@ impl Node {
             listen: "127.0.0.1:0".parse().expect("an address"),
             slots: slots.try_into().expect("at least one"),
             internal_listen: Some("127.0.0.1:0".parse().expect("an address")),
+            sync: false,
         };
         let mut server = Server::start(options).await.expect("starts");
         let address = format!("http://{}", server.address());

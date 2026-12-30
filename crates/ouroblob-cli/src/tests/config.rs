@@ -141,7 +141,12 @@ fn test_where_users_reach_a_node() {
     }
     let options =
         read_server("listen = \"[::1]:7000\"\nslots = 3").expect("reads it").server().expect("it serves");
-    assert_eq!((options.listen, options.slots.get()), ("[::1]:7000".parse().expect("one"), 3));
+    assert_eq!(
+        (options.listen, options.slots.get(), options.sync),
+        ("[::1]:7000".parse().expect("one"), 3, false)
+    );
+    let options = read_server("listen = \"[::1]:7000\"\nsync = true").expect("reads it").server();
+    assert!(options.expect("it serves").sync);
 
     let config = read(SMALLEST).expect("reads it");
     assert_eq!((config.server(), config.node().data_address.as_str()), (None, ""));

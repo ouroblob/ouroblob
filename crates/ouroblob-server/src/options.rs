@@ -10,4 +10,8 @@ pub struct ServerOptions {
     pub slots: NonZeroUsize,
     /// Where it listens for other nodes, if it does.
     pub internal_listen: Option<SocketAddr>,
+    /// Whether every chunk is on disk before it is confirmed. If not, the system has it
+    /// then, and writes it a little later: only a power cut can lose it. Those that ask
+    /// for it are on disk in any case.
+    pub sync: bool,
 }

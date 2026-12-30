@@ -33,6 +33,9 @@ const LOOK_EVERY: Duration = Duration::from_secs(60);
 #[derive(Debug)]
 pub(crate) struct SlotWriter {
     node: UnboundedSender<VolumeRequest>,
+    /// Whether all chunks are on disk before they are confirmed, and not only those that ask
+    /// for it.
+    sync: bool,
     /// The volume that chunks go to. Nothing here is borrowed across an await.
     volume: RefCell<Option<Rc<OpenVolume>>>,
     /// Tells when the next volume is there, while it is being opened.
@@ -49,9 +52,10 @@ pub(crate) struct SlotWriter {
 type Opening = Shared<oneshot::Receiver<Result<(), Status>>>;
 
 impl SlotWriter {
-    pub(crate) fn new(node: UnboundedSender<VolumeRequest>) -> Rc<Self> {
+    pub(crate) fn new(node: UnboundedSender<VolumeRequest>, sync: bool) -> Rc<Self> {
         Rc::new(Self {
             node,
+            sync,
             volume: RefCell::default(),
             opening: RefCell::default(),
             shelves: RefCell::default(),
@@ -92,9 +96,10 @@ impl SlotWriter {
         }
     }
 
-    /// Writes a chunk. It is on disk when this returns. If the volume fails, it goes to
-    /// another one.
-    pub(crate) async fn write(self: &Rc<Self>, chunk: WriteRequest) -> Result<Offset, Status> {
+    /// Writes a chunk. The system has it when this returns, and it is on disk if it should
+    /// be. If the volume fails, it goes to another one.
+    pub(crate) async fn write(self: &Rc<Self>, mut chunk: WriteRequest) -> Result<Offset, Status> {
+        chunk.sync |= self.sync;
         let mut failures = 0;
         loop {
             let volume = self.volume_for(&chunk).await?;

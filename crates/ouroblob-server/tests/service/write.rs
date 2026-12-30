@@ -17,7 +17,7 @@ use crate::node::Node;
 
 fn chunk(seed: usize, len: usize) -> WriteRequest {
     let data: Bytes = (0..len).map(|index| (index / 7 + seed) as u8).collect();
-    WriteRequest { crc32c: crc32c::crc32c(&data), data, owner: Bytes::from_static(b"owner") }
+    WriteRequest { crc32c: crc32c::crc32c(&data), data, owner: Bytes::from_static(b"owner"), sync: false }
 }
 
 /// Writes chunks in one stream. Returns where they are, and how it has ended.

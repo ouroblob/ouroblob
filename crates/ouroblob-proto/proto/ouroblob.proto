@@ -6,8 +6,9 @@ syntax = "proto3";
 package ouroblob.v1;
 
 service Ouroblob {
-  // Writes chunks. Each gets an ack once it is on disk, in the order of the
-  // requests.
+  // Writes chunks. Each gets an ack once the system of the node has it, or once it
+  // is on disk if that is asked for, in the order of the requests. What is not on disk
+  // is lost if the machine loses its power in the next seconds.
   //
   // If one fails, the stream ends with the reason, and those without an ack have
   // to be written again, here or on another node. A chunk that is written twice
@@ -32,6 +33,8 @@ message WriteRequest {
   bytes owner = 2;
   // The CRC32C of the data.
   fixed32 crc32c = 3;
+  // Whether it must be on disk before its ack. A node can also do that for all.
+  bool sync = 4;
 }
 
 message WriteAck {

@@ -84,7 +84,7 @@ impl Acked {
 
 fn chunk() -> WriteRequest {
     let data = Bytes::from(vec![below(256) as u8; below(100_000) as usize]);
-    WriteRequest { crc32c: crc32c::crc32c(&data), data, owner: Bytes::from_static(b"owner") }
+    WriteRequest { crc32c: crc32c::crc32c(&data), data, owner: Bytes::from_static(b"owner"), sync: false }
 }
 
 async fn read(client: &Client, offset: Offset, data: &[u8]) -> Result<Bytes, Status> {
@@ -324,7 +324,8 @@ async fn write_while_old() {
     Disk::from_machine(node.machine()).set_faults(DiskFaults::new().slow(1.0, Duration::from_secs(1)));
     let start = Instant::now();
     let data = Bytes::from_static(b"a chunk");
-    let chunk = WriteRequest { crc32c: crc32c::crc32c(&data), data: data.clone(), owner: Bytes::new() };
+    let chunk =
+        WriteRequest { crc32c: crc32c::crc32c(&data), data: data.clone(), owner: Bytes::new(), sync: false };
     let chunks = stream::repeat(chunk).then(async |chunk| {
         sleep(Duration::from_millis(1500)).await;
         chunk

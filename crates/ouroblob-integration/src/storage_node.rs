@@ -114,7 +114,7 @@ async fn run(last: Option<MemoryMeta>, meta: MemoryMeta, options: NodeOptions) {
         if plug_all(options.id.get()).await.is_ok()
             && let Ok(ctl) = Ctl::start(meta.clone(), options.clone()).await
             && let Ok(mut server) =
-                Server::start(ServerOptions { listen, internal_listen, slots: SLOTS }).await
+                Server::start(ServerOptions { listen, internal_listen, slots: SLOTS, sync: true }).await
         {
             select(pin!(ctl.run()), pin!(server.run(&ctl))).await;
         }

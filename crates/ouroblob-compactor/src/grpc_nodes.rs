@@ -95,7 +95,8 @@ impl<K: Cluster> Nodes for GrpcNodes<K> {
 
     async fn chunk_write(&self, node: NodeId, owner: Bytes, data: Bytes) -> Result<Offset, Error> {
         let client = self.clients.users(node).await?;
-        let request = WriteRequest { crc32c: crc32c(&data), data, owner };
+        // It may take the place of one that is on disk
+        let request = WriteRequest { crc32c: crc32c(&data), data, owner, sync: true };
         let mut acks = in_time(client.write(stream::iter([request]))).await?.into_inner();
         let ack = in_time(acks.message()).await?.and_then(|ack| ack.offset);
         let offset = ack.ok_or_else(|| Error::Node("it hasn't confirmed a chunk".to_owned()))?;

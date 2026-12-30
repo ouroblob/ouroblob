@@ -136,7 +136,7 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
         buffers.shrink((buffers.len() - data.len()) as u64);
         let copies = self.copies.clone();
         let (length, crc32c) = (data.len() as u64, crc32c(&data));
-        let request = WriteRequest { crc32c, data, owner: self.owner.clone() };
+        let request = WriteRequest { crc32c, data, owner: self.owner.clone(), sync: false };
         // As a task, it goes on while the caller gets more data
         self.writing.push_back(spawn(async move {
             let offsets = copies.write(request).await?;
