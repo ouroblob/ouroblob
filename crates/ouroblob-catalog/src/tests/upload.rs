@@ -1,6 +1,8 @@
 //! What every implementation must do with uploads. `catalog_tests!` runs all of it
 //! on one.
 
+use std::time::Duration;
+
 use super::*;
 use crate::Catalog;
 use crate::Chunk;
@@ -13,6 +15,7 @@ use crate::catalog::tests::etag;
 use crate::catalog::tests::etag_of;
 use crate::catalog::tests::new_bucket;
 use crate::catalog::tests::object;
+use crate::catalog::tests::race;
 
 /// Returns a part whose etag and data have this number.
 pub(crate) fn part(number: u64) -> NewPart {
@@ -174,4 +177,71 @@ pub(crate) async fn test_the_parts_go_with_the_upload_or_the_object(store: &impl
     let Contents::Parts { upload, parts } = made.contents else { panic!("it is from an upload") };
     assert!(!is_used(&catalog, upload, 1, 30).await);
     assert_eq!(catalog.part_get(upload, &parts[0], Read::Cached).await.expect("reads it"), None);
+}
+
+pub(crate) async fn test_uploads_are_listed_until_they_end(store: &impl Store) {
+    let catalog = store.join().await;
+    let bucket = new_bucket(store, &catalog).await;
+    let mut started = Vec::new();
+    for name in ["a", "a", "a/b", "a:", "b"] {
+        started.push((name.to_owned(), start(&catalog, &bucket, name, &[(1, 1)]).await));
+    }
+    let list = async |prefix: &str, after: Option<&(String, Uuid)>, limit| {
+        let after = after.map(|(name, id)| (name.as_str(), *id));
+        let uploads = catalog.upload_list(&bucket, prefix, after, limit).await.expect("lists them");
+        uploads.into_iter().map(|upload| (upload.name, upload.id)).collect::<Vec<_>>()
+    };
+    let all = list("", None, 10).await;
+    for (prefix, count) in [("", 5), ("a", 4), ("a/", 1), ("a:", 1), ("c", 0)] {
+        let mut expected = started.clone();
+        expected.retain(|(name, _)| name.starts_with(prefix));
+        assert_eq!(expected.len(), count);
+        let mut found = Vec::new();
+        while let next = list(prefix, found.last(), 2).await
+            && !next.is_empty()
+        {
+            found.extend(next);
+        }
+        assert!(all.iter().filter(|upload| expected.contains(upload)).eq(&found), "{prefix:?}: {found:?}");
+        assert_eq!(found.len(), count);
+    }
+    complete(&catalog, &bucket, "a/b", started[2].1, &[(1, 1)]).await.expect("completes it");
+    catalog.upload_abort(&bucket, "b", started[4].1).await.expect("aborts it");
+    assert_eq!(list("", None, 10).await.len(), 3);
+}
+
+pub(crate) async fn test_an_object_has_all_its_parts_whatever_happens_at_once(store: &impl Store) {
+    let catalogs = [store.join().await, store.join().await];
+    let bucket = new_bucket(store, &catalogs[0]).await;
+    for round in 0..40_u64 {
+        let upload = start(&catalogs[0], &bucket, "a", &[(1, 10), (2, 20)]).await;
+        let of = bucket.clone();
+        let done = race(&catalogs, 4, async move |catalog, number| {
+            compio::time::sleep(Duration::from_micros((round * number * 37) % 1500)).await;
+            match (number, round % 4) {
+                (1 | 2, _) => complete(&catalog, &of, "a", upload, &[(1, 10), (2, 20)]).await.map(|_| ()),
+                (3, 0) => catalog.upload_abort(&of, "a", upload).await,
+                (3, 1) => catalog.part_commit(&of, "a", upload, 2, part(21)).await,
+                (3, 2) => catalog.object_delete(&of, "a", None).await.map(|_| ()),
+                (3, _) => catalog.object_commit(&of, "a", object(1), Condition::None).await.map(|_| ()),
+                _ => catalog.part_commit(&of, "a", upload, 3, part(30)).await,
+            }
+        });
+        let done: Vec<_> = done.await;
+        for result in &done {
+            let known =
+                matches!(result, Ok(()) | Err(Error::NoSuchUpload { .. } | Error::InvalidPart { number: 2 }));
+            assert!(known, "{result:?}");
+        }
+        let found = read(&catalogs[1], &bucket, "a").await;
+        let made = vec![chunk(10), chunk(20)];
+        match round % 4 {
+            0 => assert!(done[2].is_ok() != found.is_some(), "{done:?} {found:?}"),
+            1 if done[0].is_ok() || done[1].is_ok() => assert_eq!(found, Some(made)),
+            3 => assert!(found == Some(made) || found == Some(object(1).chunks), "{found:?}"),
+            _ => {}
+        }
+        catalogs[0].object_delete(&bucket, "a", None).await.expect("deletes it");
+        _ = catalogs[0].upload_abort(&bucket, "a", upload).await;
+    }
 }

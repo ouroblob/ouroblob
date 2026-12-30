@@ -46,6 +46,8 @@ macro_rules! catalog_tests {
             test_an_object_is_made_from_the_parts_of_an_upload
             test_an_upload_is_completed_only_with_the_right_parts
             test_the_parts_go_with_the_upload_or_the_object
+            test_uploads_are_listed_until_they_end
+            test_an_object_has_all_its_parts_whatever_happens_at_once
         }
     };
     (@each $module:ident, $store:expr, $attrs:tt, $($name:ident)+) => {
