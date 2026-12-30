@@ -1,0 +1,214 @@
+# Measures the cluster of values.yaml with `warp`, from two machines of their own. A third
+# pod tells them what to do, and logs the results. It ends by itself within an hour.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ouroblob-perf-warp
+  labels: {app.kubernetes.io/part-of: ouroblob-perf, app.kubernetes.io/component: warp}
+data:
+  measure.py: |
+    import collections, csv, os, re, socket, subprocess, sys, time, urllib.request
+    from compression import zstd
+
+    begun = time.monotonic()
+    limit = int(os.environ["LIMIT_SECONDS"])
+    clients = os.environ["CLIENTS"].split(",")
+    duration = int(os.environ["DURATION_SECONDS"])
+    results = []
+
+    def say(line, keep=False):
+        print(line, flush=True)
+        if keep:
+            results.append(line)
+
+    # The machines may have to be started first
+    while True:
+        try:
+            urllib.request.urlopen(f"http://{os.environ['WARP_HOST']}/-/healthy", timeout=2).read()
+            for client in clients:
+                socket.create_connection((client, 7761), 2).close()
+            break
+        except OSError as error:
+            if time.monotonic() - begun > limit / 2:
+                sys.exit(f"not everything is there: {error}")
+            say(f"waits: {error}")
+            time.sleep(10)
+
+    def seconds(text):
+        # The time zone is the same in all of them
+        time_only = re.match(r"(\d+):(\d+):([\d.]+)", text[11:])
+        return int(time_only[1]) * 3600 + int(time_only[2]) * 60 + float(time_only[3])
+
+    def since(start, end):
+        took = end - start
+        return took + 86400 if took < -43200 else took - 86400 if took > 43200 else took
+
+    def percentiles(values):
+        values.sort()
+        at = lambda part: values[max(0, -int(-len(values) * part // 1) - 1)]
+        return [f"{at(part) * 1000:.3f}" for part in (0.5, 0.9, 0.99)] if values else ["-"] * 3
+
+    say("workload\tsize\tat_once\trequests_s\tMiB_s\tp50_ms\tp90_ms\tp99_ms"
+        "\tfirst_p50\tfirst_p90\tfirst_p99\terrors\trequests\tslowest_s\tfastest_s", keep=True)
+    for run in os.environ["WORKLOADS"].split():
+        workload, size = run.split(":")
+        for many in map(int, os.environ["AT_ONCE"].split()):
+            name = f"{workload}\t{size}\t{many}"
+            if time.monotonic() - begun > limit - 300:
+                say(f"{name}\tleft out: no time", keep=True)
+                continue
+            each = max(1, many // len(clients))
+            # For each client. A list has 200 objects, and a delete has enough to last
+            objects = {"list": 200 * each, "delete": min(100000, 3000 * each)}.get(
+                workload, max(each, {"1MiB": 500, "16MiB": 100}.get(size, 2000)))
+            command = ["/tools/warp", workload, "--no-color", "--warp-client", ",".join(clients),
+                       "--bucket", "ouroblob-perf", "--concurrent", str(each),
+                       "--duration", f"{duration}s", "--full", "--benchdata", "run"]
+            if workload == "delete":
+                command += ["--batch", "1"]
+            if workload != "put":
+                command += ["--objects", str(objects)]
+            command += ["--obj.size", size]
+            started = time.monotonic()
+            try:
+                done = subprocess.run(command, capture_output=True, text=True, timeout=280)
+                if done.returncode:
+                    raise RuntimeError(done.stdout[-600:] + done.stderr[-600:])
+                took, first, spans, by_second = [], [], [None, None], collections.Counter()
+                count = errors = size_sum = 0
+                with zstd.open("run.csv.zst", "rt") as file:
+                    rows = csv.DictReader((line for line in file if line[0] != "#"), delimiter="\t")
+                    origin = None
+                    for row in rows:
+                        if row["op"].lower() != workload:
+                            continue
+                        start, end = seconds(row["start"]), seconds(row["end"])
+                        origin = start if origin is None else origin
+                        start, end = since(origin, start), since(origin, end)
+                        spans = [min(start, spans[0] or start), max(end, spans[1] or end)]
+                        if row["error"]:
+                            errors += 1
+                            continue
+                        count += 1
+                        by_second[int(end // 1)] += 1
+                        size_sum += int(row["bytes"])
+                        took.append(end - start)
+                        if row["first_byte"]:
+                            first.append(since(origin, seconds(row["first_byte"])) - start)
+                span = spans[1] - spans[0]
+                # Without the first and the last second, which aren't full
+                full = [by_second[at] for at in range(min(by_second) + 1, max(by_second))] or [0]
+                say("\t".join([name, f"{count / span:.1f}", f"{size_sum / span / 2**20:.1f}",
+                               *percentiles(took), *percentiles(first), str(errors), str(count),
+                               str(min(full)), str(max(full))]), keep=True)
+            except Exception as error:
+                say(f"{name}\tfailed: {str(error).strip()[-500:]!r}", keep=True)
+                # The clients may still be at it
+                time.sleep(20)
+            finally:
+                if os.path.exists("run.csv.zst"):
+                    os.remove("run.csv.zst")
+            say(f"# took {time.monotonic() - started:.0f} s, {time.monotonic() - begun:.0f} s in all")
+    say("BEGIN")
+    print("\n".join(results))
+    say("END")
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ouroblob-perf-warp
+  labels: {app.kubernetes.io/part-of: ouroblob-perf, app.kubernetes.io/component: warp}
+spec:
+  clusterIP: None
+  selector: {app.kubernetes.io/part-of: ouroblob-perf, app.kubernetes.io/component: warp-client}
+  ports: [{name: warp, port: 7761}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: ouroblob-perf-warp
+  labels: {app.kubernetes.io/part-of: ouroblob-perf, app.kubernetes.io/component: warp}
+spec:
+  serviceName: ouroblob-perf-warp
+  replicas: 2
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels: {app.kubernetes.io/part-of: ouroblob-perf, app.kubernetes.io/component: warp-client}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/part-of: ouroblob-perf, app.kubernetes.io/component: warp-client, sidecar.istio.io/inject: "false"}
+      annotations: {karpenter.sh/do-not-disrupt: "true"}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 5
+      nodeSelector:
+        kubernetes.io/arch: amd64
+        topology.kubernetes.io/zone: us-east-2c
+        node.kubernetes.io/instance-type: c7i.2xlarge
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: {app.kubernetes.io/part-of: ouroblob-perf}
+      containers:
+        - name: warp
+          image: docker.io/minio/warp:v1.3.1@sha256:72ae1b02216b51bd102b73a6923b597c092a5acc7a655c936c2f31bee897a7c5
+          args: [client]
+          ports: [{name: warp, containerPort: 7761}]
+          resources: {requests: {cpu: 6500m, memory: 10Gi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ouroblob-perf-warp
+  labels: {app.kubernetes.io/part-of: ouroblob-perf, app.kubernetes.io/component: warp}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 3600
+  template:
+    metadata:
+      labels: {app.kubernetes.io/part-of: ouroblob-perf, app.kubernetes.io/component: warp, sidecar.istio.io/inject: "false"}
+      annotations: {karpenter.sh/do-not-disrupt: "true"}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      nodeSelector: {kubernetes.io/arch: amd64, topology.kubernetes.io/zone: us-east-2c}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: {app.kubernetes.io/part-of: ouroblob-perf}
+      initContainers:
+        - name: warp
+          image: docker.io/minio/warp:v1.3.1@sha256:72ae1b02216b51bd102b73a6923b597c092a5acc7a655c936c2f31bee897a7c5
+          command: [cp, /warp, /tools/warp]
+          volumeMounts: [{name: tools, mountPath: /tools}]
+      containers:
+        - name: measure
+          image: docker.io/library/python:3.14-alpine
+          command: [python3, /measure/measure.py]
+          workingDir: /work
+          env:
+            - {name: CLIENTS, value: "ouroblob-perf-warp-0.ouroblob-perf-warp,ouroblob-perf-warp-1.ouroblob-perf-warp"}
+            - {name: WARP_HOST, value: "ouroblob-perf-gateway:9000"}
+            - {name: WORKLOADS, value: "put:4KiB get:4KiB stat:4KiB delete:4KiB list:4KiB put:1MiB get:1MiB put:16MiB get:16MiB"}
+            - {name: AT_ONCE, value: "16 64 256"}
+            - {name: DURATION_SECONDS, value: "20"}
+            - {name: LIMIT_SECONDS, value: "3500"}
+            - name: WARP_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: ouroblob-perf-gateway, key: access-key}}
+            - name: WARP_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: ouroblob-perf-gateway, key: secret-key}}
+          resources: {requests: {cpu: "2", memory: 6Gi}}
+          volumeMounts:
+            - {name: measure, mountPath: /measure}
+            - {name: tools, mountPath: /tools}
+            - {name: work, mountPath: /work}
+      volumes:
+        - {name: measure, configMap: {name: ouroblob-perf-warp}}
+        - {name: tools, emptyDir: {}}
+        - {name: work, emptyDir: {sizeLimit: 10Gi}}
