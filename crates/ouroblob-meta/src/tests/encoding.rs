@@ -30,6 +30,15 @@ fn node() -> NodeRecord {
     }
 }
 
+fn node_stats() -> NodeStats {
+    let room = |shelves| DiskStats { shelves, writable: 1, total_bytes: 9, free_bytes: 8 };
+    NodeStats { ssd: room(3), hdd: room(2) }
+}
+
+fn shelf_stats(status: ShelfStatus) -> ShelfStats {
+    ShelfStats { status, total_bytes: 9, free_bytes: 8, volumes: 7 }
+}
+
 fn reason(error: Error) -> String {
     match error {
         Error::Invalid { key, reason } => {
@@ -49,6 +58,11 @@ fn test_the_bytes_of_the_records_do_not_change() {
     );
     assert_eq!(encode_shelf_online(NodeId::new(3)), b"\x08\x03");
     assert_eq!(encode_node(node()), b"\x0a\x03d:1\x12\x03r:2\x1a\x01a\x22\x01v\x28\x06");
+    assert_eq!(
+        encode_node_stats(node_stats()),
+        b"\x0a\x08\x08\x03\x10\x01\x18\x09\x20\x08\x12\x08\x08\x02\x10\x01\x18\x09\x20\x08"
+    );
+    assert_eq!(encode_shelf_stats(shelf_stats(ShelfStatus::Full)), b"\x08\x02\x10\x09\x18\x08\x20\x07");
 }
 
 #[test]
@@ -58,6 +72,12 @@ fn test_records_are_read_as_they_were_written() {
         assert_eq!(decode_shelf(KEY, UUID, &encode_shelf(&shelf)).expect("a shelf"), shelf);
     }
     assert_eq!(read::node(KEY, &encode_node(node())).expect("a node"), node());
+    let stats = encode_node_stats(node_stats());
+    assert_eq!(read::node_stats(KEY, &stats).expect("stats"), node_stats());
+    for status in [ShelfStatus::Online, ShelfStatus::Full, ShelfStatus::Failing] {
+        let stats = shelf_stats(status);
+        assert_eq!(read::shelf_stats(KEY, &encode_shelf_stats(stats)).expect("stats"), stats);
+    }
     let online = encode_shelf_online(NodeId::new(3));
     assert_eq!(decode_shelf_online(KEY, &online).expect("a node id"), NodeId::new(3));
 }
@@ -73,6 +93,13 @@ fn test_enum_values_that_are_unknown_or_not_set_are_refused() {
     assert_eq!(refused(Shelf { state: 0, ..good.clone() }), "shelf state is not set");
     assert_eq!(refused(Shelf { state: 5, ..good.clone() }), "unknown shelf state 5");
     assert_eq!(refused(Shelf { id: 0, ..good }), "shelf id is not set");
+
+    let refused = |status| {
+        let stats = ShelfOnlineStats { status, ..ShelfOnlineStats::default() };
+        reason(read::shelf_stats(KEY, &stats.encode_to_vec()).expect_err("a bad one"))
+    };
+    assert_eq!(refused(0), "shelf status is not set");
+    assert_eq!(refused(4), "unknown shelf status 4");
 }
 
 #[test]

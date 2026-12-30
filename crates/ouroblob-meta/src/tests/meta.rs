@@ -5,6 +5,9 @@ use std::collections::BTreeSet;
 use ouroblob_types::Disk;
 
 use super::*;
+use crate::DiskStats;
+use crate::ShelfStats;
+use crate::ShelfStatus;
 
 /// A store of the cluster state that processes can join.
 pub(crate) trait Cluster {
@@ -21,6 +24,9 @@ pub(crate) trait Cluster {
 
     /// Reads the record of a live node.
     async fn node(&self, id: NodeId) -> Option<NodeRecord>;
+
+    /// Reads the stats of a live node and of a claimed shelf.
+    async fn stats(&self, node: NodeId, shelf: ShelfId) -> (Option<NodeStats>, Option<ShelfStats>);
 
     /// Returns a number that no other test on the store uses.
     fn unique(&self) -> u64;
@@ -65,6 +71,7 @@ macro_rules! meta_tests {
             test_a_claimed_node_is_refused_to_others
             test_one_of_two_that_race_for_a_claim_wins
             test_claims_go_away_with_the_session_of_their_owner
+            test_stats_are_reported_by_the_owner_only
             test_a_shelf_is_found_once_it_is_registered
         }
     };
@@ -205,12 +212,46 @@ pub(crate) async fn test_claims_go_away_with_the_session_of_their_owner(cluster:
         owner.claim_node(node, record("1")).await.expect("claims it");
         owner.claim_shelf(registered.id, node).await.expect("claims it");
     }
+    owner.report_node(node, node_stats(1)).await.expect("has it");
+    owner.report_shelf(registered.id, shelf_stats(1)).await.expect("has it");
     cluster.leave(owner).await;
 
     assert_eq!(cluster.node(node).await, None);
+    assert_eq!(cluster.stats(node, registered.id).await, (None, None));
     other.claim_node(node, record("3")).await.expect("the node is free");
     other.claim_shelf(registered.id, other_node).await.expect("the shelf is free");
     assert_eq!(cluster.shelf(registered.id).await, Some(registered));
+}
+
+fn node_stats(shelves: u32) -> NodeStats {
+    NodeStats { ssd: DiskStats { shelves, ..DiskStats::default() }, hdd: DiskStats::default() }
+}
+
+fn shelf_stats(volumes: u64) -> ShelfStats {
+    ShelfStats { status: ShelfStatus::Full, total_bytes: 10, free_bytes: 0, volumes }
+}
+
+pub(crate) async fn test_stats_are_reported_by_the_owner_only(cluster: &impl Cluster) {
+    let (owner, other) = (cluster.join().await, cluster.join().await);
+    let node = new_node(cluster);
+    let shelf = owner.register_shelf(new_shelf(cluster)).await.expect("registers it").id;
+    let refused = |result: Result<(), Error>| {
+        assert!(matches!(result, Err(Error::NotClaimed { .. })), "{result:?}");
+    };
+    refused(owner.report_node(node, node_stats(1)).await);
+    refused(owner.report_shelf(shelf, shelf_stats(1)).await);
+    assert_eq!(cluster.stats(node, shelf).await, (None, None));
+
+    owner.claim_node(node, record("1")).await.expect("claims it");
+    owner.claim_shelf(shelf, node).await.expect("claims it");
+    for number in [1, 2] {
+        owner.report_node(node, node_stats(number)).await.expect("has it");
+        owner.report_shelf(shelf, shelf_stats(number.into())).await.expect("has it");
+    }
+    refused(other.report_node(node, node_stats(3)).await);
+    refused(other.report_shelf(shelf, shelf_stats(3)).await);
+    assert_eq!(cluster.stats(node, shelf).await, (Some(node_stats(2)), Some(shelf_stats(2))));
+    assert_eq!(cluster.node(node).await, Some(record("1")), "stats leave the claim alone");
 }
 
 pub(crate) async fn test_a_shelf_is_found_once_it_is_registered(cluster: &impl Cluster) {

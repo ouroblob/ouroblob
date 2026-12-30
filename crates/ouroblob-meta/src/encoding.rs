@@ -114,7 +114,6 @@ macro_rules! stored_enum {
                 }
             }
 
-            #[allow(dead_code, reason = "not every stored enum is read yet")]
             fn read(key: &str, number: i32) -> Result<$public, Error> {
                 match Self::try_from(number) {
                     $(Ok(Self::$name) => Ok($public::$name),)+
@@ -252,6 +251,30 @@ pub(crate) mod read {
             zone: node.zone,
             version: node.version,
             started_ms: node.started_ms,
+        })
+    }
+
+    pub(crate) fn node_stats(key: &str, value: &[u8]) -> Result<NodeStats, Error> {
+        let stats: NodeOnlineStats = decode(key, value)?;
+        let room = |room: Option<Room>| {
+            let room = room.unwrap_or_default();
+            DiskStats {
+                shelves: room.shelves,
+                writable: room.writable,
+                total_bytes: room.total_bytes,
+                free_bytes: room.free_bytes,
+            }
+        };
+        Ok(NodeStats { ssd: room(stats.ssd), hdd: room(stats.hdd) })
+    }
+
+    pub(crate) fn shelf_stats(key: &str, value: &[u8]) -> Result<ShelfStats, Error> {
+        let stats: ShelfOnlineStats = decode(key, value)?;
+        Ok(ShelfStats {
+            status: StatusValue::read(key, stats.status)?,
+            total_bytes: stats.total_bytes,
+            free_bytes: stats.free_bytes,
+            volumes: stats.volumes,
         })
     }
 }
