@@ -22,7 +22,7 @@ use crate::auth::Keys;
 use crate::encoding::Query;
 use crate::encoding::decode_path;
 use crate::payload::Payload;
-use crate::request_body::RequestBody;
+use crate::payload::RequestBody;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
 
