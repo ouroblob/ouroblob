@@ -122,6 +122,7 @@ impl DataSlot {
             opening: RefCell::default(),
             shelves: RefCell::default(),
             gone: RefCell::default(),
+            closed: RefCell::default(),
             closer: RefCell::new(Some((closer, compio::runtime::spawn(close)))),
         });
 
@@ -172,17 +173,27 @@ impl DataSlot {
     }
 }
 
-impl Mailbox for DataSlot {
-    /// All shelves that the node has now.
-    type Message = Vec<Shelf>;
+/// The shelves that a node has now.
+#[derive(Clone, Debug)]
+pub(crate) struct NodeShelves {
+    pub(crate) all: Vec<Shelf>,
+    /// The disks of those that get no new data.
+    pub(crate) closed: HashSet<Uuid>,
+}
 
-    async fn on_message(&self, _slot: &SlotContext<Self>, shelves: Vec<Shelf>) {
+impl Mailbox for DataSlot {
+    type Message = NodeShelves;
+
+    async fn on_message(&self, _slot: &SlotContext<Self>, shelves: NodeShelves) {
+        let NodeShelves { all: shelves, closed } = shelves;
         // Nothing more is written to the shelves that the node had, unless they are among these
         let disks: HashSet<_> = shelves.iter().map(|shelf| shelf.info().uuid).collect();
         let mut gone = self.writer.gone.borrow_mut();
         gone.extend(self.writer.shelves.replace(disks.clone()));
         gone.retain(|shelf| !disks.contains(shelf));
-        self.writer.volume.borrow_mut().take_if(|open| gone.contains(&open.shelf));
+        let is_over = |open: &mut Rc<OpenVolume>| gone.contains(&open.shelf) || closed.contains(&open.shelf);
+        self.writer.volume.borrow_mut().take_if(is_over);
+        self.writer.closed.replace(closed);
         drop(gone);
         self.reader.set_shelves(shelves);
     }
@@ -385,6 +396,8 @@ struct SlotWriter {
     shelves: RefCell<HashSet<Uuid>>,
     /// Those that it had, and has let go of.
     gone: RefCell<HashSet<Uuid>>,
+    /// Those of them that get no new data.
+    closed: RefCell<HashSet<Uuid>>,
     /// Where volumes go to be closed, and the task that does it. None once the slot stops.
     closer: RefCell<Option<(UnboundedSender<Volume>, JoinHandle<()>)>>,
 }
@@ -478,7 +491,7 @@ impl SlotWriter {
             tracing::error!(%error, "can't create a volume");
             Status::unavailable(error.to_string())
         })?;
-        if self.gone.borrow().contains(&shelf) {
+        if self.gone.borrow().contains(&shelf) || self.closed.borrow().contains(&shelf) {
             return Err(Status::unavailable(format!("shelf {id} went away")));
         }
         let closer = self.closer.borrow().as_ref().map(|(volumes, _)| volumes.clone());
