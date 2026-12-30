@@ -263,7 +263,20 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             }
         }
         for offset in &chunk.offsets {
-            match self.copy_restore(chunk, *offset).await {
+            // From the other volumes of its group, if it is in one
+            let restore = async {
+                let find = async || self.catalog.group_find(offset.shelf, offset.volume, Read::Fresh).await;
+                let Some(group) = self.again.call(find).await? else { return Ok(None) };
+                let Some(number) = group.number_of(offset.shelf, offset.volume) else { return Ok(None) };
+                let Some(volume) = group.data.get(number) else { return Ok(None) };
+                // Nobody knows how long the owner is that comes after the data
+                let most = ouroblob_shelf::Chunk::max_size(chunk.length);
+                let range = offset.position..volume.length.min(offset.position.saturating_add(most));
+                let restored = self.chunk_restore(&group, number, range, Way::Direct).await;
+                let restored = restored.chunk.ok_or(Error::NotRestored { offset: *offset })?;
+                check_data(chunk, *offset, restored.data.unwrap_or_default()).map(Some)
+            };
+            match restore.await {
                 Ok(Some(data)) => return Ok(data),
                 Ok(None) => {}
                 Err(error) => last = error,
@@ -284,21 +297,6 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         let read = nodes.chunk_read(offset, chunk.crc32c).await;
         let data = read.and_then(|data| check_data(chunk, offset, data));
         data.inspect_err(|error| tracing::debug!(%offset, %error, "can't read a copy"))
-    }
-
-    /// Restores a chunk from the other volumes of its group, if it is in one.
-    async fn copy_restore(&self, chunk: &Chunk, offset: Offset) -> Result<Option<Bytes>, Error> {
-        let find = async || self.catalog.group_find(offset.shelf, offset.volume, Read::Fresh).await;
-        let group = self.again.call(find).await?;
-        let Some(group) = group else { return Ok(None) };
-        let Some(number) = group.number_of(offset.shelf, offset.volume) else { return Ok(None) };
-        let Some(volume) = group.data.get(number) else { return Ok(None) };
-        // Nobody knows how long the owner is that comes after the data
-        let most = ouroblob_shelf::Chunk::max_size(chunk.length);
-        let end = volume.length.min(offset.position.saturating_add(most));
-        let restored = self.chunk_restore(&group, number, offset.position..end, Way::Direct).await;
-        let restored = restored.chunk.ok_or(Error::NotRestored { offset })?;
-        check_data(chunk, offset, restored.data.unwrap_or_default()).map(Some)
     }
 }
 
