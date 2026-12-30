@@ -338,6 +338,11 @@ impl Cluster for MemoryMeta {
         self.store.check()?;
         Ok(self.store.shelf_owner(shelf))
     }
+
+    async fn shelf_list(&self) -> Result<Vec<(ShelfId, NodeId)>, Error> {
+        let records = self.record_scan(key::SHELVES_ONLINE, key::SHELVES_ONLINE_END, usize::MAX).await?;
+        encoding::decode_shelves_online(&records)
+    }
 }
 
 impl Records for MemoryMeta {

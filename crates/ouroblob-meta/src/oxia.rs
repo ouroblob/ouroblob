@@ -417,6 +417,11 @@ impl Cluster for OxiaMeta {
         let found = self.get_cached(&key).await?;
         found.map(|found| encoding::decode_shelf_online(&key, &found)).transpose()
     }
+
+    async fn shelf_list(&self) -> Result<Vec<(ShelfId, NodeId)>, Error> {
+        let records = self.record_scan(key::SHELVES_ONLINE, key::SHELVES_ONLINE_END, usize::MAX).await?;
+        encoding::decode_shelves_online(&records)
+    }
 }
 
 impl Records for OxiaMeta {

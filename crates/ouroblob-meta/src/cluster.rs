@@ -20,7 +20,7 @@ pub struct Node {
 ///
 /// It comes from what this process remembers. A change is seen a moment later, or
 /// up to 10 seconds later while the connection to the store is lost. A node that
-/// has crashed stays until its session times out.
+/// has crashed stays until its session times out, and so do its shelves.
 #[allow(async_fn_in_trait, reason = "it is used on one thread, so its futures need no Send")]
 pub trait Cluster {
     /// Returns all live nodes, in the order of their ids.
@@ -36,6 +36,14 @@ pub trait Cluster {
     ///
     /// When the store fails or has a damaged record.
     async fn shelf_owner(&self, shelf: ShelfId) -> Result<Option<NodeId>, Error>;
+
+    /// Returns all shelves that a node has now, each with its node, in the order of
+    /// their ids. It always asks the store.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails or has a damaged record.
+    async fn shelf_list(&self) -> Result<Vec<(ShelfId, NodeId)>, Error>;
 }
 
 #[cfg(test)]

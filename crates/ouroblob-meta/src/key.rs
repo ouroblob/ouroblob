@@ -13,9 +13,15 @@ pub(crate) fn shelf(uuid: Uuid) -> String {
     format!("shelf:{uuid}")
 }
 
+/// The keys of the shelves that nodes have and their stats start with it, and no
+/// others.
+pub(crate) const SHELVES_ONLINE: &str = "shelf:online:";
+/// Comes after all keys that start with [`SHELVES_ONLINE`].
+pub(crate) const SHELVES_ONLINE_END: &str = "shelf:online;";
+
 /// Holds the node that has the shelf, as long as the node lives.
 pub(crate) fn shelf_online(shelf: ShelfId) -> String {
-    format!("shelf:online:{}", digits(shelf.get()))
+    format!("{SHELVES_ONLINE}{}", digits(shelf.get()))
 }
 
 /// Is there as long as the process lives that is the compactor.
