@@ -30,7 +30,7 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext: {{- include "ouroblob.podSecurity" . | nindent 8 }}
-      affinity: {{- include "ouroblob.apart" $part | nindent 8 }}
+      {{- include "ouroblob.place" $part | trim | nindent 6 }}
       containers:
         # Nobody connects to it, so there is nothing to check
         - name: compactor

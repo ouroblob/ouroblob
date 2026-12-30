@@ -57,7 +57,7 @@ spec:
       enableServiceLinks: false
       terminationGracePeriodSeconds: {{ $node.terminationGracePeriodSeconds }}
       securityContext: {{- include "ouroblob.podSecurity" . | nindent 8 }}
-      affinity: {{- include "ouroblob.apart" $part | nindent 8 }}
+      {{- include "ouroblob.place" $part | trim | nindent 6 }}
       containers:
         - name: node
           image: {{ include "ouroblob.image" . }}

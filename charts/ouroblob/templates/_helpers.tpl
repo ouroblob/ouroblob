@@ -72,15 +72,24 @@ sync = {{ .Values.node.sync }}
 {{ include "ouroblob.oxiaConfig" . }}
 {{- end }}
 
-{{/* Puts the pods of a part on different machines, if there are enough. */}}
-{{- define "ouroblob.apart" -}}
-podAntiAffinity:
-  preferredDuringSchedulingIgnoredDuringExecution:
-    - weight: 100
-      podAffinityTerm:
-        topologyKey: kubernetes.io/hostname
-        labelSelector:
-          matchLabels: {{- include "ouroblob.selector" . | nindent 12 }}
+{{/* On which machines the pods of a part run: where the values say, and otherwise on
+different ones, if there are enough. */}}
+{{- define "ouroblob.place" -}}
+{{- with (index .root.Values .part).nodeSelector }}
+nodeSelector: {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- if .root.Values.affinity }}
+affinity: {{- toYaml .root.Values.affinity | nindent 2 }}
+{{- else }}
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels: {{- include "ouroblob.selector" . | nindent 14 }}
+{{- end }}
 {{- end }}
 
 {{/* The name of the secret with the keys of S3. */}}

@@ -23,6 +23,8 @@ node:
   zone: ""
   # A node that stops ends its calls and closes its volumes first.
   terminationGracePeriodSeconds: 60
+  # Labels of the machines that they may run on. The other parts have this, too.
+  nodeSelector: {}
   resources:
     requests: {cpu: 500m, memory: 1Gi}
 
@@ -49,6 +51,7 @@ gateway:
   service:
     type: ClusterIP
     port: 9000
+  nodeSelector: {}
   resources:
     requests: {cpu: 500m, memory: 512Mi}
 
@@ -72,6 +75,7 @@ compactor:
   repairAfter: ""
   # How often it reads all old data to find what is damaged.
   checkInterval: ""
+  nodeSelector: {}
   resources:
     requests: {cpu: 100m, memory: 256Mi}
 
@@ -88,8 +92,13 @@ oxia:
   # Empty for the default class of the cluster.
   storageClass: ""
   size: 8Gi
+  nodeSelector: {}
   resources:
     requests: {cpu: 100m, memory: 256Mi}
+
+# For all pods, instead of the rule that those of a part run on different machines if there
+# are enough.
+affinity: {}
 
 # For the containers of all pods. This one is that of the container runtime, which
 # often forbids io_uring: the program works without it, but slower. With

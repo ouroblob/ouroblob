@@ -27,6 +27,7 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext: {{- include "ouroblob.podSecurity" . | nindent 8 }}
+      {{- include "ouroblob.place" $part | trim | nindent 6 }}
       containers:
         - name: oxia
           image: {{ .Values.oxia.image }}
