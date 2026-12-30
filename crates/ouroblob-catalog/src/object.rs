@@ -180,7 +180,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         first: Option<&FirstTry>,
         end: Instant,
     ) -> Result<Placed, Error> {
-        let value = encode_object(object);
+        let value = encode_object(object, &[]);
         let id = |found: &Option<FoundObject>| found.as_ref().map(|found| found.object.id);
         let find = async || self.until(end, async || self.object_find(key).await).await;
         // What to say if another process has made an object from the same upload

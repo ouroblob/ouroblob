@@ -79,6 +79,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
             let (object, _) = self.until(end, show).await?;
             let found = self.until(end, async || self.part_find(&key).await).await?;
             let expected = found.as_ref().map(|(_, stored)| stored.version);
+            let old = found.as_ref().map(|(_, stored)| stored.value.clone()).unwrap_or_default();
             let mut versions = found.map(|(part, _)| part.versions).unwrap_or_default();
             let last = versions.last().map(identity);
             // It was our own write and its reply was lost, or somebody else has written
@@ -89,7 +90,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
             first = Some(last);
             versions.retain(|version| version.sealed);
             versions.push(new.clone());
-            let value = encode_part(&Part { object, versions });
+            let value = encode_part(&Part { object, versions }, &old);
             match self.store.record_put(&key, value, expected).await.map_err(Error::from) {
                 Ok(Some(_)) => return Ok(()),
                 Err(error) if !self.wait(&error, end).await => return Err(error),
@@ -184,7 +185,12 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 return Ok(sealed);
             }
             last.sealed = true;
-            if self.store.record_put(&key, encode_part(&part), Some(stored.version)).await?.is_some() {
+            if self
+                .store
+                .record_put(&key, encode_part(&part, &stored.value), Some(stored.version))
+                .await?
+                .is_some()
+            {
                 return Ok(sealed);
             }
         }
@@ -237,7 +243,11 @@ impl<S: Meta + Records> RecordCatalog<S> {
             return Ok(false);
         }
         part.versions = vec![kept];
-        Ok(self.store.record_put(&stored.key, encode_part(&part), Some(stored.version)).await?.is_some())
+        Ok(self
+            .store
+            .record_put(&stored.key, encode_part(&part, &stored.value), Some(stored.version))
+            .await?
+            .is_some())
     }
 
     pub(crate) async fn part_find(&self, key: &str) -> Result<Option<(Part, StoredRecord)>, Error> {

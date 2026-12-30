@@ -3,6 +3,7 @@
 
 use ouroblob_meta::Meta;
 use ouroblob_meta::Records;
+use ouroblob_meta::read_record;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
@@ -72,7 +73,7 @@ fn parse_id(key: &str, text: &str) -> Result<Uuid, Error> {
 
 fn decode(key: &str, value: &[u8]) -> Result<GroupRecord, Error> {
     let id = parse_id(key, key.strip_prefix(GROUPS).unwrap_or_default())?;
-    let stored = StoredGroup::decode(value).map_err(|error| invalid(key, error.to_string()))?;
+    let stored = read_record::<StoredGroup>(key, value)?;
     let volumes = |volumes: Vec<StoredVolume>| {
         let volumes = volumes.into_iter().map(|StoredVolume { shelf, volume, length }| GroupVolume {
             shelf: ShelfId::new(shelf),

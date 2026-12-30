@@ -118,8 +118,8 @@ async fn left_after_clean(written_ms: u64) -> [bool; 2] {
     let object_key = key::object(Uuid::from_u128(5), NAME).expect("a good name");
     let upload_key = key::upload(&object_key, Uuid::from_u128(6));
     let store = &catalog.store;
-    store.record_put(&object_key, encode_object(&object), None).await.expect("works").expect("is new");
-    store.record_put(&upload_key, encode_upload(&upload), None).await.expect("works").expect("is new");
+    store.record_put(&object_key, encode_object(&object, &[]), None).await.expect("works").expect("is new");
+    store.record_put(&upload_key, encode_upload(&upload, &[]), None).await.expect("works").expect("is new");
     let deleted = catalog.bucket_clean(DAY).await.expect("works");
     let is_there = async |key: &str| store.record_get(key).await.expect("works").is_some();
     let left = [is_there(&object_key).await, is_there(&upload_key).await];

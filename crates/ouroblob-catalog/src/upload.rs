@@ -52,7 +52,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         let id = Uuid::new_v4();
         key::check_name(name)?;
         let record = UploadRecord { created_ms: now_ms(), upload };
-        let value = encode_upload(&StartedUpload { record, completing: None, aborted_ms: None });
+        let value = encode_upload(&StartedUpload { record, completing: None, aborted_ms: None }, &[]);
         let end = Instant::now() + self.patience;
         let create = async |bucket: BucketRef<'_>| self.upload_create_in(bucket, name, id, &value).await;
         self.bucket_write(bucket, end, create).await?;
@@ -289,7 +289,9 @@ impl<S: Meta + Records> RecordCatalog<S> {
             // The object may still be written, and then it needs its parts. So everything
             // stays until `part_clean`
             found.aborted_ms = Some(now_ms());
-            self.store.record_put(&stored.key, encode_upload(&found), Some(stored.version)).await?;
+            self.store
+                .record_put(&stored.key, encode_upload(&found, &stored.value), Some(stored.version))
+                .await?;
         }
         if self.object_is_from(&object, upload).await? {
             return Err(Error::NoSuchUpload { upload });
@@ -413,7 +415,9 @@ impl<S: Meta + Records> RecordCatalog<S> {
             };
             is_marked = true;
             found.completing = Some(Completing { over, since_ms });
-            self.store.record_put(&stored.key, encode_upload(&found), Some(stored.version)).await?;
+            self.store
+                .record_put(&stored.key, encode_upload(&found, &stored.value), Some(stored.version))
+                .await?;
         }
     }
 }

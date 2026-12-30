@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use ouroblob_meta::keep_unknown;
+use ouroblob_meta::read_record;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
@@ -183,10 +185,6 @@ pub(crate) fn invalid(key: &str, reason: impl Into<String>) -> Error {
     ouroblob_meta::Error::Invalid { key: key.to_owned(), reason: reason.into() }.into()
 }
 
-fn decode<M: Message + Default>(key: &str, value: &[u8]) -> Result<M, Error> {
-    M::decode(value).map_err(|error| invalid(key, error.to_string()))
-}
-
 fn id(key: &str, bytes: &[u8]) -> Result<Uuid, Error> {
     Uuid::from_slice(bytes).map_err(|_| invalid(key, "it has an id without 16 bytes"))
 }
@@ -224,25 +222,28 @@ fn to_chunks(chunks: Vec<StoredChunk>) -> Vec<Chunk> {
     chunks.into_iter().map(chunk).collect()
 }
 
-pub(crate) fn encode_bucket(bucket: &Bucket) -> Vec<u8> {
+// Each returns the record that takes the place of `old`. That is empty if the record is a new
+// one, whatever it replaces.
+
+pub(crate) fn encode_bucket(bucket: &Bucket, old: &[u8]) -> Vec<u8> {
     let Bucket { record, deleting } = bucket;
-    StoredBucket {
+    let stored = StoredBucket {
         id: record.id.into(),
         created_ms: record.created_ms,
         replicas: record.replicas,
         deleting: *deleting,
-    }
-    .encode_to_vec()
+    };
+    keep_unknown::<StoredBucket>(stored.encode_to_vec(), old)
 }
 
 pub(crate) fn decode_bucket(key: &str, value: &[u8]) -> Result<Bucket, Error> {
-    let bucket: StoredBucket = decode(key, value)?;
+    let bucket: StoredBucket = read_record(key, value)?;
     let record =
         BucketRecord { id: id(key, &bucket.id)?, created_ms: bucket.created_ms, replicas: bucket.replicas };
     Ok(Bucket { record, deleting: bucket.deleting })
 }
 
-pub(crate) fn encode_object(object: &ObjectRecord) -> Vec<u8> {
+pub(crate) fn encode_object(object: &ObjectRecord, old: &[u8]) -> Vec<u8> {
     let (chunks, upload, parts) = match &object.contents {
         Contents::Chunks(chunks) => (from_chunks(chunks), Vec::new(), Vec::new()),
         Contents::Parts { upload, parts } => {
@@ -255,7 +256,7 @@ pub(crate) fn encode_object(object: &ObjectRecord) -> Vec<u8> {
             (Vec::new(), (*upload).into(), parts.iter().map(part).collect())
         }
     };
-    StoredObject {
+    let stored = StoredObject {
         id: object.id.into(),
         created_ms: object.created_ms,
         size: object.size,
@@ -266,12 +267,12 @@ pub(crate) fn encode_object(object: &ObjectRecord) -> Vec<u8> {
         upload,
         parts,
         checksum: object.checksum.clone(),
-    }
-    .encode_to_vec()
+    };
+    keep_unknown::<StoredObject>(stored.encode_to_vec(), old)
 }
 
 pub(crate) fn decode_object(key: &str, value: &[u8]) -> Result<ObjectRecord, Error> {
-    let object: StoredObject = decode(key, value)?;
+    let object: StoredObject = read_record(key, value)?;
     let part = |part: StoredPartRef| PartRef {
         number: part.number,
         size: part.size,
@@ -294,16 +295,17 @@ pub(crate) fn decode_object(key: &str, value: &[u8]) -> Result<ObjectRecord, Err
     })
 }
 
-pub(crate) fn encode_upload(upload: &StartedUpload) -> Vec<u8> {
+pub(crate) fn encode_upload(upload: &StartedUpload, old: &[u8]) -> Vec<u8> {
     let UploadRecord { created_ms, upload: NewUpload { headers, metadata } } = upload.record.clone();
     let over = upload.completing.and_then(|completing| completing.over).map(Vec::from).unwrap_or_default();
     let completing_ms = upload.completing.map_or(0, |completing| completing.since_ms);
     let aborted_ms = upload.aborted_ms.unwrap_or_default();
-    StoredUpload { created_ms, headers, metadata, over, completing_ms, aborted_ms }.encode_to_vec()
+    let stored = StoredUpload { created_ms, headers, metadata, over, completing_ms, aborted_ms };
+    keep_unknown::<StoredUpload>(stored.encode_to_vec(), old)
 }
 
 pub(crate) fn decode_upload(key: &str, value: &[u8]) -> Result<StartedUpload, Error> {
-    let upload: StoredUpload = decode(key, value)?;
+    let upload: StoredUpload = read_record(key, value)?;
     let since_ms = upload.completing_ms;
     let over = optional_id(key, &upload.over)?;
     let completing = (since_ms != 0).then_some(Completing { over, since_ms });
@@ -313,7 +315,7 @@ pub(crate) fn decode_upload(key: &str, value: &[u8]) -> Result<StartedUpload, Er
     Ok(StartedUpload { record, completing, aborted_ms })
 }
 
-pub(crate) fn encode_part(part: &Part) -> Vec<u8> {
+pub(crate) fn encode_part(part: &Part, old: &[u8]) -> Vec<u8> {
     let version = |PartVersion { record, sealed }: &PartVersion| StoredPartVersion {
         created_ms: record.created_ms,
         size: record.part.size,
@@ -323,11 +325,12 @@ pub(crate) fn encode_part(part: &Part) -> Vec<u8> {
         checksum: record.part.checksum.clone(),
     };
     let versions = part.versions.iter().map(version).collect();
-    StoredPart { object: part.object.clone(), versions }.encode_to_vec()
+    let stored = StoredPart { object: part.object.clone(), versions };
+    keep_unknown::<StoredPart>(stored.encode_to_vec(), old)
 }
 
 pub(crate) fn decode_part(key: &str, value: &[u8]) -> Result<Part, Error> {
-    let StoredPart { object, versions } = decode(key, value)?;
+    let StoredPart { object, versions } = read_record(key, value)?;
     // Whoever cleans up looks there before it deletes the part
     if !object.starts_with(key::OBJECTS) {
         return Err(invalid(key, "it is a part of no object"));

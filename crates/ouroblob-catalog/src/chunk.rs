@@ -78,12 +78,12 @@ impl<S: Meta + Records> RecordCatalog<S> {
             let (moved, value, version) = if key::parse_part(key).is_some() {
                 let Some((mut part, stored)) = self.part_find(key).await? else { return Ok(false) };
                 let chunks = part.versions.iter_mut().flat_map(|version| &mut version.record.part.chunks);
-                (move_chunk(chunks, old, new), encode_part(&part), stored.version)
+                (move_chunk(chunks, old, new), encode_part(&part, &stored.value), stored.version)
             } else {
                 let Some(mut found) = self.object_find(key).await? else { return Ok(false) };
                 let Contents::Chunks(chunks) = &mut found.object.contents else { return Ok(false) };
                 let moved = move_chunk(chunks.iter_mut(), old, new);
-                (moved, encode_object(&found.object), found.stored.version)
+                (moved, encode_object(&found.object, &found.stored.value), found.stored.version)
             };
             match moved {
                 Moved::Before => return Ok(true),

@@ -37,7 +37,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         let key = key::bucket(bucket)?;
         let replicas = self.store.config_get(BUCKET_REPLICAS).await?.get();
         let record = BucketRecord { id: Uuid::new_v4(), created_ms: now_ms(), replicas };
-        let value = encode_bucket(&Bucket { record: record.clone(), deleting: false });
+        let value = encode_bucket(&Bucket { record: record.clone(), deleting: false }, &[]);
         if self.store.record_put(&key, value, None).await?.is_some() {
             return Ok(record);
         }
@@ -69,7 +69,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
     pub(crate) async fn bucket_delete(&self, bucket: &str) -> Result<(), Error> {
         let key = key::bucket(bucket)?;
         let put = async |bucket: &Bucket, stored: &StoredRecord| {
-            self.store.record_put(&key, encode_bucket(bucket), Some(stored.version)).await
+            self.store.record_put(&key, encode_bucket(bucket, &stored.value), Some(stored.version)).await
         };
         loop {
             let Some((mut found, stored)) = self.bucket_find(&key).await? else {
@@ -168,7 +168,12 @@ impl<S: Meta + Records> RecordCatalog<S> {
             }
             found.deleting = false;
             // Whoever wants to delete it has to begin again then, and sees what was written
-            if self.store.record_put(&key, encode_bucket(&found), Some(stored.version)).await?.is_some() {
+            if self
+                .store
+                .record_put(&key, encode_bucket(&found, &stored.value), Some(stored.version))
+                .await?
+                .is_some()
+            {
                 return Ok(true);
             }
         }

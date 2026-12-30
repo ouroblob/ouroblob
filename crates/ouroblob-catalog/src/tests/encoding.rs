@@ -55,34 +55,34 @@ fn test_the_bytes_of_the_records_do_not_change() {
     let id = "\x0a\x100123456789abcdef";
     let maps = "\x2a\x06\x0a\x01k\x12\x01h\x32\x06\x0a\x01k\x12\x01m";
     let chunk = "\x08\x05\x12\x06\x08\x01\x10\x02\x18\x04\x1dabcd";
-    assert_eq!(encode_bucket(&bucket()), format!("{id}\x10\x06\x18\x03\x20\x01").as_bytes());
+    assert_eq!(encode_bucket(&bucket(), &[]), format!("{id}\x10\x06\x18\x03\x20\x01").as_bytes());
     let start = format!("{id}\x10\x06\x18\x05\x22\x01e{maps}");
-    assert_eq!(encode_object(&chunks), format!("{start}\x3a\x0f{chunk}\x52\x01c").as_bytes());
+    assert_eq!(encode_object(&chunks, &[]), format!("{start}\x3a\x0f{chunk}\x52\x01c").as_bytes());
     let part_ref = "\x42\x100123456789abcdef\x4a\x0a\x08\x03\x10\x05\x1a\x01p\x22\x01d";
-    assert_eq!(encode_object(&parts), format!("{start}{part_ref}\x52\x01c").as_bytes());
+    assert_eq!(encode_object(&parts, &[]), format!("{start}{part_ref}\x52\x01c").as_bytes());
     let maps = "\x12\x06\x0a\x01k\x12\x01h\x1a\x06\x0a\x01k\x12\x01m";
     let completing_bytes = format!("\x08\x06{maps}\x22\x100123456789abcdef\x28\x07\x30\x08");
-    assert_eq!(encode_upload(&upload(completing())), completing_bytes.as_bytes());
+    assert_eq!(encode_upload(&upload(completing()), &[]), completing_bytes.as_bytes());
     let version = format!("\x08\x06\x10\x05\x1a\x01p\x22\x0f{chunk}\x28\x01\x32\x01d");
-    assert_eq!(encode_part(&part()), format!("\x0a\x08object:o\x12\x1d{version}").as_bytes());
+    assert_eq!(encode_part(&part(), &[]), format!("\x0a\x08object:o\x12\x1d{version}").as_bytes());
 }
 
 #[test]
 fn test_records_are_read_as_they_were_written() {
-    assert_eq!(decode_bucket(KEY, &encode_bucket(&bucket())).expect("a bucket"), bucket());
+    assert_eq!(decode_bucket(KEY, &encode_bucket(&bucket(), &[])).expect("a bucket"), bucket());
     for object in objects() {
-        assert_eq!(decode_object(KEY, &encode_object(&object)).expect("an object"), object);
+        assert_eq!(decode_object(KEY, &encode_object(&object, &[])).expect("an object"), object);
     }
     let new = Some(Completing { over: None, since_ms: 7 });
     for upload in [upload(None), upload(new), upload(completing())] {
-        assert_eq!(decode_upload(KEY, &encode_upload(&upload)).expect("an upload"), upload);
+        assert_eq!(decode_upload(KEY, &encode_upload(&upload, &[])).expect("an upload"), upload);
     }
-    assert_eq!(decode_part(KEY, &encode_part(&part())).expect("a part"), part());
+    assert_eq!(decode_part(KEY, &encode_part(&part(), &[])).expect("a part"), part());
 }
 
 #[test]
 fn test_damaged_records_are_refused() {
-    let object = encode_object(&objects()[0]);
+    let object = encode_object(&objects()[0], &[]);
     let results = [
         decode_object(KEY, &object[..object.len() - 1]).map(|_| ()),
         decode_object(KEY, b"").map(|_| ()),
@@ -99,6 +99,6 @@ fn test_damaged_records_are_refused() {
 fn test_a_part_must_say_which_object_it_is_for() {
     for object in ["", "object", "upload:o"] {
         let wrong = Part { object: object.into(), ..part() };
-        let _ = decode_part(KEY, &encode_part(&wrong)).expect_err("no object has that key");
+        let _ = decode_part(KEY, &encode_part(&wrong, &[])).expect_err("no object has that key");
     }
 }

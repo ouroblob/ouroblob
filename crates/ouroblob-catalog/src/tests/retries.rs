@@ -123,7 +123,7 @@ pub(crate) async fn test_an_object_from_an_upload_never_comes_back_either(store:
                     contents: Contents::Chunks(vec![chunk(2)]),
                     ..made
                 };
-                let value = encode_object(&newer);
+                let value = encode_object(&newer, &[]);
                 let put = Records::record_put(&process, &key, value, Some(found.version));
                 assert!(put.await.expect("works").is_some());
             };
