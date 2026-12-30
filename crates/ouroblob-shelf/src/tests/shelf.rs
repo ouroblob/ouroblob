@@ -4,6 +4,7 @@ use bytes::Bytes;
 use futures_util::FutureExt;
 
 use super::*;
+use crate::lock::LOCK;
 
 const OPTIONS: ShelfOptions =
     ShelfOptions { id: ShelfId::new(1), uuid: Uuid::from_u128(7), disk: Disk::Ssd, create: true };
@@ -37,9 +38,9 @@ async fn test_open_takes_the_root_of_a_new_ext4_disk() {
 }
 
 #[compio::test]
-async fn test_open_refuses_a_directory_with_other_files() {
+async fn test_open_refuses_a_directory_with_directories_of_others() {
     let temp = temp_dir();
-    fs::write(temp.path().join("notes.txt"), "mine").expect("writes it");
+    fs::create_dir(temp.path().join("photos")).expect("creates it");
     let error = Shelf::open(temp.path(), OPTIONS).await.expect_err("not a shelf");
     assert!(matches!(error, Error::NotAShelf { .. }), "{error}");
     assert!(!temp.path().join(LOCK).exists(), "leaves nothing behind");
@@ -66,10 +67,10 @@ async fn test_a_shelf_is_found_without_opening_it() {
     fs::create_dir(&dir).expect("creates it");
     assert_eq!(find().await.expect("could be one"), None);
     assert_eq!(fs::read_dir(&dir).expect("lists it").count(), 0, "something was written");
-    fs::write(dir.join("notes.txt"), "mine").expect("writes it");
+    fs::create_dir(dir.join("photos")).expect("creates it");
     let error = find().await.expect_err("not a shelf");
     assert!(matches!(error, Error::NotAShelf { .. }), "{error}");
-    fs::remove_file(dir.join("notes.txt")).expect("removes it");
+    fs::remove_dir(dir.join("photos")).expect("removes it");
 
     let shelf = Shelf::open(&dir, OPTIONS).await.expect("creates it");
     assert_eq!(find().await.expect("also while it is open"), Some(*shelf.info()));

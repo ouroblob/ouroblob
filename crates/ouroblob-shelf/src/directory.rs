@@ -69,6 +69,34 @@ impl Directory {
         }
     }
 
+    /// Removes an empty directory in it, unless there is none.
+    pub(crate) async fn remove_dir(&self, name: &str) -> Result<(), Error> {
+        let removed = async { self.dir()?.remove_dir(name).await };
+        match removed.await {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                Err(Error::io(self.path_of(name))(error))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Returns how many directories it has, or nothing if its file system doesn't count them.
+    pub(crate) async fn count_directories(&self) -> Result<Option<u64>, Error> {
+        #[cfg(not(compio_sim))]
+        let count = async {
+            use std::os::unix::fs::MetadataExt;
+
+            // Each has a link to it, and there are two more
+            Ok(self.dir()?.dir_metadata().await?.nlink().checked_sub(2))
+        };
+        #[cfg(compio_sim)]
+        let count = async {
+            let entries = compio::fs::read_dir(&self.path).await?;
+            Ok(Some(entries.filter(|entry| entry.file_type().is_dir()).count() as u64))
+        };
+        count.await.map_err(Error::io(&self.path))
+    }
+
     /// Returns its path, for messages.
     pub(crate) fn path(&self) -> &Path {
         &self.path

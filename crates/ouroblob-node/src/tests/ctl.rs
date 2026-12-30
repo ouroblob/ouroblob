@@ -258,11 +258,11 @@ async fn test_an_unknown_disk_is_left_alone_if_the_cluster_says_so() {
 }
 
 #[compio_sim::test]
-async fn test_a_disk_with_other_files_gets_no_id_until_they_are_gone() {
+async fn test_a_disk_with_directories_of_others_gets_no_id_until_they_are_gone() {
     let store = MemoryStore::new();
     plug(1).await;
-    let notes = dir(1).join("notes.txt");
-    compio::fs::write(&notes, "mine").await.0.expect("writes it");
+    let photos = dir(1).join("photos");
+    compio::fs::create_dir(&photos).await.expect("creates it");
     let process = run(&store, &[2]).await;
     sleep(SOON).await;
     let error = only_problem(&process.ctl).1;
@@ -271,7 +271,7 @@ async fn test_a_disk_with_other_files_gets_no_id_until_they_are_gone() {
     // The first id went to the other one
     assert_eq!(ids(&process.ctl), [1]);
 
-    compio::fs::remove_file(notes).await.expect("removes it");
+    compio::fs::remove_dir(photos).await.expect("removes it");
     sleep(SOON).await;
     assert_eq!(ids(&process.ctl), [2, 1]);
 }

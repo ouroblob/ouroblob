@@ -276,11 +276,17 @@ async fn test_any_operation_on_the_cluster_state_fails() {
     }
 }
 
-#[compio_sim::test]
-async fn test_any_operation_on_the_disks_fails() {
-    for n in 1..=disk_ops_of_a_start().await {
-        check_a_failure_in_the_start(|_| Disk::current().fail_at(n, EIO, OpFilter::any())).await;
-    }
+#[test]
+fn test_any_operation_on_the_disks_fails() {
+    // There are too many for an hour, the usual limit
+    let config = compio_sim::runner::Config::from_env().configure(|builder| {
+        builder.time_limit(Duration::from_secs(3 * 60 * 60));
+    });
+    config.run("test_any_operation_on_the_disks_fails", async || {
+        for n in 1..=disk_ops_of_a_start().await {
+            check_a_failure_in_the_start(|_| Disk::current().fail_at(n, EIO, OpFilter::any())).await;
+        }
+    });
 }
 
 /// Fails one operation of a node that runs, and lets it go on.

@@ -18,13 +18,13 @@ pub enum Error {
         /// The error of the file system.
         source: io::Error,
     },
-    /// The directory has files, but isn't a shelf. It may be the wrong
+    /// The directory has something, but isn't a shelf. It may be the wrong
     /// directory, or a shelf that lost its `shelf.meta`.
-    #[error("{} is not a shelf: it has {found:?} but no shelf.meta", dir.display())]
+    #[error("{} is not a shelf: it has {found} but no shelf.meta", dir.display())]
     NotAShelf {
         /// The directory.
         dir: PathBuf,
-        /// One of the unexpected names in it.
+        /// What it has.
         found: String,
     },
     /// The directory has no shelf, but one with data should be there.

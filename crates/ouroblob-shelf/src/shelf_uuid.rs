@@ -4,8 +4,8 @@ use crate::directory::Directory;
 use crate::error::Error;
 
 /// The name of the file with the UUID of a directory.
-pub(crate) const UUID: &str = "shelf.uuid";
-pub(crate) const NEW_UUID: &str = "shelf.uuid.new";
+const UUID: &str = "shelf.uuid";
+const NEW_UUID: &str = "shelf.uuid.new";
 
 /// Returns the UUID in `shelf.uuid`, if there is that file.
 pub(crate) async fn read(dir: &Directory) -> Result<Option<Uuid>, Error> {

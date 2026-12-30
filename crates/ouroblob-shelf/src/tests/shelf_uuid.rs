@@ -46,7 +46,7 @@ async fn test_a_shelf_without_the_file_has_the_uuid_it_was_created_with() {
 #[compio::test]
 async fn test_a_directory_of_others_gets_no_uuid() {
     let temp = temp_dir();
-    fs::write(temp.path().join("notes.txt"), "mine").expect("writes it");
+    fs::create_dir(temp.path().join("photos")).expect("creates it");
     let error = Shelf::uuid_create(temp.path()).await.expect_err("not a shelf");
     assert!(matches!(error, Error::NotAShelf { .. }), "{error}");
     assert_eq!(fs::read_dir(temp.path()).expect("lists it").count(), 1, "something was written");

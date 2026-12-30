@@ -22,15 +22,12 @@ use crate::directory::Directory;
 use crate::error::Error;
 use crate::health::Health;
 use crate::health::is_no_room;
-use crate::lock::LOCK;
 use crate::lock::Lock;
 use crate::new_file::NewFile;
 use crate::parity_writer::ParityWriter;
 use crate::raw_volume::RawVolume;
 use crate::shelf_meta::ShelfMeta;
 use crate::shelf_uuid;
-use crate::shelf_uuid::NEW_UUID;
-use crate::shelf_uuid::UUID;
 use crate::space::Space;
 use crate::volume::Volume;
 use crate::volume_header::VolumeHeader;
@@ -159,7 +156,7 @@ impl Shelf {
     ///
     /// # Errors
     ///
-    /// When `dir` has other files or no shelf, is open in another process, or holds a
+    /// When `dir` has directories of others or no shelf, is open in another process, or holds a
     /// shelf that is damaged or was created with other options. If only what an earlier
     /// process has written can't be put on disk, the shelf is
     /// [`failing`](Load::failing) instead.
@@ -237,7 +234,7 @@ impl Shelf {
     ///
     /// # Errors
     ///
-    /// When `dir` has other files but no shelf, or its shelf is damaged.
+    /// When `dir` has directories of others, or its shelf is damaged.
     pub async fn find(dir: impl AsRef<Path>) -> Result<Option<ShelfInfo>, Error> {
         let dir = match Directory::open(dir.as_ref()).await {
             Err(error) if error.is_not_found() => return Ok(None),
@@ -269,7 +266,7 @@ impl Shelf {
     ///
     /// # Errors
     ///
-    /// When `dir` doesn't exist, or has other files but no shelf. When another
+    /// When `dir` doesn't exist, or has directories of others. When another
     /// process does the same just now.
     pub async fn uuid_create(dir: impl AsRef<Path>) -> Result<Uuid, Error> {
         let dir = Directory::open(dir.as_ref()).await?;
@@ -645,23 +642,20 @@ async fn create_directory(path: &Path) -> Result<Directory, Error> {
     }
 }
 
-/// Whether `dir` holds a shelf; if not, it must be fit for a new one: empty, or
-/// with what a creation that didn't finish left.
+/// Whether `dir` holds a shelf; if not, it must be fit for a new one, without directories
+/// of others. Linux can't list what is in it without making a thread wait for the disk, so
+/// single files of others aren't found.
 async fn has_meta(dir: &Directory) -> Result<bool, Error> {
-    let names = dir.list().await?;
-    if names.iter().any(|name| name == META) {
+    if dir.has(META).await? {
         return Ok(true);
     }
-    for name in names {
-        match name.as_str() {
-            LOCK | PROBE | UUID | NEW_UUID | NEW_META | LOST_AND_FOUND => {}
-            VOLUMES | TRASH => {
-                if let Some(file) = dir.open_dir(&name).await?.list().await?.first() {
-                    return Err(Error::NotAShelf { dir: dir.path().into(), found: format!("{name}/{file}") });
-                }
-            }
-            _ => return Err(Error::NotAShelf { dir: dir.path().into(), found: name }),
-        }
+    let Some(directories) = dir.count_directories().await? else { return Ok(false) };
+    let mut own = 0;
+    for name in [VOLUMES, TRASH, LOST_AND_FOUND] {
+        own += u64::from(dir.has(name).await?);
+    }
+    if directories > own {
+        return Err(Error::NotAShelf { dir: dir.path().into(), found: "other directories".into() });
     }
     Ok(false)
 }
@@ -704,6 +698,13 @@ async fn read_meta(dir: &Directory, options: ShelfOptions) -> Result<ShelfMeta, 
 async fn create_shelf(dir: &Directory, options: ShelfOptions) -> Result<ShelfMeta, Error> {
     dir.open_dir("..").await?.sync().await?;
     for sub in [VOLUMES, TRASH] {
+        // This fails if there is something in it, as when the shelf has lost its `shelf.meta`
+        match dir.remove_dir(sub).await {
+            Err(Error::Io { source, .. }) if source.kind() == io::ErrorKind::DirectoryNotEmpty => {
+                return Err(Error::NotAShelf { dir: dir.path().into(), found: format!("files in {sub}") });
+            }
+            result => result?,
+        }
         dir.create_dir(sub).await?;
     }
     let meta = ShelfMeta { id: options.id, uuid: options.uuid, disk: options.disk };
