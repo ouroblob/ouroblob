@@ -1,7 +1,12 @@
+use std::ops::Range;
+
+use bytes::Bytes;
+use ouroblob_types::Offset;
 use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
 use ouroblob_types::crc32c;
 
+use crate::error::Error;
 use crate::format::NEWER;
 use crate::format::seal;
 use crate::format::u16_at;
@@ -27,7 +32,16 @@ pub(crate) const MAX_HEAD: usize = HEADER + MAX_DATA / BLOCK * CRC;
 /// The polynomial of CRC32C, with the lowest power in the highest bit.
 const POLYNOMIAL: u32 = 0x82f6_3b78;
 /// What the CRC of something is multiplied with when a full block comes after it.
-const AFTER_BLOCK: u32 = after_block();
+const AFTER_BLOCK: u32 = {
+    // x, which is squared until the power is that of the bits of a block
+    let mut power = 1 << 30;
+    let mut bits = 1;
+    while bits < BLOCK * 8 {
+        power = multiply(power, power);
+        bits *= 2;
+    }
+    power
+};
 
 const MAGIC: &[u8; 4] = b"CHNK";
 const FIRST_OF_BATCH: u16 = 1;
@@ -148,16 +162,251 @@ const fn multiply(a: u32, mut b: u32) -> u32 {
     product
 }
 
-/// Returns x to the power of the bits of a block.
-const fn after_block() -> u32 {
-    // x, which is squared until the power is right
-    let mut power = 1 << 30;
-    let mut bits = 1;
-    while bits < BLOCK * 8 {
-        power = multiply(power, power);
-        bits *= 2;
+/// A chunk that was checked, and can be written.
+#[derive(Debug)]
+pub(crate) struct NewChunk {
+    pub(crate) owner: Bytes,
+    pub(crate) data: Bytes,
+    data_crc: u32,
+    block_crcs: Vec<u32>,
+}
+
+impl NewChunk {
+    /// `crc` is what the CRC32C of the data must be.
+    pub(crate) fn new(owner: Bytes, data: Bytes, crc: u32) -> Result<Self, Error> {
+        if owner.len() > MAX_OWNER {
+            return Err(Error::InvalidArgument { reason: "the owner is longer than 4096 bytes" });
+        }
+        if data.len() > MAX_DATA {
+            return Err(Error::InvalidArgument { reason: "the data is longer than 8 MiB" });
+        }
+        let block_crcs: Vec<u32> = data.chunks(BLOCK).map(crc32c).collect();
+        // Made of the CRCs of the blocks, so that those are right as well
+        let data_crc = data
+            .chunks(BLOCK)
+            .zip(&block_crcs)
+            .fold(0, |all, (block, crc)| append_crc(all, *crc, block.len()));
+        if data_crc != crc {
+            return Err(Error::InvalidArgument { reason: "the data doesn't match its CRC" });
+        }
+        Ok(Self { owner, data, data_crc, block_crcs })
     }
-    power
+
+    /// The bytes it takes, up to where the next one may start.
+    pub(crate) fn size(&self) -> usize {
+        chunk_size(self.data.len(), self.owner.len())
+    }
+
+    /// Returns what comes before the data. The owner is after it, and then zeros up to
+    /// the size.
+    pub(crate) fn head(&self, place: ChunkPlace) -> Vec<u8> {
+        let header = ChunkHeader {
+            first_of_batch: place.first_of_batch,
+            owner_len: u16::try_from(self.owner.len()).expect("it was checked"),
+            shelf: place.shelf,
+            volume: place.volume,
+            position: place.position,
+            written_ms: place.written_ms,
+            data_len: u32::try_from(self.data.len()).expect("it was checked"),
+            data_crc: self.data_crc,
+            owner_crc: crc32c::crc32c(&self.owner),
+        };
+        let mut head = Vec::with_capacity(HEADER + self.block_crcs.len() * CRC);
+        head.extend_from_slice(&header.encode());
+        self.block_crcs.iter().for_each(|crc| head.extend_from_slice(&crc.to_le_bytes()));
+        head
+    }
+}
+
+/// Where and when a chunk is written.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ChunkPlace {
+    pub(crate) first_of_batch: bool,
+    pub(crate) shelf: Uuid,
+    pub(crate) volume: VolumeId,
+    pub(crate) position: u64,
+    pub(crate) written_ms: u64,
+}
+
+/// A chunk that was found by going through a volume.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Chunk {
+    /// Where it is.
+    pub offset: Offset,
+    /// Who it was written for.
+    pub owner: Bytes,
+    /// When it was written, in milliseconds since 1970, by the clock of the node.
+    pub written_ms: u64,
+    /// The length of its data.
+    pub len: u64,
+    /// The CRC32C of its data.
+    pub crc: u32,
+    /// Its data, from [`Volume::chunks_with_data`](crate::Volume::chunks_with_data).
+    pub data: Option<Bytes>,
+}
+
+impl Chunk {
+    /// Returns the most bytes that a chunk with so much data takes in the file.
+    pub fn max_size(data_len: u64) -> u64 {
+        let data_len = usize::try_from(data_len).unwrap_or(usize::MAX).min(MAX_DATA);
+        chunk_size(data_len, MAX_OWNER) as u64
+    }
+
+    /// Reads and checks the chunk that was written at `offset`, from the bytes that start
+    /// there. There may be more of them.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Damaged`] when no chunk is there, or not as it was written, and
+    /// [`Error::Newer`] when a newer version has written it.
+    pub fn parse(offset: Offset, bytes: &Bytes) -> Result<Self, Error> {
+        let damaged = |reason| Error::unreadable(offset, reason);
+        if !ChunkHeader::is_at_start_of(bytes) {
+            return Err(damaged("no chunk starts there"));
+        }
+        let header = ChunkHeader::decode(bytes).map_err(damaged)?;
+        if (header.volume, header.position) != (offset.volume, offset.position) {
+            return Err(damaged("it was written to another place"));
+        }
+        let (len, owner_len) = (header.data_len as usize, usize::from(header.owner_len));
+        let start = data_start(len);
+        let end = start + len;
+        if bytes.len() < end + owner_len {
+            return Err(damaged("the chunk is cut off"));
+        }
+        // By its full name, as compio adds a method that hides it
+        let data = Bytes::slice(bytes, start..end);
+        let owner = Bytes::copy_from_slice(&bytes[end..end + owner_len]);
+        let crc = check_blocks(&data, &bytes[HEADER..start]).map_err(damaged)?;
+        if (crc, crc32c::crc32c(&owner)) != (header.data_crc, header.owner_crc) {
+            return Err(damaged("the data or the owner has a wrong CRC"));
+        }
+        let written_ms = header.written_ms;
+        Ok(Self { offset, owner, written_ms, len: len as u64, crc, data: Some(data) })
+    }
+}
+
+/// Puts a chunk together from bytes that may be wrong in places, such as those that were
+/// restored in several ways. Each piece of it has a CRC of its own, so it takes only what
+/// is right.
+#[derive(Debug)]
+pub struct ChunkPieces {
+    offset: Offset,
+    header: Option<ChunkHeader>,
+    /// The CRC of each block of the data.
+    crcs: Option<Vec<u32>>,
+    blocks: Vec<Option<Bytes>>,
+    owner: Option<Bytes>,
+}
+
+impl ChunkPieces {
+    /// Has nothing yet of the chunk that was written at `offset`.
+    pub fn new(offset: Offset) -> Self {
+        Self { offset, header: None, crcs: None, blocks: Vec::new(), owner: None }
+    }
+
+    /// Returns how many bytes the chunk takes in the file, once its header is there.
+    pub fn size(&self) -> Option<u64> {
+        let header = self.header?;
+        Some(chunk_size(header.data_len as usize, usize::from(header.owner_len)) as u64)
+    }
+
+    /// Returns where in the file the next piece is that is missing, or nothing if all are
+    /// there.
+    pub fn missing(&self) -> Option<Range<u64>> {
+        let range = match self.header {
+            None => 0..HEADER,
+            Some(header) => {
+                let (start, end) = data_range(&header);
+                match self.blocks.iter().position(Option::is_none) {
+                    _ if self.crcs.is_none() => HEADER..start,
+                    Some(index) => block_range(start, end, index),
+                    None if self.owner.is_none() => end..end + usize::from(header.owner_len),
+                    None => return None,
+                }
+            }
+        };
+        Some(self.offset.position + range.start as u64..self.offset.position + range.end as u64)
+    }
+
+    /// Takes all pieces that are missing and right of the bytes that are at `start` in the
+    /// file.
+    pub fn offer(&mut self, start: u64, bytes: &Bytes) {
+        // Where a piece of the chunk is in the bytes, if they have all of it
+        let shift = self.offset.position.checked_sub(start).and_then(|shift| usize::try_from(shift).ok());
+        let from = start.checked_sub(self.offset.position).and_then(|from| usize::try_from(from).ok());
+        let find = |range: Range<usize>| {
+            let place = |at: usize| match (shift, from) {
+                (Some(shift), _) => at.checked_add(shift),
+                (None, Some(from)) => at.checked_sub(from),
+                (None, None) => None,
+            };
+            let range = place(range.start)?..place(range.end)?;
+            // By its full name, as compio adds a method that hides it
+            (range.end <= bytes.len()).then(|| Bytes::slice(bytes, range))
+        };
+        if self.header.is_none() {
+            let header = find(0..HEADER).filter(|bytes| ChunkHeader::is_at_start_of(bytes));
+            let header = header.and_then(|bytes| ChunkHeader::decode(&bytes).ok());
+            let place = (self.offset.volume, self.offset.position);
+            self.header = header.filter(|header| (header.volume, header.position) == place);
+        }
+        let Some(header) = self.header else { return };
+        let (start, end) = data_range(&header);
+        if self.crcs.is_none() {
+            // They are right if they make that of the data together
+            self.crcs = find(HEADER..start).and_then(|bytes| {
+                let crcs: Vec<_> = (0..bytes.len() / CRC).map(|index| u32_at(&bytes, index * CRC)).collect();
+                let (mut left, mut all) = (header.data_len as usize, 0);
+                for crc in &crcs {
+                    let len = left.min(BLOCK);
+                    all = crc32c::crc32c_combine(all, *crc, len);
+                    left -= len;
+                }
+                (left == 0 && all == header.data_crc).then_some(crcs)
+            });
+            self.blocks = vec![None; self.crcs.as_ref().map_or(0, Vec::len)];
+        }
+        let Some(crcs) = &self.crcs else { return };
+        for (index, (block, crc)) in self.blocks.iter_mut().zip(crcs).enumerate() {
+            if block.is_none() {
+                let found = find(block_range(start, end, index));
+                *block = found.filter(|bytes| crc32c::crc32c(bytes) == *crc);
+            }
+        }
+        if self.owner.is_none() {
+            let owner = find(end..end + usize::from(header.owner_len));
+            self.owner = owner.filter(|bytes| crc32c::crc32c(bytes) == header.owner_crc);
+        }
+    }
+
+    /// Returns the chunk, if nothing of it is missing.
+    pub fn finish(self) -> Option<Chunk> {
+        let header = self.header?;
+        self.crcs?;
+        let mut blocks = self.blocks.into_iter().collect::<Option<Vec<_>>>()?;
+        let data = if blocks.len() == 1 { blocks.remove(0) } else { blocks.concat().into() };
+        Some(Chunk {
+            offset: self.offset,
+            owner: Bytes::copy_from_slice(&self.owner?),
+            written_ms: header.written_ms,
+            len: u64::from(header.data_len),
+            crc: header.data_crc,
+            data: Some(data),
+        })
+    }
+}
+
+/// Returns where the data of a chunk is in it.
+fn data_range(header: &ChunkHeader) -> (usize, usize) {
+    let start = data_start(header.data_len as usize);
+    (start, start + header.data_len as usize)
+}
+
+fn block_range(data_start: usize, data_end: usize, index: usize) -> Range<usize> {
+    let start = data_start + index * BLOCK;
+    start..data_end.min(start + BLOCK)
 }
 
 #[cfg(test)]

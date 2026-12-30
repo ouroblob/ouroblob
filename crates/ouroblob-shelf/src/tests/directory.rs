@@ -1,10 +1,10 @@
-use std::fs::File;
+use std::fs;
 
 use super::*;
 
 #[test]
 fn test_the_total_stays_while_the_free_space_goes_down() {
-    let file = File::open(env!("CARGO_MANIFEST_DIR")).expect("opens it");
+    let file = fs::File::open(env!("CARGO_MANIFEST_DIR")).expect("opens it");
     // Empty, only the part for root is left, some of that is used, and full
     for (free, available) in [(1000, 950), (50, 0), (20, 0), (0, 0)] {
         let mut stat = rustix::fs::fstatvfs(&file).expect("asks for it");

@@ -1,18 +1,17 @@
-use bytes::Bytes;
 use bytes::BytesMut;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
 
-use crate::chunk;
+use crate::chunk::Chunk;
 use crate::chunk::ChunkHeader;
 use crate::chunk::HEADER;
+use crate::chunk::chunk_size;
 use crate::error::Error;
 use crate::format::PAGE;
-use crate::volume_chunks::Chunk;
-use crate::volume_footer::VolumeFooter;
-use crate::volume_header::VolumeHeader;
+use crate::format::VolumeFooter;
+use crate::format::VolumeHeader;
 
 /// Finds the chunks in the bytes of a closed volume that isn't there as a file, such as
 /// one that is restored from others.
@@ -130,7 +129,14 @@ impl VolumeParser {
                 return Err(self.damaged("the volume is too short"));
             }
             if self.position == self.end {
-                self.finish()?;
+                // The footer must fit what came before it
+                let Some(page) = self.bytes.get(..PAGE) else { return Ok(None) };
+                let footer = VolumeFooter::decode(page).map_err(|reason| self.damaged(reason))?;
+                let is_ours = footer.id == self.id && self.uuid.is_none_or(|uuid| uuid == footer.shelf);
+                if !is_ours || !self.has_gap && footer.chunks != self.chunks {
+                    return Err(self.damaged("a chunk is missing before the footer"));
+                }
+                self.is_done = true;
                 return Ok(None);
             }
             let page_end = self.position.next_multiple_of(PAGE as u64).min(self.end);
@@ -139,7 +145,27 @@ impl VolumeParser {
             let needed = if to_page_end == 0 { HEADER } else { to_page_end.min(HEADER) };
             let Some(start) = self.bytes.get(..needed) else { return Ok(None) };
             if ChunkHeader::is_at_start_of(start) {
-                return self.chunk();
+                if self.bytes.len() < HEADER {
+                    return Ok(None);
+                }
+                let header = ChunkHeader::decode(&self.bytes).map_err(|reason| self.damaged(reason))?;
+                let is_ours = self.uuid.is_none_or(|uuid| uuid == header.shelf);
+                if !is_ours || (header.volume, header.position) != (self.id, self.position) {
+                    return Err(self.damaged("it was written to another place"));
+                }
+                let size = chunk_size(header.data_len as usize, usize::from(header.owner_len));
+                if self.position + size as u64 > self.end {
+                    return Err(self.damaged("the chunk is cut off"));
+                }
+                self.after = Some(self.position + size as u64);
+                if self.bytes.len() < size {
+                    return Ok(None);
+                }
+                let chunk = Chunk::parse(self.offset(), &self.bytes.split_to(size).freeze())?;
+                self.position += size as u64;
+                self.after = None;
+                self.chunks += 1;
+                return Ok(Some(chunk));
             }
             let Some(rest) = self.bytes.get(..to_page_end) else { return Ok(None) };
             if rest.is_empty() || rest.iter().any(|byte| *byte != 0) {
@@ -147,43 +173,6 @@ impl VolumeParser {
             }
             self.skip(to_page_end);
         }
-    }
-
-    /// Returns the chunk at the position, once all of it is there.
-    fn chunk(&mut self) -> Result<Option<Chunk>, Error> {
-        if self.bytes.len() < HEADER {
-            return Ok(None);
-        }
-        let header = ChunkHeader::decode(&self.bytes).map_err(|reason| self.damaged(reason))?;
-        let is_ours = self.uuid.is_none_or(|uuid| uuid == header.shelf);
-        if !is_ours || (header.volume, header.position) != (self.id, self.position) {
-            return Err(self.damaged("it was written to another place"));
-        }
-        let size = chunk::chunk_size(header.data_len as usize, usize::from(header.owner_len));
-        if self.position + size as u64 > self.end {
-            return Err(self.damaged("the chunk is cut off"));
-        }
-        self.after = Some(self.position + size as u64);
-        if self.bytes.len() < size {
-            return Ok(None);
-        }
-        let chunk = Chunk::parse(self.offset(), &self.bytes.split_to(size).freeze())?;
-        self.position += size as u64;
-        self.after = None;
-        self.chunks += 1;
-        Ok(Some(chunk))
-    }
-
-    /// Checks the footer against what came before it, once it is there.
-    fn finish(&mut self) -> Result<(), Error> {
-        let Some(page) = self.bytes.get(..PAGE) else { return Ok(()) };
-        let footer = VolumeFooter::decode(page).map_err(|reason| self.damaged(reason))?;
-        let is_ours = footer.id == self.id && self.uuid.is_none_or(|uuid| uuid == footer.shelf);
-        if !is_ours || !self.has_gap && footer.chunks != self.chunks {
-            return Err(self.damaged("a chunk is missing before the footer"));
-        }
-        self.is_done = true;
-        Ok(())
     }
 
     fn skip(&mut self, len: usize) {
@@ -197,47 +186,6 @@ impl VolumeParser {
 
     fn damaged(&self, reason: &'static str) -> Error {
         Error::unreadable(self.offset(), reason)
-    }
-}
-
-impl Chunk {
-    /// Returns the most bytes that a chunk with so much data takes in the file.
-    pub fn max_size(data_len: u64) -> u64 {
-        let data_len = usize::try_from(data_len).unwrap_or(usize::MAX).min(chunk::MAX_DATA);
-        chunk::chunk_size(data_len, chunk::MAX_OWNER) as u64
-    }
-
-    /// Reads and checks the chunk that was written at `offset`, from the bytes that start
-    /// there. There may be more of them.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Damaged`] when no chunk is there, or not as it was written, and
-    /// [`Error::Newer`] when a newer version has written it.
-    pub fn parse(offset: Offset, bytes: &Bytes) -> Result<Self, Error> {
-        let damaged = |reason| Error::unreadable(offset, reason);
-        if !ChunkHeader::is_at_start_of(bytes) {
-            return Err(damaged("no chunk starts there"));
-        }
-        let header = ChunkHeader::decode(bytes).map_err(damaged)?;
-        if (header.volume, header.position) != (offset.volume, offset.position) {
-            return Err(damaged("it was written to another place"));
-        }
-        let (len, owner_len) = (header.data_len as usize, usize::from(header.owner_len));
-        let start = chunk::data_start(len);
-        let end = start + len;
-        if bytes.len() < end + owner_len {
-            return Err(damaged("the chunk is cut off"));
-        }
-        // By its full name, as compio adds a method that hides it
-        let data = Bytes::slice(bytes, start..end);
-        let owner = Bytes::copy_from_slice(&bytes[end..end + owner_len]);
-        let crc = chunk::check_blocks(&data, &bytes[HEADER..start]).map_err(damaged)?;
-        if (crc, crc32c::crc32c(&owner)) != (header.data_crc, header.owner_crc) {
-            return Err(damaged("the data or the owner has a wrong CRC"));
-        }
-        let written_ms = header.written_ms;
-        Ok(Self { offset, owner, written_ms, len: len as u64, crc, data: Some(data) })
     }
 }
 

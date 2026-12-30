@@ -22,8 +22,8 @@ use rustix::io::Errno;
 use rustix::ioctl;
 
 use crate::directory::Directory;
+use crate::directory::Space;
 use crate::error::Error;
-use crate::space::Space;
 
 /// Where udev keeps what it knows about devices, in files such as `b254:2`.
 const UDEV: &str = "/run/udev/data";

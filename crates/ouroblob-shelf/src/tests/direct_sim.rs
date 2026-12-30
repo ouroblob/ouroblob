@@ -5,7 +5,6 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
 use super::*;
-use crate::shelf::Shelf;
 use crate::shelf::ShelfOptions;
 
 const OPTIONS: ShelfOptions =

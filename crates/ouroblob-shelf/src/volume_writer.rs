@@ -14,15 +14,15 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
 
-use crate::clock::now_ms;
+use crate::chunk::ChunkPlace;
+use crate::chunk::NewChunk;
 use crate::error::Error;
 use crate::format::PAGE;
-use crate::health::Health;
+use crate::format::VolumeFooter;
+use crate::format::now_ms;
+use crate::lock::Health;
 use crate::lock::Lock;
 use crate::lock::Writing;
-use crate::new_chunk::ChunkPlace;
-use crate::new_chunk::NewChunk;
-use crate::volume_footer::VolumeFooter;
 
 /// A batch takes no more chunks once it has this many bytes.
 const BATCH: usize = 16 * 1024 * 1024;
@@ -80,21 +80,6 @@ struct Write {
     /// Whether it must be on disk before the answer.
     synced: bool,
     answer: Answer<Offset>,
-}
-
-/// A chunk that is written, and who waits for it.
-struct Written {
-    offset: Offset,
-    synced: bool,
-    answer: Answer<Offset>,
-}
-
-/// Chunks that are written together, on pages of their own.
-struct Batch {
-    start: u64,
-    buf: Vec<u8>,
-    chunks_end: u64,
-    chunks: Vec<Written>,
 }
 
 impl Writer {
@@ -210,102 +195,6 @@ impl Writer {
         answered.await.unwrap_or_else(|_| Err(self.not_writable("its writer ended")))
     }
 
-    /// Takes the next writes, and leaves out those that nobody waits for.
-    fn next_batch(&self) -> Option<Batch> {
-        let mut state = self.state.borrow_mut();
-        let mut size = 0;
-        let mut writes = Vec::new();
-        while size < BATCH
-            && let Some(write) = state.writes.pop_front()
-        {
-            if !write.answer.is_canceled() {
-                size += write.chunk.size();
-                writes.push(write);
-            }
-        }
-        if writes.is_empty() {
-            return None;
-        }
-
-        let start = state.end;
-        let written_ms = now_ms();
-        let mut buf = Vec::with_capacity(size.next_multiple_of(PAGE));
-        let mut chunks = Vec::with_capacity(writes.len());
-        for Write { chunk, synced, answer } in writes {
-            let position = start + buf.len() as u64;
-            let place = ChunkPlace {
-                first_of_batch: buf.is_empty(),
-                shelf: self.uuid,
-                volume: self.id,
-                position,
-                written_ms,
-            };
-            let chunk_end = buf.len() + chunk.size();
-            buf.extend_from_slice(&chunk.head(place));
-            buf.extend_from_slice(&chunk.data);
-            buf.extend_from_slice(&chunk.owner);
-            buf.resize(chunk_end, 0);
-            let offset = Offset { shelf: self.shelf, volume: self.id, position };
-            chunks.push(Written { offset, synced, answer });
-        }
-        let chunks_end = start + buf.len() as u64;
-        buf.resize(buf.len().next_multiple_of(PAGE), 0);
-        Some(Batch { start, buf, chunks_end, chunks })
-    }
-
-    /// Returns the chunks that must be synced now.
-    async fn write_batch(&self, batch: Batch) -> Vec<Written> {
-        let end = batch.start + batch.buf.len() as u64;
-        match self.write_at(batch.buf, batch.start).await {
-            Ok(()) => {
-                let stopped = {
-                    let mut state = self.state.borrow_mut();
-                    state.end = end;
-                    state.chunks_end = batch.chunks_end;
-                    state.chunks += batch.chunks.len() as u64;
-                    state.stopped
-                };
-                if let Some(reason) = stopped {
-                    // A sync has failed in the meantime
-                    for chunk in batch.chunks {
-                        let _ = chunk.answer.send(Err(self.not_writable(reason)));
-                    }
-                    return Vec::new();
-                }
-                let (synced, written): (Vec<_>, _) = batch.chunks.into_iter().partition(|chunk| chunk.synced);
-                for chunk in written {
-                    // Whoever asked may be gone
-                    let _ = chunk.answer.send(Ok(chunk.offset));
-                }
-                synced
-            }
-            Err(error) => {
-                self.health.note(&error);
-                // Some of the pages may be written, and must not be again
-                self.stop("an earlier write failed");
-                for chunk in batch.chunks {
-                    let _ = chunk.answer.send(Err(self.io(&error)));
-                }
-                Vec::new()
-            }
-        }
-    }
-
-    async fn sync_for(&self, answers: Vec<Answer<()>>, chunks: Vec<Written>) {
-        let result = self.sync_file().await;
-        let result = || match &result {
-            Ok(()) => Ok(()),
-            Err(Error::Io { source, .. }) => Err(self.io(source)),
-            Err(_) => Err(self.not_writable("an earlier sync failed")),
-        };
-        for answer in answers {
-            let _ = answer.send(result());
-        }
-        for chunk in chunks {
-            let _ = chunk.answer.send(result().map(|()| chunk.offset));
-        }
-    }
-
     /// Syncs all that was written. If it fails, nothing more is written.
     async fn sync_file(&self) -> Result<(), Error> {
         let flushed = {
@@ -339,28 +228,6 @@ impl Writer {
             state.synced = end;
         }
         result
-    }
-
-    /// Writes the footer, once all before it is on disk.
-    async fn finish(&self) -> Result<(), Error> {
-        let (footer, end) = {
-            let state = self.state.borrow();
-            let footer = VolumeFooter {
-                shelf: self.uuid,
-                id: self.id,
-                closed_ms: now_ms(),
-                chunks: state.chunks,
-                end: state.chunks_end,
-                parity: None,
-            };
-            (footer, state.end)
-        };
-        self.sync_file().await?;
-        self.write_at(footer.encode(), end).await.map_err(|error| {
-            self.health.note(&error);
-            self.io(&error)
-        })?;
-        self.sync_file().await
     }
 
     async fn write_at(&self, buf: Vec<u8>, position: u64) -> io::Result<()> {
@@ -403,15 +270,88 @@ impl Task {
     async fn run(self) {
         let writer = &*self.0;
         loop {
-            let chunks = match writer.next_batch() {
-                Some(batch) => writer.write_batch(batch).await,
-                None => Vec::new(),
-            };
+            // The next writes, without those that nobody waits for
+            let mut size = 0;
+            let mut writes = Vec::new();
+            while size < BATCH
+                && let Some(write) = writer.state.borrow_mut().writes.pop_front()
+            {
+                if !write.answer.is_canceled() {
+                    size += write.chunk.size();
+                    writes.push(write);
+                }
+            }
+            // Those that are written, and must be on disk before they are answered
+            let mut unsynced = Vec::new();
+            if !writes.is_empty() {
+                let start = writer.len();
+                let written_ms = now_ms();
+                let mut buf = Vec::with_capacity(size.next_multiple_of(PAGE));
+                let mut chunks = Vec::with_capacity(writes.len());
+                for Write { chunk, synced, answer } in writes {
+                    let position = start + buf.len() as u64;
+                    let place = ChunkPlace {
+                        first_of_batch: buf.is_empty(),
+                        shelf: writer.uuid,
+                        volume: writer.id,
+                        position,
+                        written_ms,
+                    };
+                    let chunk_end = buf.len() + chunk.size();
+                    buf.extend_from_slice(&chunk.head(place));
+                    buf.extend_from_slice(&chunk.data);
+                    buf.extend_from_slice(&chunk.owner);
+                    buf.resize(chunk_end, 0);
+                    let offset = Offset { shelf: writer.shelf, volume: writer.id, position };
+                    chunks.push((offset, synced, answer));
+                }
+                let chunks_end = start + buf.len() as u64;
+                buf.resize(buf.len().next_multiple_of(PAGE), 0);
+                let end = start + buf.len() as u64;
+                if let Err(error) = writer.write_at(buf, start).await {
+                    writer.health.note(&error);
+                    // Some of the pages may be written, and must not be again
+                    writer.stop("an earlier write failed");
+                    for (_, _, answer) in chunks {
+                        let _ = answer.send(Err(writer.io(&error)));
+                    }
+                } else {
+                    let stopped = {
+                        let mut state = writer.state.borrow_mut();
+                        state.end = end;
+                        state.chunks_end = chunks_end;
+                        state.chunks += chunks.len() as u64;
+                        state.stopped
+                    };
+                    for (offset, synced, answer) in chunks {
+                        // Whoever asked may be gone
+                        match stopped {
+                            // A sync has failed in the meantime
+                            Some(reason) => _ = answer.send(Err(writer.not_writable(reason))),
+                            None if synced => unsynced.push((offset, answer)),
+                            None => _ = answer.send(Ok(offset)),
+                        }
+                    }
+                }
+            }
+
             let mut syncs = std::mem::take(&mut writer.state.borrow_mut().syncs);
             syncs.retain(|answer| !answer.is_canceled());
-            if !syncs.is_empty() || !chunks.is_empty() {
-                writer.sync_for(syncs, chunks).await;
+            if !syncs.is_empty() || !unsynced.is_empty() {
+                let result = writer.sync_file().await;
+                let result = || match &result {
+                    Ok(()) => Ok(()),
+                    Err(Error::Io { source, .. }) => Err(writer.io(source)),
+                    Err(_) => Err(writer.not_writable("an earlier sync failed")),
+                };
+                for answer in syncs {
+                    let _ = answer.send(result());
+                }
+                for (offset, answer) in unsynced {
+                    let _ = answer.send(result().map(|()| offset));
+                }
             }
+
             let close = {
                 let mut state = writer.state.borrow_mut();
                 if !state.writes.is_empty() || !state.syncs.is_empty() {
@@ -421,7 +361,28 @@ impl Task {
                 state.close.take()
             };
             let Some(answer) = close else { return };
-            let result = writer.finish().await;
+            let (footer, end) = {
+                let state = writer.state.borrow();
+                let footer = VolumeFooter {
+                    shelf: writer.uuid,
+                    id: writer.id,
+                    closed_ms: now_ms(),
+                    chunks: state.chunks,
+                    end: state.chunks_end,
+                    parity: None,
+                };
+                (footer, state.end)
+            };
+            // The footer comes once all before it is on disk
+            let finish = async {
+                writer.sync_file().await?;
+                writer.write_at(footer.encode(), end).await.map_err(|error| {
+                    writer.health.note(&error);
+                    writer.io(&error)
+                })?;
+                writer.sync_file().await
+            };
+            let result = finish.await;
             if result.is_ok() {
                 writer.writing.closed();
             }
