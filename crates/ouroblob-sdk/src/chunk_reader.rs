@@ -16,7 +16,7 @@ use crate::Error;
 use crate::buffer_budget::Buffers;
 use crate::chunk_restore::chunk_restore;
 use crate::copy_reader::copy_read;
-use crate::health::Health;
+use crate::nodes::Health;
 use crate::nodes::Nodes;
 use crate::read_plan::PlannedRead;
 

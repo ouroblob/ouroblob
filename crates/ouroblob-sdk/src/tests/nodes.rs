@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
 use ouroblob_meta::DiskStats;
+use ouroblob_meta::MemoryMeta;
+use ouroblob_meta::MemoryStore;
 use ouroblob_meta::NodeRecord;
 use ouroblob_meta::NodeStats;
 
@@ -15,15 +17,23 @@ fn node(id: u64, zone: &str, free_bytes: u64) -> Node {
     Node { id: NodeId::new(id), record, stats: Some(NodeStats { ssd, ..NodeStats::default() }) }
 }
 
+/// Makes a client that knows these nodes.
+fn new(nodes: &[Node]) -> Nodes<MemoryMeta> {
+    let known = Nodes::new(MemoryStore::new().connect(), String::new());
+    known.list.replace(nodes.to_vec());
+    known.rng.replace(fastrand::Rng::with_seed(7));
+    known
+}
+
 /// Picks nodes for so many copies, many times. Returns the sets that it has picked.
 fn picks(nodes: &[Node], copies: usize, failed: &[u64]) -> BTreeSet<BTreeSet<u64>> {
-    let mut rng = fastrand::Rng::with_seed(7);
+    let nodes = new(nodes);
+    failed.iter().for_each(|id| nodes.note(NodeId::new(*id), Health::Failed));
     let mut sets = BTreeSet::new();
-    let health = |id: NodeId| if failed.contains(&id.get()) { Health::Failed } else { Health::Good };
     for _ in 0..1000 {
         let mut used = Vec::new();
         while used.len() < copies
-            && let Some(node) = node_pick(nodes, &used, health, &mut rng)
+            && let Some(node) = nodes.pick(&used)
         {
             assert!(!used.contains(&node.id), "{} is used twice", node.id);
             used.push(node.id);
@@ -70,12 +80,24 @@ fn test_a_node_without_room_or_address_is_never_picked() {
 
 #[test]
 fn test_a_node_with_more_room_is_picked_more_often() {
-    let nodes = [node(1, "", 100 * GIB), node(2, "", 300 * GIB)];
-    let mut rng = fastrand::Rng::with_seed(7);
+    let nodes = new(&[node(1, "", 100 * GIB), node(2, "", 300 * GIB)]);
     let mut first = 0;
     for _ in 0..10_000 {
-        let picked = node_pick(&nodes, &[], |_| Health::Good, &mut rng).expect("there are some");
+        let picked = nodes.pick(&[]).expect("there are some");
         first += u32::from(picked.id.get() == 1);
     }
     assert!((2300..2700).contains(&first), "{first}");
+}
+
+#[test]
+fn test_a_node_that_is_late_three_times_counts_as_silent() {
+    let nodes = new(&[node(1, "", GIB), node(2, "", GIB)]);
+    let late = NodeId::new(1);
+    for _ in 0..2 {
+        nodes.note_late(late);
+        assert_eq!(nodes.health(late), Health::Good);
+    }
+    nodes.note_late(late);
+    assert_eq!(nodes.health(late), Health::Silent);
+    assert_eq!(nodes.pick(&[]).expect("there is another one").id, NodeId::new(2));
 }

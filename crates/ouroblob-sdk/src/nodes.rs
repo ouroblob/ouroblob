@@ -20,14 +20,14 @@ use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 
-use crate::health::Failures;
-use crate::health::Health;
-use crate::picker::node_pick;
-
 /// How old the list of nodes may be.
 const LIST_AGE: Duration = Duration::from_secs(3);
 /// How long a node may take to accept a connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a failure of a node is remembered.
+const MEMORY: Duration = Duration::from_secs(10);
+/// How many answers may be late in that time until no more are expected.
+const MAX_LATE: u32 = 3;
 
 /// The nodes of the cluster, with a connection to each that is used.
 #[derive(Debug)]
@@ -39,7 +39,8 @@ pub(crate) struct Nodes<K> {
     connections: RefCell<HashMap<String, OuroblobClient<Channel>>>,
     /// Those that are only used to restore chunks.
     replicas: RefCell<HashMap<String, ReplicaClient<Channel>>>,
-    failures: Failures,
+    /// Those that have failed or were late a moment ago.
+    failures: RefCell<HashMap<NodeId, Failure>>,
     rng: RefCell<fastrand::Rng>,
 }
 
@@ -49,6 +50,25 @@ pub(crate) struct NodeClient {
     pub(crate) id: NodeId,
     pub(crate) zone: String,
     pub(crate) client: OuroblobClient<Channel>,
+}
+
+/// How the last calls to a node went, the best first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Health {
+    /// Well, or there was none for a while.
+    Good,
+    /// One has failed. Another one that fails too doesn't take long.
+    Failed,
+    /// One had no answer. Another one would only take time.
+    Silent,
+}
+
+#[derive(Debug)]
+struct Failure {
+    since: Instant,
+    health: Health,
+    /// How many answers were late since then.
+    late: u32,
 }
 
 impl<K: Cluster> Nodes<K> {
@@ -61,7 +81,7 @@ impl<K: Cluster> Nodes<K> {
             listed: Cell::default(),
             connections: RefCell::default(),
             replicas: RefCell::default(),
-            failures: Failures::default(),
+            failures: RefCell::default(),
             rng: RefCell::new(fastrand::Rng::with_seed(seed)),
         }
     }
@@ -76,37 +96,55 @@ impl<K: Cluster> Nodes<K> {
         if !is_first {
             self.listed.set(Some(Instant::now()));
         }
-        match self.cluster.node_list().await {
-            Ok(list) => {
-                self.set_list(list);
-                Ok(())
-            }
-            Err(error) if is_first => Err(error),
-            Err(_) => Ok(()),
-        }
-    }
-
-    fn set_list(&self, list: Vec<Node>) {
+        let list = match self.cluster.node_list().await {
+            Ok(list) => list,
+            Err(error) if is_first => return Err(error),
+            Err(_) => return Ok(()),
+        };
         let is_known = |address: &str| list.iter().any(|node| node.record.data_address == address);
         self.connections.borrow_mut().retain(|address, _| is_known(address));
         let is_known = |address: &str| list.iter().any(|node| node.record.replica_address == address);
         self.replicas.borrow_mut().retain(|address, _| is_known(address));
         self.list.replace(list);
         self.listed.set(Some(Instant::now()));
+        Ok(())
     }
 
     /// Picks a node for one more copy of a chunk that has copies on `used`.
+    ///
+    /// It takes one with the best health, and then one in a zone with as few copies as
+    /// possible. Of those, one with more free space is more likely.
     pub(crate) fn pick(&self, used: &[NodeId]) -> Option<NodeClient> {
         let list = self.list.borrow();
-        let mut rng = self.rng.borrow_mut();
-        // One without a valid address can't be called
+        let free_mib = |node: &Node| {
+            let disks = node.stats.map(|stats| [stats.ssd, stats.hdd]);
+            let writable = disks.into_iter().flatten().filter(|disks| disks.writable > 0);
+            writable.map(|disks| disks.free_bytes >> 20).sum::<u64>()
+        };
         let mut used = used.to_vec();
         loop {
-            let node = node_pick(&list, &used, |node| self.health(node), &mut rng)?;
-            if let Some(client) = self.client(node) {
+            let rank = |node: &Node| {
+                let copies = list.iter().filter(|other| used.contains(&other.id));
+                let in_zone = copies.filter(|other| other.record.zone == node.record.zone).count();
+                (self.health(node.id), in_zone)
+            };
+            let usable = list.iter().filter(|node| {
+                !used.contains(&node.id) && !node.record.data_address.is_empty() && free_mib(node) > 0
+            });
+            let mut ranked: Vec<_> = usable.map(|node| (rank(node), node)).collect();
+            let best = ranked.iter().map(|(rank, _)| *rank).min()?;
+            ranked.retain(|(rank, _)| *rank == best);
+            let mut at = self.rng.borrow_mut().u64(0..ranked.iter().map(|(_, node)| free_mib(node)).sum());
+            let (_, picked) = ranked.into_iter().find(|(_, node)| {
+                let is_here = at < free_mib(node);
+                at = at.saturating_sub(free_mib(node));
+                is_here
+            })?;
+            if let Some(client) = self.client(picked) {
                 return Some(client);
             }
-            used.push(node.id);
+            // One without a valid address can't be called
+            used.push(picked.id);
         }
     }
 
@@ -115,18 +153,28 @@ impl<K: Cluster> Nodes<K> {
     /// random order.
     pub(crate) async fn copies(&self, offsets: &[Offset]) -> Result<Vec<(NodeClient, Offset)>, Error> {
         self.refresh().await?;
-        let found = join_all(offsets.iter().map(|offset| self.find(offset.shelf))).await;
+        let owners = join_all(offsets.iter().map(|offset| self.cluster.shelf_owner(offset.shelf))).await;
+        let list = self.list.borrow();
         let mut copies = Vec::new();
         let mut failure = None;
-        for (found, offset) in found.into_iter().zip(offsets) {
-            match found {
-                Ok(Some(node)) => {
-                    let is_far = node.zone != self.zone;
-                    let rank = (self.health(node.id), is_far, self.rng.borrow_mut().u64(..));
-                    copies.push((rank, (node, *offset)));
+        for (owner, offset) in owners.into_iter().zip(offsets) {
+            let owner = match owner {
+                Ok(Some(owner)) => owner,
+                Ok(None) => continue,
+                Err(error) => {
+                    failure = Some(error);
+                    continue;
                 }
-                Ok(None) => {}
-                Err(error) => failure = Some(error),
+            };
+            let Some(node) = list.iter().find(|node| node.id == owner) else {
+                // It is new: ask again the next time
+                self.listed.set(None);
+                continue;
+            };
+            if let Some(node) = self.client(node) {
+                let is_far = node.zone != self.zone;
+                let rank = (self.health(node.id), is_far, self.rng.borrow_mut().u64(..));
+                copies.push((rank, (node, *offset)));
             }
         }
         copies.sort_by_key(|(rank, _)| *rank);
@@ -139,37 +187,33 @@ impl<K: Cluster> Nodes<K> {
     /// Returns a client of what the node that has the shelf now does for others.
     pub(crate) async fn replica_of(&self, shelf: ShelfId) -> Option<ReplicaClient<Channel>> {
         let owner = self.cluster.shelf_owner(shelf).await.ok()??;
-        let address = {
-            let list = self.list.borrow();
-            list.iter().find(|node| node.id == owner)?.record.replica_address.clone()
-        };
+        let list = self.list.borrow();
+        let address = &list.iter().find(|node| node.id == owner)?.record.replica_address;
         let mut replicas = self.replicas.borrow_mut();
-        if !replicas.contains_key(&address) {
-            let client = ReplicaClient::new(channel(&address)?).max_decoding_message_size(MAX_MESSAGE);
+        if !replicas.contains_key(address) {
+            let client = ReplicaClient::new(channel(address)?).max_decoding_message_size(MAX_MESSAGE);
             replicas.insert(address.clone(), client);
         }
-        replicas.get(&address).cloned()
-    }
-
-    async fn find(&self, shelf: ShelfId) -> Result<Option<NodeClient>, Error> {
-        let Some(owner) = self.cluster.shelf_owner(shelf).await? else { return Ok(None) };
-        let node = self.list.borrow().iter().find(|node| node.id == owner).cloned();
-        if node.is_none() {
-            // It is new: ask again the next time
-            self.listed.set(None);
-        }
-        Ok(node.and_then(|node| self.client(&node)))
+        replicas.get(address).cloned()
     }
 
     /// Notes that a call to a node went wrong. The next one makes a new connection.
     pub(crate) fn note(&self, node: NodeId, health: Health) {
-        self.failures.note(node, health);
+        let mut failures = self.failures.borrow_mut();
+        failures.retain(|_, failure| failure.since.elapsed() < MEMORY);
+        failures.insert(node, Failure { since: Instant::now(), health, late: 0 });
         self.disconnect(node);
     }
 
-    /// Notes that an answer of a node is late.
+    /// Notes that an answer of a node is late. After a few of them, it counts as silent.
     pub(crate) fn note_late(&self, node: NodeId) {
-        if self.failures.note_late(node) {
+        let new = Failure { since: Instant::now(), health: Health::Good, late: 0 };
+        let mut failures = self.failures.borrow_mut();
+        failures.retain(|_, failure| failure.since.elapsed() < MEMORY);
+        let failure = failures.entry(node).or_insert(new);
+        failure.late += 1;
+        if failure.late == MAX_LATE {
+            *failure = Failure { since: Instant::now(), health: Health::Silent, late: MAX_LATE };
             self.disconnect(node);
         }
     }
@@ -181,23 +225,23 @@ impl<K: Cluster> Nodes<K> {
     }
 
     pub(crate) fn health(&self, node: NodeId) -> Health {
-        self.failures.health(node)
+        match self.failures.borrow().get(&node) {
+            Some(failure) if failure.since.elapsed() < MEMORY => failure.health,
+            _ => Health::Good,
+        }
     }
 
+    /// Returns a client of a node, which connects when it is used first.
     fn client(&self, node: &Node) -> Option<NodeClient> {
         let mut connections = self.connections.borrow_mut();
         let address = &node.record.data_address;
         if !connections.contains_key(address) {
-            connections.insert(address.clone(), connect(address)?);
+            let client = OuroblobClient::new(channel(address)?).max_decoding_message_size(MAX_MESSAGE);
+            connections.insert(address.clone(), client);
         }
         let client = connections[address].clone();
         Some(NodeClient { id: node.id, zone: node.record.zone.clone(), client })
     }
-}
-
-/// Makes a client that connects when it is used first.
-fn connect(address: &str) -> Option<OuroblobClient<Channel>> {
-    Some(OuroblobClient::new(channel(address)?).max_decoding_message_size(MAX_MESSAGE))
 }
 
 fn channel(address: &str) -> Option<Channel> {
@@ -205,3 +249,7 @@ fn channel(address: &str) -> Option<Channel> {
     // Nodes are reached directly, whatever the environment says
     Some(endpoint.connect_timeout(CONNECT_TIMEOUT).max_frame_size(MAX_FRAME).proxy(None).connect_lazy())
 }
+
+#[cfg(test)]
+#[path = "tests/nodes.rs"]
+mod tests;

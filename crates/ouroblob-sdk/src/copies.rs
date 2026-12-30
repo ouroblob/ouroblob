@@ -15,8 +15,8 @@ use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
 
 use crate::Error;
-use crate::health::Health;
 use crate::node_stream::NodeStream;
+use crate::nodes::Health;
 use crate::nodes::Nodes;
 
 /// How long after a majority the other nodes count as late.

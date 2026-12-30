@@ -14,7 +14,6 @@ mod connect;
 mod copies;
 mod copy_reader;
 mod error;
-mod health;
 mod late_copies;
 mod node_stream;
 mod nodes;
@@ -23,7 +22,6 @@ mod object_reader;
 mod object_writer;
 mod options;
 mod part_writer;
-mod picker;
 mod read_plan;
 mod uploads;
 
