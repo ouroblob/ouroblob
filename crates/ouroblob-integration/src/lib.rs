@@ -9,6 +9,8 @@ mod remote_meta;
 #[cfg(compio_sim)]
 mod scene;
 #[cfg(compio_sim)]
+mod scene_check;
+#[cfg(compio_sim)]
 mod scene_disk;
 #[cfg(compio_sim)]
 mod synced;

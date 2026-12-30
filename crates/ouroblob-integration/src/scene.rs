@@ -65,6 +65,7 @@ impl Scene {
         scene.disturb();
         // The shelves get their numbers in this order, before anything happens
         sleep(SETTLE).await;
+        assert!(scene.check(&node), "something is still going on");
         (scene, node)
     }
 
@@ -99,6 +100,7 @@ impl Scene {
 
     /// Lets another node claim a shelf before this one does.
     pub async fn take(&self, disk: &SceneDisk, node: &NodeProcess) {
+        self.check_used(node);
         self.end_session(node);
         let other = self.store.connect();
         self.store.set_away(false);
