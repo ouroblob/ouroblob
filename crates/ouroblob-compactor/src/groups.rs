@@ -70,6 +70,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 || self.group_tend(group).await
                 || self.group_lost(group) > 0
                 || self.has_damaged(group)
+                || self.is_leaving(group)
             {
                 return Vec::new();
             }
@@ -201,6 +202,12 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         group.volumes().any(|volume| matches!(self.known.get(key(volume)), Some(Known::Damaged { .. })))
     }
 
+    /// Whether a volume of a group is on a shelf that should become empty.
+    fn is_leaving(&self, group: &GroupRecord) -> bool {
+        let view = self.view();
+        group.volumes().any(|volume| view.leaving.contains_key(&volume.shelf))
+    }
+
     /// Returns the volumes that have something to save, if that is wanted, or there is little.
     pub(crate) fn group_sources(&self, group: &GroupRecord, is_wanted: bool) -> Vec<Source> {
         let states = self.group_states(group);
@@ -250,8 +257,9 @@ fn key(volume: &GroupVolume) -> VolumeKey {
 }
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
-    /// Writes anew what is used of the groups that have lost or damaged volumes, first of
-    /// those with the fewest volumes left, or only of those that can't lose one more. One
+    /// Writes anew what is used of the groups that have lost or damaged volumes, or some on
+    /// shelves that should become empty, first of those with the fewest volumes left, or only of
+    /// those that can't lose one more. One
     /// that fails doesn't stop the others, and is tried again later and later. Returns
     /// whether it got to the end before more shelves were lost.
     pub(crate) async fn groups_rescue(&self, shelves: &BTreeSet<ShelfId>, only_last: bool) -> bool {
@@ -260,7 +268,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         for group in &groups {
             let lost = self.group_lost(group);
             let least = if only_last { group.parity.len() } else { 1 };
-            if lost >= least || (!only_last && self.has_damaged(group)) {
+            if lost >= least || (!only_last && (self.has_damaged(group) || self.is_leaving(group))) {
                 damaged.push((lost, group.clone()));
             }
         }
