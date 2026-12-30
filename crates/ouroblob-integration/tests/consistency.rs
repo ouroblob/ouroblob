@@ -76,12 +76,12 @@ async fn disturb_gateways(gateways: &[GatewayProcess], nodes: &[StorageNode], is
             1 => gateway.set_store_away(true),
             2 => net::partition(gateway.machine(), node),
             3 => net::reset(gateway.machine(), node),
-            _ => gateway.loss.set(0.3),
+            _ => gateway.faults.loss.set(0.3),
         }
         // Longer than a gateway tries to reach the store
         sleep_up_to(if chance(0.2) { 15_000 } else { 2000 }).await;
         net::heal(gateway.machine(), node);
-        gateway.loss.set(0.02);
+        gateway.faults.loss.set(0.02);
         gateway.set_store_away(false);
         gateway.kill();
         gateway.restart();
@@ -90,16 +90,22 @@ async fn disturb_gateways(gateways: &[GatewayProcess], nodes: &[StorageNode], is
 
 #[compio_sim::test]
 async fn test_all_answers_can_be_true() {
-    run(false).await;
+    run(false, false).await;
 }
 
 #[compio_sim::test]
 #[ignore = "a change without a condition may be confirmed when one with a condition has overtaken it"]
 async fn test_all_answers_can_be_true_if_some_have_conditions() {
-    run(true).await;
+    run(true, false).await;
 }
 
-async fn run(is_mixed: bool) {
+#[compio_sim::test]
+#[ignore = "a new object may come back after it was deleted when the store repeats its write"]
+async fn test_all_answers_can_be_true_if_the_store_repeats_writes() {
+    run(false, true).await;
+}
+
+async fn run(is_mixed: bool, repeats_new: bool) {
     let store = MemoryStore::new();
     let nodes: Vec<_> = (1..=NODES).map(|id| StorageNode::start(&store, id, "a", true)).collect();
     let meta = store.connect();
@@ -117,6 +123,7 @@ async fn run(is_mixed: bool) {
         sleep(Duration::from_millis(100)).await;
     }
 
+    gateways.iter().for_each(|gateway| gateway.faults.repeats_new.set(repeats_new));
     let workload = Workload::new(GatewayClients(gateways.clone()));
     let round = Round {
         gateways: GATEWAYS,

@@ -44,6 +44,8 @@ pub use gateways::GatewayProcess;
 #[cfg(compio_sim)]
 pub use lossy_store::LossyStore;
 #[cfg(compio_sim)]
+pub use lossy_store::StoreFaults;
+#[cfg(compio_sim)]
 pub use node::node_options;
 #[cfg(compio_sim)]
 pub use node::plug;

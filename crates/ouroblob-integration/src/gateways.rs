@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::pin::Pin;
@@ -36,6 +35,7 @@ use ouroblob_test_history::Target;
 
 use crate::BUCKET;
 use crate::LossyStore;
+use crate::StoreFaults;
 
 type Gateway = Client<RecordCatalog<LossyStore>, LossyStore>;
 /// What a gateway does for a client.
@@ -52,22 +52,22 @@ pub struct GatewayProcess {
     /// The connection to the store of the process that was started last.
     session: Rc<RefCell<Option<MemoryMeta>>>,
     jobs: Rc<RefCell<Option<mpsc::UnboundedSender<Job>>>>,
-    /// How many questions to the store and answers get lost.
-    pub loss: Rc<Cell<f64>>,
+    /// What goes wrong between it and the store.
+    pub faults: Rc<StoreFaults>,
 }
 
 impl GatewayProcess {
     /// Starts it.
     pub fn start(store: &MemoryStore, id: usize) -> Self {
         let machine = machine::add(format!("gateway{id}"), machine::add_datacenter());
-        let (session, jobs, loss) = <(Rc<RefCell<_>>, Rc<RefCell<_>>, Rc<Cell<f64>>)>::default();
-        let (store, last, sender, lost) = (store.clone(), session.clone(), jobs.clone(), loss.clone());
+        let (session, jobs, faults) = <(Rc<RefCell<_>>, Rc<RefCell<_>>, Rc<StoreFaults>)>::default();
+        let (store, last, sender, wrong) = (store.clone(), session.clone(), jobs.clone(), faults.clone());
         let main = move || {
             let meta = store.connect();
             *last.borrow_mut() = Some(meta.clone());
             let (new, mut jobs) = mpsc::unbounded::<Job>();
             *sender.borrow_mut() = Some(new);
-            let store = LossyStore::new(meta, lost.clone());
+            let store = LossyStore::new(meta, wrong.clone());
             async move {
                 let gateway = Client::new(RecordCatalog::new(store.clone()), store, "a");
                 while let Some(job) = jobs.next().await {
@@ -76,7 +76,7 @@ impl GatewayProcess {
             }
         };
         let process = process::Builder::new(format!("gateway{id}")).machine(machine).spawn(main);
-        Self { machine, process, session, jobs, loss }
+        Self { machine, process, session, jobs, faults }
     }
 
     /// Returns the machine that it runs on.

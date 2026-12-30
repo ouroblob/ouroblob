@@ -32,25 +32,43 @@ use ouroblob_types::Uuid;
 #[derive(Clone, Debug)]
 pub struct LossyStore {
     store: MemoryMeta,
-    loss: Rc<Cell<f64>>,
+    faults: Rc<StoreFaults>,
+}
+
+/// What can go wrong between a gateway and the store. It can change at any time.
+#[derive(Debug, Default)]
+pub struct StoreFaults {
+    /// How likely each question and each answer gets lost.
+    pub loss: Cell<f64>,
+    /// Whether a write of a new record is sent again when its answer gets lost, although
+    /// the record may be deleted by then. All other questions are.
+    pub repeats_new: Cell<bool>,
 }
 
 impl LossyStore {
-    /// Loses each question and each answer with the probability `loss`, which can change.
-    pub fn new(store: MemoryMeta, loss: Rc<Cell<f64>>) -> Self {
-        Self { store, loss }
+    /// Connects to a store.
+    pub fn new(store: MemoryMeta, faults: Rc<StoreFaults>) -> Self {
+        Self { store, faults }
     }
 
     async fn ask<T>(&self, question: impl AsyncFn() -> Result<T, Error>) -> Result<T, Error> {
+        self.ask_with(true, question).await
+    }
+
+    async fn ask_with<T>(
+        &self,
+        may_repeat: bool,
+        question: impl AsyncFn() -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let lost = |what: &str| Err(Error::Unreachable(format!("the {what} got lost").into()));
         sleep(Duration::from_micros(below(3000))).await;
-        if chance(self.loss.get()) {
+        if chance(self.faults.loss.get()) {
             return lost("question");
         }
         let mut answer = question().await?;
-        if chance(self.loss.get()) {
+        if chance(self.faults.loss.get()) {
             sleep(Duration::from_millis(below(200))).await;
-            if chance(0.5) {
+            if !may_repeat || chance(0.5) {
                 return lost("answer");
             }
             // The client asks again, and nobody knows that it did
@@ -80,7 +98,8 @@ impl Records for LossyStore {
         value: Vec<u8>,
         expected: Option<RecordVersion>,
     ) -> Result<Option<RecordVersion>, Error> {
-        self.ask(async || self.store.record_put(key, value.clone(), expected).await).await
+        let may_repeat = expected.is_some() || self.faults.repeats_new.get();
+        self.ask_with(may_repeat, async || self.store.record_put(key, value.clone(), expected).await).await
     }
 
     async fn record_delete(&self, key: &str, expected: RecordVersion) -> Result<bool, Error> {
