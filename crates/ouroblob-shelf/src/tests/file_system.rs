@@ -68,6 +68,21 @@ fn test_links_give_the_uuid_of_the_device_they_lead_to() {
 }
 
 #[test]
+fn test_a_mount_point_is_told_from_other_directories() {
+    let temp = temp_dir();
+    let link = temp.path().join("link");
+    symlink("/proc", &link).expect("links it");
+    let mounted = |path: &Path| is_mount_point(&File::open(path).expect("opens it"));
+    // The kernel may be too old to tell
+    if let Some(proc) = mounted(Path::new("/proc")) {
+        assert!(proc);
+        assert_eq!(mounted(&link), Some(true));
+        assert_eq!(mounted(temp.path()), Some(false));
+        assert_eq!(mounted(Path::new("/proc/self")), Some(false));
+    }
+}
+
+#[test]
 fn test_a_mount_is_found_by_its_id() {
     let mounts = "\
         28 1 254:2 / / rw,relatime shared:1 - ext4 /dev/vda2 rw\n\
