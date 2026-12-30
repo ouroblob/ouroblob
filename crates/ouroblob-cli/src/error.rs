@@ -33,6 +33,9 @@ pub(crate) enum Error {
     /// The node can't serve its users.
     #[error(transparent)]
     Server(#[from] ouroblob_server::Error),
+    /// The gateway can't start.
+    #[error(transparent)]
+    Gateway(#[from] ouroblob_gateway::Error),
     /// The output can't be written.
     #[error("can't write the output: {0}")]
     Output(#[source] io::Error),

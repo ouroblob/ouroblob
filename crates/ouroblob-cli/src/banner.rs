@@ -3,6 +3,7 @@ use std::io;
 use std::io::IsTerminal;
 use std::io::Write;
 
+use ouroblob_gateway::ServerOptions;
 use ouroblob_meta::OxiaOptions;
 use ouroblob_node::NodeOptions;
 
@@ -46,6 +47,20 @@ pub(crate) fn node_facts(oxia: &OxiaOptions, node: &NodeOptions) -> Facts {
     }
     facts.push(("Oxia", format!("{}, namespace {}", oxia.address, oxia.namespace)));
     facts.push(("Shelves", node.dir.display().to_string()));
+    facts.push(("Version", env!("CARGO_PKG_VERSION").to_owned()));
+    facts
+}
+
+/// Returns what a gateway is.
+pub(crate) fn gateway_facts(oxia: &OxiaOptions, zone: &str, server: &ServerOptions) -> Facts {
+    let mut facts = vec![("Gateway", server.address.to_string())];
+    if let Some(domain) = &server.domain {
+        facts.push(("Domain", domain.clone()));
+    }
+    if !zone.is_empty() {
+        facts.push(("Zone", zone.to_owned()));
+    }
+    facts.push(("Oxia", format!("{}, namespace {}", oxia.address, oxia.namespace)));
     facts.push(("Version", env!("CARGO_PKG_VERSION").to_owned()));
     facts
 }

@@ -6,7 +6,7 @@ mod config;
 mod config_file;
 mod error;
 mod files;
-#[allow(dead_code, reason = "the command that uses it is still to come")]
+mod gateway;
 mod gateway_config;
 mod logs;
 mod node;

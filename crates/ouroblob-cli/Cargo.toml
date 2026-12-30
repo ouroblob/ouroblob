@@ -18,9 +18,11 @@ workspace = true
 [dependencies]
 compio = { workspace = true, features = ["signal", "time"] }
 futures-util.workspace = true
+ouroblob-catalog.workspace = true
 ouroblob-gateway.workspace = true
 ouroblob-meta.workspace = true
 ouroblob-node.workspace = true
+ouroblob-sdk.workspace = true
 ouroblob-server.workspace = true
 ouroblob-types.workspace = true
 rustix = { workspace = true, features = ["process", "system"] }

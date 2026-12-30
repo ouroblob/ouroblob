@@ -7,14 +7,17 @@ use crate::banner;
 use crate::config::Config;
 use crate::error::Error;
 use crate::files;
+use crate::gateway;
+use crate::gateway_config::GatewayConfig;
 use crate::logs;
 use crate::node;
 
 const HELP: &str = "\
 Usage:
-  ouroblob node <config file>    Run a node
-  ouroblob --help                Print this help
-  ouroblob --version             Print the version
+  ouroblob node <config file>       Run a node
+  ouroblob gateway <config file>    Run a gateway, which speaks S3
+  ouroblob --help                   Print this help
+  ouroblob --version                Print the version
 ";
 
 const VERSION: &str = concat!("ouroblob ", env!("CARGO_PKG_VERSION"), "\n");
@@ -25,6 +28,7 @@ pub(crate) enum Command {
     Help,
     Version,
     Node { config: PathBuf },
+    Gateway { config: PathBuf },
 }
 
 impl Command {
@@ -34,6 +38,7 @@ impl Command {
             [flag] if flag == "--help" => Ok(Self::Help),
             [flag] if flag == "--version" => Ok(Self::Version),
             [node, config] if node == "node" => Ok(Self::Node { config: config.into() }),
+            [gateway, config] if gateway == "gateway" => Ok(Self::Gateway { config: config.into() }),
             _ => Err(Error::Arguments),
         }
     }
@@ -48,6 +53,13 @@ impl Command {
                 files::raise_limit();
                 banner::show(&banner::node_facts(&config.oxia(), &config.node()));
                 node::run(&config)
+            }
+            Self::Gateway { config } => {
+                let config = GatewayConfig::read(&config)?;
+                logs::init()?;
+                files::raise_limit();
+                banner::show(&banner::gateway_facts(&config.oxia(), config.zone(), &config.server()));
+                gateway::run(&config)
             }
         }
     }
