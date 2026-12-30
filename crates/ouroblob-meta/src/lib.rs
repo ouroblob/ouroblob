@@ -15,6 +15,7 @@ mod meta;
 #[cfg(not(compio_sim))]
 mod oxia;
 mod record;
+mod records;
 
 pub use config::AUTO_REGISTER_SHELVES;
 pub use config::BUCKET_REPLICAS;
@@ -37,3 +38,6 @@ pub use record::ShelfRecord;
 pub use record::ShelfState;
 pub use record::ShelfStats;
 pub use record::ShelfStatus;
+pub use records::RecordVersion;
+pub use records::Records;
+pub use records::StoredRecord;

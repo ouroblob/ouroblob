@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
+use std::future::poll_fn;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
+use std::task::Poll;
 
+use bytes::Bytes;
 use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
@@ -16,9 +19,12 @@ use crate::Meta;
 use crate::NewShelf;
 use crate::NodeRecord;
 use crate::NodeStats;
+use crate::RecordVersion;
+use crate::Records;
 use crate::ShelfRecord;
 use crate::ShelfState;
 use crate::ShelfStats;
+use crate::StoredRecord;
 use crate::clock::now_ms;
 use crate::config;
 use crate::encoding;
@@ -34,6 +40,8 @@ pub struct MemoryStore {
 struct State {
     records: BTreeMap<String, Record>,
     sessions: u64,
+    /// How many writes there were.
+    writes: i64,
     away: bool,
 }
 
@@ -42,6 +50,18 @@ struct Record {
     value: Vec<u8>,
     /// The session it goes away with, if it does.
     session: Option<u64>,
+    /// The number of the write it is from.
+    version: RecordVersion,
+}
+
+impl Record {
+    fn stored(&self, key: &str) -> StoredRecord {
+        StoredRecord {
+            key: key.to_owned(),
+            value: Bytes::copy_from_slice(&self.value),
+            version: self.version,
+        }
+    }
 }
 
 impl MemoryStore {
@@ -116,8 +136,15 @@ impl State {
         self.records.get(key).map(|record| record.value.as_slice())
     }
 
-    fn put(&mut self, key: String, value: Vec<u8>, session: Option<u64>) {
-        self.records.insert(key, Record { value, session });
+    fn put(&mut self, key: String, value: Vec<u8>, session: Option<u64>) -> RecordVersion {
+        self.writes += 1;
+        let version = RecordVersion(self.writes);
+        self.records.insert(key, Record { value, session, version });
+        version
+    }
+
+    fn stored(&self, key: &str) -> Option<StoredRecord> {
+        self.records.get(key).map(|record| record.stored(key))
     }
 }
 
@@ -259,6 +286,65 @@ impl Meta for MemoryMeta {
         self.end_session();
         Ok(())
     }
+}
+
+impl Records for MemoryMeta {
+    async fn record_get(&self, key: &str) -> Result<Option<StoredRecord>, Error> {
+        wait_a_turn().await;
+        self.store.check()?;
+        Ok(self.store.lock().stored(key))
+    }
+
+    async fn record_get_cached(&self, key: &str) -> Result<Option<Bytes>, Error> {
+        Ok(self.record_get(key).await?.map(|record| record.value))
+    }
+
+    async fn record_put(
+        &self,
+        key: &str,
+        value: Vec<u8>,
+        expected: Option<RecordVersion>,
+    ) -> Result<Option<RecordVersion>, Error> {
+        wait_a_turn().await;
+        self.store.check()?;
+        let mut state = self.store.lock();
+        let found = state.records.get(key).map(|record| record.version);
+        Ok((found == expected).then(|| state.put(key.to_owned(), value, None)))
+    }
+
+    async fn record_delete(&self, key: &str, expected: RecordVersion) -> Result<bool, Error> {
+        wait_a_turn().await;
+        self.store.check()?;
+        let mut state = self.store.lock();
+        let found = state.records.get(key).is_some_and(|record| record.version == expected);
+        if found {
+            state.records.remove(key);
+        }
+        Ok(found)
+    }
+
+    async fn record_scan(&self, start: &str, end: &str, limit: usize) -> Result<Vec<StoredRecord>, Error> {
+        wait_a_turn().await;
+        self.store.check()?;
+        let state = self.store.lock();
+        let from_start = state.records.range(start.to_owned()..);
+        let in_range = from_start.take_while(|(key, _)| key.as_str() < end).take(limit);
+        Ok(in_range.map(|(key, record)| record.stored(key)).collect())
+    }
+}
+
+/// Lets other tasks go first, as if the store took a while to answer.
+async fn wait_a_turn() {
+    let mut waited = false;
+    poll_fn(|context| {
+        if waited {
+            return Poll::Ready(());
+        }
+        waited = true;
+        context.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
 }
 
 #[cfg(test)]
