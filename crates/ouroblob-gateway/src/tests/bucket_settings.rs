@@ -35,3 +35,20 @@ async fn test_a_setting_is_never_taken_for_the_bucket() {
     }
     assert_eq!(client.send("HEAD", "/bucket", &[], "").status, 200);
 }
+
+#[compio::test]
+async fn test_only_a_private_access_control_list_can_be_set() {
+    let client = Client::start().await;
+    client.send("PUT", "/bucket", &[], "");
+    client.send("PUT", "/bucket/a", &[], "data");
+    for uri in ["/bucket?acl", "/bucket/a?acl"] {
+        assert_eq!(client.send("PUT", uri, &[("x-amz-acl", "private")], "").status, 200);
+        let public = client.send("PUT", uri, &[("x-amz-acl", "public-read")], "");
+        assert_eq!(public.error(), (400, "AccessControlListNotSupported"));
+        let document = client.send("PUT", uri, &[], "<AccessControlPolicy/>");
+        assert_eq!(document.error(), (400, "AccessControlListNotSupported"));
+    }
+    let answer = client.send("PUT", "/bucket/b?acl", &[("x-amz-acl", "private")], "");
+    assert_eq!(answer.error(), (404, "NoSuchKey"));
+    assert_eq!(client.send("GET", "/bucket/a", &[], "").body, "data");
+}
