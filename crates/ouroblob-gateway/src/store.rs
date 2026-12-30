@@ -107,6 +107,14 @@ pub trait Store: 'static {
     /// object, that is fine without an etag.
     async fn object_delete(&self, bucket: &str, name: &str, etag: Option<&str>) -> Result<(), StoreError>;
 
+    /// Replaces the tags of an object, and nothing else of it.
+    async fn object_tag(
+        &self,
+        bucket: &str,
+        name: &str,
+        tags: BTreeMap<String, String>,
+    ) -> Result<(), StoreError>;
+
     /// Starts an upload in parts, and returns its id. The options have no condition.
     async fn upload_create(
         &self,
@@ -194,6 +202,8 @@ pub struct Object {
     pub headers: BTreeMap<String, String>,
     /// The metadata of the user. The names are in lower case, without `x-amz-meta-`.
     pub metadata: BTreeMap<String, String>,
+    /// The tags of the user.
+    pub tags: BTreeMap<String, String>,
     /// The parts that it was made of, or none if it was written at once.
     pub parts: Vec<ObjectPart>,
 }
@@ -216,6 +226,8 @@ pub struct WriterOptions {
     pub headers: BTreeMap<String, String>,
     /// Goes to [`Object::metadata`].
     pub metadata: BTreeMap<String, String>,
+    /// Goes to [`Object::tags`].
+    pub tags: BTreeMap<String, String>,
     /// What must be true when the object is about to exist.
     pub condition: Option<Condition>,
 }

@@ -153,7 +153,16 @@ const AFTER: &str = "Fri, 24 May 2013 00:00:02 GMT";
 fn object() -> Object {
     let modified = UNIX_EPOCH + Duration::from_millis(1_369_353_601_500);
     let (headers, metadata) = Default::default();
-    Object { size: 1, etag: "a-1".into(), checksum: None, modified, headers, metadata, parts: Vec::new() }
+    Object {
+        size: 1,
+        etag: "a-1".into(),
+        checksum: None,
+        modified,
+        headers,
+        metadata,
+        tags: Default::default(),
+        parts: Vec::new(),
+    }
 }
 
 fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {

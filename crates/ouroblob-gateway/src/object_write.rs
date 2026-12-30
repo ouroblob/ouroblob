@@ -23,6 +23,7 @@ use crate::answer::S3Error;
 use crate::checksum::Algorithm;
 use crate::checksum::Checksum;
 use crate::checksum::Sum;
+use crate::encoding::Query;
 use crate::encoding::decode_path;
 use crate::encoding::hex;
 use crate::encoding::iso8601;
@@ -141,8 +142,16 @@ impl<S: Store> Gateway<S> {
             let message = "An object can only be copied to itself with other metadata.";
             return Err(S3Error::new(Code::InvalidRequest, message));
         }
+        let keeps_tags = match first_text(call.headers, "x-amz-tagging-directive") {
+            None | Some("COPY") => true,
+            Some("REPLACE") => false,
+            Some(_) => return Err(S3Error::invalid_argument("The tagging directive is COPY or REPLACE.")),
+        };
         let reader = self.open_source(&source_bucket, &source_name, None, call.headers).await?;
         let mut options = writer_options(call.headers)?;
+        if keeps_tags {
+            options.tags = reader.object().tags.clone();
+        }
         if !replaces {
             let Object { headers, metadata, .. } = reader.object();
             (options.headers, options.metadata) = (headers.clone(), metadata.clone());
@@ -322,7 +331,48 @@ pub(crate) fn writer_options(headers: &HeaderMap) -> Result<WriterOptions, S3Err
     if length > MAX_METADATA {
         return Err(S3Error::new(Code::MetadataTooLarge, "The metadata has more than 2 KB."));
     }
-    Ok(WriterOptions { headers: kept, metadata, condition: None })
+    let tags = match text(headers, "x-amz-tagging")? {
+        None => BTreeMap::new(),
+        Some(tags) => {
+            let wrong = || S3Error::invalid_argument("The header x-amz-tagging must be encoded as a query.");
+            let tags = Query::parse(&tags).ok_or_else(wrong)?;
+            check_tags(tags.iter().map(|(key, value)| (key.to_owned(), value.to_owned())))?
+        }
+    };
+    Ok(WriterOptions { headers: kept, metadata, tags, condition: None })
+}
+
+/// The most tags of an object, and the most characters that a key and a value have.
+const MAX_TAGS: usize = 10;
+const MAX_TAG_KEY: usize = 128;
+const MAX_TAG_VALUE: usize = 256;
+
+/// Checks the tags that an object is about to get.
+pub(crate) fn check_tags(
+    tags: impl Iterator<Item = (String, String)>,
+) -> Result<BTreeMap<String, String>, S3Error> {
+    let wrong = |message: &'static str| S3Error::new(Code::InvalidTag, message);
+    let is_plain = |text: &str| {
+        text.chars().all(|character| {
+            character.is_alphanumeric() || character.is_whitespace() || "+-=._:/@".contains(character)
+        })
+    };
+    let mut checked = BTreeMap::new();
+    for (key, value) in tags {
+        if !(1..=MAX_TAG_KEY).contains(&key.chars().count()) || value.chars().count() > MAX_TAG_VALUE {
+            return Err(wrong("The key of a tag has 1 to 128 characters, and its value up to 256."));
+        }
+        if !is_plain(&key) || !is_plain(&value) || key.starts_with("aws:") {
+            return Err(wrong("A tag has a character that is not allowed, or a key that is reserved."));
+        }
+        if checked.insert(key, value).is_some() {
+            return Err(wrong("Two tags can't have the same key."));
+        }
+    }
+    if checked.len() > MAX_TAGS {
+        return Err(wrong("An object can't have more than 10 tags."));
+    }
+    Ok(checked)
 }
 
 /// Reads what must be true of the object that is replaced.

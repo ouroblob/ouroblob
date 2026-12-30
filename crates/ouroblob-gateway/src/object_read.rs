@@ -111,6 +111,9 @@ pub(crate) fn describe(
             insert(name, value)?;
         }
     }
+    if !object.tags.is_empty() {
+        headers.insert("x-amz-tagging-count", object.tags.len().into());
+    }
     let mut size = object.size;
     if let Some(range) = range {
         let range = range.resolve(object.size).ok_or(StoreError::OutsideRange)?;
@@ -249,7 +252,16 @@ impl<S: Store> Gateway<S> {
         let object = self.store.object_head(bucket, name).await?;
         match setting {
             "acl" => Ok(answer::xml(access_control())),
-            "tagging" => Ok(answer::xml(Xml::document("Tagging", |xml| xml.element("TagSet", |_| {})))),
+            "tagging" => Ok(answer::xml(Xml::document("Tagging", |xml| {
+                xml.element("TagSet", |xml| {
+                    for (key, value) in &object.tags {
+                        xml.element("Tag", |xml| {
+                            xml.text("Key", key);
+                            xml.text("Value", value);
+                        });
+                    }
+                });
+            }))),
             "attributes" => {
                 let wanted = call.headers.get_all("x-amz-object-attributes").iter();
                 let wanted = wanted.filter_map(|names| names.to_str().ok()).collect::<Vec<_>>().join(",");

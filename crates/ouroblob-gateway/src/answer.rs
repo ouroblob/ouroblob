@@ -80,6 +80,7 @@ pub(crate) enum Code {
     InvalidRange,
     InvalidRequest,
     InvalidStorageClass,
+    InvalidTag,
     InvalidURI,
     KeyTooLongError,
     MalformedTrailerError,

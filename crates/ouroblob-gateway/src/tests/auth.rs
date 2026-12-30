@@ -174,7 +174,7 @@ async fn test_a_url_is_refused_if_it_asks_for_too_much() {
     for (query, error) in [
         ("x-amz-storage-class=GLACIER", (400, "InvalidStorageClass")),
         ("x-amz-acl=public-read", (400, "AccessControlListNotSupported")),
-        ("x-amz-tagging=a%3Db", (501, "NotImplemented")),
+        ("x-amz-website-redirect-location=%2Fa", (501, "NotImplemented")),
         ("x-amz-server-side-encryption=aws%3Akms", (501, "NotImplemented")),
         ("x-amz-something-new=1", (501, "NotImplemented")),
         ("x-amz-meta-a=1&X-Amz-Meta-A=2", (400, "InvalidArgument")),

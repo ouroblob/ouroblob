@@ -146,6 +146,26 @@ impl CompletedPart {
     }
 }
 
+/// The tags of an object.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Tagging {
+    #[serde(rename = "TagSet")]
+    pub(crate) set: TagSet,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct TagSet {
+    #[serde(rename = "Tag", default)]
+    pub(crate) tags: Vec<Tag>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct Tag {
+    pub(crate) key: String,
+    pub(crate) value: String,
+}
+
 /// Reads a document from the body of a request.
 pub(crate) async fn read<T: DeserializeOwned>(mut payload: Payload<'_>) -> Result<T, S3Error> {
     if payload.size() > MAX_LENGTH {

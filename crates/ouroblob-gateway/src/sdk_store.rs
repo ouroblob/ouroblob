@@ -1,5 +1,7 @@
 //! How the SDK says what the gateway knows of buckets and objects.
 
+use std::collections::BTreeMap;
+
 use bytes::Bytes;
 use ouroblob_catalog::Catalog;
 use ouroblob_meta::Cluster;
@@ -60,9 +62,9 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
         name: &str,
         options: WriterOptions,
     ) -> Result<Self::ObjectWriter, StoreError> {
-        let WriterOptions { headers, metadata, condition } = options;
+        let WriterOptions { headers, metadata, tags, condition } = options;
         let condition = condition.map(sdk_condition);
-        let options = ouroblob_sdk::WriterOptions { headers, metadata, condition, ..Default::default() };
+        let options = ouroblob_sdk::WriterOptions { headers, metadata, tags, condition };
         Ok(self.object_writer(bucket, name, options).await?)
     }
 
@@ -107,18 +109,23 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
         Ok(self.object_delete(bucket, name, etag).await?)
     }
 
+    async fn object_tag(
+        &self,
+        bucket: &str,
+        name: &str,
+        tags: BTreeMap<String, String>,
+    ) -> Result<(), StoreError> {
+        Ok(self.object_tag(bucket, name, tags).await?)
+    }
+
     async fn upload_create(
         &self,
         bucket: &str,
         name: &str,
         options: WriterOptions,
     ) -> Result<String, StoreError> {
-        let WriterOptions { headers, metadata, .. } = options;
-        Ok(self
-            .upload_create(bucket, name, UploadOptions { headers, metadata, ..Default::default() })
-            .await?
-            .id
-            .to_string())
+        let WriterOptions { headers, metadata, tags, .. } = options;
+        Ok(self.upload_create(bucket, name, UploadOptions { headers, metadata, tags }).await?.id.to_string())
     }
 
     async fn upload_writer(&self, upload: &Upload, part: u32) -> Result<Self::PartWriter, StoreError> {
@@ -228,9 +235,9 @@ impl From<ouroblob_sdk::Bucket> for Bucket {
 
 impl From<ouroblob_sdk::Object> for Object {
     fn from(object: ouroblob_sdk::Object) -> Self {
-        let ouroblob_sdk::Object { size, etag, checksum, created, headers, metadata, parts, .. } = object;
+        let ouroblob_sdk::Object { size, etag, checksum, created, headers, metadata, tags, parts } = object;
         let parts = parts.into_iter().map(ObjectPart::from).collect();
-        Self { size, etag, checksum, modified: created, headers, metadata, parts }
+        Self { size, etag, checksum, modified: created, headers, metadata, tags, parts }
     }
 }
 

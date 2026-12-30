@@ -115,9 +115,9 @@ impl MemoryBucket {
         etag: String,
         checksum: Option<String>,
     ) -> Object {
-        let WriterOptions { headers, metadata, condition: _ } = options;
+        let WriterOptions { headers, metadata, tags, condition: _ } = options;
         let (size, modified) = (length(&data), SystemTime::now());
-        let object = Object { size, etag, checksum, modified, headers, metadata, parts };
+        let object = Object { size, etag, checksum, modified, headers, metadata, tags, parts };
         self.objects.insert(name.to_owned(), MemoryObject { object: object.clone(), data });
         object
     }
@@ -249,6 +249,18 @@ impl Store for MemoryStore {
             return Err(StoreError::ConditionFailed);
         }
         bucket.objects.remove(name);
+        Ok(())
+    }
+
+    async fn object_tag(
+        &self,
+        bucket: &str,
+        name: &str,
+        tags: BTreeMap<String, String>,
+    ) -> Result<(), StoreError> {
+        let mut state = self.lock();
+        let found = state.bucket(bucket)?.objects.get_mut(name).ok_or(StoreError::NoObject)?;
+        found.object.tags = tags;
         Ok(())
     }
 
