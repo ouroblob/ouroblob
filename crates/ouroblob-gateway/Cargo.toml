@@ -25,6 +25,7 @@ hyper.workspace = true
 md-5.workspace = true
 ouroblob-catalog.workspace = true
 ouroblob-meta.workspace = true
+ouroblob-metrics.workspace = true
 ouroblob-sdk.workspace = true
 percent-encoding.workspace = true
 quick-xml.workspace = true

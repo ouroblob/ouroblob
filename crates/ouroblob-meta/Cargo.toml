@@ -15,6 +15,7 @@ workspace = true
 bytes.workspace = true
 futures-channel.workspace = true
 lru.workspace = true
+ouroblob-metrics.workspace = true
 ouroblob-types.workspace = true
 prost.workspace = true
 thiserror.workspace = true
