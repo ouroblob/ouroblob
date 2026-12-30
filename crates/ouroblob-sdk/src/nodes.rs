@@ -51,6 +51,8 @@ pub(crate) struct Nodes<K> {
     trust: RefCell<Trust>,
     /// Those that have failed or were late a moment ago.
     failures: RefCell<HashMap<NodeId, Failure>>,
+    /// Those that were waited for in vain, only since they are in another zone.
+    far: RefCell<HashMap<NodeId, Instant>>,
     rng: RefCell<fastrand::Rng>,
 }
 
@@ -95,6 +97,7 @@ impl<K: Cluster> Nodes<K> {
             replicas: RefCell::default(),
             trust: RefCell::default(),
             failures: RefCell::default(),
+            far: RefCell::default(),
             rng: RefCell::new(fastrand::Rng::with_seed(seed)),
         }
     }
@@ -179,6 +182,16 @@ impl<K: Cluster> Nodes<K> {
         }
     }
 
+    /// Whether to wait for a copy on a node, as it is in another zone than all of the `others`.
+    pub(crate) fn is_worth_it(&self, node: NodeId, others: &[NodeId]) -> bool {
+        if self.far.borrow().get(&node).is_some_and(|since| since.elapsed() < MEMORY) {
+            return false;
+        }
+        let list = self.list.borrow();
+        let zone = |id| list.iter().find(|node| node.id == id).map(|node| &node.record.zone);
+        others.iter().all(|other| zone(*other) != zone(node))
+    }
+
     /// Finds the nodes that have copies at these offsets now. Those that are likely to
     /// answer come first, then those in the zone of this client, and the others in a
     /// random order.
@@ -253,6 +266,11 @@ impl<K: Cluster> Nodes<K> {
             *failure = Failure { since: Instant::now(), health: Health::Silent, late: MAX_LATE };
             self.disconnect(node);
         }
+    }
+
+    /// Notes that it took too long to wait for a node in another zone.
+    pub(crate) fn note_far(&self, node: NodeId) {
+        self.far.borrow_mut().insert(node, Instant::now());
     }
 
     fn disconnect(&self, node: NodeId) {

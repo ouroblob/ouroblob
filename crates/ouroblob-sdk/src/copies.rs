@@ -32,6 +32,8 @@ use crate::nodes::Nodes;
 
 /// How long after a majority the other nodes count as late.
 const LATE: Duration = Duration::from_secs(1);
+/// How long to wait for a copy in another zone when there are enough in one.
+const ZONE_WAIT: Duration = Duration::from_millis(100);
 /// With so many chunks to do, a node is too far behind the others.
 const MAX_BEHIND: usize = 16;
 /// How long a node may confirm nothing while it has something to do.
@@ -54,7 +56,8 @@ impl<K: Cluster> Copies<K> {
     }
 
     /// Writes a chunk. Adds the places of the copies to `offsets` as they are confirmed,
-    /// and says in `stored` when a majority of the nodes has it, or that it fails.
+    /// and says in `stored` when a majority of the nodes has it, or that it fails. If all of
+    /// these are in one zone, it waits a moment for a copy in another one that is on its way.
     ///
     /// Before that, each node that fails is replaced by another one, if there is one. Then
     /// it goes on until all copies are there, but replaces only one more node: one that
@@ -76,6 +79,8 @@ impl<K: Cluster> Copies<K> {
         let mut reason = None;
         let mut stored = Some(stored);
         let mut has_spare = true;
+        // When there was a majority
+        let mut enough_since = None::<Instant>;
         loop {
             while confirmed() + waiting.len() < self.count && (stored.is_some() || has_spare) {
                 has_spare = stored.is_some();
@@ -124,7 +129,18 @@ impl<K: Cluster> Copies<K> {
                     (number, receiver.await.map_err(|_| failure().unwrap_or_else(dropped)))
                 });
             }
-            let next = if stored.is_some() || !has_spare {
+            let next = if stored.is_some()
+                && let Some(since) = enough_since
+            {
+                match timeout(ZONE_WAIT.saturating_sub(since.elapsed()), writes.next()).await {
+                    Ok(next) => next,
+                    Err(_) => {
+                        waiting.iter().for_each(|(_, node)| self.nodes.note_far(*node));
+                        _ = stored.take().map(|stored| stored.send(Ok(())));
+                        continue;
+                    }
+                }
+            } else if stored.is_some() || !has_spare {
                 writes.next().await
             } else {
                 match timeout(LATE, writes.next()).await {
@@ -153,7 +169,12 @@ impl<K: Cluster> Copies<K> {
                 }
                 Err(status) => reason = Some(status),
             }
+            if confirmed() >= needed {
+                enough_since.get_or_insert_with(Instant::now);
+            }
+            let is_awaited = |(_, node): &(u64, NodeId)| self.nodes.is_worth_it(*node, &stored_on);
             if confirmed() >= needed
+                && !waiting.iter().any(is_awaited)
                 && let Some(stored) = stored.take()
             {
                 // It is fine if nobody waits for it any more
