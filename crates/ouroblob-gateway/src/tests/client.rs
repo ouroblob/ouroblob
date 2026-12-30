@@ -56,7 +56,7 @@ impl Client {
         open: impl AsyncFn() -> Result<S, StoreError> + Send + Sync + 'static,
         change: impl FnOnce(&mut ServerOptions),
     ) -> Self {
-        let key = AccessKey { access_key: "key".into(), secret_key: SECRET_KEY.into() };
+        let key = AccessKey::new("key", SECRET_KEY);
         let mut options = ServerOptions::new(([127, 0, 0, 1], 0).into(), vec![key]);
         options.threads = NonZeroUsize::new(1);
         options.domain = Some("s3.test".to_owned());

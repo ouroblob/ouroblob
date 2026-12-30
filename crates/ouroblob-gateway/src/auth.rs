@@ -28,8 +28,8 @@ const MAX_SKEW: Duration = Duration::from_secs(15 * 60);
 /// The longest that a presigned URL can be valid, in seconds: a week.
 const MAX_EXPIRES: u64 = 7 * 24 * 60 * 60;
 
-/// The secret keys, by their access keys.
-pub(crate) struct Keys(HashMap<String, String>);
+/// Who may use the gateway, by their access keys.
+pub(crate) struct Keys(HashMap<String, AccessKey>);
 
 /// Without the secrets.
 impl fmt::Debug for Keys {
@@ -40,7 +40,9 @@ impl fmt::Debug for Keys {
 
 /// What the signature of a request says.
 #[derive(Debug)]
-pub(crate) struct Access {
+pub(crate) struct Access<'a> {
+    /// Whose signature it is.
+    pub(crate) key: &'a AccessKey,
     /// The region that the client believes to talk to. Any is fine.
     pub(crate) region: String,
     pub(crate) content: Content,
@@ -50,19 +52,19 @@ pub(crate) struct Access {
 
 impl Keys {
     pub(crate) fn new(keys: Vec<AccessKey>) -> Self {
-        Self(keys.into_iter().map(|key| (key.access_key, key.secret_key)).collect())
+        Self(keys.into_iter().map(|key| (key.access_key.clone(), key)).collect())
     }
 
     /// Checks that a request is signed by one of the keys, not too long ago. `path` is
     /// decoded.
-    pub(crate) fn check(
-        &self,
+    pub(crate) fn check<'a>(
+        &'a self,
         method: &Method,
         path: &str,
         query: &Query,
         headers: &HeaderMap,
         now: SystemTime,
-    ) -> Result<Access, S3Error> {
+    ) -> Result<Access<'a>, S3Error> {
         let other_algorithm = || {
             let message = format!("This way of signing is not supported. Please use {ALGORITHM}.");
             S3Error::new(Code::InvalidRequest, message)
@@ -140,8 +142,8 @@ impl Keys {
 
         // The signature itself, which also covers what the client says about the body
         let unknown = || S3Error::new(Code::InvalidAccessKeyId, "The access key does not exist.");
-        let secret_key = self.0.get(access_key).ok_or_else(unknown)?;
-        let signer = Signer::new(secret_key, time, region);
+        let key = self.0.get(access_key).ok_or_else(unknown)?;
+        let signer = Signer::new(&key.secret_key, time, region);
         let content = match headers.get("x-amz-content-sha256") {
             Some(content) => content.to_str().map_err(|_| Content::wrong())?,
             None if is_presigned => query.get("X-Amz-Content-Sha256").unwrap_or(Content::UNSIGNED),
@@ -156,7 +158,7 @@ impl Keys {
             return Err(S3Error::new(Code::SignatureDoesNotMatch, message));
         }
         let content = Content::parse(content, ChunkSigner::new(signer, signature))?;
-        Ok(Access { region: region.to_owned(), content, is_presigned })
+        Ok(Access { key, region: region.to_owned(), content, is_presigned })
     }
 }
 

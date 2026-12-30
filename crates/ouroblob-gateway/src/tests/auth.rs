@@ -32,11 +32,11 @@ fn headers(authorization: Option<&str>) -> HeaderMap {
 }
 
 /// Checks a request that is sent some seconds after it was signed.
-fn check(query: &str, headers: &HeaderMap, later: i64) -> Result<Access, Code> {
-    let keys = Keys::new(vec![AccessKey {
-        access_key: "AKIAIOSFODNN7EXAMPLE".into(),
-        secret_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(),
-    }]);
+fn check(query: &str, headers: &HeaderMap, later: i64) -> Result<Access<'static>, Code> {
+    let keys: &'static Keys = Box::leak(Box::new(Keys::new(vec![AccessKey::new(
+        "AKIAIOSFODNN7EXAMPLE",
+        "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    )])));
     let time = parse_basic(TIME).expect("a time");
     let shift = Duration::from_secs(later.unsigned_abs());
     let now = if later < 0 { time - shift } else { time + shift };

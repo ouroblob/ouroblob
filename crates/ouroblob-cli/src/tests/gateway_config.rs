@@ -27,7 +27,7 @@ fn test_what_may_be_left_out() {
     let server = config.server();
     assert_eq!(server.address, "0.0.0.0:9000".parse().expect("an address"));
     assert_eq!((server.domain, server.region, server.threads), (None, None, None));
-    assert_eq!(server.keys, [AccessKey { access_key: "a".into(), secret_key: "b".into() }]);
+    assert_eq!(server.keys, [AccessKey::new("a", "b")]);
 }
 
 #[test]
@@ -97,4 +97,16 @@ fn test_a_certificate_for_clients() {
     );
     let error = read(&with_tls.replace("-----BEGIN a", "/a.crt")).expect_err("it is a path");
     assert!(error.contains("such as `${file:/path}`"), "{error}");
+}
+
+#[test]
+fn test_what_a_key_can_do() {
+    let config =
+        read(&format!("{SMALLEST}read_only = true\nbuckets = [\"a\", \"logs-*\"]")).expect("reads it");
+    let buckets = Some(vec!["a".into(), "logs-*".into()]);
+    assert_eq!(config.server().keys, [AccessKey { read_only: true, buckets, ..AccessKey::new("a", "b") }]);
+    for wrong in ["\"\"", "\"Logs\"", "\"a*b*\"", "\"a/b\""] {
+        let error = read(&format!("{SMALLEST}buckets = [{wrong}]")).expect_err(wrong);
+        assert!(error.contains("names of buckets"), "{error}");
+    }
 }
