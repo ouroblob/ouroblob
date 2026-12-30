@@ -9,6 +9,7 @@ mod error;
 mod fetch;
 mod free;
 mod group_source;
+mod group_writer;
 mod grpc_nodes;
 mod grpc_writer;
 mod known;
