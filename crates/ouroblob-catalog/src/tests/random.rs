@@ -89,7 +89,9 @@ async fn test_no_record_stops_who_reads_it() {
         parity: vec![GroupVolume { shelf: ShelfId::new(2), ..volume }],
     };
     catalog.group_create(&group).await.expect("creates it");
-    let records = store.record_scan("", "\u{10ffff}", usize::MAX).await.expect("lists them");
+    let mut records = store.record_scan("", "\u{10ffff}", usize::MAX).await.expect("lists them");
+    // Their ids are others in each run, but a seed should damage the same one
+    records.sort_by_key(|record| (record.key.split(':').next().map(str::to_owned), record.value.len()));
 
     run(MOST_BYTES, async |random: &mut Random| {
         let StoredRecord { key, value, .. } = &records[random.below(records.len())];

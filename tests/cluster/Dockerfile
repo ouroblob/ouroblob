@@ -2,7 +2,8 @@
 # The tests that run for long in a cluster: see run.sh. `just tests-image` builds it.
 
 FROM rust:1.100-slim-trixie AS build
-ENV RUSTUP_TOOLCHAIN=$RUST_VERSION CARGO_TERM_COLOR=never
+# Without debug info the image has a tenth of the size. Where a test fails is known all the same
+ENV RUSTUP_TOOLCHAIN=$RUST_VERSION CARGO_TERM_COLOR=never CARGO_PROFILE_SIM_DEBUG=false
 WORKDIR /src
 COPY . .
 # How many crates to build at the same time
