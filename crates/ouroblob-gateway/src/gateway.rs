@@ -123,6 +123,8 @@ impl<S: Store> Gateway<S> {
         let request_id = Uuid::new_v4().simple().to_string()[..16].to_ascii_uppercase();
         let mut body = RequestBody::new(body, head.headers.contains_key(EXPECT));
 
+        let not_allowed =
+            || S3Error::new(Code::MethodNotAllowed, "This method is not allowed for this resource.");
         let answered: Result<Answer, S3Error> = async {
             // Who sends it
             let wrong_uri = || S3Error::new(Code::InvalidURI, "The URI can't be read.");
@@ -178,8 +180,6 @@ impl<S: Store> Gateway<S> {
                 scheme: if self.settings.tls.is_some() { "https" } else { "http" },
                 payload,
             };
-            let not_allowed =
-                || S3Error::new(Code::MethodNotAllowed, "This method is not allowed for this resource.");
             let (bucket, name) = match address {
                 Address::Service if method == Method::GET => {
                     return self.list_buckets(&query, access.key).await;
@@ -187,8 +187,11 @@ impl<S: Store> Gateway<S> {
                 Address::Service => return Err(not_allowed()),
                 Address::Bucket(bucket) => {
                     if let Some(setting) = buckets::SETTINGS.into_iter().find(|setting| query.has(setting)) {
-                        self.store.bucket_get(bucket).await?;
-                        return buckets::answer_setting(setting, &call);
+                        let found = self.store.bucket_get(bucket).await?;
+                        return match setting {
+                            "cors" => self.configure_cors(found, call).await,
+                            _ => buckets::answer_setting(setting, &call),
+                        };
                     }
                     return match *method {
                         Method::GET if query.has("uploads") => self.list_uploads(bucket, &query).await,

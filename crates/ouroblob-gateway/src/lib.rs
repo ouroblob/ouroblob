@@ -6,6 +6,7 @@ mod answer;
 mod auth;
 mod buckets;
 mod checksum;
+mod cors;
 mod encoding;
 mod gateway;
 #[cfg(test)]

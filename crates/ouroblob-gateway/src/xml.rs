@@ -1,6 +1,7 @@
 use std::fmt::Display;
 use std::fmt::Write;
 
+use ouroblob_sdk::CorsRule;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -80,6 +81,8 @@ impl Write for Escaped<'_> {
 /// The longest document that a client can send: enough for all parts of an upload, each
 /// with a checksum.
 const MAX_LENGTH: u64 = 4 << 20;
+/// The longest one with settings of a bucket.
+const MAX_SETTINGS: u64 = 64 << 10;
 
 /// Where a new bucket should be. Anywhere is fine.
 #[derive(Debug, Default, Deserialize)]
@@ -164,6 +167,45 @@ pub(crate) struct TagSet {
 pub(crate) struct Tag {
     pub(crate) key: String,
     pub(crate) value: String,
+}
+
+/// Which pages of other origins may use a bucket.
+#[derive(Debug, Deserialize)]
+pub(crate) struct CorsConfiguration {
+    #[serde(rename = "CORSRule", default)]
+    pub(crate) rules: Vec<CorsRuleElement>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct CorsRuleElement {
+    #[serde(rename = "ID")]
+    id: Option<String>,
+    #[serde(rename = "AllowedOrigin", default)]
+    origins: Vec<String>,
+    #[serde(rename = "AllowedMethod", default)]
+    methods: Vec<String>,
+    #[serde(rename = "AllowedHeader", default)]
+    headers: Vec<String>,
+    #[serde(rename = "ExposeHeader", default)]
+    exposed: Vec<String>,
+    #[serde(rename = "MaxAgeSeconds")]
+    max_age: Option<u32>,
+}
+
+impl From<CorsRuleElement> for CorsRule {
+    fn from(rule: CorsRuleElement) -> Self {
+        let CorsRuleElement { id, origins, methods, headers, exposed, max_age } = rule;
+        Self { id, origins, methods, headers, exposed, max_age }
+    }
+}
+
+/// Reads settings of a bucket from the body of a request. They must be short, as they are
+/// read whenever the bucket is.
+pub(crate) async fn read_settings<T: DeserializeOwned>(payload: Payload<'_>) -> Result<T, S3Error> {
+    if payload.size() > MAX_SETTINGS {
+        return Err(S3Error::new(Code::MaxMessageLengthExceeded, "The settings can have up to 64 KiB."));
+    }
+    read(payload).await
 }
 
 /// Reads a document from the body of a request.
