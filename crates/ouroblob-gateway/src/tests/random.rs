@@ -57,7 +57,7 @@ const MOST_BYTES: usize = 1 << 20;
 const PATHS: [&str; 8] =
     ["/", "/bucket", "/bucket/", "/bucket/a.b/c", "/bucket/parts", "/bucket/new", "/other/a", "/other"];
 const METHODS: [&str; 7] = ["GET", "GET", "HEAD", "PUT", "POST", "DELETE", "OPTIONS"];
-const PARAMETERS: [&str; 38] = [
+const PARAMETERS: [&str; 39] = [
     "X-Amz-Algorithm",
     "X-Amz-Date",
     "X-Amz-Expires",
@@ -70,6 +70,7 @@ const PARAMETERS: [&str; 38] = [
     "encoding-type",
     "fetch-owner",
     "key-marker",
+    "lifecycle",
     "list-type",
     "location",
     "marker",
@@ -97,7 +98,9 @@ const PARAMETERS: [&str; 38] = [
     "x-id",
     "x",
 ];
-const HEADERS: [&str; 34] = [
+const HEADERS: [&str; 38] = [
+    "access-control-request-headers",
+    "access-control-request-method",
     "cache-control",
     "content-encoding",
     "content-md5",
@@ -109,6 +112,7 @@ const HEADERS: [&str; 34] = [
     "if-none-match",
     "if-range",
     "if-unmodified-since",
+    "origin",
     "range",
     "x-amz-acl",
     "x-amz-checksum-algorithm",
@@ -131,10 +135,11 @@ const HEADERS: [&str; 34] = [
     "x-amz-part-number-marker",
     "x-amz-storage-class",
     "x-amz-tagging",
+    "x-amz-tagging-directive",
     "x-amz-trailer",
 ];
 /// Values that some of them have.
-const VALUES: [&str; 32] = [
+const VALUES: [&str; 35] = [
     "*",
     "\"0cc175b9c0f1b6a831c399e269772661\"",
     "1",
@@ -153,15 +158,18 @@ const VALUES: [&str; 32] = [
     "ETag,ObjectParts,Checksum",
     "FULL_OBJECT",
     "GMT",
+    "PUT",
     "REPLACE",
     "SHA256",
     "Sun, 06 Nov 1994 08:49:37 GMT",
     "aws-chunked",
+    "a=1&b=2",
     "bucket",
     "bytes=0-0",
     "bytes=0-9,20-30",
     "bytes=-5",
     "bytes=18446744073709551615-",
+    "https://a.test",
     "private",
     "url",
     "x-amz-checksum-crc32",
@@ -175,12 +183,19 @@ const CONTENTS: [&str; 5] = [
     "STREAMING-AWS4-HMAC-SHA256-PAYLOAD",
     "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER",
 ];
-const XML: [&str; 3] = [
+const XML: [&str; 6] = [
     "<Delete><Quiet>true</Quiet><Object><Key>a</Key></Object><Object><Key>new</Key><ETag>x</ETag></Object></Delete>",
     "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>\"0cc175b9c0f1b6a831c399e269772661\"</ETag>\
      <ChecksumCRC32>AAAAAA==</ChecksumCRC32></Part></CompleteMultipartUpload>",
     "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><LocationConstraint>eu\
      </LocationConstraint></CreateBucketConfiguration>",
+    "<Tagging><TagSet><Tag><Key>a</Key><Value>1</Value></Tag></TagSet></Tagging>",
+    "<CORSConfiguration><CORSRule><ID>a</ID><AllowedOrigin>https://*.test</AllowedOrigin><AllowedMethod>PUT\
+     </AllowedMethod><AllowedHeader>*</AllowedHeader><ExposeHeader>etag</ExposeHeader><MaxAgeSeconds>5\
+     </MaxAgeSeconds></CORSRule></CORSConfiguration>",
+    "<LifecycleConfiguration><Rule><ID>a</ID><Status>Enabled</Status><Filter><And><Prefix>a</Prefix><Tag>\
+     <Key>a</Key><Value>1</Value></Tag><ObjectSizeLessThan>5</ObjectSizeLessThan></And></Filter><Expiration>\
+     <Days>1</Days></Expiration></Rule></LifecycleConfiguration>",
 ];
 const TAGS: [&str; 9] = [
     "<a>",

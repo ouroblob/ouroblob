@@ -92,6 +92,11 @@ async fn test_no_record_stops_who_reads_it() {
         parity: vec![GroupVolume { shelf: ShelfId::new(2), ..volume }],
     };
     catalog.group_create(&group).await.expect("creates it");
+    let rule = CorsRule { origins: vec!["*".into()], max_age: Some(5), ..CorsRule::default() };
+    let old = ExpiryRule { tags: headers, object_days: Some(1), ..ExpiryRule::default() };
+    for change in [BucketChange::Cors(vec![rule]), BucketChange::Expiry(vec![old])] {
+        catalog.bucket_configure(BUCKET, change).await.expect("configures it");
+    }
     let mut records = store.record_scan("", "\u{10ffff}", usize::MAX).await.expect("lists them");
     // Their ids are others in each run, but a seed should damage the same one
     records.sort_by_key(|record| (record.key.split(':').next().map(str::to_owned), record.value.len()));
@@ -108,9 +113,10 @@ async fn test_no_record_stops_who_reads_it() {
         }
         let expected = store.record_get(&new_key).await.expect("reads it").map(|found| found.version);
         let put = store.record_put(&new_key, new_value, expected).await.expect("writes it");
+        assert!(put.is_some());
         read_all(&catalog, bucket, last, offset).await;
         let _ = catalog.object_drop_empty(BUCKET, "parts", Duration::from_secs(1)).await;
-        store.record_delete(&new_key, put.expect("it is as expected")).await.expect("deletes it");
+        catalog.record_remove(&new_key).await.expect("deletes it");
         for StoredRecord { key, value, .. } in &records {
             if store.record_get(key).await.expect("reads it").is_none() {
                 store.record_put(key, value.to_vec(), None).await.expect("writes it");
