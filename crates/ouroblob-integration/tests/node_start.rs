@@ -1,12 +1,107 @@
-//! Nodes that start on simulated disks.
+//! Nodes that start on simulated disks, and end at any step of it. The next start
+//! must be able to use every shelf, with the same ids.
 #![cfg(compio_sim)]
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
+use compio_sim::fs::CrashPoint;
+use compio_sim::fs::Disk;
+use compio_sim::fs::DiskImage;
 use compio_sim::fs::power_loss;
+use ouroblob_integration::FaultyMeta;
 use ouroblob_integration::node_options;
 use ouroblob_integration::plug;
+use ouroblob_integration::until_dead;
 use ouroblob_meta::MemoryStore;
+use ouroblob_meta::Meta;
+use ouroblob_meta::ShelfState;
 use ouroblob_node::Ctl;
-use ouroblob_types::Disk;
+use ouroblob_node::NodeOptions;
+use ouroblob_types::Disk::Ssd;
+use ouroblob_types::NodeId;
+use ouroblob_types::ShelfId;
+use ouroblob_types::Uuid;
+
+/// The disk that is known comes between two new ones.
+const DISKS: [(&str, u128); 3] = [("/new1", 11), ("/known", 7), ("/new2", 12)];
+
+fn options() -> NodeOptions {
+    node_options(1, &DISKS.map(|(dir, _)| (dir, Ssd)))
+}
+
+/// A cluster with a single node, and what must never change in it.
+struct Cluster {
+    store: MemoryStore,
+    ids: BTreeMap<Uuid, ShelfId>,
+}
+
+impl Cluster {
+    /// Starts with empty disks, of which a node has already used one.
+    async fn new() -> Self {
+        Disk::current().boot(&DiskImage::default());
+        for (dir, uuid) in DISKS {
+            plug(dir, uuid).await.expect("the disk works");
+        }
+        let mut cluster = Self { store: MemoryStore::new(), ids: BTreeMap::new() };
+        let meta = cluster.connect();
+        Ctl::start(meta.clone(), node_options(1, &[("/known", Ssd)])).await.expect("starts");
+        cluster.note_ids().await;
+        assert_eq!(cluster.ids.len(), 1);
+        meta.end_session();
+        cluster
+    }
+
+    fn connect(&self) -> FaultyMeta {
+        FaultyMeta::new(self.store.connect())
+    }
+
+    /// Looks up the disks. Once the store has given one an id, it is told to all.
+    async fn note_ids(&mut self) {
+        let meta = self.store.connect();
+        for uuid in DISKS.map(|(_, uuid)| Uuid::from_u128(uuid)) {
+            let id = meta.find_shelf(uuid).await.expect("the store works").map(|record| record.id);
+            let noted = self.ids.get(&uuid).copied();
+            assert!(noted.is_none() || noted == id, "{uuid} was {noted:?} and is {id:?}");
+            self.ids.extend(id.map(|id| (uuid, id)));
+        }
+        let different: BTreeSet<_> = self.ids.values().collect();
+        assert_eq!(different.len(), self.ids.len(), "two disks have the same id: {:?}", self.ids);
+    }
+
+    /// Checks that the node has all shelves.
+    async fn check(&mut self, ctl: &Ctl<FaultyMeta>) {
+        assert!(ctl.problems().is_empty(), "{:?}", ctl.problems());
+        self.note_ids().await;
+        assert!(self.store.node(NodeId::new(1)).is_some(), "the node isn't claimed");
+        let shelves = ctl.shelves();
+        let uuids: Vec<_> = shelves.iter().map(|shelf| shelf.info().uuid.as_u128()).collect();
+        assert_eq!(uuids, DISKS.map(|(_, uuid)| uuid));
+        let meta = self.store.connect();
+        for shelf in &shelves {
+            let info = shelf.info();
+            assert_eq!(self.ids[&info.uuid], info.id);
+            assert_eq!(self.store.shelf_owner(info.id), Some(NodeId::new(1)));
+            let record = meta.find_shelf(info.uuid).await.expect("the store works");
+            assert_eq!(record.expect("is registered").state, ShelfState::Active);
+        }
+    }
+
+    /// Checks that the next process can go on.
+    async fn check_next_starts(&mut self) {
+        self.note_ids().await;
+        let meta = self.connect();
+        let ctl = Ctl::start(meta.clone(), options()).await.expect("starts");
+        self.check(&ctl).await;
+        drop(ctl);
+        meta.end_session();
+    }
+}
+
+/// Every operation, before and after it.
+fn steps(ops: u64) -> impl Iterator<Item = (u64, CrashPoint)> {
+    (1..=ops).flat_map(|n| [CrashPoint::Before, CrashPoint::After].map(|point| (n, point)))
+}
 
 #[compio_sim::test]
 async fn test_a_disk_is_known_after_a_power_cut() {
@@ -15,8 +110,25 @@ async fn test_a_disk_is_known_after_a_power_cut() {
     for _ in 0..2 {
         power_loss();
         let meta = store.connect();
-        let ctl = Ctl::start(meta.clone(), node_options(1, &[("/disk1", Disk::Ssd)])).await.expect("starts");
+        let ctl = Ctl::start(meta.clone(), node_options(1, &[("/disk1", Ssd)])).await.expect("starts");
         assert_eq!(ctl.shelves().iter().map(|shelf| shelf.info().id.get()).collect::<Vec<_>>(), [1]);
         meta.end_session();
+    }
+}
+
+#[compio_sim::test]
+async fn test_a_process_dies_at_any_operation_on_the_cluster_state() {
+    let meta = Cluster::new().await.connect();
+    Ctl::start(meta.clone(), options()).await.expect("starts");
+    // The node, the settings, and five for each new disk and two for the known one
+    assert_eq!(meta.ops(), 14);
+    for (n, point) in steps(meta.ops()) {
+        let mut cluster = Cluster::new().await;
+        let meta = cluster.connect();
+        meta.die_at(n, point);
+        let started = until_dead(Ctl::start(meta.clone(), options()), || meta.is_dead()).await;
+        assert!(started.is_none(), "it survived operation {n}");
+        meta.end_session();
+        cluster.check_next_starts().await;
     }
 }
