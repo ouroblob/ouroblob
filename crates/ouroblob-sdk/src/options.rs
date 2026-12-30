@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use ouroblob_catalog::Headers;
 
 /// What to store with an object, and when.
@@ -28,5 +30,35 @@ impl Condition {
             Some(Self::IfNotExists) => ouroblob_catalog::Condition::IfNotExists,
             Some(Self::IfMatch(etag)) => ouroblob_catalog::Condition::IfMatch(etag),
         }
+    }
+}
+
+/// What to read of an object.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReaderOptions {
+    /// The bytes, or all if it is not set.
+    pub range: Option<ByteRange>,
+}
+
+/// Some bytes of an object, which can end before the range does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ByteRange {
+    /// From this one to the end.
+    From(u64),
+    /// From the first number to before the second one.
+    Within(Range<u64>),
+    /// So many at the end.
+    Last(u64),
+}
+
+impl ByteRange {
+    /// Returns which bytes of an object of `size` it means, if there are any.
+    pub fn resolve(&self, size: u64) -> Option<Range<u64>> {
+        let range = match self {
+            Self::From(start) => *start..size,
+            Self::Within(range) => range.start..range.end.min(size),
+            Self::Last(length) => size.saturating_sub(*length)..size,
+        };
+        (!range.is_empty()).then_some(range)
     }
 }

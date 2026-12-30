@@ -1,6 +1,7 @@
 //! Stores objects in ouroblob, and reads them.
 #![allow(dead_code, reason = "what uses it is still to come")]
 
+mod chunk_source;
 mod chunk_writer;
 mod client;
 mod commit;
@@ -12,6 +13,7 @@ mod nodes;
 mod object;
 mod options;
 mod picker;
+mod read_plan;
 
 pub use client::Client;
 pub use error::Error;
@@ -21,7 +23,9 @@ pub use object::ObjectList;
 pub use object::Part;
 pub use object::Upload;
 pub use object::UploadEntry;
+pub use options::ByteRange;
 pub use options::Condition;
+pub use options::ReaderOptions;
 pub use options::WriterOptions;
 pub use ouroblob_catalog::Headers;
 pub use ouroblob_types::Uuid;

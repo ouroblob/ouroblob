@@ -1,5 +1,4 @@
 use grpc_compio::Status;
-use ouroblob_catalog::ChunkOwner;
 
 /// Why something can't be done with the objects.
 #[must_use]
@@ -39,10 +38,8 @@ pub enum Error {
         reason: Option<Status>,
     },
     /// No copy of a chunk can be read now. It may work later.
-    #[error("no copy of a chunk of {owner} can be read")]
+    #[error("no copy of a chunk can be read")]
     Unreadable {
-        /// What the chunk belongs to.
-        owner: ChunkOwner,
         /// What the last node that failed has said, if there was one.
         #[source]
         reason: Option<Status>,
@@ -50,7 +47,7 @@ pub enum Error {
     /// The object was replaced or deleted while it was read, and its data is gone.
     #[error("the object is gone")]
     Gone,
-    /// An earlier write has failed or was dropped before it was done.
-    #[error("an earlier write was not done")]
+    /// An earlier call has failed, or was dropped before it was done.
+    #[error("an earlier call was not done")]
     Broken,
 }
