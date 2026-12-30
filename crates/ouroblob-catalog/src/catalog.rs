@@ -53,8 +53,8 @@ pub struct ObjectPage {
 /// The buckets, objects and uploads.
 ///
 /// A change is one write to one record, or several in an order that is safe to
-/// stop at any point. Trying again after an error is safe, but the first try may
-/// have done it all the same.
+/// stop at any point. After an error of the store, it may be done all the same. To
+/// commit an object again is a new write then, which replaces whatever is there.
 #[allow(async_fn_in_trait, reason = "it is used on one thread, so its futures need no Send")]
 pub trait Catalog {
     /// Creates a bucket. Its number of replicas is what the config of the cluster
@@ -97,10 +97,14 @@ pub trait Catalog {
     /// does. Without a condition, one that is overtaken by another counts as done
     /// just before that one, and returns nothing.
     ///
+    /// While the store fails, it tries again for a while, but never writes over
+    /// anything that has come after its first try.
+    ///
     /// # Errors
     ///
     /// When the condition isn't met, there is no such bucket, the name is not
-    /// allowed, or the store fails.
+    /// allowed, or the store fails. [`Error::Conflict`] when the object has changed
+    /// since the condition was met.
     async fn object_commit(
         &self,
         bucket: &str,

@@ -1,5 +1,7 @@
 //! What is done with objects.
 
+use std::time::Instant;
+
 use ouroblob_meta::Meta;
 use ouroblob_meta::RecordVersion;
 use ouroblob_meta::Records;
@@ -56,7 +58,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
         condition: Condition<'_>,
     ) -> Result<Option<ObjectRecord>, Error> {
         let key = key::object(bucket, name)?;
-        self.bucket_check(bucket).await?;
+        let end = Instant::now() + self.patience;
+        self.until(end, async || self.bucket_check(bucket).await).await?;
         let object = ObjectRecord {
             id: Uuid::new_v4(),
             created_ms: now_ms(),
@@ -67,7 +70,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
             metadata: object.metadata,
             contents: Contents::Chunks(object.chunks),
         };
-        match self.object_place(bucket, &key, &object, condition).await? {
+        match self.object_place(bucket, &key, &object, condition, end).await? {
             Placed::There(_, Some(replaced)) => {
                 self.object_clean(&key, &replaced.object).await;
                 Ok(Some(replaced.object))
@@ -118,22 +121,30 @@ impl<S: Meta + Records> RecordCatalog<S> {
     /// Writes an object if the condition is met and the bucket stays. What it has
     /// replaced is not cleaned up yet.
     ///
-    /// It never writes the object a second time where the first one may have been
-    /// replaced already, since its chunks may be deleted by then. So a condition can
-    /// be reported as not met if the object was there for a moment, was replaced,
-    /// and the reply to its write was lost.
+    /// Until `end`, it tries again while the store fails, and it can't know then what
+    /// its earlier tries have done. So it writes only as long as nobody has changed the
+    /// object since the first one, and the condition fails only by what was there
+    /// before that.
     pub(crate) async fn object_place(
         &self,
         bucket: &str,
         key: &str,
         object: &ObjectRecord,
         condition: Condition<'_>,
+        end: Instant,
     ) -> Result<Placed, Error> {
         let value = encode_object(object);
-        let mut current = self.object_find(key).await?;
+        let id = |found: &Option<FoundObject>| found.as_ref().map(|found| found.object.id);
+        let find = async || self.until(end, async || self.object_find(key).await).await;
+        // Whether another process has made an object from the same upload
+        let is_made = |found: &Option<FoundObject>| {
+            object.upload().is_some()
+                && found.as_ref().is_some_and(|found| found.object.upload() == object.upload())
+        };
+        let mut current = find().await?;
         let placed = loop {
             if let Some(upload) = object.upload() {
-                if current.as_ref().is_some_and(|found| found.object.upload() == Some(upload)) {
+                if is_made(&current) {
                     return Ok(Placed::AlreadyMade);
                 }
                 // Only after reading the object: if the upload is still there now, then
@@ -144,27 +155,36 @@ impl<S: Meta + Records> RecordCatalog<S> {
             }
             condition.check(current.as_ref())?;
             let expected = current.as_ref().map(|found| found.stored.version);
-            if let Some(version) = self.store.record_put(key, value.clone(), expected).await? {
+            let put = self.store.record_put(key, value.clone(), expected).await;
+            if let Ok(Some(version)) = put {
                 break Placed::There(version, current.map(Box::new));
             }
-            let now = self.object_find(key).await?;
-            let id = |found: &FoundObject| found.object.id;
-            match now {
-                // It was our own write, and its reply was lost
-                Some(now) if id(&now) == object.id => {
-                    break Placed::There(now.stored.version, current.map(Box::new));
-                }
-                // Only its chunks have moved
-                Some(now) if current.as_ref().map(id) == Some(id(&now)) => current = Some(now),
-                Some(now) if object.upload().is_some() && now.object.upload() == object.upload() => {
-                    return Ok(Placed::AlreadyMade);
-                }
-                _ if condition == Condition::None => break Placed::Overtaken,
-                now => return Err(Error::ConditionFailed { found: now.map(|now| now.object.etag) }),
+            // It may be written all the same, and the reply was lost
+            let now = find().await?;
+            if let Some(now) = &now
+                && now.object.id == object.id
+            {
+                break Placed::There(now.stored.version, current.map(Box::new));
             }
+            match put {
+                _ if is_made(&now) => return Ok(Placed::AlreadyMade),
+                _ if id(&now) != id(&current) => break condition.overtaken()?,
+                // If nothing was there and nothing is, then it was never written, or it
+                // was and is deleted already
+                Err(error) => {
+                    let error = error.into();
+                    if now.is_none() || !self.wait(&error, end).await {
+                        return Err(error);
+                    }
+                }
+                Ok(_) if now.is_none() => break condition.overtaken()?,
+                // Only its chunks have moved
+                Ok(_) => {}
+            }
+            current = now;
         };
         // Also if it was overtaken, as the other one may be taken back
-        if self.bucket_hold(bucket).await? {
+        if self.until(end, async || self.bucket_hold(bucket).await).await? {
             return Ok(placed);
         }
         if let Placed::There(version, _) = placed {
@@ -191,6 +211,12 @@ impl<S: Meta + Records> RecordCatalog<S> {
 }
 
 impl Condition<'_> {
+    /// Returns what has become of an object when somebody else has changed it since the
+    /// condition was met.
+    fn overtaken(self) -> Result<Placed, Error> {
+        if self == Self::None { Ok(Placed::Overtaken) } else { Err(Error::Conflict) }
+    }
+
     fn check(self, current: Option<&FoundObject>) -> Result<(), Error> {
         let found = current.map(|found| &found.object.etag);
         let met = match self {

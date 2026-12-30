@@ -41,6 +41,11 @@ pub enum Error {
         /// The etag of the object that is there, if there is one.
         found: Option<String>,
     },
+    /// Somebody else has written or deleted the object at the same moment. The write
+    /// may have been done before that. Whoever tries again has to look at the object
+    /// first.
+    #[error("the object was changed at the same moment")]
+    Conflict,
     /// There is no such upload, or not any more.
     #[error("there is no upload {upload}")]
     NoSuchUpload {

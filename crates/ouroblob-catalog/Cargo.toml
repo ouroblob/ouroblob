@@ -20,6 +20,12 @@ prost.workspace = true
 thiserror.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
+[target.'cfg(not(compio_sim))'.dependencies]
+compio = { workspace = true, features = ["time"] }
+
+[target.'cfg(compio_sim)'.dependencies]
+compio-dst = { workspace = true, features = ["time"] }
+
 [target.'cfg(not(compio_sim))'.dev-dependencies]
 compio = { workspace = true, features = ["macros", "time"] }
 ouroblob-test-oxia.workspace = true

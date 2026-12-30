@@ -6,6 +6,8 @@
 //! the object is written, and at last the upload is deleted. If the process stops in
 //! between, completing it again goes on from there.
 
+use std::time::Instant;
+
 use futures_util::future::join_all;
 use ouroblob_meta::Meta;
 use ouroblob_meta::Records;
@@ -123,6 +125,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         checksum: Option<String>,
         condition: Condition<'_>,
     ) -> Result<Option<ObjectRecord>, Error> {
+        let end = Instant::now() + self.patience;
         let parts = self.upload_seal(key, upload, parts).await?;
         let completing = Completing { object: Uuid::new_v4(), since_ms: now_ms() };
         let (NewUpload { headers, metadata }, was_open) = self.upload_mark(key, upload, completing).await?;
@@ -136,7 +139,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
             metadata,
             contents: Contents::Parts { upload, parts },
         };
-        let replaced = match self.object_place(bucket, key, &object, condition).await {
+        let replaced = match self.object_place(bucket, key, &object, condition, end).await {
             Ok(Placed::There(version, replaced)) => {
                 // Only after writing the object: if the upload is gone, then another
                 // object from it was there and may be deleted already, with its parts

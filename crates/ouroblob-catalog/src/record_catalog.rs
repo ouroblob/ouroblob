@@ -1,4 +1,8 @@
+use std::time::Duration;
+use std::time::Instant;
+
 use bytes::Bytes;
+use compio::time::sleep;
 use ouroblob_meta::Meta;
 use ouroblob_meta::Records;
 use ouroblob_meta::StoredRecord;
@@ -7,6 +11,10 @@ use crate::Error;
 use crate::Read;
 use crate::key;
 
+/// How long to try while the store can't be reached, if nothing else is said.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// How long to wait before the next try.
+const PAUSE: Duration = Duration::from_millis(200);
 /// How many records to read at once.
 pub(crate) const PAGE: usize = 1000;
 
@@ -15,12 +23,40 @@ pub(crate) const PAGE: usize = 1000;
 #[derive(Clone, Debug)]
 pub struct RecordCatalog<S> {
     pub(crate) store: S,
+    /// How long to try while the store can't be reached.
+    pub(crate) patience: Duration,
 }
 
 impl<S: Meta + Records> RecordCatalog<S> {
     /// Returns the catalog in this store.
     pub fn new(store: S) -> Self {
-        Self { store }
+        Self { store, patience: PATIENCE }
+    }
+
+    /// Does something that can be done again, until the store can be reached or `end`
+    /// has come.
+    pub(crate) async fn until<T>(
+        &self,
+        end: Instant,
+        attempt: impl AsyncFn() -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        loop {
+            match attempt().await {
+                Err(error) if self.wait(&error, end).await => {}
+                result => return result,
+            }
+        }
+    }
+
+    /// Waits a moment before the next try. Returns false if there is none, as `end` has
+    /// come or trying again doesn't help.
+    pub(crate) async fn wait(&self, error: &Error, end: Instant) -> bool {
+        let again = matches!(error, Error::Meta(ouroblob_meta::Error::Unreachable(_)))
+            && Instant::now() + PAUSE < end;
+        if again {
+            sleep(PAUSE).await;
+        }
+        again
     }
 
     pub(crate) async fn read(&self, key: &str, read: Read) -> Result<Option<Bytes>, Error> {
