@@ -167,6 +167,21 @@ impl Shelf {
         })))
     }
 
+    /// Returns the shelf in `dir`, or nothing if one could be created there. It
+    /// changes nothing, and it doesn't matter if the shelf is open.
+    ///
+    /// # Errors
+    ///
+    /// When `dir` has other files but no shelf, or its shelf is damaged.
+    pub async fn find(dir: impl AsRef<Path>) -> Result<Option<ShelfInfo>, Error> {
+        let dir = dir.as_ref();
+        if !find_meta(dir).await? {
+            return Ok(None);
+        }
+        let ShelfMeta { id, uuid, disk } = load_meta(dir).await?;
+        Ok(Some(ShelfInfo { id, uuid, disk }))
+    }
+
     /// Returns what the shelf is.
     pub fn info(&self) -> &ShelfInfo {
         &self.0.info
@@ -453,10 +468,15 @@ async fn find_meta(dir: &Path) -> Result<bool, Error> {
     Ok(false)
 }
 
-async fn read_meta(dir: &Path, options: ShelfOptions) -> Result<ShelfMeta, Error> {
+async fn load_meta(dir: &Path) -> Result<ShelfMeta, Error> {
     let path = dir.join(META);
     let content = compio::fs::read(&path).await.map_err(Error::io(&path))?;
-    let meta = ShelfMeta::decode(&content).map_err(|reason| Error::Invalid { path, reason })?;
+    ShelfMeta::decode(&content).map_err(|reason| Error::Invalid { path, reason })
+}
+
+/// Reads what the shelf is, which must be what the options say.
+async fn read_meta(dir: &Path, options: ShelfOptions) -> Result<ShelfMeta, Error> {
+    let meta = load_meta(dir).await?;
     if (meta.id, meta.uuid, meta.disk) != (options.id, options.uuid, options.disk) {
         return Err(Error::Mismatch {
             dir: dir.into(),
