@@ -15,6 +15,7 @@ use compio_sim::fs::DiskOp;
 use compio_sim::fs::OpFilter;
 use compio_sim::fs::power_loss;
 use compio_sim::rand::below;
+use compio_sim::time::elapsed;
 use ouroblob_integration::FaultyMeta;
 use ouroblob_integration::node_options;
 use ouroblob_integration::plug;
@@ -124,15 +125,26 @@ impl Cluster {
         }
     }
 
-    /// Checks that a node has told the cluster that all is well, and how much
-    /// space each shelf has.
-    fn check_reports(&self, free_bytes: u64) {
-        for shelf in self.ids.values() {
-            let stats = self.store.shelf_stats(*shelf).expect("the shelf is reported");
-            assert_eq!((stats.status, stats.free_bytes), (ShelfStatus::Online, free_bytes));
+    /// Checks that a node, which began at `since`, has told the cluster how much
+    /// space each shelf has, and that all are well but those whose disk has failed
+    /// a write: they get nothing new until the process ends.
+    fn check_reports(&self, free_bytes: u64, since: Duration) {
+        let mut online = 0;
+        for (dir, uuid) in DISKS {
+            let probe = Disk::current().trace(format!("{dir}/probe"));
+            let failed = probe.iter().any(|op| op.at >= since && op.result == Some(Err(EIO)));
+            let status = if failed { ShelfStatus::Failing } else { ShelfStatus::Online };
+            online += u64::from(!failed);
+            let shelf = self.ids[&Uuid::from_u128(uuid)];
+            let stats = self.store.shelf_stats(shelf).expect("the shelf is reported");
+            assert_eq!((stats.status, stats.free_bytes), (status, free_bytes), "{dir}");
         }
         let stats = self.store.node_stats(NodeId::new(1)).expect("the node is reported").ssd;
-        assert_eq!((stats.shelves, stats.writable, stats.free_bytes), (3, 3, 3 * free_bytes));
+        assert!(online >= 2, "one failure stopped {} shelves", 3 - online);
+        assert_eq!(
+            (stats.shelves, u64::from(stats.writable), stats.free_bytes),
+            (3, online, online * free_bytes)
+        );
     }
 
     /// Checks that the next process can go on and write, and that its data is
@@ -162,6 +174,7 @@ async fn run(ctl: &Ctl<FaultyMeta>, time: Duration) {
 /// Starts a node of which one operation fails, and lets it go on.
 async fn check_a_failure_in_the_start(fail: impl Fn(&FaultyMeta)) {
     let mut cluster = Cluster::new().await;
+    let since = elapsed();
     let meta = cluster.connect();
     fail(&meta);
     let ctl = match Ctl::start(meta.clone(), options()).await {
@@ -177,7 +190,7 @@ async fn check_a_failure_in_the_start(fail: impl Fn(&FaultyMeta)) {
     run(&ctl, SOON).await;
     cluster.write_to_all(&ctl).await;
     cluster.check(&ctl).await;
-    cluster.check_reports(1 << 40);
+    cluster.check_reports(1 << 40, since);
     drop(ctl);
     meta.end_session();
     power_loss();
@@ -263,6 +276,7 @@ async fn test_any_operation_on_the_disks_fails() {
 /// Fails one operation of a node that runs, and lets it go on.
 async fn check_a_failure_later(fail: impl Fn(&FaultyMeta)) {
     let mut cluster = Cluster::new().await;
+    let since = elapsed();
     let meta = cluster.connect();
     let ctl = Ctl::start(meta.clone(), options()).await.expect("starts");
     fail(&meta);
@@ -278,7 +292,7 @@ async fn check_a_failure_later(fail: impl Fn(&FaultyMeta)) {
     // It is measured after 30 seconds, and added up 10 seconds later
     run(&ctl, Duration::from_secs(45)).await;
     cluster.check(&ctl).await;
-    cluster.check_reports(1 << 39);
+    cluster.check_reports(1 << 39, since);
 }
 
 #[compio_sim::test]

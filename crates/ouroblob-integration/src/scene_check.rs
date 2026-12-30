@@ -75,8 +75,6 @@ impl Scene {
                 (Some(_), 0) => {
                     assert!(disk.taken.get(), "{} was given up", disk.dir);
                     disk.taken.set(disk.other.borrow().is_some());
-                    // A shelf that is opened anew has forgotten the errors
-                    disk.bad.set(false);
                     disk.used_since.set(None);
                 }
                 (_, count) => panic!("{} is used {count} times", disk.dir),
@@ -140,8 +138,7 @@ fn expected(disk: &SceneDisk, ctl: &Ctl<RemoteMeta>) -> Option<(ShelfStatus, u64
     let shelf = ctl.shelves().into_iter().find(|shelf| shelf.info().id == disk.shelf())?;
     let free_bytes = shelf.free_bytes().expect("is known");
     let status = match free_bytes {
-        // Measuring writes too, and may have met the error instead of a writer
-        _ if disk.bad.get() || shelf.failing() => ShelfStatus::Failing,
+        _ if disk.has_failed() => ShelfStatus::Failing,
         0..GIB => ShelfStatus::Full,
         _ => ShelfStatus::Online,
     };

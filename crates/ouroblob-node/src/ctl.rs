@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::Arc;
@@ -58,6 +59,11 @@ pub struct Ctl<M> {
     started_ms: u64,
     /// One for each shelf of the options. Never borrowed across an await.
     slots: RefCell<Vec<Slot>>,
+    /// The shelves that were given up while somebody still wrote to them.
+    given_up: RefCell<Vec<Shelf>>,
+    /// The file systems that had an error of the disk. A shelf that is opened anew
+    /// doesn't know about it.
+    failed: RefCell<HashSet<Uuid>>,
     /// What the cluster was told about the node since it was claimed.
     reported: Cell<Option<NodeStats>>,
     /// Whether the cluster state could not be reached the last time.
@@ -100,8 +106,9 @@ impl<M: Meta> Ctl<M> {
         let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let started_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
         let slots = RefCell::new(closed(&options));
+        let (given_up, failed) = (RefCell::default(), RefCell::default());
         let (reported, away) = (Cell::default(), Cell::default());
-        let ctl = Self { meta, options, started_ms, slots, reported, away };
+        let ctl = Self { meta, options, started_ms, slots, given_up, failed, reported, away };
         ctl.meta.claim_node(ctl.options.id, ctl.record()).await?;
         ctl.meta.init().await?;
         for index in 0..ctl.options.shelves.len() {
@@ -140,6 +147,7 @@ impl<M: Meta> Ctl<M> {
     pub async fn stop(&self) -> Result<(), Error> {
         // The disks first, since others may take them as soon as the claims are gone
         self.slots.replace(closed(&self.options));
+        self.given_up.take();
         match compio::time::timeout(PATIENCE, self.meta.close()).await {
             Ok(closed) => Ok(closed?),
             Err(_) => Err(Error::ClaimsStay),
@@ -153,6 +161,7 @@ impl<M: Meta> Ctl<M> {
             self.report_shelf(index).await;
             let open = self.shelf(index).is_some();
             compio::time::sleep(if open { MEASURE_EVERY } else { RETRY_EVERY }).await;
+            self.drop_given_up();
             match self.shelf(index) {
                 Some(shelf) => self.measure(index, &shelf).await,
                 None => self.open(index).await,
@@ -163,7 +172,7 @@ impl<M: Meta> Ctl<M> {
     /// Measures a shelf, and reads its state again. A disk that hangs counts as
     /// failing until it answers.
     async fn measure(&self, index: usize, shelf: &Shelf) {
-        let mut measured = pin!(measure(shelf));
+        let mut measured = pin!(self.stats(shelf));
         let result = loop {
             let measured = compio::time::timeout(PATIENCE, measured.as_mut());
             // The state may change while the disk hangs, too
@@ -177,6 +186,35 @@ impl<M: Meta> Ctl<M> {
             }
         };
         self.note_stats(index, result);
+    }
+
+    /// Returns how a shelf is. It counts as failing once its disk had an error, until
+    /// the process ends.
+    async fn stats(&self, shelf: &Shelf) -> Result<ShelfStats, ouroblob_shelf::Error> {
+        let measured = measure(shelf).await;
+        self.remember_failure(shelf);
+        let mut stats = measured?;
+        if self.failed.borrow().contains(&shelf.info().uuid) {
+            stats.status = ShelfStatus::Failing;
+        }
+        Ok(stats)
+    }
+
+    fn remember_failure(&self, shelf: &Shelf) {
+        if shelf.failing() {
+            self.failed.borrow_mut().insert(shelf.info().uuid);
+        }
+    }
+
+    /// Drops the shelves that were given up and that nobody writes to any more.
+    /// Until then, the disk may still fail.
+    fn drop_given_up(&self) {
+        self.given_up.borrow_mut().retain(|shelf| {
+            // First, as it may fail just before the last writer ends
+            let written = shelf.writing() > 0;
+            self.remember_failure(shelf);
+            written
+        });
     }
 
     /// Reads whether a shelf may still get new volumes, and lets go of it if it was
@@ -391,7 +429,10 @@ impl<M: Meta> Ctl<M> {
             (Err(error), Err(last)) if error.to_string() == last.to_string() => {}
             (Err(error), _) => tracing::error!(%dir, %error, "can't use the shelf"),
         }
-        slot.shelf = shelf.map_err(Arc::new);
+        if let Ok(last) = std::mem::replace(&mut slot.shelf, shelf.map_err(Arc::new)) {
+            self.given_up.borrow_mut().push(last.shelf);
+            self.drop_given_up();
+        }
     }
 
     /// Finds the file system of a shelf, which no other shelf may be on.
@@ -433,6 +474,10 @@ impl<M: Meta> Ctl<M> {
             });
         }
 
+        if self.given_up.borrow().iter().any(|shelf| shelf.info().uuid == uuid) {
+            // Somebody still writes to it
+            return Err(ouroblob_shelf::Error::Locked { dir: options.dir.clone() }.into());
+        }
         // Later its data must be there: an empty disk would hide that it's lost
         let new = record.state == ShelfState::Registered;
         let opened = ouroblob_shelf::ShelfOptions { id, uuid, disk: options.disk, create: new };
@@ -444,7 +489,7 @@ impl<M: Meta> Ctl<M> {
             }
             self.meta.set_shelf_state(uuid, ShelfState::Registered, ShelfState::Active).await?;
         }
-        let stats = measure(&shelf).await?;
+        let stats = self.stats(&shelf).await?;
         self.meta.claim_shelf(id, self.options.id).await?;
         Ok(Open { shelf, active: record.state != ShelfState::Draining, stats, reported: None })
     }

@@ -20,6 +20,7 @@ use crate::unplug;
 pub(crate) const SETTLE: Duration = Duration::from_secs(60);
 /// A disk that takes longer counts as failing.
 const PATIENCE: Duration = Duration::from_secs(11);
+const EIO: i32 = 5;
 
 /// A disk of the node of a [`Scene`](crate::Scene), and what has happened to it.
 #[derive(Debug)]
@@ -38,6 +39,8 @@ pub struct SceneDisk {
     pub(crate) taken: Cell<bool>,
     /// Whether a writer got an error of the disk.
     pub(crate) bad: Cell<bool>,
+    /// When the process of the node was started.
+    pub(crate) process_since: Cell<Duration>,
     /// When the node began to use it.
     pub(crate) used_since: Cell<Option<Duration>>,
     armed: RefCell<Vec<Armed>>,
@@ -62,6 +65,7 @@ impl SceneDisk {
             other: RefCell::default(),
             taken: Cell::default(),
             bad: Cell::default(),
+            process_since: Cell::default(),
             used_since: Cell::default(),
             armed: RefCell::default(),
             quiet_from: Cell::default(),
@@ -147,6 +151,24 @@ impl SceneDisk {
                     && op.at >= since
                     && op.at + PATIENCE <= elapsed()
             })
+    }
+
+    /// Whether a writer or a measurement of this process has met an error, and the
+    /// node must know about it.
+    pub(crate) fn has_failed(&self) -> bool {
+        if self.bad.get() {
+            return true;
+        }
+        let mut last_failed = false;
+        compio_sim::fs::Disk::current().trace(Path::new(self.dir).join("probe")).iter().any(|op| {
+            // A measurement tells its first error, and removes its file after it
+            let first = !(last_failed && op.kind == DiskOp::Unlink);
+            last_failed = matches!(op.result, Some(Err(_)));
+            first
+                && op.result == Some(Err(EIO))
+                && op.at >= self.process_since.get()
+                && op.at + PATIENCE <= elapsed()
+        })
     }
 
     /// Its shelf.
