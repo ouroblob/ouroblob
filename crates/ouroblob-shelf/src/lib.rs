@@ -8,6 +8,7 @@
 mod blocking;
 mod chunk;
 mod clock;
+mod direct;
 mod directory;
 mod error;
 #[cfg(not(compio_sim))]
@@ -16,6 +17,8 @@ mod format;
 mod health;
 mod lock;
 mod new_chunk;
+#[expect(dead_code, reason = "the next patch uses it")]
+mod new_file;
 mod shelf;
 mod shelf_meta;
 mod shelf_uuid;

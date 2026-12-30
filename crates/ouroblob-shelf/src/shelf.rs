@@ -35,7 +35,7 @@ const PROBE: &str = "probe";
 const VOLUMES: &str = "volumes";
 const TRASH: &str = "trash";
 /// Ends the name of a file that is being created.
-const NEW: &str = ".new";
+pub(crate) const NEW: &str = ".new";
 /// Higher numbers of volumes are refused, so that counting on never overflows.
 const HIGHEST_VOLUME: u64 = u64::MAX / 2;
 /// Made by ext4 at the root of a disk.
@@ -344,9 +344,26 @@ impl Shelf {
         self.volume_reserve().volume_create().await
     }
 
+    /// Returns the id of a new volume.
+    pub(crate) fn next_id(&self) -> VolumeId {
+        // Only its uniqueness matters
+        VolumeId::new(self.0.next_volume.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Returns the directory with the volumes.
+    pub(crate) fn volumes(&self) -> &Directory {
+        &self.0.volumes
+    }
+
+    /// Notes why something couldn't be written.
+    pub(crate) fn note(&self, error: &Error) {
+        if let Error::Io { source, .. } = error {
+            self.0.health.note(source);
+        }
+    }
+
     async fn create(&self, lock: Arc<Lock>) -> Result<Volume, Error> {
-        // Only the uniqueness of the id matters
-        let id = VolumeId::new(self.0.next_volume.fetch_add(1, Ordering::Relaxed));
+        let id = self.next_id();
         let volumes = &self.0.volumes;
         // Under its final name, a file is always whole
         let name = volume_name(id);
@@ -522,10 +539,7 @@ impl Reservation {
     pub async fn volume_create(self) -> Result<Volume, Error> {
         // Counts as being written until its error is noted
         let volume = self.shelf.create(self.lock.clone()).await;
-        if let Err(Error::Io { source, .. }) = &volume {
-            self.shelf.0.health.note(source);
-        }
-        volume
+        volume.inspect_err(|error| self.shelf.note(error))
     }
 }
 
@@ -615,7 +629,7 @@ fn volume_number(name: &str) -> Option<u64> {
     (volume_name(VolumeId::new(number)) == name).then_some(number)
 }
 
-fn volume_name(id: VolumeId) -> String {
+pub(crate) fn volume_name(id: VolumeId) -> String {
     format!("{id}.vol")
 }
 
