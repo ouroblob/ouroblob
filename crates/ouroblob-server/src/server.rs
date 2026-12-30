@@ -6,8 +6,8 @@ use futures_channel::mpsc;
 use futures_channel::mpsc::UnboundedReceiver;
 use futures_util::StreamExt;
 use futures_util::future::Either;
-use futures_util::future::join;
 use futures_util::future::join_all;
+use futures_util::future::join3;
 use futures_util::future::select;
 use grpc_compio::server::Slots;
 use grpc_compio::server::SlotsHandle;
@@ -20,6 +20,7 @@ use ouroblob_types::Disk;
 use crate::Error;
 use crate::ServerOptions;
 use crate::replica_slot::ReplicaSlot;
+use crate::replica_slots;
 use crate::replica_slots::ReplicaSlots;
 use crate::service::Service;
 use crate::slot::DataSlot;
@@ -119,11 +120,19 @@ impl Server {
             // Nobody may need it any more
             let _ = request.send(reservation);
         });
-        let replicas = self.replicas.as_mut().map(|replicas| &mut replicas.handle);
+        let (replicas, places) = match &mut self.replicas {
+            Some(replicas) => (Some(&mut replicas.handle), Some(&mut replicas.requests)),
+            None => (None, None),
+        };
+        let answer_replicas = async {
+            if let Some(places) = places {
+                replica_slots::answer(places, ctl).await;
+            }
+        };
         let ended = pin!(both_ended(&mut self.slots, replicas));
-        match select(ended, pin!(join(tell, answer))).await {
+        match select(ended, pin!(join3(tell, answer, answer_replicas))).await {
             Either::Left((ended, _)) => ended,
-            Either::Right(((never, ()), _)) => never,
+            Either::Right(((never, (), ()), _)) => never,
         }
     }
 }
