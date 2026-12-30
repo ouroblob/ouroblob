@@ -5,9 +5,13 @@
 use std::time::Duration;
 use std::time::Instant;
 
+use bytes::Bytes;
+use compio_sim::fs::Disk;
+use compio_sim::fs::DiskFaults;
 use compio_sim::net;
 use compio_sim::net::Group;
 use compio_sim::rand::below;
+use futures_util::future::join_all;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Checks;
 use ouroblob_catalog::Contents;
@@ -129,5 +133,32 @@ async fn test_the_compactor_makes_the_copies_that_never_come() {
     assert!(checks.values().map(|check| check.compared).sum::<u64>() >= 3 * 20);
     for check in checks.values() {
         assert_eq!((check.skipped, check.damaged, check.other, check.missing), (0, 0, 0, 0), "{check:?}");
+    }
+}
+
+#[compio_sim::test]
+async fn test_all_wait_for_their_turn_when_the_disks_are_slow() {
+    const SIZE: u64 = 8 * MIB;
+    let scene = ObjectScene::start(4, 3).await;
+    write(&scene.client, "first", 1000).await;
+    for node in &scene.nodes {
+        // Two of these objects take 6 seconds, as they are written and then synced
+        Disk::from_machine(node.machine()).set_faults(DiskFaults::new().slow(1.0, Duration::from_secs(3)));
+    }
+    let data = Bytes::from(vec![7; SIZE as usize]);
+    let start = Instant::now();
+    let writes = (0..16).map(async |number| {
+        let name = format!("a{number}");
+        let writer = scene.client.object_writer(BUCKET, &name, WriterOptions::default()).await;
+        let mut writer = writer.expect("the store works");
+        writer.write(data.clone()).await.expect("it is not stored yet");
+        writer.close("etag", None).await.expect("slow nodes store it, too");
+    });
+    join_all(writes).await;
+    // So the last ones have waited for longer than a node may be silent
+    assert!(start.elapsed() > Duration::from_secs(11), "it took {:?}", start.elapsed());
+    scene.client.until_copied().await;
+    for number in 0..16 {
+        assert_eq!(copies(&scene, &format!("a{number}")).await, [3]);
     }
 }
