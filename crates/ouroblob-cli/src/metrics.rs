@@ -78,6 +78,7 @@ impl Shown {
             page.gauge("ouroblob_info", "The version that runs.", [(version, 1.0)]);
             let help = "1 if it uses io_uring, and 0 if a pool of threads reads and writes the files.";
             page.gauge("ouroblob_io_uring", help, [(String::new(), f64::from(u8::from(has_io_uring)))]);
+            process(&mut page);
             let help = "How many lines of the logs were left out, as nobody has read them in time.";
             page.counter("ouroblob_log_lines_left_out_total", help, [("", logs::left_out())]);
             (self.0.borrow().0)(&mut page);
@@ -87,5 +88,21 @@ impl Shown {
             Either::Left((result, _)) => result,
             Either::Right(((), work)) => work.await,
         }
+    }
+}
+
+/// Writes what the process takes, with the names that all programs have for that.
+#[allow(clippy::disallowed_methods, reason = "the kernel has this in memory")]
+fn process(page: &mut Page) {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let resident = status.lines().find_map(|line| line.strip_prefix("VmRSS:")?.split_whitespace().next());
+    if let Some(kib) = resident.and_then(|kib| kib.parse::<f64>().ok()) {
+        let help = "The memory of the process.";
+        page.gauge("process_resident_memory_bytes", help, [(String::new(), kib * 1024.0)]);
+    }
+    if let Ok(files) = std::fs::read_dir("/proc/self/fd") {
+        // One of them is that of this list
+        let count = files.count().saturating_sub(1) as f64;
+        page.gauge("process_open_fds", "The open files of the process.", [(String::new(), count)]);
     }
 }
