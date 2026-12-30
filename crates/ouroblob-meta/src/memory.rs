@@ -1,0 +1,113 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
+
+use ouroblob_types::Uuid;
+
+use crate::Error;
+use crate::Meta;
+use crate::NewShelf;
+use crate::ShelfRecord;
+use crate::ShelfState;
+use crate::clock::now_ms;
+use crate::encoding;
+use crate::key;
+
+/// A cluster state in memory, for tests. Clones are the same store.
+#[derive(Clone, Debug, Default)]
+pub struct MemoryStore {
+    state: Arc<Mutex<State>>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    records: BTreeMap<String, Record>,
+    sessions: u64,
+}
+
+#[derive(Debug)]
+struct Record {
+    value: Vec<u8>,
+    /// The session it goes away with, if it does.
+    session: Option<u64>,
+}
+
+impl MemoryStore {
+    /// Makes an empty store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Connects a process to the store, with a session of its own.
+    pub fn connect(&self) -> MemoryMeta {
+        let mut state = self.lock();
+        state.sessions += 1;
+        MemoryMeta { store: self.clone(), session: state.sessions }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        // Every change is a single insert or removal, so a panic elsewhere
+        // leaves nothing half done.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl State {
+    fn value(&self, key: &str) -> Option<&[u8]> {
+        self.records.get(key).map(|record| record.value.as_slice())
+    }
+
+    fn put(&mut self, key: String, value: Vec<u8>, session: Option<u64>) {
+        self.records.insert(key, Record { value, session });
+    }
+}
+
+/// The cluster state of a [`MemoryStore`], as one process sees it.
+///
+/// Clones are the same process. As with a real store, the claims of a process
+/// that just stops stay until its session ends: [`Self::end_session`].
+#[derive(Clone, Debug)]
+pub struct MemoryMeta {
+    store: MemoryStore,
+    session: u64,
+}
+
+impl MemoryMeta {
+    /// Drops everything the process has claimed, as when it ended or lost its
+    /// connection for too long. It can claim again after that.
+    pub fn end_session(&self) {
+        self.store.lock().records.retain(|_, record| record.session != Some(self.session));
+    }
+}
+
+impl Meta for MemoryMeta {
+    async fn register_shelf(&self, shelf: NewShelf) -> Result<ShelfRecord, Error> {
+        let mut state = self.store.lock();
+        let key = key::shelf(shelf.uuid);
+        if let Some(value) = state.value(&key) {
+            return encoding::decode_shelf(&key, shelf.uuid, value);
+        }
+        let id = encoding::next_shelf_id(key::SHELF_SEQUENCE, state.value(key::SHELF_SEQUENCE))?;
+        state.put(key::SHELF_SEQUENCE.to_owned(), encoding::encode_sequence(id), None);
+        let record = ShelfRecord { id, state: ShelfState::Registered, created_ms: now_ms(), shelf };
+        state.put(key, encoding::encode_shelf(&record), None);
+        Ok(record)
+    }
+
+    async fn find_shelf(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error> {
+        let state = self.store.lock();
+        let key = key::shelf(uuid);
+        state.value(&key).map(|value| encoding::decode_shelf(&key, uuid, value)).transpose()
+    }
+
+    async fn set_shelf_state(&self, uuid: Uuid, state: ShelfState) -> Result<(), Error> {
+        let mut store = self.store.lock();
+        let key = key::shelf(uuid);
+        let value = store.value(&key).ok_or(Error::UnknownShelf { uuid })?;
+        let record = encoding::decode_shelf(&key, uuid, value)?;
+        store.put(key, encoding::encode_shelf(&ShelfRecord { state, ..record }), None);
+        Ok(())
+    }
+}
