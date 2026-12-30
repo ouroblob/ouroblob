@@ -162,12 +162,14 @@ impl<M: Meta> Ctl<M> {
     /// Measures a shelf. A disk that hangs counts as failing until it answers.
     async fn measure(&self, index: usize, shelf: &Shelf) {
         let mut measured = pin!(measure(shelf));
-        let result = match compio::time::timeout(PATIENCE, measured.as_mut()).await {
-            Ok(result) => result.map_err(Error::from),
-            Err(_) => {
-                self.note_stats(index, Err(Error::NoAnswer { shelf: shelf.info().id }));
-                self.report_shelf(index).await;
-                measured.await.map_err(Error::from)
+        let result = loop {
+            match compio::time::timeout(PATIENCE, measured.as_mut()).await {
+                Ok(result) => break result.map_err(Error::from),
+                Err(_) => {
+                    self.note_stats(index, Err(Error::NoAnswer { shelf: shelf.info().id }));
+                    // Again and again, as the claim may get lost, and the report with it
+                    self.report_shelf(index).await;
+                }
             }
         };
         self.note_stats(index, result);
