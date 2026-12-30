@@ -549,6 +549,7 @@ dependencies = [
  "compio-dst",
  "crc32c",
  "ouroblob-types",
+ "thiserror",
 ]
 
 [[package]]

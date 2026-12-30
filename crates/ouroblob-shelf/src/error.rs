@@ -1,0 +1,54 @@
+use std::io;
+use std::path::PathBuf;
+
+use ouroblob_types::ShelfId;
+
+/// Why an operation on a shelf failed.
+#[must_use]
+#[non_exhaustive]
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The file system failed.
+    #[error("{}: {source}", path.display())]
+    Io {
+        /// The file or directory of the operation.
+        path: PathBuf,
+        /// The error of the file system.
+        source: io::Error,
+    },
+    /// The directory has files, but isn't a shelf. It may be the wrong
+    /// directory, or a shelf that lost its `shelf.meta`.
+    #[error("{} is not a shelf: it has {found:?} but no shelf.meta", dir.display())]
+    NotAShelf {
+        /// The directory.
+        dir: PathBuf,
+        /// One of the unexpected names in it.
+        found: String,
+    },
+    /// The directory has no shelf, but one with data should be there.
+    #[error("shelf {id} is missing: there is none in {}", dir.display())]
+    Missing {
+        /// The directory.
+        dir: PathBuf,
+        /// The shelf that should be there.
+        id: ShelfId,
+    },
+    /// The shelf exists with other options, as when two disks are swapped.
+    #[error("{} is shelf {found}, not {expected}", dir.display())]
+    Mismatch {
+        /// The directory of the shelf.
+        dir: PathBuf,
+        /// What the options say.
+        expected: String,
+        /// What `shelf.meta` says.
+        found: String,
+    },
+    /// A file is damaged, or was written by a newer version.
+    #[error("{}: {reason}", path.display())]
+    Invalid {
+        /// The file.
+        path: PathBuf,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+}

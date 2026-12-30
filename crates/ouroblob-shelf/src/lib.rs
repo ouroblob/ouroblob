@@ -5,6 +5,9 @@
 mod blocking;
 #[allow(dead_code, reason = "opening a shelf needs it")]
 mod directory;
+mod error;
 mod format;
 #[allow(dead_code, reason = "opening a shelf needs it")]
 mod shelf_meta;
+
+pub use error::Error;
