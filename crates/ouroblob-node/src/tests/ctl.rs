@@ -545,6 +545,64 @@ async fn test_each_directory_is_a_shelf_and_nothing_else() {
     }
 }
 
+/// Mounts something over `/ouroblob`, or takes it away again.
+async fn cover(covered: bool) {
+    if covered {
+        compio::fs::rename("/ouroblob", "/covered").await.expect("moves it");
+        compio::fs::create_dir_all("/ouroblob/lost+found").await.expect("creates it");
+    } else {
+        let old = format!("/old{}", compio_sim::rand::below(u64::MAX));
+        compio::fs::rename("/ouroblob", old).await.expect("moves it");
+        compio::fs::rename("/covered", "/ouroblob").await.expect("moves it");
+    }
+}
+
+#[compio_sim::test]
+async fn test_a_disk_that_moves_with_its_directory_is_used_there() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1, 2]).await;
+    unplug(1).await;
+    sleep(SOON).await;
+    assert_eq!((ids(&process.ctl), process.ctl.problems().len()), (vec![2], 0));
+    plug_as(3, 1).await;
+    sleep(SOON * 2).await;
+    assert_eq!((ids(&process.ctl), process.ctl.problems().len()), (vec![2, 1], 0));
+    assert_eq!(process.ctl.shelves()[1].new_volume().await.expect("creates it").id().get(), 1);
+    assert_eq!(store.node_stats(NODE).expect("was reported").ssd.shelves, 2);
+}
+
+#[compio_sim::test]
+async fn test_a_directory_that_is_gone_is_no_problem() {
+    let store = MemoryStore::new();
+    create_directory(1).await;
+    let process = run(&store, &[2]).await;
+    assert_eq!(only_problem(&process.ctl).0, dir(1));
+    compio::fs::remove_dir(dir(1)).await.expect("is empty");
+    // Also not while its shelf is still tried
+    sleep(Duration::from_millis(10_001)).await;
+    for _ in 0..2 {
+        assert_eq!(process.ctl.problems().len(), 0);
+        sleep(SOON).await;
+    }
+    assert_eq!(process.ctl.slots.borrow().len(), 1);
+}
+
+#[compio_sim::test]
+async fn test_all_shelves_come_back_with_their_directories() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1, 2]).await;
+    for _ in 0..3 {
+        cover(true).await;
+        sleep(SOON).await;
+        assert_eq!((ids(&process.ctl), process.ctl.problems().len()), (vec![], 0));
+        sleep(MEASURED).await;
+        assert_eq!(store.node_stats(NODE), Some(NodeStats::default()));
+        cover(false).await;
+        sleep(SOON * 2).await;
+        assert_eq!((ids(&process.ctl), writable(&store)), (vec![1, 2], 2));
+    }
+}
+
 #[compio_sim::test]
 async fn test_a_new_disk_that_hangs_holds_up_no_other_new_one() {
     let process = run(&MemoryStore::new(), &[1]).await;
