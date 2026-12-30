@@ -98,6 +98,20 @@ metrics:
     # Those that your Prometheus looks for, such as `release: prometheus`.
     labels: {}
 
+# How the nodes, the gateway and the compactor know each other. Who knows the secret can delete
+# data.
+cluster:
+  # 32 characters or more. Without one it is random, and stays the same on an upgrade.
+  secret: ""
+  # Counts as well. To change the secret, give the new one and the one from before here, and
+  # leave this empty once all pods have both.
+  oldSecret: ""
+  # Or the name of a secret that has them as `secret` and `old-secret`, which may be empty.
+  existingSecret: ""
+  # Trusts everybody who reaches the nodes. Only for a while, to go on from a version without
+  # a secret and repair data meanwhile.
+  insecureInternal: false
+
 # The state of the cluster.
 oxia:
   # Where an Oxia runs, such as `oxia:6648`, and the namespace to use in it. Without an

@@ -51,7 +51,10 @@ spec:
           securityContext: {{- include "ouroblob.containerSecurity" . | nindent 12 }}
           volumeMounts:
             - {name: config, mountPath: /etc/ouroblob}
+            - {name: cluster, mountPath: /etc/ouroblob-cluster}
       volumes:
         - name: config
           configMap: {name: {{ $name }}}
+        - name: cluster
+          secret: {secretName: {{ include "ouroblob.clusterSecret" . }}, defaultMode: 0440}
 {{- end }}

@@ -74,6 +74,19 @@ listen = "0.0.0.0:7002"
 {{- end }}
 {{- end }}
 
+{{/* The name of the secret that all parts of the cluster know. */}}
+{{- define "ouroblob.clusterSecret" -}}
+{{ .Values.cluster.existingSecret | default (include "ouroblob.name" (dict "root" . "part" "cluster")) }}
+{{- end }}
+
+{{/* How the parts of the cluster know each other. */}}
+{{- define "ouroblob.clusterConfig" -}}
+[cluster]
+secret = "${file:/etc/ouroblob-cluster/secret}"
+old_secret = "${file:/etc/ouroblob-cluster/old-secret}"
+insecure_internal = {{ .Values.cluster.insecureInternal }}
+{{- end }}
+
 {{- define "ouroblob.nodeConfig" -}}
 index = ${POD_INDEX}
 zone = {{ .Values.node.zone | quote }}
@@ -90,6 +103,8 @@ sync = {{ .Values.node.sync }}
 
 {{ include "ouroblob.oxiaConfig" . }}
 {{ include "ouroblob.metricsConfig" . }}
+
+{{ include "ouroblob.clusterConfig" . }}
 {{- end }}
 
 {{/* On which machines the pods of a part run: where the values say, and otherwise on
@@ -122,6 +137,8 @@ zone = {{ .Values.node.zone | quote }}
 
 {{ include "ouroblob.oxiaConfig" . }}
 {{ include "ouroblob.metricsConfig" . }}
+
+{{ include "ouroblob.clusterConfig" . }}
 
 [gateway]
 listen = "0.0.0.0:9000"
@@ -161,4 +178,6 @@ secret_key = "${SECRET_KEY}"
 
 {{ include "ouroblob.oxiaConfig" . }}
 {{ include "ouroblob.metricsConfig" . }}
+
+{{ include "ouroblob.clusterConfig" . }}
 {{- end }}

@@ -93,12 +93,15 @@ spec:
           securityContext: {{- include "ouroblob.containerSecurity" . | nindent 12 }}
           volumeMounts:
             - {name: config, mountPath: /etc/ouroblob}
+            - {name: cluster, mountPath: /etc/ouroblob-cluster}
             {{- range $disk := until (int $node.disks) }}
             - {name: disk{{ $disk }}, mountPath: /ouroblob/disk{{ $disk }}}
             {{- end }}
       volumes:
         - name: config
           configMap: {name: {{ $name }}}
+        - name: cluster
+          secret: {secretName: {{ include "ouroblob.clusterSecret" . }}, defaultMode: 0440}
         {{- if $node.emptyDir }}
         {{- range $disk := until (int $node.disks) }}
         - name: disk{{ $disk }}

@@ -1,6 +1,6 @@
 {{- $part := dict "root" . "part" "node" }}
-# Nobody logs in at the internal port, and who reaches it can delete volumes: only the pods
-# of this release may, if the network of the cluster knows such policies. No service has it.
+# Who knows the secret of the cluster can delete volumes at the internal port. Only the pods of
+# this release reach it, if the network of the cluster knows such policies. No service has it.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
