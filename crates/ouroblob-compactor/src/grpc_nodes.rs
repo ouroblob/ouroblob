@@ -61,11 +61,6 @@ impl<K: Cluster> GrpcNodes<K> {
     pub fn new(cluster: K) -> Self {
         Self { clients: NodeClients::new(cluster) }
     }
-
-    async fn chunks(&self, volume: VolumeKey) -> Result<Streaming<replica::Chunk>, Error> {
-        let request = replica::ChunkListRequest { id: Some(volume_id(volume)) };
-        Ok(in_volume(volume, self.clients.replica_of(volume).await?.chunk_list(request)).await?.into_inner())
-    }
 }
 
 impl<K: Cluster> Nodes for GrpcNodes<K> {
@@ -98,9 +93,30 @@ impl<K: Cluster> Nodes for GrpcNodes<K> {
     }
 
     fn chunk_list(&self, volume: VolumeKey) -> LocalBoxStream<'_, Result<ListedChunk, Error>> {
+        // Returns the next chunk and the rest, or nothing after the last one or an error of the
+        // node
+        let next = move |chunks: Option<Streaming<replica::Chunk>>| async move {
+            let mut chunks = chunks?;
+            let chunk = match in_volume(volume, chunks.message()).await {
+                Ok(chunk) => chunk?,
+                Err(error) => return Some((Err(error), None)),
+            };
+            let chunk = match chunk.result {
+                Some(Found::Chunk(chunk)) => {
+                    let VolumeKey { shelf, volume } = volume;
+                    let offset = Offset { shelf, volume, position: chunk.position };
+                    Ok(ListedChunk { offset, length: chunk.length.into(), owner: chunk.owner })
+                }
+                Some(Found::Damaged(reason)) => Err(Error::Damaged { volume, reason }),
+                None => Err(Error::Unknown { volume, reason: "the node says it in a new way".to_owned() }),
+            };
+            Some((chunk, Some(chunks)))
+        };
         let chunks = async move {
-            let chunks = self.chunks(volume).await?;
-            Ok::<_, Error>(stream::unfold(Some(chunks), move |chunks| next_chunk(volume, chunks)))
+            let request = replica::ChunkListRequest { id: Some(volume_id(volume)) };
+            let client = self.clients.replica_of(volume).await?;
+            let chunks = in_volume(volume, client.chunk_list(request)).await?.into_inner();
+            Ok::<_, Error>(stream::unfold(Some(chunks), next))
         };
         stream::once(chunks).try_flatten().boxed_local()
     }
@@ -166,30 +182,6 @@ impl<K: Cluster> Nodes for GrpcNodes<K> {
         }
         Ok(data.freeze())
     }
-}
-
-/// Returns the next chunk and the rest, or nothing after the last one or an error of the
-/// node.
-async fn next_chunk(
-    volume: VolumeKey,
-    chunks: Option<Streaming<replica::Chunk>>,
-) -> Option<(Result<ListedChunk, Error>, Option<Streaming<replica::Chunk>>)> {
-    let mut chunks = chunks?;
-    let chunk = match in_volume(volume, chunks.message()).await {
-        Ok(chunk) => chunk?,
-        Err(error) => return Some((Err(error), None)),
-    };
-    let damaged = |reason| Err(Error::Damaged { volume, reason });
-    let chunk = match chunk.result {
-        Some(Found::Chunk(chunk)) => {
-            let VolumeKey { shelf, volume } = volume;
-            let offset = Offset { shelf, volume, position: chunk.position };
-            Ok(ListedChunk { offset, length: chunk.length.into(), owner: chunk.owner })
-        }
-        Some(Found::Damaged(reason)) => damaged(reason),
-        None => Err(Error::Unknown { volume, reason: "the node says it in a new way".to_owned() }),
-    };
-    Some((chunk, Some(chunks)))
 }
 
 fn volume_id(volume: VolumeKey) -> replica::VolumeId {
