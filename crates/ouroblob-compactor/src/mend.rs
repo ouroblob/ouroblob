@@ -66,6 +66,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Returns whether it got to the end before more shelves were lost.
     async fn mend_with(&self, lost: &BTreeSet<ShelfId>) -> Result<bool, Error> {
         self.survey_take().await?;
-        Ok(self.groups_rescue(lost).await && self.walk(lost).await?)
+        // A copy takes far less time than to restore as much from a group
+        Ok(self.walk(lost).await? && self.groups_rescue(lost).await)
     }
 }
