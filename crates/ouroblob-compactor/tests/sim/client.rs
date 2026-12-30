@@ -119,6 +119,26 @@ impl Client {
         Ok(etag)
     }
 
+    /// Writes an object whose first copy is that of another one, as on a disk that was put
+    /// back to an older state and written to again. Returns its etag.
+    pub async fn object_put_wrong(&self, name: &str) -> String {
+        let owner = ChunkOwner::object(BUCKET, name).expect("the name is fine");
+        let owner = Bytes::copy_from_slice(owner.as_str().as_bytes());
+        let right = Bytes::from(vec![below(255) as u8; 5000]);
+        let mut nodes: Vec<_> = self.nodes.nodes.iter().map(|node| node.id).collect();
+        shuffle(&mut nodes);
+        let mut offsets = Vec::new();
+        for node in &nodes[..REPLICAS] {
+            let data = if offsets.is_empty() { Bytes::from(vec![255; 5000]) } else { right.clone() };
+            offsets.push(self.nodes.chunk_write(*node, owner.clone(), data).await.expect("works"));
+        }
+        let (length, etag) = (right.len() as u64, etag(&right));
+        let chunks = vec![Chunk { length, crc32c: crc32c::crc32c(&right), offsets }];
+        let object = NewObject { size: length, etag: etag.clone(), chunks, ..NewObject::default() };
+        self.catalog.object_commit(BUCKET, name, object, Condition::None).await.expect("works");
+        etag
+    }
+
     /// Writes an object in parts, some of which are written twice, and returns its etag.
     /// Nothing if it is aborted, or left alone.
     pub async fn object_upload(&self, name: &str, slow: Duration) -> Result<Option<String>, NotWritten> {

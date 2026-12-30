@@ -8,5 +8,6 @@ mod group;
 mod group_steps;
 mod node;
 mod nodes;
+mod other_chunk;
 mod repair;
 mod scene;

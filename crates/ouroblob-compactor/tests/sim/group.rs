@@ -43,7 +43,7 @@ pub async fn old_objects(objects: u32) -> Rc<Scene> {
 }
 
 /// Returns a scene where all objects are in groups, and nothing else is left.
-async fn grouped(objects: u32) -> (Rc<Scene>, SimCompactor) {
+pub async fn grouped(objects: u32) -> (Rc<Scene>, SimCompactor) {
     let scene = old_objects(objects).await;
     let (_, compactor) = scene.compactor(options(), 0.0);
     rounds(&compactor, 150).await;
