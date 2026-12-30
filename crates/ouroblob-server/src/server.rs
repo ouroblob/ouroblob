@@ -43,8 +43,8 @@ impl Server {
     pub async fn start(options: ServerOptions) -> Result<Self, Error> {
         let slots = Slots::new("data", options.slots.get())
             .mailbox(|_| DataSlot::default())
-            .add_server(move |_| {
-                let service = OuroblobServer::new(Service).max_decoding_message_size(MAX_MESSAGE);
+            .add_server(move |slot| {
+                let service = OuroblobServer::new(Service::new(slot)).max_decoding_message_size(MAX_MESSAGE);
                 grpc_compio::server::Server::builder()
                     .listen(options.listen)
                     .http2_keepalive_interval(KEEPALIVE)

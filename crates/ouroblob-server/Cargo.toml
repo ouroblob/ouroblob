@@ -12,6 +12,8 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+bytes.workspace = true
+crc32c.workspace = true
 futures-util.workspace = true
 grpc-compio.workspace = true
 ouroblob-meta.workspace = true

@@ -2311,6 +2311,8 @@ dependencies = [
 name = "ouroblob-server"
 version = "0.0.1"
 dependencies = [
+ "bytes",
+ "crc32c",
  "futures-util",
  "grpc-compio",
  "ouroblob-meta",
