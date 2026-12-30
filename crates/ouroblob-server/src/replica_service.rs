@@ -32,6 +32,7 @@ use ouroblob_shelf::VolumeKind;
 use ouroblob_types::ShelfId;
 use ouroblob_types::VolumeId;
 
+use crate::replica_read;
 use crate::replica_slot::ReplicaSlot;
 
 /// How many volumes are looked at, at the same time.
@@ -111,13 +112,17 @@ impl Replica for ReplicaService {
         Err(Status::unimplemented("not there yet"))
     }
 
-    type VolumeReadStream = Pending<Result<VolumeReadResponse, Status>>;
+    type VolumeReadStream = LocalBoxStream<'static, Result<VolumeReadResponse, Status>>;
 
     async fn volume_read(
         &self,
-        _request: Request<VolumeReadRequest>,
+        request: Request<VolumeReadRequest>,
     ) -> Result<Response<Self::VolumeReadStream>, Status> {
-        Err(Status::unimplemented("not there yet"))
+        let VolumeReadRequest { id, start, length } = request.into_inner();
+        let (shelf, id) = self.find(id)?;
+        let end = start.checked_add(length).ok_or_else(|| Status::out_of_range("the range is too long"))?;
+        let volume = shelf.volume_open_raw(id).await.map_err(|error| status(&error))?;
+        Ok(Response::new(replica_read::read(volume, start..end).boxed_local()))
     }
 }
 
@@ -162,7 +167,7 @@ async fn send_chunks(volume: Volume, mut sender: mpsc::Sender<Chunk>) {
 }
 
 /// What another node is told when something fails.
-fn status(error: &Error) -> Status {
+pub(crate) fn status(error: &Error) -> Status {
     let reason = error.to_string();
     match error {
         Error::NoVolume { .. } => Status::not_found(reason),

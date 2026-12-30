@@ -5,6 +5,7 @@ mod closer;
 mod error;
 mod open_volume;
 mod options;
+mod replica_read;
 mod replica_service;
 mod replica_slot;
 mod replica_slots;

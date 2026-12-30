@@ -21,7 +21,9 @@ service Replica {
   rpc VolumeWrite(stream VolumeWriteRequest) returns (stream VolumeWriteResponse);
 
   // Reads the bytes of a closed volume as they are, past the cache of the system.
-  // Behind its end there are zeros.
+  // Those of a volume with chunks are all of its file, and whoever reads them checks
+  // them. Those of one with parity are what was written to it, without what its file
+  // has around it, and they are checked. Behind the end there are zeros.
   rpc VolumeRead(VolumeReadRequest) returns (stream VolumeReadResponse);
 }
 
@@ -31,6 +33,7 @@ message VolumeId {
 }
 
 enum VolumeKind {
+  // In a list: what it is can't be read now.
   VOLUME_KIND_UNSET = 0;
   // It has chunks.
   VOLUME_KIND_DATA = 1;
