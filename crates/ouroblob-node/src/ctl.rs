@@ -39,7 +39,8 @@ struct Slot {
 }
 
 impl<M: Meta> Ctl<M> {
-    /// Claims the node, and opens and claims its shelves.
+    /// Claims the node, and opens and claims its shelves. The first node of a
+    /// cluster also writes its settings.
     ///
     /// A shelf that can't be used doesn't stop the others: see
     /// [`problems`](Self::problems).
@@ -53,6 +54,7 @@ impl<M: Meta> Ctl<M> {
         let started_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
         let mut ctl = Self { meta, options, started_ms, slots: Vec::new() };
         ctl.meta.claim_node(ctl.options.id, ctl.record()).await?;
+        ctl.meta.init().await?;
         for options in ctl.options.shelves.clone() {
             let (uuid, shelf) = ctl.open(&options).await;
             match &shelf {
