@@ -1,7 +1,10 @@
 //! The buckets, objects and uploads of ouroblob, and where their data is.
 
+#![allow(dead_code, reason = "the catalog isn't complete yet")]
+
 mod catalog;
 mod error;
+mod key;
 mod owner;
 mod record;
 
