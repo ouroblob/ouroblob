@@ -1,8 +1,10 @@
 use std::fs;
 use std::fs::File;
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::path::PathBuf;
 
 use ouroblob_types::Uuid;
 use rustix::ioctl;
@@ -26,6 +28,12 @@ pub struct FileSystem {
     pub uuid: Uuid,
     /// Its size, without what it keeps for root.
     pub capacity_bytes: u64,
+    /// For people: its type, such as `ext4`. Empty if unknown.
+    pub kind: String,
+    /// For people: the name of its device, such as `vda2`. Empty if unknown.
+    pub device: String,
+    /// For people: the serial number of its disk. Empty if unknown.
+    pub serial: String,
 }
 
 impl FileSystem {
@@ -50,7 +58,15 @@ impl FileSystem {
                 .ok_or_else(|| Error::NoUuid { dir: dir.into(), source })?,
         };
         let capacity_bytes = Space::read(dir).map_err(Error::io(dir))?.total;
-        Ok(Self { uuid, capacity_bytes })
+
+        let mount = Mount::of(&file).unwrap_or_default();
+        let device = device_name(device_number, &mount.source).unwrap_or_default();
+        let serial = fs::canonicalize(Path::new("/sys/class/block").join(&device))
+            .ok()
+            .filter(|_| !device.is_empty())
+            .and_then(|device| serial_number(&device))
+            .unwrap_or_default();
+        Ok(Self { uuid, capacity_bytes, kind: mount.kind, device, serial })
     }
 }
 
@@ -83,4 +99,51 @@ fn uuid_from_links(links: &Path, device_number: u64) -> Option<Uuid> {
         let device = fs::metadata(link.path()).ok()?;
         (device.rdev() == device_number && !uuid.is_nil()).then_some(uuid)
     })
+}
+
+/// What the kernel says about a mount.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Mount {
+    kind: String,
+    source: String,
+}
+
+impl Mount {
+    /// The mount that `file` was opened through.
+    fn of(file: &File) -> Option<Self> {
+        let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd())).ok()?;
+        let id = info.lines().find_map(|line| line.strip_prefix("mnt_id:"))?.trim();
+        Self::find(&fs::read_to_string("/proc/self/mountinfo").ok()?, id)
+    }
+
+    /// Finds the mount with `id` in the text of `mountinfo`, with lines such as
+    /// `28 1 254:2 / / rw,relatime shared:1 - ext4 /dev/vda2 rw`.
+    fn find(mounts: &str, id: &str) -> Option<Self> {
+        let line = mounts.lines().find(|line| line.split(' ').next() == Some(id))?;
+        let mut fields = line.split_once(" - ")?.1.split(' ');
+        Some(Self { kind: fields.next()?.into(), source: fields.next()?.into() })
+    }
+}
+
+/// The name of the device with that number. Some file systems, such as btrfs,
+/// have a number of their own: then it's the name in the source of the mount.
+fn device_name(number: u64, source: &str) -> Option<String> {
+    let (major, minor) = (rustix::fs::major(number), rustix::fs::minor(number));
+    let path = fs::canonicalize(format!("/sys/dev/block/{major}:{minor}"))
+        .ok()
+        .or_else(|| source.starts_with("/dev/").then(|| fs::canonicalize(source).ok())?)?;
+    Some(path.file_name()?.to_str()?.into())
+}
+
+/// The serial number of the disk of a device, from its directory in sysfs.
+fn serial_number(device: &Path) -> Option<String> {
+    // The directory of a partition is in the one of its disk
+    let disk: PathBuf =
+        if device.join("partition").exists() { device.parent()?.into() } else { device.into() };
+    // virtio has the first one, NVMe the second
+    let text = ["serial", "device/serial"].iter().find_map(|name| fs::read(disk.join(name)).ok());
+    // SCSI and SATA: page 0x80 of the vital product data, after its header
+    let serial = text.or_else(|| Some(fs::read(disk.join("device/vpd_pg80")).ok()?.get(4..)?.to_vec()))?;
+    let serial = String::from_utf8_lossy(&serial);
+    Some(serial.trim_matches(|c: char| c.is_whitespace() || c == '\0').into())
 }
