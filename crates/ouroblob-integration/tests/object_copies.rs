@@ -1,0 +1,124 @@
+//! Objects that are written while a node hangs. Two copies are enough, and the last one
+//! comes later.
+#![cfg(compio_sim)]
+
+use std::time::Duration;
+use std::time::Instant;
+
+use compio_sim::net;
+use compio_sim::net::Group;
+use compio_sim::rand::below;
+use ouroblob_catalog::Catalog;
+use ouroblob_catalog::Contents;
+use ouroblob_catalog::MemoryCatalog;
+use ouroblob_catalog::Read;
+use ouroblob_compactor::Compactor;
+use ouroblob_compactor::CompactorOptions;
+use ouroblob_compactor::GrpcNodes;
+use ouroblob_integration::BUCKET;
+use ouroblob_integration::Content;
+use ouroblob_integration::ObjectScene;
+use ouroblob_sdk::BufferBudget;
+use ouroblob_sdk::Client;
+use ouroblob_sdk::ReaderOptions;
+use ouroblob_sdk::WriterOptions;
+
+const MIB: u64 = 1 << 20;
+/// Longer than small objects take, and less than it takes until a node counts as late.
+const SOON: Duration = Duration::from_millis(500);
+
+type MemoryClient = Client<MemoryCatalog, ouroblob_meta::MemoryMeta>;
+
+/// Writes an object, which a node that hangs must not slow down, and reads it at once.
+async fn write(client: &MemoryClient, name: &str, size: u64) {
+    let content = Content { seed: size, size };
+    let start = Instant::now();
+    let writer = client.object_writer(BUCKET, name, WriterOptions::default()).await;
+    let mut writer = writer.expect("the store works");
+    for piece in content.pieces(0..size) {
+        writer.write(piece).await.expect("two nodes work");
+    }
+    writer.close("etag", None).await.expect("two nodes work");
+    let limit = SOON + Duration::from_millis(size / MIB * 20);
+    assert!(start.elapsed() < limit, "{name} took {:?}", start.elapsed());
+    let reader = client.object_reader(BUCKET, name, ReaderOptions::default()).await.expect("it is there");
+    content.check(reader, 0..size).await.expect("a copy can be read");
+}
+
+/// Returns how many copies each chunk of an object has.
+async fn copies(scene: &ObjectScene, name: &str) -> Vec<usize> {
+    let catalog = MemoryCatalog::new(scene.store.connect());
+    let object = catalog.object_get(BUCKET, name, Read::Fresh).await.expect("works").expect("is there");
+    let Contents::Chunks(chunks) = object.contents else { panic!("it has parts") };
+    chunks.iter().map(|chunk| chunk.offsets.len()).collect()
+}
+
+/// Starts nodes, writes an object so that the client is connected, and lets one of them
+/// hang.
+async fn start(nodes: u64) -> ObjectScene {
+    let scene = ObjectScene::start(nodes, 3).await;
+    for number in 0..5 {
+        write(&scene.client, &format!("first{number}"), 1000).await;
+    }
+    scene.client.until_copied().await;
+    assert_eq!(copies(&scene, "first0").await, [3]);
+    let machine = scene.nodes[below(nodes) as usize].machine();
+    net::partition(Group::outside(), machine);
+    scene
+}
+
+#[compio_sim::test]
+async fn test_a_copy_that_comes_late_is_added() {
+    let scene = start(3).await;
+    for name in ["a", "b"] {
+        write(&scene.client, name, 1 + below(9 * MIB)).await;
+        assert!(copies(&scene, name).await.contains(&2));
+    }
+    // Nobody waits for the copy of one that is gone
+    scene.client.object_delete(BUCKET, "b", None).await.expect("the store works");
+    write(&scene.client, "b", 0).await;
+    compio::time::sleep(Duration::from_millis(below(5000))).await;
+    net::heal_all();
+    scene.client.until_copied().await;
+    assert!(copies(&scene, "a").await.iter().all(|copies| *copies == 3));
+    assert!(copies(&scene, "b").await.is_empty());
+    assert_eq!(scene.client.object_head(BUCKET, "b").await.expect("it is there").size, 0);
+}
+
+#[compio_sim::test]
+async fn test_another_node_takes_the_place_of_one_that_hangs() {
+    let scene = start(4).await;
+    let names: Vec<_> = (0..10).map(|number| format!("a{number}")).collect();
+    for name in &names {
+        write(&scene.client, name, 1 + below(9 * MIB)).await;
+    }
+    scene.client.until_copied().await;
+    for name in &names {
+        assert!(copies(&scene, name).await.iter().all(|copies| *copies == 3), "{name}");
+    }
+}
+
+#[compio_sim::test]
+async fn test_the_compactor_makes_the_copies_that_never_come() {
+    let scene = start(3).await;
+    let budget = BufferBudget::new(16 * MIB);
+    let client = scene.client.clone().with_buffers(budget.clone());
+    // What the node that hangs still should get doesn't pile up
+    write(&client, "large", 50 * MIB).await;
+    assert!(budget.used() < 32 * MIB, "{}", budget.used());
+    for number in 0..20 {
+        write(&client, &format!("a{number}"), 1000).await;
+    }
+    client.until_copied().await;
+    assert_eq!(budget.used(), 0);
+    assert_eq!(copies(&scene, "a0").await, [2]);
+
+    net::heal_all();
+    let meta = scene.store.connect();
+    let options = CompactorOptions { settle_time: Duration::ZERO, ..CompactorOptions::default() };
+    let catalog = MemoryCatalog::new(meta.clone());
+    let compactor = Compactor::new(catalog, meta.clone(), GrpcNodes::new(meta), options);
+    compactor.expect("the times are right").round().await.expect("works");
+    assert_eq!(copies(&scene, "a0").await, [3]);
+    assert!(copies(&scene, "large").await.iter().all(|copies| *copies == 3));
+}
