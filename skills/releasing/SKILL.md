@@ -9,7 +9,7 @@ A tag `v*` starts the [workflow](../../.github/workflows/release.yml) that publi
 
 | What | Where |
 |---|---|
-| The image, for x86-64 and ARM | `ghcr.io/ouroblob/ouroblob:<version>` |
+| The image, for x86-64 and ARM | `docker.io/ouroblob/ouroblob:<version>` |
 | The Helm chart | `oci://ghcr.io/ouroblob/charts/ouroblob` |
 | The programs and their `SHA256SUMS` | The [release](https://github.com/ouroblob/ouroblob/releases) of the tag |
 
@@ -37,8 +37,10 @@ Run the failed jobs again. The image gets its tag only when it works on both pla
 
 ## Once for the repository
 
-- After the first release, make both packages public, `ouroblob` and `charts/ouroblob`: *Package settings*, *Change visibility*. New ones are private.
-- If the workflow may not push, check that the organization lets its members create public packages, and that both packages give this repository the role *Write* under *Manage Actions access*.
+- **Secrets:** the workflow pushes the image as the account `ouroblob` of Docker Hub. In *Settings*, *Secrets and variables*, *Actions* of this repository, set `DOCKERHUB_USERNAME` to `ouroblob`, and `DOCKERHUB_TOKEN` to an access token of that account (*Account settings*, *Personal access tokens*) with the rights *Read & Write*, never to its password. Without them, a release stops before anything is published.
+- **The image:** the repository `ouroblob/ouroblob` on Docker Hub need not exist: the first push makes it, with the default privacy of the account, which is public unless somebody has changed it. If it is private, make it public in its settings.
+- **The chart:** after the first release, make the package `charts/ouroblob` on ghcr.io public: *Package settings*, *Change visibility*. A new one is private. The image is not there, so this is the only one.
+- **If the chart can't be pushed**, check that the organization lets its members create public packages, and that the package gives this repository the role *Write* under *Manage Actions access*.
 
 ## The programs
 
