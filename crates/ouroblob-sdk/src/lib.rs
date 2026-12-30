@@ -21,7 +21,6 @@ mod picker;
 mod read_plan;
 mod uploads;
 
-pub use chunk_writer::MAX_WRITE_TIME;
 pub use client::Client;
 #[cfg(not(compio_sim))]
 pub use connect::ClientOptions;

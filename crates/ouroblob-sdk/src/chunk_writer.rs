@@ -1,8 +1,5 @@
 use std::mem::replace;
 use std::rc::Rc;
-use std::time::Duration;
-use std::time::Instant;
-use std::time::SystemTime;
 
 use bytes::Bytes;
 use bytes::BytesMut;
@@ -15,6 +12,8 @@ use ouroblob_catalog::ChunkOwner;
 use ouroblob_meta::Cluster;
 use ouroblob_proto::MAX_CHUNK;
 use ouroblob_proto::WriteRequest;
+use ouroblob_types::MAX_WRITE_TIME;
+use ouroblob_types::Stopwatch;
 
 use crate::Error;
 use crate::copies::Copies;
@@ -22,10 +21,6 @@ use crate::nodes::Nodes;
 
 /// How many chunks may be on their way at once.
 const MAX_WRITING: usize = 8;
-
-/// How long it may take at most to write an object or a part. What is written and that
-/// nothing refers to is deleted later, so this must be shorter than the time until then.
-pub const MAX_WRITE_TIME: Duration = Duration::from_secs(12 * 60 * 60);
 
 /// Cuts data into chunks, and writes them. If it is dropped, no more is written.
 #[derive(Debug)]
@@ -39,8 +34,7 @@ pub(crate) struct ChunkWriter<K> {
     written: Vec<Chunk>,
     /// Some data may be missing.
     is_broken: bool,
-    /// When it has begun. Both clocks count, as either may stand still or be set.
-    started: (Instant, SystemTime),
+    started: Stopwatch,
 }
 
 impl<K: Cluster + 'static> ChunkWriter<K> {
@@ -54,7 +48,7 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
             writing: FuturesOrdered::new(),
             written: Vec::new(),
             is_broken: false,
-            started: (Instant::now(), SystemTime::now()),
+            started: Stopwatch::start(),
         }
     }
 
@@ -100,9 +94,7 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
     }
 
     fn check_age(&self) -> Result<(), Error> {
-        let (started, started_at) = self.started;
-        let age = started.elapsed().max(started_at.elapsed().unwrap_or_default());
-        if age < MAX_WRITE_TIME { Ok(()) } else { Err(Error::TooSlow) }
+        if self.started.elapsed() < MAX_WRITE_TIME { Ok(()) } else { Err(Error::TooSlow) }
     }
 
     async fn send(&mut self, data: Bytes) -> Result<(), Error> {
