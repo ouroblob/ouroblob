@@ -51,6 +51,9 @@ pub enum Error {
         #[source]
         reason: Option<Status>,
     },
+    /// The archive that has a chunk can't be read now, or has no key here.
+    #[error(transparent)]
+    Archive(#[from] ouroblob_archive::Error),
     /// The object was replaced or deleted while it was read, and its data is gone.
     #[error("the object is gone")]
     Gone,

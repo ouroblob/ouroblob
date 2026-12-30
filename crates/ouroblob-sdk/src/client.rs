@@ -19,6 +19,7 @@ use crate::Part;
 use crate::Upload;
 use crate::UploadEntry;
 use crate::UploadOptions;
+use crate::archives::Archives;
 use crate::chunk_writer::LateCopies;
 use crate::nodes::Nodes;
 use crate::object::time;
@@ -32,6 +33,7 @@ pub struct Client<C, K> {
     pub(crate) nodes: Rc<Nodes<K>>,
     pub(crate) buffers: BufferBudget,
     pub(crate) late: Rc<LateCopies>,
+    pub(crate) archives: Rc<Archives>,
 }
 
 impl<C, K> Clone for Client<C, K> {
@@ -41,6 +43,7 @@ impl<C, K> Clone for Client<C, K> {
             nodes: self.nodes.clone(),
             buffers: self.buffers.clone(),
             late: self.late.clone(),
+            archives: self.archives.clone(),
         }
     }
 }
@@ -50,7 +53,8 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
     /// can, unless that is empty.
     pub fn new(catalog: C, cluster: K, zone: &str) -> Self {
         let nodes = Rc::new(Nodes::new(cluster, zone.to_owned()));
-        Self { catalog: Rc::new(catalog), nodes, buffers: BufferBudget::default(), late: Rc::default() }
+        let (late, archives) = Default::default();
+        Self { catalog: Rc::new(catalog), nodes, buffers: BufferBudget::default(), late, archives }
     }
 
     /// Uses this budget for what is read ahead and not stored yet. Without this, each new
