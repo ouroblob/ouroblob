@@ -2447,6 +2447,7 @@ dependencies = [
  "ouroblob-proto",
  "ouroblob-shelf",
  "ouroblob-types",
+ "rustix",
  "thiserror 2.0.27",
 ]
 

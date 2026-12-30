@@ -27,6 +27,7 @@ thiserror.workspace = true
 
 [target.'cfg(not(compio_sim))'.dependencies]
 compio = { workspace = true, features = ["time"] }
+rustix = { workspace = true, features = ["system"] }
 
 [target.'cfg(compio_sim)'.dependencies]
 compio-dst = { workspace = true, features = ["time"] }
