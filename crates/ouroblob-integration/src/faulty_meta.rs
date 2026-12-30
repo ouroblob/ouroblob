@@ -68,6 +68,11 @@ impl FaultyMeta {
         self.faults.dead.get()
     }
 
+    /// Drops everything the process has claimed, as when it has ended.
+    pub fn end_session(&self) {
+        self.meta.end_session();
+    }
+
     /// Whether the operation that is to be hit is still to come.
     pub fn is_armed(&self) -> bool {
         self.faults.next.get().is_some()
