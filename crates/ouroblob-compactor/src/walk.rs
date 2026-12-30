@@ -268,7 +268,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let age = Duration::from_millis(now_ms().saturating_sub(created_ms));
         if age < self.options.settle_time {
             let mut offsets = chunks.iter().flat_map(|chunk| &chunk.offsets);
-            if offsets.any(|offset| self.survey.borrow().is_abandoned(VolumeKey::from(*offset))) {
+            if offsets.any(|offset| {
+                self.survey.borrow().is_abandoned(VolumeKey::from(*offset))
+                    || self.view().leaving.contains_key(&offset.shelf)
+            }) {
                 self.has_young.set(true);
             }
             return;

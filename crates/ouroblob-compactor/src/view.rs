@@ -11,9 +11,12 @@ use std::time::Instant;
 
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Error;
+use ouroblob_meta::Meta;
 use ouroblob_meta::Node;
+use ouroblob_meta::ShelfState;
 use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
+use ouroblob_types::Uuid;
 
 use crate::Compactor;
 use crate::watched::Rates;
@@ -24,20 +27,55 @@ pub(crate) struct ClusterView {
     pub(crate) nodes: Vec<Node>,
     /// The shelves that a live node has, with their nodes.
     pub(crate) shelves: BTreeMap<ShelfId, NodeId>,
+    /// The shelves that should become empty, whether a node has them or not.
+    pub(crate) leaving: BTreeMap<ShelfId, Leaving>,
 }
 
-impl<C, M: Cluster, N> Compactor<C, M, N> {
+/// A shelf that should become empty, so that its disk can be taken away.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Leaving {
+    pub(crate) uuid: Uuid,
+    /// Whether the cluster was told that nothing is on it any more.
+    pub(crate) is_drained: bool,
+    /// When this process has found out that it should.
+    pub(crate) since: Instant,
+}
+
+impl<C, M, N> Compactor<C, M, N> {
     /// Returns the nodes and shelves as they were a moment ago.
     pub(crate) fn view(&self) -> Rc<ClusterView> {
         self.view.borrow().clone()
     }
+}
 
+impl<C, M: Cluster + Meta, N> Compactor<C, M, N> {
     /// Looks which nodes and shelves there are now.
     pub(crate) async fn look_around(&self) -> Result<(), Error> {
         let nodes = self.cluster.node_list().await?;
         let shelves = self.cluster.shelf_list().await?.into_iter();
         let shelves: BTreeMap<_, _> =
             shelves.filter(|(_, owner)| nodes.iter().any(|node| node.id == *owner)).collect();
+        let last = self.view().leaving.clone();
+        let leaving = match self.cluster.shelf_records().await {
+            Ok(records) => {
+                let leaving = records.into_iter().filter_map(|record| {
+                    let is_drained = match record.state {
+                        ShelfState::Draining => false,
+                        ShelfState::Drained => true,
+                        _ => return None,
+                    };
+                    let since = last.get(&record.id).map_or_else(Instant::now, |last| last.since);
+                    Some((record.id, Leaving { uuid: record.shelf.uuid, is_drained, since }))
+                });
+                leaving.collect()
+            }
+            // Everything else can go on
+            Err(error) => {
+                self.note_problem();
+                tracing::warn!(%error, "can't find out which shelves should become empty");
+                last
+            }
+        };
 
         // Notes which ones are away since when, and which are back
         let mut away_since = self.shelves.away_since.borrow_mut();
@@ -51,7 +89,7 @@ impl<C, M: Cluster, N> Compactor<C, M, N> {
                 self.shelves.are_back.set(true);
             }
         }
-        self.view.replace(Rc::new(ClusterView { nodes, shelves }));
+        self.view.replace(Rc::new(ClusterView { nodes, shelves, leaving }));
         Ok(())
     }
 }

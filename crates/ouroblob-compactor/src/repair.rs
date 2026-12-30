@@ -32,6 +32,7 @@ use crate::watched::Watched;
 /// What has lost copies, or may have.
 #[derive(Clone, Debug, Default)]
 struct Losses {
+    /// Also those that should become empty.
     shelves: BTreeSet<ShelfId>,
     /// The volumes that a crash has left.
     abandoned: BTreeSet<VolumeKey>,
@@ -80,7 +81,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 self.has_young.set(false);
                 let surveyed = self.survey_take().await;
                 let abandoned = self.survey.borrow().abandoned.clone();
-                let losses = Losses { shelves: self.shelves.lost(), abandoned };
+                let losses = Losses { shelves: self.lost_shelves(), abandoned };
                 let lost = &losses.shelves;
                 let mut saved =
                     self.mended.borrow().as_ref().map(|last| last.saved.clone()).unwrap_or_default();
@@ -128,14 +129,23 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
 
     /// Whether shelves were lost since these were.
     pub(crate) fn are_more_lost(&self, lost: &BTreeSet<ShelfId>) -> bool {
-        !self.shelves.lost().is_subset(lost)
+        !self.lost_shelves().is_subset(lost)
+    }
+
+    /// Returns the shelves whose data must be somewhere else: those that are lost, and those
+    /// that should become empty.
+    fn lost_shelves(&self) -> BTreeSet<ShelfId> {
+        let mut lost = self.shelves.lost();
+        lost.extend(self.view().leaving.keys());
+        lost
     }
 }
 
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
-    /// Makes the copies that a chunk should have and hasn't, and forgets those that are lost
-    /// or in volumes that are damaged or abandoned once there are enough others. `written_ms`
-    /// is the time of the record. Returns whether there are enough now.
+    /// Makes the copies that a chunk should have and hasn't, and forgets those that are lost,
+    /// on shelves that should become empty, or in volumes that are damaged or abandoned once
+    /// there are enough others. `written_ms` is the time of the record. Returns whether there
+    /// are enough now.
     pub(crate) async fn chunk_repair(
         &self,
         owner: &ChunkOwner,
@@ -195,8 +205,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         self.shelves.presence(offset.shelf) != Presence::Lost && !self.is_broken(offset, written_ms)
     }
 
-    /// Whether a copy is in a volume that is gone, has some damage, or was left by a crash.
-    /// The copy itself may be fine then.
+    /// Whether a copy is in a volume that is gone, has some damage, or was left by a crash, or
+    /// on a shelf that should become empty. The copy itself may be fine then.
     fn is_broken(&self, offset: &Offset, written_ms: u64) -> bool {
         let volume = VolumeKey::from(*offset);
         let survey = self.survey.borrow();
@@ -204,6 +214,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         // One that was made after the list is not in it
         let is_gone = !is_listed && written_ms < survey.began_ms && !survey.written.contains(&volume);
         is_gone
+            || self.view().leaving.contains_key(&volume.shelf)
             || survey.is_abandoned(volume)
             || matches!(self.known.get(volume), Some(Known::Damaged { .. }))
     }
