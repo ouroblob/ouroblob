@@ -7,6 +7,7 @@ use ouroblob_catalog::Catalog;
 use ouroblob_catalog::GroupRecord;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Meta;
+use ouroblob_types::ShelfId;
 
 use crate::Compactor;
 use crate::Nodes;
@@ -16,6 +17,8 @@ use crate::presence::Presence;
 
 /// How often to look which nodes there are, and what can be deleted.
 const PAUSE_EVERY: Duration = Duration::from_secs(5);
+/// About how long it may take at most. The rest is for the next time.
+const PAUSE_LIMIT: Duration = Duration::from_secs(5);
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Looks which nodes and shelves there are now, and frees the space of what nothing has
@@ -37,20 +40,37 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
 
     /// Deletes what needs only the last look, and puts off what fails.
     async fn free_due(&self) {
+        let start = Instant::now();
         for volume in self.old_volumes() {
-            if self.is_due(volume.key) && self.shelves.presence(volume.key.shelf) == Presence::Here {
+            if self.is_due(volume.key) && self.can_ask(volume.key.shelf) {
                 self.volume_tend(&volume).await;
+            }
+            if start.elapsed() >= PAUSE_LIMIT {
+                return;
             }
         }
         let groups = self.survey.borrow().all_groups();
         for group in groups {
-            if self.is_group_due(&group) {
-                self.group_tend(&group).await;
+            if self.is_group_due(&group) && !self.group_tend(&group).await {
+                group.data.iter().for_each(|v| {
+                    self.known.put_off(VolumeKey { shelf: v.shelf, volume: v.volume });
+                });
+            }
+            if start.elapsed() >= PAUSE_LIMIT {
+                return;
             }
         }
     }
 
+    /// Whether a shelf is there, and its node can be expected to answer.
+    pub(crate) fn can_ask(&self, shelf: ShelfId) -> bool {
+        self.shelves.presence(shelf) == Presence::Here && self.nodes.can_read(shelf)
+    }
+
     fn is_group_due(&self, group: &GroupRecord) -> bool {
+        if group.volumes().any(|volume| !self.nodes.can_read(volume.shelf)) {
+            return false;
+        }
         let is_over = |known| matches!(known, Some(Known::Damaged { is_unused: true, .. }));
         let mut keys = group.data.iter().map(|v| VolumeKey { shelf: v.shelf, volume: v.volume });
         keys.all(|key| self.is_due(key) || is_over(self.known.get(key)))

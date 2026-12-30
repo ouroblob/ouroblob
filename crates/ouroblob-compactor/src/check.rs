@@ -40,7 +40,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 return;
             }
             // It may be deleted by now
-            if self.survey.borrow().volume(volume.key).is_none() {
+            if self.survey.borrow().volume(volume.key).is_none() || !self.can_ask(volume.key.shelf) {
                 continue;
             }
             match self.volume_check(&volume).await {
@@ -107,15 +107,17 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// blame.
     async fn piece_read(&self, volume: VolumeKey, range: Range<u64>) -> Result<Bytes, Error> {
         let mut attempt = 1;
+        // That something can't be read doesn't mean that the node can't do anything
+        let nodes = self.nodes.patient();
         let reason = loop {
-            match self.nodes.volume_read(volume, range.clone()).await {
+            match nodes.volume_read(volume, range.clone()).await {
                 Err(Error::Node(reason)) if attempt == ATTEMPTS => break reason,
                 Err(Error::Node(_)) => attempt += 1,
                 result => return result,
             }
             sleep(PAUSE).await;
         };
-        self.nodes.volume_list(volume.shelf).await?;
+        nodes.volume_list(volume.shelf).await?;
         Err(Error::Damaged { volume, reason })
     }
 }

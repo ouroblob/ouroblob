@@ -36,6 +36,10 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             Some(Known::Damaged { is_unused, .. }) => return is_unused,
             _ => {}
         }
+        // It would only take time
+        if !self.nodes.can_read(volume.key.shelf) {
+            return false;
+        }
         let usage = match self.volume_look(volume.key).await {
             Ok(usage) => usage,
             Err(error) => {

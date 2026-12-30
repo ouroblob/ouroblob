@@ -43,7 +43,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     pub(crate) async fn empty_all(&self) {
         for volume in &self.old_volumes() {
             self.step().await;
-            if !self.survey.borrow().is_free(volume.key) {
+            if !self.survey.borrow().is_free(volume.key) || !self.can_ask(volume.key.shelf) {
                 continue;
             }
             let Some(Known::Used { usage, .. }) = self.known.get(volume.key) else { continue };
