@@ -230,12 +230,6 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     pub(crate) fn is_saved(&self, volume: VolumeKey) -> bool {
         self.saved.borrow().get(&volume).is_some_and(|at| at.elapsed() < self.options.look_again)
     }
-
-    pub(crate) fn note_saved(&self, volume: VolumeKey) {
-        let mut saved = self.saved.borrow_mut();
-        saved.retain(|_, at| at.elapsed() < self.options.look_again);
-        saved.insert(volume, Instant::now());
-    }
 }
 
 fn key(volume: &GroupVolume) -> VolumeKey {

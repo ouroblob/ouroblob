@@ -136,7 +136,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         while places.len() < scheme.volumes() {
             places.push(node_pick(&nodes, &places, None, limit)?);
         }
-        Some(GroupWriter::new(&self.nodes, scheme, places, limit))
+        let (data, written) = (Vec::new(), Vec::new());
+        Some(GroupWriter { nodes: &self.nodes, scheme, places, limit, open: None, data, written })
     }
 
     /// Makes one group of what the first sources have, and removes those that are done.
@@ -158,7 +159,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 {
                     let mut chunks = pin!(self.source_chunks(source, &taken));
                     loop {
-                        let chunk = match timeout(writer.patience(), chunks.next()).await {
+                        // How long the open volume may still wait for it
+                        let idle = |open: &OpenVolume<_>| IDLE.saturating_sub(open.last.elapsed());
+                        let wait = writer.open.as_ref().map_or(IDLE, idle);
+                        let chunk = match timeout(wait, chunks.next()).await {
                             Ok(Some(chunk)) => chunk,
                             Ok(None) => break,
                             Err(_) => {
@@ -244,7 +248,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             return;
         }
         if !moves.may_pass {
-            self.note_saved(volume);
+            let mut saved = self.saved.borrow_mut();
+            saved.retain(|_, at| at.elapsed() < self.options.look_again);
+            saved.insert(volume, Instant::now());
         }
         let info = self.survey.borrow().volume(volume);
         if let Some(info) = info.filter(|info| info.closed_ms.is_some_and(|at| self.is_old(at))) {
@@ -373,11 +379,7 @@ struct OpenVolume<W> {
     last: Instant,
 }
 
-impl<'a, N: Nodes> GroupWriter<'a, N> {
-    pub(crate) fn new(nodes: &'a N, scheme: Scheme, places: Vec<NodeId>, limit: u64) -> Self {
-        Self { nodes, scheme, places, limit, open: None, data: Vec::new(), written: Vec::new() }
-    }
-
+impl<N: Nodes> GroupWriter<'_, N> {
     /// Writes a chunk, and returns where it will be. Nothing if the group is full.
     pub(crate) async fn chunk_write(&mut self, owner: Bytes, data: Bytes) -> Result<Option<Offset>, Error> {
         let size = data.len() as u64 + owner.len() as u64 + OVERHEAD;
@@ -417,28 +419,41 @@ impl<'a, N: Nodes> GroupWriter<'a, N> {
         let create = |node: &NodeId| self.nodes.volume_create(*node, VolumeKind::Parity, length);
         let mut parity = try_join_all(places.iter().map(create)).await?;
         let encoder = Encoder::new(self.scheme);
-        let mut checks: Vec<_> = self
-            .data
-            .iter()
-            .zip(mem::take(&mut self.written))
-            .map(|(volume, written)| Check::new(volume, written))
-            .collect();
+        // Reads the volumes for that, and checks that they have what was written to them, as
+        // parity of what is wrong would make it right for good
+        let damaged = |volume: &GroupVolume, reason| Error::Damaged { volume: key(volume), reason };
+        let parser = |volume: &GroupVolume| VolumeParser::new(volume.shelf, volume.volume, volume.length);
+        let mut parsers: Vec<_> = self.data.iter().map(parser).collect();
+        let mut written: Vec<_> = mem::take(&mut self.written).into_iter().map(Vec::into_iter).collect();
         let mut start = 0;
         while start < length {
             let end = length.min(start + PIECE);
             rate.take((end - start) * self.data.len() as u64).await;
             let read = |volume: &GroupVolume| self.nodes.volume_read(key(volume), start..end);
             let data = try_join_all(self.data.iter().map(read)).await?;
-            for (check, piece) in checks.iter_mut().zip(&data) {
-                check.add(start, piece)?;
+            for (number, volume) in self.data.iter().enumerate() {
+                // Behind the end of the volume there are zeros
+                let left = usize::try_from(volume.length.saturating_sub(start)).unwrap_or(usize::MAX);
+                parsers[number].push(&data[number][..left.min(data[number].len())]);
+                let next = |parser: &mut VolumeParser| {
+                    parser.next_chunk().map_err(|error| damaged(volume, error.to_string()))
+                };
+                while let Some(chunk) = next(&mut parsers[number])? {
+                    if written[number].next() != Some((chunk.offset.position, chunk.crc)) {
+                        return Err(damaged(volume, format!("the chunk at {} is another one", chunk.offset)));
+                    }
+                }
             }
             let pieces = encoder.encode(&data.iter().map(|piece| &piece[..]).collect::<Vec<_>>())?;
             let write = parity.iter_mut().zip(pieces).map(|(volume, piece)| volume.bytes_write(piece.into()));
             try_join_all(write).await?;
             start = end;
         }
-        // Parity of what is wrong would make it right for good
-        checks.iter().try_for_each(Check::finish)?;
+        for (number, volume) in self.data.iter().enumerate() {
+            if !parsers[number].is_done() || !written[number].as_slice().is_empty() {
+                return Err(damaged(volume, "something is missing".to_owned()));
+            }
+        }
         let parity = try_join_all(parity.into_iter().map(close)).await?;
         Ok(GroupRecord { id: Uuid::new_v4(), created_ms: now_ms(), data: self.data, parity })
     }
@@ -451,11 +466,6 @@ impl<'a, N: Nodes> GroupWriter<'a, N> {
         Ok(())
     }
 
-    /// Returns how long the open volume may still wait for its next chunk.
-    pub(crate) fn patience(&self) -> Duration {
-        self.open.as_ref().map_or(IDLE, |open| IDLE.saturating_sub(open.last.elapsed()))
-    }
-
     /// Ends the volume that is open, if there is one.
     pub(crate) async fn volume_close(&mut self) -> Result<(), Error> {
         if let Some(open) = self.open.take() {
@@ -463,42 +473,6 @@ impl<'a, N: Nodes> GroupWriter<'a, N> {
             self.written.push(open.chunks);
         }
         Ok(())
-    }
-}
-
-/// Checks that a volume has what was written to it, when it is read again.
-struct Check {
-    volume: VolumeKey,
-    length: u64,
-    parser: VolumeParser,
-    written: std::vec::IntoIter<Written>,
-}
-
-impl Check {
-    fn new(volume: &GroupVolume, written: Vec<Written>) -> Self {
-        let parser = VolumeParser::new(volume.shelf, volume.volume, volume.length);
-        Self { volume: key(volume), length: volume.length, parser, written: written.into_iter() }
-    }
-
-    /// Adds the bytes from `start` on. Behind the end of the volume there are zeros.
-    fn add(&mut self, start: u64, bytes: &[u8]) -> Result<(), Error> {
-        let left = usize::try_from(self.length.saturating_sub(start)).unwrap_or(usize::MAX);
-        self.parser.push(&bytes[..left.min(bytes.len())]);
-        while let Some(chunk) = self.parser.next_chunk().map_err(|error| self.damaged(error.to_string()))? {
-            if self.written.next() != Some((chunk.offset.position, chunk.crc)) {
-                return Err(self.damaged(format!("the chunk at {} is another one", chunk.offset)));
-            }
-        }
-        Ok(())
-    }
-
-    fn finish(&self) -> Result<(), Error> {
-        let is_all = self.parser.is_done() && self.written.as_slice().is_empty();
-        if is_all { Ok(()) } else { Err(self.damaged("something is missing".to_owned())) }
-    }
-
-    fn damaged(&self, reason: String) -> Error {
-        Error::Damaged { volume: self.volume, reason }
     }
 }
 
