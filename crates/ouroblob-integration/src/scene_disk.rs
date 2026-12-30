@@ -21,6 +21,7 @@ pub(crate) const SETTLE: Duration = Duration::from_secs(60);
 /// A disk that takes longer counts as failing.
 const PATIENCE: Duration = Duration::from_secs(11);
 const EIO: i32 = 5;
+const ENOENT: i32 = 2;
 
 /// A disk of the node of a [`Scene`](crate::Scene), and what has happened to it.
 #[derive(Debug)]
@@ -86,11 +87,12 @@ impl SceneDisk {
         if !self.armed.borrow().is_empty() {
             return;
         }
+        // The node may notice before it is done
+        self.taken.set(self.taken.get() || missing);
         let plugged = async || plug(self.dir, self.number.into(), self.kind).await;
-        let done = if missing { unplug(self.dir).await } else { plugged().await };
+        let done = if missing { unplug(self.dir, self.number.into()).await } else { plugged().await };
         done.expect("the disk works");
         self.missing.set(missing);
-        self.taken.set(self.taken.get() || missing);
         self.disturb(Duration::ZERO);
     }
 
@@ -174,8 +176,10 @@ impl SceneDisk {
             // A measurement tells its first error, and removes its file after it
             let first = !(last_failed && op.kind == DiskOp::Unlink);
             last_failed = matches!(op.result, Some(Err(_)));
+            // It may just have been unplugged
+            let gone = op.kind == DiskOp::Open && op.result == Some(Err(ENOENT));
             first
-                && op.result == Some(Err(EIO))
+                && (gone || op.result == Some(Err(EIO)))
                 && op.at >= self.process_since.get()
                 && op.at + PATIENCE <= elapsed()
         })
