@@ -66,7 +66,7 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
     ///
     /// When there is no such bucket, or the catalog fails.
     pub async fn bucket_get(&self, bucket: &str) -> Result<Bucket, Error> {
-        let record = self.bucket_find(bucket, Read::Fresh).await?;
+        let record = self.bucket_find(bucket, Read::Cached).await?;
         Ok(Bucket::new(bucket.to_owned(), &record))
     }
 
@@ -95,7 +95,7 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
     ///
     /// When there is no such bucket or object, or the catalog fails.
     pub async fn object_head(&self, bucket: &str, name: &str) -> Result<Object, Error> {
-        Ok(self.object_find(bucket, name).await?.into())
+        Ok(self.object_find(bucket, name, Read::Cached).await?.into())
     }
 
     /// Asks the store of the catalog what is known about an object, and remembers that.
@@ -155,10 +155,16 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
         Ok(found.ok_or_else(|| ouroblob_catalog::Error::NoSuchBucket { bucket: bucket.to_owned() })?)
     }
 
-    pub(crate) async fn object_find(&self, bucket: &str, name: &str) -> Result<ObjectRecord, Error> {
-        if let Some(object) = self.catalog.object_get(bucket, name, Read::Fresh).await? {
+    pub(crate) async fn object_find(
+        &self,
+        bucket: &str,
+        name: &str,
+        read: Read,
+    ) -> Result<ObjectRecord, Error> {
+        if let Some(object) = self.catalog.object_get(bucket, name, read).await? {
             return Ok(object);
         }
+        // That something isn't there always comes from the store
         self.bucket_find(bucket, Read::Fresh).await?;
         Err(Error::NoSuchObject { bucket: bucket.to_owned(), name: name.to_owned() })
     }

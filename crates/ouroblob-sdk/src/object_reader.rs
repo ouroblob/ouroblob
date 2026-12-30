@@ -4,6 +4,7 @@ use std::mem::replace;
 use bytes::Bytes;
 use futures_util::FutureExt;
 use ouroblob_catalog::Catalog;
+use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
 use ouroblob_proto::MAX_CHUNK;
 
@@ -51,14 +52,19 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Client<C, K> {
         name: &str,
         options: ReaderOptions,
     ) -> Result<ObjectReader<C, K>, Error> {
-        let mut record = self.object_find(bucket, name).await?;
+        let (mut record, mut is_fresh) = (self.object_find(bucket, name, Read::Cached).await?, false);
         loop {
             let size = record.size;
             let range = match &options.range {
-                None => 0..size,
-                Some(range) => range.resolve(size).ok_or(Error::OutsideRange { size })?,
+                None => Some(0..size),
+                Some(range) => range.resolve(size),
             };
-            if let Some(plan) = ReadPlan::new(&*self.catalog, bucket, name, &record, range).await? {
+            if range.is_none() && is_fresh {
+                return Err(Error::OutsideRange { size });
+            }
+            if let Some(range) = range
+                && let Some(plan) = ReadPlan::new(&*self.catalog, bucket, name, &record, range).await?
+            {
                 let (client, object) = (self.clone(), record.into());
                 return Ok(ObjectReader {
                     client,
@@ -71,9 +77,9 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Client<C, K> {
                     has_failed: false,
                 });
             }
-            // Another one is there now, or none
-            let last = replace(&mut record, self.object_find(bucket, name).await?);
-            if last.id == record.id {
+            // Another one is there now, or none, or only this process didn't know it
+            let last = replace(&mut record, self.object_find(bucket, name, Read::Fresh).await?);
+            if replace(&mut is_fresh, true) && last.id == record.id {
                 return Err(Error::Gone);
             }
         }

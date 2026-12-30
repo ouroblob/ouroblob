@@ -65,7 +65,7 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
         let (etag, condition) = (etag.into(), Condition::of(condition));
         self.catalog.upload_complete(bucket, name, *id, parts, etag, checksum, condition).await?;
         // If somebody has replaced it already, that is what is there now
-        let object = self.catalog.object_get(bucket, name, Read::Fresh).await?;
+        let object = self.catalog.object_get(bucket, name, Read::Cached).await?;
         Ok(object.ok_or(Error::Gone)?.into())
     }
 

@@ -16,9 +16,6 @@ use crate::chunk_source::ChunkSource;
 
 /// How many parts to look up at once.
 const LOOKUPS: usize = 128;
-/// Up to so many parts are remembered for the next reader. More of them would only push
-/// out what others need.
-const MAX_CACHED: usize = 100;
 
 /// Some bytes of a chunk.
 #[derive(Clone, Debug)]
@@ -58,10 +55,9 @@ impl ReadPlan {
             }
             Contents::Parts { upload, parts } => {
                 let parts: Vec<_> = cut(parts.clone(), |part| part.size, range).collect();
-                let read = if parts.len() <= MAX_CACHED { Read::Cached } else { Read::Fresh };
                 let find = async |(_, part, range)| {
                     let source = ChunkSource::Part { upload: *upload, part };
-                    let chunks = source.chunks(catalog, read).await?;
+                    let chunks = source.chunks(catalog, Read::Cached).await?;
                     Ok::<_, Error>(chunks.map(|chunks| (source, chunks, range)))
                 };
                 let parts: Vec<_> = stream::iter(parts).map(find).buffered(LOOKUPS).try_collect().await?;
