@@ -2,8 +2,10 @@ use std::time::Duration;
 use std::time::Instant;
 
 use ouroblob_catalog::Catalog;
+use ouroblob_catalog::Condition;
 use ouroblob_catalog::Contents;
 use ouroblob_catalog::Groups;
+use ouroblob_catalog::NewObject;
 use ouroblob_catalog::OxiaCatalog;
 use ouroblob_catalog::Read;
 use ouroblob_compactor::Compactor;
@@ -12,12 +14,16 @@ use ouroblob_compactor::GrpcNodes;
 use ouroblob_compactor::Numbers;
 use ouroblob_meta::Cluster as _;
 use ouroblob_meta::OxiaMeta;
+use ouroblob_sdk::OxiaClient;
+use ouroblob_sdk::ReaderOptions;
 use ouroblob_types::Offset;
+use ouroblob_types::ShelfId;
 use rustix::process::Signal;
 
 use crate::cluster::Cluster;
 use crate::stored::BUCKET;
 use crate::stored::check;
+use crate::stored::read_all;
 use crate::stored::write;
 
 const NODES: usize = 7;
@@ -38,6 +44,24 @@ async fn offsets(catalog: &OxiaCatalog, size: usize) -> Vec<Vec<Offset>> {
     let object = catalog.object_get(BUCKET, &size.to_string(), Read::Fresh).await.expect("Oxia works");
     let Contents::Chunks(chunks) = object.expect("it is there").contents else { panic!("it has parts") };
     chunks.into_iter().map(|chunk| chunk.offsets).collect()
+}
+
+/// Checks that what is restored from the group of a lost shelf isn't given to an object
+/// whose chunk was another one at the same place.
+async fn check_other_chunk(client: &OxiaClient, catalog: &OxiaCatalog, lost: ShelfId) {
+    let objects = catalog.object_list(BUCKET, "", "", "", usize::MAX).await.expect("Oxia works").objects;
+    let chunks = objects.into_iter().filter_map(|(_, object)| match object.contents {
+        Contents::Chunks(chunks) => Some(chunks),
+        Contents::Parts { .. } => None,
+    });
+    let chunk = chunks.flatten().find(|chunk| chunk.offsets.iter().all(|offset| offset.shelf == lost));
+    let mut chunk = chunk.expect("the shelf had one that is in a group");
+    chunk.crc32c ^= 1;
+    let object = NewObject { size: chunk.length, chunks: vec![chunk], ..NewObject::default() };
+    catalog.object_commit(BUCKET, "other", object, Condition::None).await.expect("Oxia works");
+    let reader = client.object_reader(BUCKET, "other", ReaderOptions::default()).await.expect("it is there");
+    assert!(read_all(reader).await.is_err(), "its chunk is gone");
+    client.object_delete(BUCKET, "other", None).await.expect("Oxia works");
 }
 
 /// Makes rounds until it is done.
@@ -116,6 +140,7 @@ async fn test_old_data_takes_less_space_and_survives_a_lost_node() {
     for size in kept {
         check(&client, *size).await;
     }
+    check_other_chunk(&client, &catalog, lost).await;
     let is_restored = async |_: &Numbers| {
         for size in kept {
             if offsets(&catalog, *size).await.iter().flatten().any(|offset| offset.shelf == lost) {
