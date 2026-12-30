@@ -4,6 +4,7 @@ use ouroblob_types::Offset;
 use ouroblob_types::Uuid;
 
 use crate::BucketRecord;
+use crate::Chunk;
 use crate::ChunkOwner;
 use crate::Error;
 use crate::NewObject;
@@ -276,6 +277,14 @@ pub trait Catalog {
     ///
     /// When the store fails.
     async fn chunk_is_used(&self, owner: &ChunkOwner, offset: Offset) -> Result<bool, Error>;
+
+    /// Returns the chunk that has a copy at `offset`, with all its copies, if the owner
+    /// has one: see [`Self::chunk_is_used`].
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    async fn chunk_find(&self, owner: &ChunkOwner, offset: Offset) -> Result<Option<Chunk>, Error>;
 
     /// Changes where the copies of a chunk are, from `old` to `new`. Returns whether
     /// the owner has a chunk with exactly the copies `new` now. If not, it has none

@@ -9,12 +9,14 @@ use crate::ChunkOwner;
 use crate::Contents;
 use crate::Error;
 use crate::RecordCatalog;
+use crate::encoding::PartVersion;
 use crate::encoding::encode_object;
 use crate::encoding::encode_part;
 use crate::key;
 
-fn lists(chunks: &[Chunk], offset: Offset) -> bool {
-    chunks.iter().any(|chunk| chunk.offsets.contains(&offset))
+/// Returns the chunk that has a copy there.
+fn chunk_at(chunks: &[Chunk], offset: Offset) -> Option<&Chunk> {
+    chunks.iter().find(|chunk| chunk.offsets.contains(&offset))
 }
 
 /// What a record has to do with a chunk whose copies are to change.
@@ -42,24 +44,27 @@ fn move_chunk<'a>(chunks: impl Iterator<Item = &'a mut Chunk>, old: &[Offset], n
 }
 
 impl<S: Meta + Records> RecordCatalog<S> {
-    pub(crate) async fn chunk_is_used(&self, owner: &ChunkOwner, offset: Offset) -> Result<bool, Error> {
+    pub(crate) async fn chunk_find(
+        &self,
+        owner: &ChunkOwner,
+        offset: Offset,
+    ) -> Result<Option<Chunk>, Error> {
         let key = owner.as_str();
         let Some((upload, number)) = key::parse_part(key) else {
             let found = self.object_find(key).await?.map(|found| found.object.contents);
-            return Ok(matches!(found, Some(Contents::Chunks(chunks)) if lists(&chunks, offset)));
+            let Some(Contents::Chunks(chunks)) = found else { return Ok(None) };
+            return Ok(chunk_at(&chunks, offset).cloned());
         };
-        let Some((part, _)) = self.part_find(key).await? else { return Ok(false) };
-        if !part.versions.iter().any(|version| lists(&version.record.part.chunks, offset)) {
-            return Ok(false);
-        }
+        let Some((part, _)) = self.part_find(key).await? else { return Ok(None) };
+        let in_version = |version: &PartVersion| chunk_at(&version.record.part.chunks, offset).cloned();
+        let Some(chunk) = part.versions.iter().find_map(in_version) else { return Ok(None) };
         // The upload first: it only goes away once the object is there
         if self.upload_find(&part.object, upload).await?.is_some() {
-            return Ok(true);
+            return Ok(Some(chunk));
         }
         let found = self.object_find(&part.object).await?.map(|found| found.object);
         let etag = found.as_ref().and_then(|object| object.part_etag(upload, number));
-        let version = etag.and_then(|etag| part.sealed(etag));
-        Ok(version.is_some_and(|version| lists(&version.record.part.chunks, offset)))
+        Ok(etag.and_then(|etag| part.sealed(etag)).and_then(in_version))
     }
 
     pub(crate) async fn chunk_replace(

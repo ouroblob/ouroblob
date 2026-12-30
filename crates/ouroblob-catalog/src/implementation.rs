@@ -12,6 +12,7 @@ use ouroblob_types::Uuid;
 
 use crate::BucketRecord;
 use crate::Catalog;
+use crate::Chunk;
 use crate::ChunkOwner;
 use crate::Condition;
 use crate::Error;
@@ -155,7 +156,11 @@ impl<S: Meta + Records> Catalog for RecordCatalog<S> {
     }
 
     async fn chunk_is_used(&self, owner: &ChunkOwner, offset: Offset) -> Result<bool, Error> {
-        self.chunk_is_used(owner, offset).await
+        Ok(self.chunk_find(owner, offset).await?.is_some())
+    }
+
+    async fn chunk_find(&self, owner: &ChunkOwner, offset: Offset) -> Result<Option<Chunk>, Error> {
+        self.chunk_find(owner, offset).await
     }
 
     async fn chunk_replace(&self, owner: &ChunkOwner, old: &[Offset], new: &[Offset]) -> Result<bool, Error> {
