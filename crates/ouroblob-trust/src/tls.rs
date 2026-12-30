@@ -88,3 +88,7 @@ impl Trust {
         Some(ServerTlsConfig::new().certificate_provider(tls.store.clone()))
     }
 }
+
+#[cfg(test)]
+#[path = "tests/tls.rs"]
+mod tests;

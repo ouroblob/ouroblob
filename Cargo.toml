@@ -55,6 +55,7 @@ oxia-client = "0.3.1"
 percent-encoding = "2"
 prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
 quick-xml = { version = "0.41", features = ["serialize"] }
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
 rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
 rusty_erasure = "0.4.5"
 serde = { version = "1", features = ["derive"] }

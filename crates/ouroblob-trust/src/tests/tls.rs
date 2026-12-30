@@ -1,0 +1,124 @@
+use std::iter::repeat_n;
+use std::net::SocketAddr;
+
+use grpc_compio::Code;
+use grpc_compio::Status;
+use grpc_compio::client::Endpoint;
+use grpc_compio::server::Call;
+use grpc_compio::server::Server;
+use grpc_compio::server::Service;
+use grpc_compio::server::Slots;
+use grpc_compio::server::SlotsHandle;
+use ouroblob_proto::replica::VolumeListRequest;
+use ouroblob_proto::replica::replica_client::ReplicaClient;
+use ouroblob_types::NodeId;
+use rcgen::BasicConstraints;
+use rcgen::CertificateParams;
+use rcgen::CertifiedIssuer;
+use rcgen::IsCa;
+use rcgen::KeyPair;
+
+use super::*;
+use crate::Secrets;
+
+const NODE: NodeId = NodeId::new(7);
+
+type Ca = CertifiedIssuer<'static, KeyPair>;
+
+fn ca() -> Ca {
+    let mut params = CertificateParams::default();
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    CertifiedIssuer::self_signed(params, KeyPair::generate().expect("a key")).expect("signs it")
+}
+
+/// Makes a certificate for `name` that `signer` signs, of a part that trusts `trusted`.
+fn certificates(signer: &Ca, trusted: &Ca, name: &str) -> Certificates {
+    let key = KeyPair::generate().expect("a key");
+    let params = CertificateParams::new([name.to_owned()]).expect("a name");
+    let certificate = params.signed_by(&key, signer).expect("signs it");
+    Certificates {
+        ca: trusted.pem().into(),
+        certificate: certificate.pem().into(),
+        key: key.serialize_pem().into(),
+    }
+}
+
+/// Trusts those with this certificate and the secret of the tests.
+fn trust(certificates: Certificates) -> Trust {
+    let secret = Some(repeat_n('a', 32).collect());
+    Trust::new(Secrets { secret, ..Secrets::default() }).with_tls(certificates).expect("they are right")
+}
+
+/// Answers without a message.
+struct Nothing;
+
+impl Service for Nothing {
+    async fn call(&self, _: Call) -> Status {
+        Status::ok("")
+    }
+}
+
+async fn node(trust: Trust) -> (SlotsHandle<()>, SocketAddr) {
+    let slots = Slots::new("node", 1)
+        .add_server(move |_| {
+            let tls = trust.server_tls().expect("there are certificates");
+            let listen = "127.0.0.1:0".parse().expect("an address");
+            let server = Server::builder().listen(listen).tls_config(tls).expect("they are right");
+            let mut server = server.interceptor(trust.guard(NODE));
+            server.add_service_named("ouroblob.replica.v1.Replica", Nothing)
+        })
+        .serve();
+    slots.ready().await.expect("starts");
+    let address = slots.local_addrs()[0];
+    (slots, address)
+}
+
+/// Calls the node over a new connection.
+async fn call(trust: &Trust, endpoint: Endpoint) -> Result<(), Status> {
+    let client = ReplicaClient::new(endpoint.connect_lazy().interceptor(trust.caller(NODE)));
+    let mut answer = client.volume_list(VolumeListRequest::default()).await?.into_inner();
+    assert_eq!(answer.message().await?, None);
+    Ok(())
+}
+
+#[compio::test]
+async fn test_both_sides_need_a_certificate_of_the_cluster() {
+    let (ours, other) = (ca(), ca());
+    let (_node, address) = node(trust(certificates(&ours, &ours, "127.0.0.1"))).await;
+    let address = address.to_string();
+
+    let good = trust(certificates(&ours, &ours, "gateway"));
+    call(&good, good.endpoint(&address).expect("an address")).await.expect("all is right");
+    // The names of nodes count
+    let port = address.rsplit_once(':').expect("it has a port").1;
+    let by_name = good.endpoint(&format!("localhost:{port}")).expect("an address");
+    call(&good, by_name).await.expect_err("the certificate has another name");
+
+    // The node doesn't know the CA of the caller, or the caller that of the node
+    for wrong in [certificates(&other, &ours, "gateway"), certificates(&ours, &other, "gateway")] {
+        let wrong = trust(wrong);
+        call(&wrong, wrong.endpoint(&address).expect("an address")).await.expect_err("they are strangers");
+    }
+    // Without TLS
+    let plain = Endpoint::from_shared(format!("http://{address}")).expect("an address").proxy(None);
+    let error = call(&good, plain).await.expect_err("it isn't encrypted");
+    assert_eq!(error.code(), Code::Unavailable, "{error}");
+}
+
+#[compio::test]
+async fn test_new_certificates_count_at_once() {
+    let (old, new) = (ca(), ca());
+    let ours = trust(certificates(&old, &old, "127.0.0.1"));
+    let (_node, address) = node(ours.clone()).await;
+    let caller = trust(certificates(&new, &new, "gateway"));
+    let endpoint = || caller.endpoint(&address.to_string()).expect("an address");
+    call(&caller, endpoint()).await.expect_err("they are strangers");
+
+    // A key that belongs to another certificate changes nothing
+    let mixed = Certificates { key: certificates(&new, &new, "a").key, ..certificates(&new, &new, "a") };
+    let _ = ours.set_certificates(mixed).expect_err("they don't belong together");
+    call(&caller, endpoint()).await.expect_err("they are still strangers");
+
+    ours.set_certificates(certificates(&new, &new, "127.0.0.1")).expect("they are right");
+    call(&caller, endpoint()).await.expect("they know each other now");
+}
