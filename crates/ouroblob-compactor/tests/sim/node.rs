@@ -39,6 +39,8 @@ pub struct Node {
     running: RefCell<Option<Rc<Running>>>,
     /// The connection to the store of the last process.
     session: RefCell<Option<MemoryMeta>>,
+    /// The volume that the last process has left open.
+    left_open: Cell<Option<VolumeId>>,
     pub free_bytes: Cell<u64>,
 }
 
@@ -51,8 +53,9 @@ pub struct Running {
 impl Node {
     /// Makes a node that doesn't run yet.
     pub fn new(id: u64, store: &MemoryStore) -> Self {
-        let (running, session) = Default::default();
-        Self { id: NodeId::new(id), store: store.clone(), running, session, free_bytes: Cell::new(1 << 40) }
+        let (running, session, left_open) = Default::default();
+        let free_bytes = Cell::new(1 << 40);
+        Self { id: NodeId::new(id), store: store.clone(), running, session, left_open, free_bytes }
     }
 
     pub fn shelf_id(&self) -> ShelfId {
@@ -82,20 +85,21 @@ impl Node {
 
     /// Ends the process, which leaves its volume open, and its claims.
     pub fn kill(&self) {
-        self.running.take();
+        if let Some(running) = self.running.take() {
+            // Unless it is just about to be written to
+            let open = running.open.try_lock();
+            self.left_open.set(open.and_then(|open| Some(open.as_ref()?.id())));
+        }
     }
 
-    /// Leaves half a chunk at the end of the last volume, which was left open, as a power
-    /// cut can do. The node must not run. Returns the volume, if there is one.
+    /// Leaves half a chunk at the end of the volume that was left open, as a power cut can do. The node must not run. Returns the volume, if there is one.
     pub async fn tear(&self) -> Option<VolumeId> {
-        let volumes = compio::fs::read_dir(format!("{}/volumes", self.dir())).await.expect("lists them");
-        let number = |name: &str| name.strip_suffix(".vol")?.parse::<u64>().ok();
-        let last = volumes.filter_map(|entry| number(entry.file_name().to_str()?)).max()?;
-        let path = format!("{}/volumes/{last}.vol", self.dir());
+        let left = self.left_open.take()?;
+        let path = format!("{}/volumes/{left}.vol", self.dir());
         let mut file = compio::fs::OpenOptions::new().write(true).open(path).await.expect("opens it");
         let len = file.metadata().await.expect("has a length").len();
         file.write_all_at(vec![7; 1000], len).await.0.expect("writes it");
-        Some(VolumeId::new(last))
+        Some(left)
     }
 
     /// Lets the store forget the process.
