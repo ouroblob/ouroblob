@@ -9,6 +9,7 @@ Mount each disk, with ext4 or XFS, in a folder of its own, such as `/ouroblob/di
 
 ```toml
 id = 1                                # no other node may have the same
+zone = "a"                            # copies go to different zones: all are in the same one if left out
 dir = "/ouroblob"
 
 [oxia]
