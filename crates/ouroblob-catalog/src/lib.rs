@@ -7,6 +7,7 @@ mod catalog;
 mod encoding;
 mod error;
 mod key;
+mod object;
 mod owner;
 mod record;
 mod record_catalog;
