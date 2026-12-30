@@ -8,6 +8,7 @@ use bytes::Bytes;
 use compio::buf::BufResult;
 use compio::io::AsyncReadAtExt;
 use compio::io::AsyncWriteAtExt;
+use compio::time::sleep;
 use compio_sim::rand::below;
 use compio_sim::rand::chance;
 use futures_util::lock::Mutex;
@@ -19,8 +20,10 @@ use ouroblob_meta::DiskStats;
 use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MemoryStore;
 use ouroblob_meta::Meta;
+use ouroblob_meta::NewShelf;
 use ouroblob_meta::NodeRecord;
 use ouroblob_meta::NodeStats;
+use ouroblob_meta::ShelfState;
 use ouroblob_shelf::Shelf;
 use ouroblob_shelf::ShelfOptions;
 use ouroblob_shelf::Volume;
@@ -58,6 +61,8 @@ pub struct Node {
     unsynced: RefCell<Vec<(Instant, u64)>>,
     /// Where that begins.
     synced: Cell<u64>,
+    /// Whether it knows that its shelf should become empty.
+    is_closed: Cell<bool>,
 }
 
 /// What doesn't work on a node that is there.
@@ -81,9 +86,10 @@ impl Node {
     pub fn new(id: u64, store: &MemoryStore) -> Self {
         let (running, session, left_open) = Default::default();
         let (free_bytes, sick) = (Cell::new(1 << 40), Cell::default());
-        let (unsynced, synced) = Default::default();
+        let (unsynced, synced, is_closed) = Default::default();
         let store = store.clone();
-        Self { id: NodeId::new(id), store, running, session, left_open, free_bytes, sick, unsynced, synced }
+        let id = NodeId::new(id);
+        Self { id, store, running, session, left_open, free_bytes, sick, unsynced, synced, is_closed }
     }
 
     pub fn shelf_id(&self) -> ShelfId {
@@ -101,15 +107,64 @@ impl Node {
         let options = ShelfOptions { id, uuid, disk: Disk::Ssd, create: true };
         let shelf = Shelf::open(self.dir(), options).await.expect("opens it");
         let session = self.store.connect();
+        let new = NewShelf {
+            uuid,
+            disk: Disk::Ssd,
+            zone: String::new(),
+            capacity_bytes: 1 << 40,
+            filesystem: String::new(),
+            device: String::new(),
+            serial: String::new(),
+        };
+        let record = session.shelf_register(new).await.expect("the store works");
+        assert_eq!(record.id, id, "they are started in the order of their ids");
+        if record.state == ShelfState::Registered {
+            session.shelf_set_state(uuid, record.state, ShelfState::Active).await.expect("it is new");
+        }
+        self.is_closed.set(matches!(record.state, ShelfState::Draining | ShelfState::Drained));
         let (data_address, replica_address) = (self.id.to_string(), self.id.to_string());
         let record = NodeRecord { data_address, replica_address, ..NodeRecord::default() };
         session.node_claim(self.id, record).await.expect("is free");
         session.shelf_claim(id, self.id).await.expect("is free");
-        let ssd =
-            DiskStats { shelves: 1, writable: 1, total_bytes: 1 << 40, free_bytes: self.free_bytes.get() };
-        session.node_report(self.id, NodeStats { ssd, ..NodeStats::default() }).await.expect("has it");
         self.session.replace(Some(session));
+        self.report().await;
         self.running.replace(Some(Rc::new(Running { shelf, open: Mutex::default() })));
+    }
+
+    /// Tells the store how much room there is.
+    async fn report(&self) {
+        let writable = u32::from(!self.is_closed.get());
+        let ssd = DiskStats { shelves: 1, writable, total_bytes: 1 << 40, free_bytes: self.free_bytes.get() };
+        let session = self.session.borrow().clone();
+        if let Some(session) = session {
+            session.node_report(self.id, NodeStats { ssd, ..NodeStats::default() }).await.expect("has it");
+        }
+    }
+
+    pub async fn state(&self) -> ShelfState {
+        let uuid = Uuid::from_u128(self.id.get().into());
+        self.store.connect().shelf_find(uuid).await.expect("the store works").expect("it was started").state
+    }
+
+    /// Changes the state of the shelf. The node finds out about it a while later, if it runs.
+    pub async fn change_state(&self, to: ShelfState) {
+        let uuid = Uuid::from_u128(self.id.get().into());
+        let from = self.state().await;
+        self.store.connect().shelf_set_state(uuid, from, to).await.expect("nobody else changes it");
+        sleep(Duration::from_millis(below(5000))).await;
+        self.is_closed.set(to != ShelfState::Active);
+        self.report().await;
+        if to != ShelfState::Active {
+            self.close().await;
+        }
+    }
+
+    /// Returns the shelf, if it gets new data.
+    pub fn open_shelf(&self) -> Result<Rc<Running>, Error> {
+        if self.is_closed.get() {
+            return Err(Error::Node(format!("node {} has no shelf for that", self.id)));
+        }
+        self.running()
     }
 
     /// Ends the process, which leaves its volume open, and its claims.
@@ -244,7 +299,7 @@ impl Node {
 
     /// Writes a chunk. It is on disk already only if it `is_synced`.
     pub async fn write(&self, owner: Bytes, data: Bytes, is_synced: bool) -> Result<Offset, Error> {
-        let running = self.running()?;
+        let running = self.open_shelf()?;
         let mut open = running.open.lock().await;
         if let Some(full) = open.take_if(|volume| volume.len() >= FULL) {
             full.close().await.map_err(failed)?;
