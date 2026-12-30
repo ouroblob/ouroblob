@@ -3,6 +3,7 @@
 #![allow(dead_code, reason = "what uses it is still to come")]
 
 mod error;
+mod grpc_nodes;
 mod node_clients;
 mod nodes;
 mod options;
@@ -10,6 +11,7 @@ mod rate;
 mod volume;
 
 pub use error::Error;
+pub use grpc_nodes::GrpcNodes;
 pub use nodes::Nodes;
 pub use options::CompactorOptions;
 pub use volume::ListedChunk;
