@@ -93,3 +93,7 @@ fn write_part(object: &Object, part: &ObjectPart, call: &Call<'_>, headers: &mut
         headers.insert("x-amz-checksum-type", HeaderValue::from_static(whole.kind()));
     }
 }
+
+#[cfg(test)]
+#[path = "tests/part_get.rs"]
+mod tests;
