@@ -8,6 +8,7 @@ use grpc_compio::client::Channel;
 use grpc_compio::client::Endpoint;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::NodeRecord;
+use ouroblob_proto::MAX_FRAME;
 use ouroblob_proto::MAX_MESSAGE;
 use ouroblob_proto::ouroblob_client::OuroblobClient;
 use ouroblob_proto::replica::replica_client::ReplicaClient;
@@ -74,7 +75,8 @@ impl<K: Cluster> NodeClients<K> {
         let endpoint = Endpoint::from_shared(format!("http://{address}"))
             .map_err(|error| Error::Node(format!("wrong address {address:?}: {error}")))?;
         // Nodes are reached directly, whatever the environment says
-        let channel = endpoint.connect_timeout(CONNECT_TIMEOUT).proxy(None).connect_lazy();
+        let channel =
+            endpoint.connect_timeout(CONNECT_TIMEOUT).max_frame_size(MAX_FRAME).proxy(None).connect_lazy();
         channels.insert(address.to_owned(), channel.clone());
         Ok(channel)
     }

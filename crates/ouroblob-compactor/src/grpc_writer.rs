@@ -16,6 +16,7 @@ use ouroblob_proto::replica::volume_write_response::Part as Answer;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use ouroblob_types::VolumeId;
+use ouroblob_types::crc32c;
 
 use crate::Error;
 use crate::VolumeKey;
@@ -81,7 +82,7 @@ impl VolumeWriter for GrpcWriter {
     }
 
     async fn chunk_write(&mut self, owner: Bytes, data: Bytes) -> Result<Offset, Error> {
-        let crc32c = crc32c::crc32c(&data);
+        let crc32c = crc32c(&data);
         self.send(Part::Chunk(WriteChunk { owner, data, crc32c })).await?;
         let Answer::Position(position) = self.answer().await? else { return Err(unexpected()) };
         let VolumeKey { shelf, volume } = self.volume;
@@ -89,7 +90,7 @@ impl VolumeWriter for GrpcWriter {
     }
 
     async fn bytes_write(&mut self, data: Bytes) -> Result<(), Error> {
-        self.send(Part::Bytes(WriteBytes { crc32c: crc32c::crc32c(&data), data })).await
+        self.send(Part::Bytes(WriteBytes { crc32c: crc32c(&data), data })).await
     }
 
     async fn close(mut self) -> Result<u64, Error> {

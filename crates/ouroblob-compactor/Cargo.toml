@@ -13,7 +13,6 @@ workspace = true
 
 [dependencies]
 bytes.workspace = true
-crc32c.workspace = true
 futures-channel = { workspace = true, features = ["sink"] }
 futures-util = { workspace = true, features = ["sink"] }
 grpc-compio.workspace = true
@@ -36,3 +35,4 @@ compio-dst = { workspace = true, features = ["time"] }
 [target.'cfg(compio_sim)'.dev-dependencies]
 compio-dst = { workspace = true, features = ["macros"] }
 compio-sim.workspace = true
+crc32c.workspace = true
