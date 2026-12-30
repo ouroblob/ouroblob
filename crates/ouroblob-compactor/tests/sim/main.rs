@@ -16,6 +16,7 @@ mod many_losses;
 mod node;
 mod nodes;
 mod other_chunk;
+mod power_cut;
 mod quiet;
 mod repair;
 mod scatter;

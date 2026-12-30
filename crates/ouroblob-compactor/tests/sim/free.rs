@@ -17,6 +17,7 @@ use ouroblob_meta::GROUP_PARITY;
 use ouroblob_meta::MemoryStore;
 use ouroblob_meta::Meta;
 
+use crate::node::FLUSH;
 use crate::node::Sick;
 use crate::nodes::Hook;
 use crate::nodes::RemoteNodes;
@@ -118,14 +119,19 @@ async fn test_the_data_of_the_slowest_writer_stays() {
     scene.client.chunks_check(&chunks, &etag).await.expect("its data is there");
 }
 
-/// Kills and starts nodes, one at a time.
+/// Kills nodes, or cuts their power, and starts them, one at a time.
 async fn trouble(scene: &Scene) {
     loop {
-        sleep(SECOND * below(60) as u32).await;
+        // What the last one may have lost is on the disks of others before this one
+        sleep(FLUSH + SECOND * below(60) as u32).await;
         let node = &scene.nodes()[below(scene.nodes().len() as u64) as usize];
-        node.kill();
-        if chance(0.3) {
-            node.tear().await;
+        if chance(0.5) {
+            node.cut_power().await;
+        } else {
+            node.kill();
+            if chance(0.3) {
+                node.tear().await;
+            }
         }
         sleep(SECOND * below(15) as u32).await;
         // The store notices it later, or not before it is back
@@ -154,6 +160,8 @@ async fn sickness(scene: &Scene) {
 async fn test_nothing_is_lost_whatever_happens() {
     // Few enough that there can't always be groups
     let scene = Scene::new(5 + below(4)).await;
+    // Whoever has written it is told so once two copies are there, maybe not on disk
+    scene.client.is_lazy.set(true);
     // Small ones, so that many are made
     let group_volume = (8 << 10) << below(4);
     let options = CompactorOptions { group_volume, check_interval: 200 * SECOND, ..options() };
