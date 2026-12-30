@@ -4,7 +4,6 @@
 mod check;
 mod compactor;
 mod error;
-mod fetch;
 mod free;
 mod group_make;
 mod group_source;
@@ -12,7 +11,6 @@ mod group_writer;
 mod groups;
 mod grpc_nodes;
 mod listed;
-mod mend;
 mod nodes;
 mod repair;
 mod rescue;

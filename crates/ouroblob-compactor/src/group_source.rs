@@ -15,8 +15,8 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
-use crate::fetch::check_data;
 use crate::free::UsedChunk;
+use crate::repair::check_data;
 use crate::restored::Way;
 
 /// How many chunks are read at the same time.

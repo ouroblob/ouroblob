@@ -24,7 +24,7 @@ use ouroblob_types::NodeId;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
-use crate::mend::Mended;
+use crate::repair::Mended;
 use crate::survey::KnownVolumes;
 use crate::survey::Survey;
 use crate::trouble::Troubles;
