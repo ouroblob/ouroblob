@@ -13,6 +13,10 @@ Deleting an object leaves its data on the disks. A compactor
 
 With fewer than six nodes there are only copies.
 
+If the nodes are in several [zones](../kubernetes/SKILL.md#zones), no zone gets more than two volumes of a group, so that nothing is lost with it. That takes three zones with two nodes each. With fewer, a group is spread as evenly as possible, but a lost zone can take data with it. If a zone is away, new groups wait up to a day for it.
+
+What is placed badly, since a zone was away or the nodes got their zones later, moves after all repairs, at `max_rate`.
+
 ```toml
 # interval = "10m"        # how often it looks
 # min_age = "24h"         # data must be so old before it is moved or deleted: never less
