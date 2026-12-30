@@ -13,7 +13,9 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+bytes.workspace = true
 crc32c.workspace = true
+futures-channel.workspace = true
 ouroblob-types.workspace = true
 thiserror.workspace = true
 
