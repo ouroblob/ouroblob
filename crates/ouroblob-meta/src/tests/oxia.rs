@@ -18,6 +18,8 @@ use super::*;
 use crate::meta::tests::Cluster;
 use crate::meta::tests::meta_tests;
 use crate::meta::tests::soon;
+use crate::meta_cache::MAX_AGE;
+use crate::meta_cache::tests::knows;
 
 /// The shortest one that Oxia takes is 2 seconds.
 const SHORT_SESSION: Duration = Duration::from_secs(2);
@@ -342,7 +344,7 @@ async fn test_closing_fails_if_the_claims_stay() {
 async fn remember(meta: &OxiaMeta, uuid: Uuid) {
     soon(async || {
         meta.shelf_find(uuid).await.expect("looks");
-        meta.cache.borrow_mut().get(&key::shelf(uuid)).is_some()
+        knows(&meta.cache, &key::shelf(uuid))
     })
     .await;
 }
@@ -357,9 +359,13 @@ async fn test_what_another_process_changes_is_seen_soon() {
     let (reader, writer) = (cluster.join().await, cluster.join().await);
     let shelf = new_shelf(&cluster);
     let uuid = shelf.uuid;
-    remember(&reader, uuid).await;
+    assert_eq!(state(&reader, uuid).await, None);
     writer.shelf_register(shelf).await.expect("registers it");
-    soon(async || state(&reader, uuid).await == Some(ShelfState::Registered)).await;
+    assert_eq!(
+        state(&reader, uuid).await,
+        Some(ShelfState::Registered),
+        "that there is none isn't remembered"
+    );
     remember(&reader, uuid).await;
     writer.shelf_set_state(uuid, ShelfState::Registered, ShelfState::Active).await.expect("changes it");
     soon(async || state(&reader, uuid).await == Some(ShelfState::Active)).await;
@@ -372,7 +378,6 @@ async fn test_a_process_sees_its_own_changes_at_once() {
     for _ in 0..20 {
         let shelf = new_shelf(&cluster);
         let uuid = shelf.uuid;
-        remember(&meta, uuid).await;
         meta.shelf_register(shelf).await.expect("registers it");
         assert_eq!(state(&meta, uuid).await, Some(ShelfState::Registered));
         remember(&meta, uuid).await;
@@ -386,32 +391,72 @@ async fn test_what_is_remembered_needs_no_oxia_but_only_for_a_while() {
     let cluster = OxiaCluster::connect().await;
     let proxy = Proxy::start();
     let reader = proxy.join().await;
-    let uuid = new_shelf(&cluster).uuid;
+    let shelf = new_shelf(&cluster);
+    let uuid = shelf.uuid;
+    cluster.reader.shelf_register(shelf).await.expect("registers it");
     remember(&reader, uuid).await;
     proxy.cut();
-    assert_eq!(state(&reader, uuid).await, None);
-    compio::time::sleep(CACHE_MAX_AGE).await;
+    assert_eq!(state(&reader, uuid).await, Some(ShelfState::Registered));
+    compio::time::sleep(MAX_AGE).await;
     let error = reader.shelf_find(uuid).await.expect_err("it may have changed since");
     assert!(matches!(error, Error::Unreachable(_)), "{error}");
 }
 
 #[compio::test]
-async fn test_it_listens_until_it_is_closed_or_the_last_clone_is_gone() {
+async fn test_another_thread_listens_when_one_is_gone() {
     let cluster = OxiaCluster::connect().await;
-    let uuid = new_shelf(&cluster).uuid;
-    let meta = cluster.join().await;
-    let (clone, cache) = (meta.clone(), Rc::downgrade(&meta.cache));
-    drop(meta);
-    remember(&clone, uuid).await;
-    drop(clone);
-    soon(async || cache.strong_count() == 0).await;
-
-    let meta = cluster.join().await;
-    remember(&meta, uuid).await;
-    meta.close().await.expect("closes");
-    assert_eq!(Rc::strong_count(&meta.cache), 1, "it still listens");
-    let result = meta.shelf_find(uuid).await;
+    let shelf = new_shelf(&cluster);
+    let uuid = shelf.uuid;
+    cluster.reader.shelf_register(shelf).await.expect("registers it");
+    let cache = MetaCache::new(CACHE_LIMIT);
+    let join = async || OxiaMeta::connect_with(options(), cache.clone()).await.expect("connects");
+    let (first, second) = (join().await, join().await);
+    remember(&first, uuid).await;
+    assert!(knows(&second.cache, &key::shelf(uuid)));
+    first.close().await.expect("closes");
+    soon(async || !knows(&cache, &key::shelf(uuid))).await;
+    let result = first.shelf_find(uuid).await;
     assert!(result.is_err(), "it is closed: {result:?}");
+    compio::time::sleep(LISTEN_AGAIN).await;
+    remember(&second, uuid).await;
+    let clone = second.clone();
+    drop(second);
+    assert!(knows(&cache, &key::shelf(uuid)));
+    drop(clone);
+    soon(async || !knows(&cache, &key::shelf(uuid))).await;
+}
+
+#[compio::test]
+async fn test_what_one_thread_writes_all_others_see_at_once() {
+    let cache = MetaCache::new(CACHE_LIMIT);
+    let writer = OxiaMeta::connect_with(options(), cache.clone()).await.expect("connects");
+    let key = format!("test:{}", Uuid::new_v4());
+    let mut version = writer.record_put(&key, b"0".to_vec(), None).await.expect("writes it");
+    let (ask, asked) = std::sync::mpsc::channel::<u32>();
+    let (answer, answers) = std::sync::mpsc::channel();
+    let (reads, listened) = (key.clone(), cache.clone());
+    let reader = thread::spawn(move || {
+        compio::runtime::Runtime::new().expect("starts").block_on(async {
+            let reader = OxiaMeta::connect_with(options(), listened).await.expect("connects");
+            while let Ok(number) = asked.recv() {
+                let reads = (0..number % 4 + 1).map(|_| reader.record_get_cached(&reads));
+                let found = join_all(reads).await.into_iter().map(|found| found.expect("reads it"));
+                answer.send(found.collect::<Vec<_>>()).expect("somebody waits");
+            }
+        });
+    });
+    let mut remembered = 0;
+    for number in 1..200 {
+        version = writer.record_put(&key, number.to_string().into(), version).await.expect("writes it");
+        remembered += u32::from(knows(&cache, &key));
+        ask.send(number).expect("it runs");
+        for found in answers.recv().expect("it answers") {
+            assert_eq!(found, Some(number.to_string().into()));
+        }
+    }
+    assert!(remembered > 50, "{remembered}");
+    drop(ask);
+    reader.join().expect("no panic");
 }
 
 #[compio::test]
@@ -425,7 +470,7 @@ async fn test_an_answer_that_a_change_has_overtaken_is_not_remembered() {
     let uuid = shelf.uuid;
     writer.shelf_register(shelf).await.expect("registers it");
     remember(&reader, uuid).await;
-    reader.cache.borrow_mut().clear();
+    reader.cache.clear();
 
     proxy.hold(true);
     let asking = reader.clone();
@@ -436,26 +481,4 @@ async fn test_an_answer_that_a_change_has_overtaken_is_not_remembered() {
     proxy.hold(false);
     assert_eq!(old.await.expect("no panic"), Some(ShelfState::Registered), "it was asked before the change");
     assert_eq!(state(&reader, uuid).await, Some(ShelfState::Active));
-}
-
-#[compio::test]
-async fn test_a_large_value_is_not_remembered() {
-    let meta = OxiaCluster::connect().await.join().await;
-    let key = format!("test:{}", Uuid::new_v4());
-    let mut version = None;
-    for (size, known) in [(CACHE_VALUE_LIMIT, true), (CACHE_VALUE_LIMIT + 1, false)] {
-        version = meta.record_put(&key, vec![0; size], version).await.expect("writes it");
-        remember(&meta, Uuid::new_v4()).await;
-        let read = meta.record_get_cached(&key).await.expect("reads it");
-        assert_eq!(read.map(|value| value.len()), Some(size));
-        if known {
-            soon(async || {
-                meta.record_get_cached(&key).await.expect("reads it");
-                meta.cache.borrow_mut().get(&key).is_some()
-            })
-            .await;
-        } else {
-            assert_eq!(meta.cache.borrow_mut().get(&key), None);
-        }
-    }
 }

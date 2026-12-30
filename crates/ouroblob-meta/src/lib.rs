@@ -3,20 +3,15 @@
 
 #![cfg_attr(test, allow(clippy::disallowed_methods, reason = "a test may block its thread"))]
 
-#[cfg(not(compio_sim))]
-mod cache;
 mod clock;
 mod cluster;
 mod config;
 mod encoding;
 mod error;
 mod key;
-#[cfg(not(compio_sim))]
-mod listener;
 mod memory;
 mod meta;
 #[cfg(not(compio_sim))]
-#[allow(dead_code, reason = "nothing uses it yet")]
 mod meta_cache;
 #[cfg(not(compio_sim))]
 mod oxia;
@@ -38,6 +33,8 @@ pub use memory::MemoryStore;
 pub use memory::WriteFault;
 pub use meta::Claim;
 pub use meta::Meta;
+#[cfg(not(compio_sim))]
+pub use meta_cache::MetaCache;
 #[cfg(not(compio_sim))]
 pub use oxia::OxiaMeta;
 #[cfg(not(compio_sim))]

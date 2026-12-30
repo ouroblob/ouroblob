@@ -1,11 +1,11 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::time::Duration;
 
 use ::oxia::Bytes;
 use ::oxia::GetResult;
+use ::oxia::Notification;
 use ::oxia::OxiaClient;
 use ::oxia::OxiaError;
 use compio::net::TcpStream;
@@ -34,12 +34,12 @@ use crate::ShelfRecord;
 use crate::ShelfState;
 use crate::ShelfStats;
 use crate::StoredRecord;
-use crate::cache::Cache;
 use crate::clock::now_ms;
 use crate::config;
 use crate::encoding;
 use crate::key;
-use crate::listener::listen;
+use crate::meta_cache::MetaCache;
+use crate::meta_cache::Outcome;
 
 /// The secondary index that finds a shelf by its id, with 20 digits.
 const SHELF_ID_INDEX: &str = "shelf-id";
@@ -47,12 +47,10 @@ const SHELF_ID_INDEX: &str = "shelf-id";
 const REACH_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a list of records may take.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
-/// How many records to remember.
-const CACHE_LIMIT: NonZeroUsize = NonZeroUsize::new(10_000).expect("not zero");
-/// The size of the largest value to remember, so that all together stay small.
-const CACHE_VALUE_LIMIT: usize = 16 << 10;
-/// How old a remembered record can be when Oxia can't tell of its changes.
-const CACHE_MAX_AGE: Duration = Duration::from_secs(10);
+/// How long to wait before it tries again to listen to the changes.
+const LISTEN_AGAIN: Duration = Duration::from_secs(3);
+/// How many bytes to remember in a process that doesn't say it.
+const CACHE_LIMIT: u64 = 32 << 20;
 
 /// How to reach the cluster state in Oxia.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,8 +93,7 @@ pub struct OxiaMeta {
     session_timeout: Duration,
     /// The keys that this process may have claimed. Some can be lost since.
     claims: Rc<RefCell<BTreeSet<String>>>,
-    /// Never borrowed across an await.
-    cache: Rc<RefCell<Cache>>,
+    cache: MetaCache,
     /// The task that tells the cache what has changed, until this is closed or the
     /// last clone is gone.
     listener: Rc<RefCell<Option<JoinHandle<()>>>>,
@@ -110,6 +107,17 @@ impl OxiaMeta {
     ///
     /// When Oxia can't be reached or doesn't have the namespace.
     pub async fn connect(options: OxiaOptions) -> Result<Self, Error> {
+        Self::connect_with(options, MetaCache::new(CACHE_LIMIT)).await
+    }
+
+    /// Like [`Self::connect`], but shares what it remembers with others. Each thread of a
+    /// process needs a connection of its own, and all of them have to use the same cache:
+    /// then each sees at once what the others have written.
+    ///
+    /// # Errors
+    ///
+    /// When Oxia can't be reached or doesn't have the namespace.
+    pub async fn connect_with(options: OxiaOptions, cache: MetaCache) -> Result<Self, Error> {
         reach(&options.address).await?;
         let identity = Uuid::new_v4().to_string();
         let client = OxiaClient::builder()
@@ -127,8 +135,7 @@ impl OxiaMeta {
                 Err(error) => return Err(store(error)),
             }
         }
-        let cache = Rc::new(RefCell::new(Cache::new(CACHE_LIMIT, CACHE_MAX_AGE)));
-        let listener = spawn(listen(client.clone(), Rc::clone(&cache)));
+        let listener = spawn(listen(client.clone(), cache.clone()));
         Ok(Self {
             client,
             identity,
@@ -141,21 +148,8 @@ impl OxiaMeta {
 
     /// Returns the value of a record, and asks Oxia only if it isn't known.
     async fn get_cached(&self, key: &str) -> Result<Option<Bytes>, Error> {
-        if let Some(known) = self.cache.borrow_mut().get(key) {
-            return Ok(known);
-        }
-        let read = self.cache.borrow_mut().begin_read(key);
-        let found = self.get(key).await?.map(|found| found.value.unwrap_or_default());
-        if found.as_ref().is_none_or(|value| value.len() <= CACHE_VALUE_LIMIT) {
-            self.cache.borrow_mut().end_read(key, read, found.clone());
-        }
-        Ok(found)
-    }
-
-    /// Makes the cache forget a record once the result is dropped. Whoever writes
-    /// the record keeps it until then, as a write that fails may be done all the same.
-    fn forget_after<'a>(&'a self, key: &'a str) -> Forget<'a> {
-        Forget { cache: &self.cache, key }
+        let real = async || Ok(self.get(key).await?.map(stored));
+        Ok(self.cache.read(key, real).await?.map(|record| record.value))
     }
 
     async fn get(&self, key: &str) -> Result<Option<GetResult>, Error> {
@@ -300,7 +294,7 @@ impl OxiaMeta {
 impl Meta for OxiaMeta {
     async fn shelf_register(&self, shelf: NewShelf) -> Result<ShelfRecord, Error> {
         let key = key::shelf(shelf.uuid);
-        let _forget = self.forget_after(&key);
+        let _write = self.cache.begin(&key, false);
         if let Some(found) = self.get(&key).await? {
             return encoding::decode_shelf(&key, shelf.uuid, value(&found));
         }
@@ -338,7 +332,7 @@ impl Meta for OxiaMeta {
 
     async fn shelf_set_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error> {
         let key = key::shelf(uuid);
-        let _forget = self.forget_after(&key);
+        let _write = self.cache.begin(&key, false);
         loop {
             let found = self.get(&key).await?.ok_or(Error::UnknownShelf { uuid })?;
             let record = encoding::decode_shelf(&key, uuid, value(&found))?;
@@ -408,14 +402,13 @@ impl Meta for OxiaMeta {
 
     async fn config_set<T: ConfigValue>(&self, key: ConfigKey<T>, value: T) -> Result<(), Error> {
         let key = key.key();
-        let _forget = self.forget_after(&key);
+        let _write = self.cache.begin(&key, false);
         self.client.put(key.as_str(), value.to_string()).await.map_err(store)?;
         Ok(())
     }
 
     async fn close(&self) -> Result<(), Error> {
         self.listener.take();
-        self.cache.borrow_mut().turn_off();
         // The client only logs it when it can't end a session, and then the claims
         // would stay
         let released = self.release_all().await;
@@ -427,15 +420,15 @@ impl Meta for OxiaMeta {
 
 impl Cluster for OxiaMeta {
     async fn node_list(&self) -> Result<Vec<Node>, Error> {
-        let known = self.cache.borrow_mut().get(key::NODES).flatten();
-        if let Some(list) = known {
-            return encoding::decode_nodes(&list);
-        }
-        let read = self.cache.borrow_mut().begin_read(key::NODES);
-        let records = self.record_scan(key::NODES, key::NODES_END, usize::MAX).await?;
-        let list = Bytes::from(encoding::encode_list(records));
-        self.cache.borrow_mut().end_read(key::NODES, read, Some(list.clone()));
-        encoding::decode_nodes(&list)
+        let real = async || {
+            let records = self.scan(key::NODES, key::NODES_END, usize::MAX).await?;
+            let records = records.into_iter().map(stored).collect();
+            let (key, value) = (key::NODES.to_owned(), encoding::encode_list(records).into());
+            // The list has no version of its own, and is forgotten with each change
+            Ok(Some(StoredRecord { key, value, version: RecordVersion(0) }))
+        };
+        let list = self.cache.read(key::NODES, real).await?;
+        encoding::decode_nodes(&list.map(|list| list.value).unwrap_or_default())
     }
 
     async fn shelf_owner(&self, shelf: ShelfId) -> Result<Option<NodeId>, Error> {
@@ -452,7 +445,7 @@ impl Cluster for OxiaMeta {
 
 impl Records for OxiaMeta {
     async fn record_get(&self, key: &str) -> Result<Option<StoredRecord>, Error> {
-        Ok(self.get(key).await?.map(stored))
+        self.cache.read_now(key, async || Ok(self.get(key).await?.map(stored))).await
     }
 
     async fn record_get_cached(&self, key: &str) -> Result<Option<Bytes>, Error> {
@@ -460,7 +453,7 @@ impl Records for OxiaMeta {
     }
 
     fn record_forget(&self, key: &str) {
-        self.cache.borrow_mut().forget(key);
+        self.cache.note_changed(key, None);
     }
 
     async fn record_put(
@@ -469,21 +462,26 @@ impl Records for OxiaMeta {
         value: Vec<u8>,
         expected: Option<RecordVersion>,
     ) -> Result<Option<RecordVersion>, Error> {
-        let _forget = self.forget_after(key);
-        let put = self.client.put(key, value);
+        let write = self.cache.begin(key, false);
+        let value = Bytes::from(value);
+        let put = self.client.put(key, value.clone());
         let put = match expected {
             Some(version) => put.expected_version_id(version.0),
             None => put.expected_record_not_exists(),
         };
         match put.await {
-            Ok(put) => Ok(Some(RecordVersion(put.version.version_id))),
+            Ok(put) => {
+                let version = RecordVersion(put.version.version_id);
+                write.end(Outcome::Is(&StoredRecord { key: key.to_owned(), value, version }));
+                Ok(Some(version))
+            }
             Err(OxiaError::UnexpectedVersionId) => Ok(None),
             Err(error) => Err(store(error)),
         }
     }
 
     async fn record_delete(&self, key: &str, expected: RecordVersion) -> Result<bool, Error> {
-        let _forget = self.forget_after(key);
+        let _write = self.cache.begin(key, false);
         match self.client.delete(key).expected_version_id(expected.0).await {
             Ok(()) => Ok(true),
             Err(OxiaError::UnexpectedVersionId | OxiaError::KeyNotFound) => Ok(false),
@@ -492,19 +490,12 @@ impl Records for OxiaMeta {
     }
 
     async fn record_scan(&self, start: &str, end: &str, limit: usize) -> Result<Vec<StoredRecord>, Error> {
-        Ok(self.scan(start, end, limit).await?.into_iter().map(stored).collect())
-    }
-}
-
-/// See [`OxiaMeta::forget_after`].
-struct Forget<'a> {
-    cache: &'a RefCell<Cache>,
-    key: &'a str,
-}
-
-impl Drop for Forget<'_> {
-    fn drop(&mut self) {
-        self.cache.borrow_mut().forget(self.key);
+        let found: Vec<_> = self.scan(start, end, limit).await?.into_iter().map(stored).collect();
+        // Whoever has seen these must not get older ones after that
+        for record in &found {
+            self.cache.note_changed(&record.key, Some(record.version.0));
+        }
+        Ok(found)
     }
 }
 
@@ -518,6 +509,39 @@ fn stored(record: GetResult) -> StoredRecord {
 
 fn value(record: &GetResult) -> &[u8] {
     record.value.as_deref().unwrap_or_default()
+}
+
+/// Tells the cache about every change in Oxia, unless another thread does, and keeps it
+/// off while nobody can. It ends once the client is closed.
+///
+/// The client doesn't tell when it loses a connection: it connects again and goes
+/// on with the change after the last one, and until then nothing comes. It only
+/// tells when Oxia has already deleted some of the changes in between. So it takes
+/// the age limit of the cache to bound how old a record can be.
+async fn listen(client: OxiaClient, cache: MetaCache) {
+    loop {
+        if let Some(listening) = cache.listen() {
+            match client.notifications().await {
+                Ok(mut changes) => {
+                    listening.set_on(true);
+                    while let Some(change) = changes.recv().await {
+                        match change {
+                            Notification::KeyCreated { key, version_id }
+                            | Notification::KeyModified { key, version_id } => {
+                                cache.note_changed(&key, version_id);
+                            }
+                            Notification::KeyDeleted { key } => cache.note_changed(&key, None),
+                            // Many at once, or some that nobody knows of
+                            _ => cache.clear(),
+                        }
+                    }
+                }
+                Err(OxiaError::Closed) => return,
+                Err(_) => {}
+            }
+        }
+        compio::time::sleep(LISTEN_AGAIN).await;
+    }
 }
 
 /// Fails if nobody listens at the address. The client itself would go on for half
