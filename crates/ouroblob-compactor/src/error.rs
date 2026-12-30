@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use ouroblob_types::Offset;
+use ouroblob_types::ShelfId;
 
 use crate::VolumeKey;
 
@@ -67,6 +68,12 @@ pub enum Error {
         /// Where it is.
         offset: Offset,
     },
+    /// A node has put new data on a shelf that should become empty.
+    #[error("shelf {shelf} gets no new data, as it should become empty")]
+    Leaving {
+        /// The shelf.
+        shelf: ShelfId,
+    },
     /// There is no node for one more copy.
     #[error("no other node has room")]
     NoRoom,
@@ -88,6 +95,6 @@ impl Error {
 
     /// Whether another node may do it better.
     pub(crate) fn is_of_node(&self) -> bool {
-        matches!(self, Self::Damaged { .. } | Self::Node(_))
+        matches!(self, Self::Damaged { .. } | Self::Node(_) | Self::Leaving { .. })
     }
 }

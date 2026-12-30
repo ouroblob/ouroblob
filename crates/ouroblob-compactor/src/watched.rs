@@ -138,6 +138,12 @@ impl<N> Watched<N> {
         self.owner(shelf).is_none_or(|node| self.is_good(node, Purpose::Read))
     }
 
+    /// Refuses a shelf that a node has picked for new data, but that should become empty. The
+    /// node finds out about that a moment later.
+    fn check_stays(&self, shelf: ShelfId) -> Result<(), Error> {
+        if self.view.borrow().leaving.contains_key(&shelf) { Err(Error::Leaving { shelf }) } else { Ok(()) }
+    }
+
     fn owner(&self, shelf: ShelfId) -> Option<NodeId> {
         self.view.borrow().shelves.get(&shelf).copied()
     }
@@ -231,7 +237,9 @@ impl<N: Nodes> Nodes for Watched<N> {
             sleep(wait).await;
         }
         let write = Box::pin(self.nodes.chunk_write(node, owner, data));
-        self.call(Some(node), Purpose::Write, CHUNK, write).await
+        let offset = self.call(Some(node), Purpose::Write, CHUNK, write).await?;
+        self.check_stays(offset.shelf)?;
+        Ok(offset)
     }
 
     async fn volume_create(
@@ -246,8 +254,10 @@ impl<N: Nodes> Nodes for Watched<N> {
             // All that was written for the group is lost
             self.health.note(node, Purpose::Write, Outcome::Costly);
         }
+        let writer = writer?;
+        self.check_stays(writer.volume().shelf)?;
         let (health, rates) = (self.health.clone(), self.rates.clone());
-        Ok(WatchedWriter { writer: writer?, node, health, rates })
+        Ok(WatchedWriter { writer, node, health, rates })
     }
 
     async fn volume_read(&self, volume: VolumeKey, range: Range<u64>) -> Result<Bytes, Error> {
