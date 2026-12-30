@@ -113,8 +113,9 @@ async fn test_a_process_whose_session_expired_must_claim_again() {
     let result = owner.report_node(node, NodeStats::default()).await;
     assert!(matches!(result, Err(Error::NotClaimed { .. })), "{result:?}");
     assert_eq!(cluster.node(node).await, None);
-    owner.claim_node(node, NodeRecord::default()).await.expect("claims it again");
-    owner.claim_shelf(shelf, node).await.expect("claims it again");
+    let claim = owner.claim_node(node, NodeRecord::default()).await.expect("claims it again");
+    assert_eq!(claim, Claim::New);
+    assert_eq!(owner.claim_shelf(shelf, node).await.expect("claims it again"), Claim::New);
     owner.report_node(node, NodeStats::default()).await.expect("has it again");
 }
 

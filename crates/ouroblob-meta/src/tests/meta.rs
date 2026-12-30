@@ -162,8 +162,8 @@ pub(crate) async fn test_a_claimed_shelf_is_refused_to_others(cluster: &impl Clu
     let (owner, other) = (cluster.join().await, cluster.join().await);
     let (node, other_node) = (new_node(cluster), new_node(cluster));
     let shelf = owner.register_shelf(new_shelf(cluster)).await.expect("registers it").id;
-    owner.claim_shelf(shelf, node).await.expect("claims it");
-    owner.claim_shelf(shelf, node).await.expect("has it already");
+    assert_eq!(owner.claim_shelf(shelf, node).await.expect("claims it"), Claim::New);
+    assert_eq!(owner.claim_shelf(shelf, node).await.expect("has it already"), Claim::Kept);
     assert_shelf_claimed(other.claim_shelf(shelf, other_node).await, node);
     // The same id in another process is not the same node.
     assert_shelf_claimed(other.claim_shelf(shelf, node).await, node);
@@ -172,11 +172,11 @@ pub(crate) async fn test_a_claimed_shelf_is_refused_to_others(cluster: &impl Clu
 pub(crate) async fn test_a_claimed_node_is_refused_to_others(cluster: &impl Cluster) {
     let (owner, other) = (cluster.join().await, cluster.join().await);
     let node = new_node(cluster);
-    owner.claim_node(node, record("1")).await.expect("claims it");
+    assert_eq!(owner.claim_node(node, record("1")).await.expect("claims it"), Claim::New);
     let result = other.claim_node(node, record("2")).await;
     assert!(matches!(result, Err(Error::NodeClaimed { node: claimed }) if claimed == node), "{result:?}");
     assert_eq!(cluster.node(node).await, Some(record("1")));
-    owner.claim_node(node, record("3")).await.expect("has it already");
+    assert_eq!(owner.claim_node(node, record("3")).await.expect("has it already"), Claim::Kept);
     assert_eq!(cluster.node(node).await, Some(record("1")), "it is written once");
 }
 
