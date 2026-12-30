@@ -8,6 +8,7 @@ description: Run the ouroblob compactor, which frees the space of deleted object
 Deleting an object leaves its data on the disks. A compactor
 
 - frees that space,
+- deletes objects and uploads that are too old by the lifecycle rules of their bucket,
 - makes copies that are missing or damaged,
 - puts old data into groups: four volumes with data and two with parity, each on another node, from which any two lost ones are restored. That takes half as much space as three copies.
 
@@ -58,6 +59,10 @@ All data goes through the machine of the compactor, so its network is the limit 
 A disk with 10 TB of copies is back after about 3 hours with a network of 10 Gbit/s, and with 10 TB in groups after about a day, or 11 hours with 25 Gbit/s. Run the compactor where the network is fastest.
 
 `max_memory` says how much is done at the same time: a quarter of it is for copies of up to 8 MiB, and each group takes up to 180 MiB of the rest. At least one of each is always there. With more than the default of 1 GiB, more groups are made at once.
+
+## When old objects go away
+
+It looks for them about once an hour, so they are gone soon after the end of the day (UTC) on which they are due. The space comes back after that, as above.
 
 ## Rules
 

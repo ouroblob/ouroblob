@@ -155,6 +155,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             is_complete.set(false);
         }
         for (bucket, record) in buckets.found {
+            let expired = Cell::new(0_u64);
             let walk = Walk {
                 aim,
                 lost,
@@ -179,6 +180,14 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 let page = self.again.call(list).await?;
                 page.damaged.iter().for_each(|error| self.note_unread(walk, error));
                 for upload in page.found {
+                    if aim == Aim::All && record.upload_is_expired(&upload.name, &upload.record, now_ms()) {
+                        let expire =
+                            async || self.catalog.upload_expire(&bucket, &upload.name, upload.id).await;
+                        if self.unless_unread(walk, self.again.call(expire).await)? == Some(true) {
+                            expired.set(expired.get() + 1);
+                            continue;
+                        }
+                    }
                     let mut start = None;
                     loop {
                         let list = async || self.catalog.part_walk(upload.id, start.as_deref(), PAGE).await;
@@ -207,7 +216,15 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 let list = async || self.catalog.object_walk(record.id, start.as_deref(), PAGE).await;
                 let page = self.again.call(list).await?;
                 page.damaged.iter().for_each(|error| self.note_unread(walk, error));
+                let (record, expired) = (&record, &expired);
                 let repairs = page.found.iter().map(|(name, object)| async move {
+                    if aim == Aim::All && record.object_is_expired(name, object, now_ms()) {
+                        let expire = async || self.catalog.object_expire(walk.bucket, name).await;
+                        if self.unless_unread(walk, self.again.call(expire).await)? == Some(true) {
+                            expired.set(expired.get() + 1);
+                            return Ok(());
+                        }
+                    }
                     let (upload, parts) = match &object.contents {
                         Contents::Chunks(chunks) => {
                             let owner = ChunkOwner::object(record.id, name)?;
@@ -247,6 +264,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 if start.is_none() {
                     break;
                 }
+            }
+            if expired.get() > 0 {
+                let expired = expired.get();
+                tracing::info!(bucket, expired, "deleted old objects and uploads, as the bucket says");
             }
         }
 
