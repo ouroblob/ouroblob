@@ -12,6 +12,7 @@ use futures_util::future;
 use super::*;
 use crate::directory::Directory;
 use crate::format::PAGE;
+use crate::lock::Writing;
 
 const SHELF: ShelfId = ShelfId::new(1);
 const UUID: Uuid = Uuid::from_u128(7);
@@ -95,9 +96,13 @@ impl Log {
 }
 
 async fn create(path: &str) -> Result<Volume, Error> {
+    let lock = Lock::take(&Directory::open("/").await?).await?;
+    create_on(path, Arc::new(lock)).await
+}
+
+async fn create_on(path: &str, lock: Arc<Lock>) -> Result<Volume, Error> {
     let header = VolumeHeader { shelf: UUID, id: ID, created_ms: 1 };
     let dir = Directory::open("/").await?;
-    let lock = Arc::new(Lock::take(&dir).await?);
     let mut options = compio::fs::OpenOptions::new();
     let file = options.read(true).write(true).create_new(true).open(path).await.map_err(Error::io(path))?;
     let volume = Volume::create(file, path.into(), SHELF, header, lock, Health::default()).await?;
@@ -561,7 +566,7 @@ async fn test_writes_wait_when_the_disk_is_behind() {
     // The first sync starts without being asked for, and takes long
     let minute = Duration::from_secs(60);
     disk.pause_at(1, minute, syncs.clone());
-    for _ in 0..4 {
+    for _ in 0..3 {
         give_up_after(minute / 2, write()).await.expect("doesn't wait").expect("writes it");
     }
     let start = std::time::Instant::now();
@@ -609,4 +614,23 @@ async fn test_a_sync_that_somebody_waits_for_is_the_only_one() {
     written.expect("writes it");
     synced.expect("syncs it");
     assert_eq!(disk.ops(&syncs) - before, 1);
+}
+
+#[compio_sim::test]
+async fn test_the_volumes_of_a_shelf_share_what_may_be_in_memory() {
+    let disk = Disk::current();
+    let lock = Arc::new(Lock::take(&Directory::open("/").await.expect("it is there")).await.expect("free"));
+    let volume = create_on("/volume", lock.clone()).await.expect("creates it");
+    let hour = Duration::from_secs(60 * 60);
+    disk.pause_at(1, hour, OpFilter::any().under("/volume").kinds([DiskOp::DataSync]));
+    // As if there were 64
+    let _others: Vec<_> = (100..163).map(|id| Writing::new(lock.clone(), VolumeId::new(id))).collect();
+    let data = Bytes::from(vec![7; 1 << 20]);
+    let mut written = 0;
+    for _ in 0..10 {
+        let write = volume.write(Bytes::new(), data.clone(), crc32c::crc32c(&data));
+        written += i32::from(give_up_after(Duration::from_secs(1), write).await.is_some());
+    }
+    // Each has 4 MiB of the 256 for all, and a bit of that is no data
+    assert_eq!(written, 3);
 }
