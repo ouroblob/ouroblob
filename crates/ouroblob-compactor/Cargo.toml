@@ -21,6 +21,7 @@ ouroblob-meta.workspace = true
 ouroblob-proto.workspace = true
 ouroblob-types.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 
 [target.'cfg(not(compio_sim))'.dependencies]
 compio = { workspace = true, features = ["time"] }

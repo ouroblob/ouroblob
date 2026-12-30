@@ -2310,6 +2310,7 @@ dependencies = [
  "ouroblob-proto",
  "ouroblob-types",
  "thiserror 2.0.27",
+ "tracing",
 ]
 
 [[package]]

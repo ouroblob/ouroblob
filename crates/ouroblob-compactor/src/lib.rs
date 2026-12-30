@@ -5,6 +5,7 @@
 mod cluster_view;
 mod compactor;
 mod error;
+mod free;
 mod grpc_nodes;
 mod known;
 mod node_clients;

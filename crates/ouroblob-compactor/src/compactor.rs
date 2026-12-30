@@ -48,7 +48,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// When it can't find out which nodes there are.
     pub async fn round(&self) -> Result<Numbers, ouroblob_meta::Error> {
         self.numbers.take();
-        let _view = ClusterView::read(&self.cluster).await?;
+        let view = ClusterView::read(&self.cluster).await?;
+        self.free_all(&view).await;
         Ok(self.numbers.get())
     }
 
