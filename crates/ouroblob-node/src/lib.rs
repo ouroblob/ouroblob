@@ -3,10 +3,9 @@
 
 mod ctl;
 mod error;
-mod options;
 mod probe;
 mod stats;
 
 pub use ctl::Ctl;
+pub use ctl::NodeOptions;
 pub use error::Error;
-pub use options::NodeOptions;

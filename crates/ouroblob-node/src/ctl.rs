@@ -39,11 +39,11 @@ use ouroblob_shelf::Load;
 use ouroblob_shelf::Reservation;
 use ouroblob_shelf::Shelf;
 use ouroblob_types::Disk;
+use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
 use crate::Error;
-use crate::NodeOptions;
 use crate::probe::Found;
 use crate::probe::disk_kind;
 use crate::probe::list;
@@ -68,6 +68,26 @@ const TRASH_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long to wait for a disk that is opened at the start or measured, and for
 /// the cluster state when the node stops.
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// What a node is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeOptions {
+    /// Its id. No other node may have the same.
+    pub id: NodeId,
+    /// The zone it is in.
+    pub zone: String,
+    /// Where users reach it, such as `10.0.0.5:7000`. Empty without a service.
+    pub data_address: String,
+    /// Where other nodes reach it. Empty without a service for them.
+    pub replica_address: String,
+    /// Where its disks are: each one that is mounted in a directory in it is a shelf, and so are
+    /// the directories `disk1` to `disk99`. The name is only for people.
+    pub dir: PathBuf,
+    /// Whether to take a directory where nothing is mounted. Shelves are then known
+    /// by a UUID in their directory, and not by that of their file system, so that
+    /// several can share one.
+    pub allow_unmounted: bool,
+}
 
 /// Controls the shelves of a node: opens them, decides where new volumes go, and
 /// keeps the cluster informed.
@@ -191,32 +211,56 @@ impl<M: Meta> Ctl<M> {
     ///
     /// Returns why the node has to stop: another process has taken its id.
     pub async fn run(&self) -> Error {
-        let claims = pin!(self.keep_claims());
-        match select(claims, pin!(self.look_after_all())).await {
-            Either::Left((error, _)) => error,
-            // It never ends
-            Either::Right((_, claims)) => claims.await,
-        }
-    }
-
-    /// Looks after the shelves, also after those whose directories come later.
-    async fn look_after_all(&self) {
+        // Never waits for a disk, and ends when the node has to stop
+        let claims = pin!(async {
+            loop {
+                // Tells the cluster how much room the node has, if that has changed enough
+                let stats = {
+                    let slots = self.slots.borrow();
+                    let usable =
+                        |slot: &Slot| Some(slot.shelf.as_ref().ok().filter(|open| open.active)?.stats);
+                    let listed = slots.values().filter(|slot| slot.listed);
+                    add_up(listed.filter_map(|slot| Some((slot.disk?, usable(slot)))))
+                };
+                if self.reported.get().is_none_or(|last| node_changed(&last, &stats)) {
+                    self.reported.set(Some(stats));
+                    if let Err(error) = self.meta.node_report(self.options.id, stats).await {
+                        tracing::debug!(%error, "can't report the node");
+                        self.reported.set(None);
+                    }
+                }
+                compio::time::sleep(CLAIM_EVERY).await;
+                match self.claim_again().await {
+                    Ok(()) if self.away.take() => tracing::info!("reached the cluster state again"),
+                    Ok(()) => {}
+                    Err(error @ ouroblob_meta::Error::NodeClaimed { .. }) => return Error::from(error),
+                    Err(error) if !self.away.replace(true) => {
+                        tracing::warn!(%error, "can't reach the cluster state, and go on without it");
+                    }
+                    Err(_) => {}
+                }
+            }
+        });
+        // Looks after the shelves, also after those whose directories come later
         let dirs = self.dirs();
         let first = join_all(dirs.iter().map(|dir| self.look_after(dir)));
         let searches = stream::repeat(()).then(|()| async {
             compio::time::sleep(SEARCH_EVERY).await;
             self.search().await
         });
-        join(first, searches.for_each_concurrent(None, |dirs| self.look_after_new(dirs))).await;
-    }
-
-    /// Opens new shelves one after the other, and looks after each of them.
-    async fn look_after_new(&self, dirs: Vec<PathBuf>) {
-        let opened = stream::iter(dirs).then(|dir| async {
-            self.open_in_time(&dir).await;
-            dir
+        let later = searches.for_each_concurrent(None, |dirs| {
+            // One after the other, so that they get their ids in the order of their names
+            let opened = stream::iter(dirs).then(|dir| async {
+                self.open_in_time(&dir).await;
+                dir
+            });
+            opened.for_each_concurrent(None, |dir| async move { self.look_after(&dir).await })
         });
-        opened.for_each_concurrent(None, |dir| async move { self.look_after(&dir).await }).await;
+        match select(claims, pin!(join(first, later))).await {
+            Either::Left((error, _)) => error,
+            // It never ends
+            Either::Right((_, claims)) => claims.await,
+        }
     }
 
     /// Opens a shelf, but leaves a disk that hangs to a later try, so that the next
@@ -251,7 +295,13 @@ impl<M: Meta> Ctl<M> {
     async fn search(&self) -> Vec<PathBuf> {
         let (listed, nothing) = match list(&self.options.dir).await {
             Ok(dirs) if dirs.is_empty() => (BTreeSet::new(), Some("no disk is mounted in it".to_owned())),
-            Ok(dirs) => (dirs.into_iter().filter(|dir| !is_ignored(dir)).collect(), None),
+            Ok(dirs) => {
+                // What starts with a dot, and what ext4 makes at the root of a disk
+                let ignored =
+                    |name: &OsStr| name.as_encoded_bytes().starts_with(b".") || name == "lost+found";
+                let dirs = dirs.into_iter().filter(|dir| !dir.file_name().is_some_and(ignored));
+                (dirs.collect::<BTreeSet<_>>(), None)
+            }
             Err(ouroblob_shelf::Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
                 (BTreeSet::new(), Some(source.to_string()))
             }
@@ -260,7 +310,29 @@ impl<M: Meta> Ctl<M> {
                 return Vec::new();
             }
         };
-        let all_gone = self.let_go_of_gone(&listed);
+        // Lets go of the shelves whose directories are gone
+        let mut slots = self.slots.borrow_mut();
+        for (dir, slot) in &mut *slots {
+            slot.listed = listed.contains(dir);
+            // Its disk may be at another directory now
+            slot.uuid = slot.uuid.filter(|_| slot.listed);
+            slot.id = slot.id.filter(|_| slot.listed);
+        }
+        let gone = slots.iter().filter(|(_, slot)| !slot.listed && slot.shelf.is_ok());
+        let gone: Vec<_> = gone.map(|(dir, _)| dir.clone()).collect();
+        let all_gone = !gone.is_empty() && slots.values().all(|slot| !slot.listed);
+        drop(slots);
+        if all_gone {
+            let dir = self.options.dir.display();
+            tracing::error!(%dir, "all shelves are gone. Is something mounted over them?");
+        }
+        for dir in gone {
+            let error = Error::Gone { dir: dir.clone() };
+            if !all_gone {
+                tracing::error!(%error, "can't use the shelf");
+            }
+            self.replace(&dir, Err(error));
+        }
         self.note_nothing(nothing, all_gone);
         let mut slots = self.slots.borrow_mut();
         let new: Vec<_> = listed.into_iter().filter(|dir| !slots.contains_key(dir)).collect();
@@ -275,34 +347,6 @@ impl<M: Meta> Ctl<M> {
         if let Some(reason) = reason.filter(|reason| !logged && last.as_ref() != Some(reason)) {
             tracing::warn!(dir = %self.options.dir.display(), reason, "can't find any disks");
         }
-    }
-
-    /// Lets go of the shelves whose directories aren't `listed` any more. Returns
-    /// whether that is so for all shelves, and logs only this then.
-    fn let_go_of_gone(&self, listed: &BTreeSet<PathBuf>) -> bool {
-        let mut slots = self.slots.borrow_mut();
-        for (dir, slot) in &mut *slots {
-            slot.listed = listed.contains(dir);
-            // Its disk may be at another directory now
-            slot.uuid = slot.uuid.filter(|_| slot.listed);
-            slot.id = slot.id.filter(|_| slot.listed);
-        }
-        let gone = slots.iter().filter(|(_, slot)| !slot.listed && slot.shelf.is_ok());
-        let gone: Vec<_> = gone.map(|(dir, _)| dir.clone()).collect();
-        let all = !gone.is_empty() && slots.values().all(|slot| !slot.listed);
-        drop(slots);
-        if all {
-            let dir = self.options.dir.display();
-            tracing::error!(%dir, "all shelves are gone. Is something mounted over them?");
-        }
-        for dir in gone {
-            let error = Error::Gone { dir: dir.clone() };
-            if !all {
-                tracing::error!(%error, "can't use the shelf");
-            }
-            self.replace(&dir, Err(error));
-        }
-        all
     }
 
     /// Forgets a directory that is gone and has no shelf in use. Returns whether
@@ -337,14 +381,21 @@ impl<M: Meta> Ctl<M> {
     /// Measures a shelf, reads its state again, and empties its trash. A disk that hangs
     /// counts as failing until it answers.
     async fn measure(&self, dir: &Path, shelf: &Shelf) {
+        let (id, uuid) = (shelf.info().id, shelf.info().uuid);
+        // Whether it may still get new volumes. Without an answer of the store, nothing changes.
+        let read_state =
+            async || match compio::time::timeout(PATIENCE, self.meta.shelf_find_fresh(uuid)).await {
+                Ok(Ok(record)) => self.note_record(dir, uuid, record.as_ref()),
+                unknown => tracing::debug!(shelf = %id, ?unknown, "can't read the state of the shelf"),
+            };
         let mut measured = pin!(self.stats(dir, shelf));
         let result = loop {
             let measured = compio::time::timeout(PATIENCE, measured.as_mut());
             // The state may change while the disk hangs, too
-            match join(measured, self.read_state(dir, shelf)).await.0 {
+            match join(measured, read_state()).await.0 {
                 Ok(result) => break result,
                 Err(_) => {
-                    self.note_stats(dir, Err(Error::NoAnswer { shelf: shelf.info().id }));
+                    self.note_stats(dir, Err(Error::NoAnswer { shelf: id }));
                     // Again and again, as the claim may get lost, and the report with it
                     self.report_shelf(dir).await;
                 }
@@ -359,7 +410,13 @@ impl<M: Meta> Ctl<M> {
             Err(error) => self.note_stats(dir, Err(error)),
             Ok(stats) => {
                 self.note_stats(dir, Ok(stats));
-                clean_trash(shelf).await;
+                // If this fails, the next time will do
+                match compio::time::timeout(PATIENCE, shelf.trash_clean(TRASH_AGE)).await {
+                    Ok(Ok(0)) => {}
+                    Ok(Ok(volumes)) => tracing::info!(shelf = %id, volumes, "emptied the trash"),
+                    Ok(Err(error)) => tracing::debug!(shelf = %id, %error, "can't empty the trash"),
+                    Err(_) => tracing::debug!(shelf = %id, "can't empty the trash: no answer"),
+                }
             }
         }
     }
@@ -367,20 +424,8 @@ impl<M: Meta> Ctl<M> {
     /// Returns how a shelf is, if its disk is still there. It counts as failing once its
     /// disk had an error, until the process ends.
     async fn stats(&self, dir: &Path, shelf: &Shelf) -> Result<ShelfStats, Error> {
-        // First, as measuring it writes to whatever is there
-        self.check_disk(dir, shelf).await?;
-        let measured = measure(shelf).await;
-        self.remember_failure(shelf);
-        let mut stats = measured?;
-        if self.failed.borrow().contains(&shelf.info().uuid) {
-            stats.status = ShelfStatus::Failing;
-        }
-        Ok(stats)
-    }
-
-    /// Checks that the disk of a shelf is still at its directory. Any other error than
-    /// those that say that it isn't means that nobody can tell just now.
-    async fn check_disk(&self, dir: &Path, shelf: &Shelf) -> Result<(), Error> {
+        // First, as measuring it writes to whatever is there. Any other error than those that say
+        // that its disk isn't there means that nobody can tell just now.
         let look = async {
             let opened = Directory::open(dir).await?;
             match self.options.allow_unmounted {
@@ -389,18 +434,24 @@ impl<M: Meta> Ctl<M> {
             }
         };
         match look.await {
-            Ok(uuid) if uuid == Some(shelf.info().uuid) => Ok(()),
+            Ok(uuid) if uuid == Some(shelf.info().uuid) => {}
             Ok(_) | Err(Error::Shelf(ouroblob_shelf::Error::NoUuid { .. })) => {
-                Err(Error::OtherDisk { shelf: shelf.info().id, dir: dir.into() })
+                return Err(Error::OtherDisk { shelf: shelf.info().id, dir: dir.into() });
             }
-            Err(error @ Error::NotMounted { .. }) => Err(error),
             Err(Error::Shelf(ouroblob_shelf::Error::Io { path, source }))
                 if path == dir && source.kind() == io::ErrorKind::NotFound =>
             {
-                Err(Error::Gone { dir: path })
+                return Err(Error::Gone { dir: path });
             }
-            Err(error) => Err(error),
+            Err(error) => return Err(error),
         }
+        let measured = measure(shelf).await;
+        self.remember_failure(shelf);
+        let mut stats = measured?;
+        if self.failed.borrow().contains(&shelf.info().uuid) {
+            stats.status = ShelfStatus::Failing;
+        }
+        Ok(stats)
     }
 
     fn remember_failure(&self, shelf: &Shelf) {
@@ -418,17 +469,6 @@ impl<M: Meta> Ctl<M> {
             self.remember_failure(&open.shelf);
             written
         });
-    }
-
-    /// Reads whether a shelf may still get new volumes, and lets go of it if it was
-    /// removed, or the cluster doesn't know it any more. Without an answer of the
-    /// store, nothing changes.
-    async fn read_state(&self, dir: &Path, shelf: &Shelf) {
-        let (shelf, uuid) = (shelf.info().id, shelf.info().uuid);
-        match compio::time::timeout(PATIENCE, self.meta.shelf_find_fresh(uuid)).await {
-            Ok(Ok(record)) => self.note_record(dir, uuid, record.as_ref()),
-            unknown => tracing::debug!(%shelf, ?unknown, "can't read the state of the shelf"),
-        }
     }
 
     /// Notes what the cluster knows of a disk, and lets go of its shelf if that isn't what
@@ -485,48 +525,9 @@ impl<M: Meta> Ctl<M> {
         };
         if let Err(error) = self.meta.shelf_report(shelf, stats).await {
             tracing::debug!(%shelf, %error, "can't report the shelf");
-            self.forget_report(dir);
-        }
-    }
-
-    /// Makes the next report of a shelf go out, whether it has changed or not.
-    fn forget_report(&self, dir: &Path) {
-        if let Some(open) = open_at(&mut self.slots.borrow_mut(), dir) {
-            open.reported = None;
-        }
-    }
-
-    /// Tells the cluster how much room the node has, if that has changed enough.
-    async fn report_node(&self) {
-        let stats = {
-            let slots = self.slots.borrow();
-            let usable = |slot: &Slot| Some(slot.shelf.as_ref().ok().filter(|open| open.active)?.stats);
-            let listed = slots.values().filter(|slot| slot.listed);
-            add_up(listed.filter_map(|slot| Some((slot.disk?, usable(slot)))))
-        };
-        if self.reported.get().is_some_and(|last| !node_changed(&last, &stats)) {
-            return;
-        }
-        self.reported.set(Some(stats));
-        if let Err(error) = self.meta.node_report(self.options.id, stats).await {
-            tracing::debug!(%error, "can't report the node");
-            self.reported.set(None);
-        }
-    }
-
-    /// Never waits for a disk, and returns why the node has to stop.
-    async fn keep_claims(&self) -> Error {
-        loop {
-            self.report_node().await;
-            compio::time::sleep(CLAIM_EVERY).await;
-            match self.claim_again().await {
-                Ok(()) if self.away.take() => tracing::info!("reached the cluster state again"),
-                Ok(()) => {}
-                Err(error @ ouroblob_meta::Error::NodeClaimed { .. }) => return error.into(),
-                Err(error) if !self.away.replace(true) => {
-                    tracing::warn!(%error, "can't reach the cluster state, and go on without it");
-                }
-                Err(_) => {}
+            // So that the next one goes out
+            if let Some(open) = open_at(&mut self.slots.borrow_mut(), dir) {
+                open.reported = None;
             }
         }
     }
@@ -553,98 +554,90 @@ impl<M: Meta> Ctl<M> {
             Ok(())
         });
         join_all(reads).await.into_iter().collect::<Result<(), _>>()?;
+        let doubt_all = || {
+            self.dirs().iter().for_each(|dir| self.doubt_claim(dir));
+            self.reported.set(None);
+        };
         let node = match self.meta.node_claim(self.options.id, self.record()).await {
             Ok(Claim::New) => {
                 tracing::warn!("claimed the node again");
-                self.dirs().iter().for_each(|dir| self.doubt_claim(dir));
-                self.reported.set(None);
+                doubt_all();
                 Ok(())
             }
             Ok(Claim::Kept) => Ok(()),
             Err(error @ ouroblob_meta::Error::NodeClaimed { .. }) => return Err(error),
             Err(error) => {
                 // The claim may be new all the same, if only the answer got lost
-                self.dirs().iter().for_each(|dir| self.doubt_claim(dir));
-                self.reported.set(None);
+                doubt_all();
                 Err(error)
             }
         };
+
+        // Lets go of a shelf if another node has it, or if the store that it is claimed from
+        // doesn't know it
+        let claim = async |dir: &PathBuf| {
+            let Some(shelf) = self.shelf(dir) else { return Ok(()) };
+            let (shelf, uuid) = (shelf.info().id, shelf.info().uuid);
+            match self.meta.shelf_claim(shelf, self.options.id).await {
+                Ok(Claim::New) => {
+                    tracing::warn!(%shelf, "claimed the shelf again");
+                    self.doubt_claim(dir);
+                }
+                Ok(Claim::Kept) => {}
+                Err(error @ ouroblob_meta::Error::ShelfClaimed { .. }) => {
+                    // The directory may have the shelf of another disk by now
+                    if self.shelf(dir).is_some_and(|now| now.info().id == shelf) {
+                        self.note(dir, Err(error.into()));
+                    }
+                    return Ok(());
+                }
+                Err(error) => {
+                    // It may be new all the same, if only the answer got lost
+                    self.doubt_claim(dir);
+                    return Err(error);
+                }
+            }
+            if open_at(&mut self.slots.borrow_mut(), dir).is_some_and(|open| !open.checked) {
+                let record = self.meta.shelf_find_fresh(uuid).await?;
+                self.note_record(dir, uuid, record.as_ref());
+            }
+            Ok(())
+        };
+
+        // Gives up the claims of the shelves that nobody uses any more, so that other nodes can
+        // have them. Those that fail are tried again the next time.
+        let release = async |(shelf, claim): (ShelfId, ShelfClaim)| {
+            // One is in the map, and one is this
+            let unused = || Rc::strong_count(&claim) == 2;
+            let Some(_releasing) = claim.try_lock().filter(|_| unused()) else { return Ok(()) };
+            self.meta.shelf_release(shelf).await?;
+            tracing::info!(%shelf, "gave up the shelf");
+            // Somebody may wait to claim it again
+            if unused() {
+                self.claims.borrow_mut().remove(&shelf);
+            }
+            Ok(())
+        };
+        let release_unused = async {
+            self.drop_given_up();
+            // A claim can arrive long after nobody waits for it any more, and after it was
+            // given up
+            let listed = self.meta.shelf_claims().await.map(|shelves| {
+                let mut claims = self.claims.borrow_mut();
+                for shelf in shelves {
+                    claims.entry(shelf).or_default();
+                }
+            });
+            let claims: Vec<_> =
+                self.claims.borrow().iter().map(|(shelf, claim)| (*shelf, claim.clone())).collect();
+            join_all(claims.into_iter().map(release)).await.into_iter().fold(listed, Result::and)
+        };
+
         // All at once, so that a store that doesn't answer takes its time limit
         // only once
         let dirs = self.dirs();
-        let shelves = dirs.iter().map(|dir| self.claim_shelf_again(dir));
-        let (claimed, released) = join(join_all(shelves), self.release_unused()).await;
+        let (claimed, released) = join(join_all(dirs.iter().map(claim)), release_unused).await;
         claimed.into_iter().fold(node, Result::and).and(released)
-    }
-
-    /// Gives up the claims of the shelves that nobody uses any more, so that other
-    /// nodes can have them. Those that fail are tried again the next time.
-    async fn release_unused(&self) -> Result<(), ouroblob_meta::Error> {
-        self.drop_given_up();
-        // A claim can arrive long after nobody waits for it any more, and after it was
-        // given up
-        let listed = self.meta.shelf_claims().await.map(|shelves| {
-            let mut claims = self.claims.borrow_mut();
-            for shelf in shelves {
-                claims.entry(shelf).or_default();
-            }
-        });
-        let claims: Vec<_> =
-            self.claims.borrow().iter().map(|(shelf, claim)| (*shelf, claim.clone())).collect();
-        let released = claims.into_iter().map(|(shelf, claim)| self.release(shelf, claim));
-        join_all(released).await.into_iter().fold(listed, Result::and)
-    }
-
-    async fn release(&self, shelf: ShelfId, claim: ShelfClaim) -> Result<(), ouroblob_meta::Error> {
-        // One is in the map, and one is this
-        let unused = || Rc::strong_count(&claim) == 2;
-        let Some(_releasing) = claim.try_lock().filter(|_| unused()) else { return Ok(()) };
-        self.meta.shelf_release(shelf).await?;
-        tracing::info!(%shelf, "gave up the shelf");
-        // Somebody may wait to claim it again
-        if unused() {
-            self.claims.borrow_mut().remove(&shelf);
-        }
-        Ok(())
-    }
-
-    /// Keeps the claim of a shelf from being given up, for as long as the result is
-    /// there. If that has begun already, this waits until it is done.
-    async fn need_claim(&self, shelf: ShelfId) -> ShelfClaim {
-        let claim = self.claims.borrow_mut().entry(shelf).or_default().clone();
-        drop(claim.lock().await);
-        claim
-    }
-
-    /// Claims a shelf again, or lets go of it if another node has it, or if the store that
-    /// it is claimed from doesn't know it.
-    async fn claim_shelf_again(&self, dir: &Path) -> Result<(), ouroblob_meta::Error> {
-        let Some(shelf) = self.shelf(dir) else { return Ok(()) };
-        let (shelf, uuid) = (shelf.info().id, shelf.info().uuid);
-        match self.meta.shelf_claim(shelf, self.options.id).await {
-            Ok(Claim::New) => {
-                tracing::warn!(%shelf, "claimed the shelf again");
-                self.doubt_claim(dir);
-            }
-            Ok(Claim::Kept) => {}
-            Err(error @ ouroblob_meta::Error::ShelfClaimed { .. }) => {
-                // The directory may have the shelf of another disk by now
-                if self.shelf(dir).is_some_and(|now| now.info().id == shelf) {
-                    self.note(dir, Err(error.into()));
-                }
-                return Ok(());
-            }
-            Err(error) => {
-                // It may be new all the same, if only the answer got lost
-                self.doubt_claim(dir);
-                return Err(error);
-            }
-        }
-        if open_at(&mut self.slots.borrow_mut(), dir).is_some_and(|open| !open.checked) {
-            let record = self.meta.shelf_find_fresh(uuid).await?;
-            self.note_record(dir, uuid, record.as_ref());
-        }
-        Ok(())
     }
 
     /// Makes the record of a shelf be read again, and its next report go out, as the store
@@ -777,39 +770,33 @@ impl<M: Meta> Ctl<M> {
         }
     }
 
+    /// Registers, opens and claims a shelf. A crash at any point is fine: the
+    /// next start goes on from there.
     async fn open_directory(&self, dir: &Path) -> Result<Open, Error> {
         // Once for all: if the disk is taken away, nothing may land on what is there then
         let opened = Directory::open(dir).await?;
-        let found = self.find(dir, &opened).await?;
-        self.open_found(dir, opened, found).await
-    }
-
-    /// Finds the file system of a shelf, which no other shelf may be on.
-    async fn find(&self, dir: &Path, opened: &Directory) -> Result<Found, Error> {
-        let not_open = || Error::NotOpen { dir: dir.into() };
         let look = async {
             if !self.options.allow_unmounted {
-                return look_at(opened).await;
+                return look_at(&opened).await;
             }
             // Others may share the disk, so it gets a UUID of its own
-            let uuid = Shelf::uuid_create(opened).await?;
-            Ok(probe(opened, Some(uuid)).await?)
+            let uuid = Shelf::uuid_create(&opened).await?;
+            Ok(probe(&opened, Some(uuid)).await?)
         };
         let found = look.await;
-        // Without an await until it is noted, as others may look at the same time
-        let mut slots = self.slots.borrow_mut();
-        slots.get_mut(dir).ok_or_else(not_open)?.uuid = None;
-        let found = found?;
-        if let Some((other, _)) = slots.iter().find(|(_, slot)| slot.uuid == Some(found.uuid)) {
-            return Err(Error::SameDisk { dir: dir.into(), other: other.clone() });
-        }
-        slots.get_mut(dir).ok_or_else(not_open)?.uuid = Some(found.uuid);
-        Ok(found)
-    }
-
-    /// Registers, opens and claims a shelf. A crash at any point is fine: the
-    /// next start goes on from there.
-    async fn open_found(&self, dir: &Path, opened: Directory, found: Found) -> Result<Open, Error> {
+        // No other shelf may be on this file system. Without an await until it is noted, as others
+        // may look at the same time.
+        let found = {
+            let not_open = || Error::NotOpen { dir: dir.into() };
+            let mut slots = self.slots.borrow_mut();
+            slots.get_mut(dir).ok_or_else(not_open)?.uuid = None;
+            let found = found?;
+            if let Some((other, _)) = slots.iter().find(|(_, slot)| slot.uuid == Some(found.uuid)) {
+                return Err(Error::SameDisk { dir: dir.into(), other: other.clone() });
+            }
+            slots.get_mut(dir).ok_or_else(not_open)?.uuid = Some(found.uuid);
+            found
+        };
         let uuid = found.uuid;
         let is_known = |record: &ShelfRecord| record.state != ShelfState::Registered;
         let record = match self.meta.shelf_find(uuid).await?.filter(is_known) {
@@ -817,7 +804,27 @@ impl<M: Meta> Ctl<M> {
             // What is remembered may be old, and another node have filled the disk since
             None => match self.meta.shelf_find_fresh(uuid).await? {
                 Some(record) => record,
-                None => self.register(dir, &opened, found).await?,
+                None => {
+                    // First, as the disk gets an id for good
+                    if let Some(shelf) = Shelf::find(&opened).await? {
+                        return Err(Error::UnknownShelf { shelf: shelf.id, dir: dir.into() });
+                    }
+                    let disk = disk_kind(&opened).await?;
+                    self.note_kind(dir, disk);
+                    if !self.meta.config_get(AUTO_REGISTER_SHELVES).await? {
+                        return Err(Error::NotRegistered { dir: dir.into(), uuid });
+                    }
+                    let shelf = NewShelf {
+                        uuid,
+                        disk,
+                        zone: self.options.zone.clone(),
+                        capacity_bytes: found.capacity_bytes,
+                        filesystem: found.filesystem,
+                        device: found.device,
+                        serial: found.serial,
+                    };
+                    self.meta.shelf_register(shelf).await?
+                }
             },
         };
         // Linux may say something else now
@@ -830,7 +837,15 @@ impl<M: Meta> Ctl<M> {
             // Somebody still writes to it
             return Err(ouroblob_shelf::Error::Locked { dir: dir.into() }.into());
         }
-        self.take_id(dir, id)?;
+        // Unless another disk has the same id
+        {
+            let mut slots = self.slots.borrow_mut();
+            let used = slots.iter().any(|(other, slot)| other != dir && slot.id == Some(id));
+            if used || self.given_up.borrow().iter().any(|open| open.shelf.info().id == id) {
+                return Err(Error::SameShelf { shelf: id, dir: dir.into() });
+            }
+            slots.get_mut(dir).ok_or_else(|| Error::NotOpen { dir: dir.into() })?.id = Some(id);
+        }
         // Later its data must be there: an empty disk would hide that it's lost
         let new = record.state == ShelfState::Registered;
         let options = ouroblob_shelf::ShelfOptions { id, uuid, disk, create: new };
@@ -843,46 +858,14 @@ impl<M: Meta> Ctl<M> {
             }
             self.meta.shelf_set_state(uuid, ShelfState::Registered, ShelfState::Active).await?;
         }
-        // Before it is claimed, as that may be done also if there is no answer
-        let claim = self.need_claim(id).await;
+        // Before it is claimed, as that may be done also if there is no answer. It isn't given up
+        // for as long as this is there. If that has begun already, this waits until it is done.
+        let claim = self.claims.borrow_mut().entry(id).or_default().clone();
+        drop(claim.lock().await);
         self.meta.shelf_claim(id, self.options.id).await?;
         // The store may have lost its data since it was read, or got an older one
         let active = check_record(dir, id, self.meta.shelf_find_fresh(uuid).await?.as_ref())?;
         Ok(Open { shelf, claim, active, stats, reported: None, checked: true })
-    }
-
-    /// Notes which shelf is about to be opened, unless another disk has the same id.
-    fn take_id(&self, dir: &Path, id: ShelfId) -> Result<(), Error> {
-        let mut slots = self.slots.borrow_mut();
-        let used = slots.iter().any(|(other, slot)| other != dir && slot.id == Some(id));
-        if used || self.given_up.borrow().iter().any(|open| open.shelf.info().id == id) {
-            return Err(Error::SameShelf { shelf: id, dir: dir.into() });
-        }
-        slots.get_mut(dir).ok_or_else(|| Error::NotOpen { dir: dir.into() })?.id = Some(id);
-        Ok(())
-    }
-
-    /// Registers the disk at `dir`, if it has no shelf yet and the config allows it.
-    async fn register(&self, dir: &Path, opened: &Directory, found: Found) -> Result<ShelfRecord, Error> {
-        // First, as the disk gets an id for good
-        if let Some(shelf) = Shelf::find(opened).await? {
-            return Err(Error::UnknownShelf { shelf: shelf.id, dir: dir.into() });
-        }
-        let disk = disk_kind(opened).await?;
-        self.note_kind(dir, disk);
-        if !self.meta.config_get(AUTO_REGISTER_SHELVES).await? {
-            return Err(Error::NotRegistered { dir: dir.into(), uuid: found.uuid });
-        }
-        let shelf = NewShelf {
-            uuid: found.uuid,
-            disk,
-            zone: self.options.zone.clone(),
-            capacity_bytes: found.capacity_bytes,
-            filesystem: found.filesystem,
-            device: found.device,
-            serial: found.serial,
-        };
-        Ok(self.meta.shelf_register(shelf).await?)
     }
 
     fn note_kind(&self, dir: &Path, disk: Disk) {
@@ -900,17 +883,6 @@ impl<M: Meta> Ctl<M> {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             started_ms: self.started_ms,
         }
-    }
-}
-
-/// Removes old volumes from the trash of a shelf. If it can't, the next time will do.
-async fn clean_trash(shelf: &Shelf) {
-    let id = shelf.info().id;
-    match compio::time::timeout(PATIENCE, shelf.trash_clean(TRASH_AGE)).await {
-        Ok(Ok(0)) => {}
-        Ok(Ok(volumes)) => tracing::info!(shelf = %id, volumes, "emptied the trash"),
-        Ok(Err(error)) => tracing::debug!(shelf = %id, %error, "can't empty the trash"),
-        Err(_) => tracing::debug!(shelf = %id, "can't empty the trash: no answer"),
     }
 }
 
@@ -947,12 +919,6 @@ fn check_record(dir: &Path, shelf: ShelfId, record: Option<&ShelfRecord>) -> Res
 /// The shelf in `dir`, if it can be used.
 fn open_at<'a>(slots: &'a mut BTreeMap<PathBuf, Slot>, dir: &Path) -> Option<&'a mut Open> {
     slots.get_mut(dir)?.shelf.as_mut().ok()
-}
-
-/// Whether the name starts with a dot, or is what ext4 makes at the root of a disk.
-fn is_ignored(path: &Path) -> bool {
-    let ignored = |name: &OsStr| name.as_encoded_bytes().starts_with(b".") || name == "lost+found";
-    path.file_name().is_some_and(ignored)
 }
 
 #[cfg(all(test, compio_sim))]
