@@ -1,3 +1,4 @@
+use std::fmt;
 use std::time::SystemTime;
 
 use percent_encoding::AsciiSet;
@@ -62,6 +63,23 @@ impl Query {
     /// Goes through the names and values.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         self.0.iter().map(|(name, value)| (name.as_str(), value.as_str()))
+    }
+}
+
+impl<'a> FromIterator<(&'a str, &'a str)> for Query {
+    fn from_iter<T: IntoIterator<Item = (&'a str, &'a str)>>(pairs: T) -> Self {
+        Self(pairs.into_iter().map(|(name, value)| (name.to_owned(), value.to_owned())).collect())
+    }
+}
+
+/// Writes it encoded, as in a URL.
+impl fmt::Display for Query {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, (name, value)) in self.iter().enumerate() {
+            let and = if index > 0 { "&" } else { "" };
+            write!(f, "{and}{}={}", encode_query(name), encode_query(value))?;
+        }
+        Ok(())
     }
 }
 
