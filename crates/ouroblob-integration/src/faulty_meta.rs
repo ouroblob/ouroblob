@@ -113,3 +113,7 @@ impl Meta for FaultyMeta {
         self.run(self.meta.close()).await
     }
 }
+
+#[cfg(test)]
+#[path = "tests/faulty_meta.rs"]
+mod tests;
