@@ -268,6 +268,9 @@ async fn check_a_failure_later(fail: impl Fn(&FaultyMeta)) {
     fail(&meta);
     run(&ctl, ROUND).await;
     assert!(!meta.is_armed(), "nothing failed");
+    let reported = |shelf: &ShelfId| cluster.store.shelf_stats(*shelf).is_some();
+    assert!(cluster.ids.values().all(reported), "a shelf is not reported");
+    assert!(cluster.store.node_stats(NodeId::new(1)).is_some(), "the node is not reported");
     // The cluster must also hear of what changes after that
     for shelf in ctl.shelves() {
         shelf.set_free_bytes(1 << 39);
