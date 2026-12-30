@@ -54,12 +54,13 @@ impl Scene {
         assert_eq!(disk.kind, kind);
         assert!(!disk.has_failed(), "a volume goes to {}, which had an error", disk.dir());
         assert!(!disk.hangs(), "a volume goes to {}, which hangs", disk.dir());
-        let has_room = shelf.free_bytes().expect("is known") >= GIB && !shelf.full();
+        let load = shelf.load();
+        let has_room = load.free_bytes >= GIB && !load.full;
         assert!(has_room, "a volume goes to {}, which is full", disk.dir());
         for other in ctl.shelves() {
             if let Some(other_disk) = self.fine_disk(kind, &other) {
                 // One is the new one
-                assert!(other.writing() >= shelf.writing() - 1, "{} has fewer volumes", other_disk.dir());
+                assert!(other.load().writing >= load.writing - 1, "{} has fewer volumes", other_disk.dir());
             }
         }
         sometimes!(self.away.get(), "wrote while the store was away");
@@ -80,7 +81,7 @@ impl Scene {
         let disk = self.disks.iter().find(|disk| disk.shelf() == shelf.info().id)?;
         // Without power, no disk is fine
         let works = !disk.has_failed() && !compio_sim::fs::Disk::current().is_crashed();
-        let fine = disk.is_quiet() && works && shelf.free_bytes().expect("is known") >= GIB;
+        let fine = disk.is_quiet() && works && shelf.load().free_bytes >= GIB;
         (disk.kind == kind && fine).then_some(disk)
     }
 }

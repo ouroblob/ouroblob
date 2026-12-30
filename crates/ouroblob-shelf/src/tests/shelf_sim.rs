@@ -32,17 +32,21 @@ async fn test_a_shelf_is_failing_or_full_after_any_error_of_its_disk() {
     work(&shelf).await.expect("nothing fails");
     let ops = disk.ops(&OpFilter::any()) - before;
     assert!(ops > 10, "only {ops} operations");
-    assert!(!shelf.failing() && !shelf.full());
+    assert!(!shelf.load().failing && !shelf.load().full);
 
     for n in 1..=ops {
         for (code, failing) in [(EIO, true), (ENOSPC, false)] {
             let shelf = Shelf::open(format!("/shelf-{n}-{code}"), OPTIONS).await.expect("creates it");
             disk.fail_at(n, code, OpFilter::any());
             let error = work(&shelf.clone()).await.expect_err("an operation failed");
-            assert_eq!((shelf.failing(), shelf.full()), (failing, !failing), "operation {n}: {error}");
+            assert_eq!(
+                (shelf.load().failing, shelf.load().full),
+                (failing, !failing),
+                "operation {n}: {error}"
+            );
             // It is up to the others to stop using it
             shelf.volume_create().await.expect("works again");
-            assert_eq!(shelf.failing(), failing);
+            assert_eq!(shelf.load().failing, failing);
         }
     }
 }
@@ -50,9 +54,9 @@ async fn test_a_shelf_is_failing_or_full_after_any_error_of_its_disk() {
 #[compio_sim::test]
 async fn test_a_simulated_disk_has_the_space_that_the_test_says() {
     let shelf = Shelf::open("/shelf", OPTIONS).await.expect("creates it");
-    assert_eq!(shelf.free_bytes().expect("knows it"), 1 << 40);
+    assert_eq!(shelf.load().free_bytes, 1 << 40);
     shelf.clone().set_free_bytes(7);
-    assert_eq!(shelf.free_bytes().expect("knows it"), 7);
+    assert_eq!(shelf.load().free_bytes, 7);
     let stats = shelf.stats().await.expect("has some");
     assert_eq!((stats.free_bytes, stats.total_bytes), (7, 1 << 40));
 }
@@ -65,7 +69,7 @@ async fn test_stats_wait_for_a_disk_that_hangs() {
     let mut stats = pin!(shelf.stats());
     assert!(compio::time::timeout(Duration::from_secs(99), stats.as_mut()).await.is_err());
     stats.await.expect("the disk answers again");
-    assert!(!shelf.failing());
+    assert!(!shelf.load().failing);
 }
 
 #[compio_sim::test]
@@ -76,9 +80,9 @@ async fn test_stats_find_out_that_the_disk_fails() {
         disk.fail_at(1, EIO, OpFilter::any().kinds([kind]));
         let error = shelf.stats().await.expect_err("the disk fails");
         assert!(matches!(error, Error::Io { .. }), "{error}");
-        assert!(shelf.failing(), "{kind:?}");
+        assert!(shelf.load().failing, "{kind:?}");
         shelf.stats().await.expect("works again");
-        assert!(shelf.failing(), "{kind:?}");
+        assert!(shelf.load().failing, "{kind:?}");
     }
 }
 
@@ -90,11 +94,11 @@ async fn test_a_shelf_is_full_until_stats_find_room() {
     assert!(shelf.volume_create().await.is_err(), "there is no room");
     for _ in 0..2 {
         shelf.stats().await.expect("the disk works");
-        assert!(shelf.full() && !shelf.failing());
+        assert!(shelf.load().full && !shelf.load().failing);
     }
     disk.set_capacity(None);
     shelf.stats().await.expect("the disk works");
-    assert!(!shelf.full() && !shelf.failing());
+    assert!(!shelf.load().full && !shelf.load().failing);
 }
 
 /// Each time, the file must be a new one: an old one says nothing about the room
@@ -107,7 +111,7 @@ async fn test_stats_leave_no_file_behind() {
     for (n, kind) in [(1, DiskOp::Write), (1, DiskOp::Sync), (100, DiskOp::Sync)] {
         disk.fail_at(n, ENOSPC, OpFilter::any().kinds([kind]));
         shelf.stats().await.expect("the disk works");
-        assert_eq!(shelf.full(), n == 1);
+        assert_eq!(shelf.load().full, n == 1);
         assert_eq!(directory::list(Path::new("/shelf")).await.expect("lists it"), before);
     }
 }
@@ -122,7 +126,7 @@ async fn test_clones_may_ask_for_stats_at_once() {
             result.expect("has some");
         }
     }
-    assert!(!shelf.failing() && !shelf.full());
+    assert!(!shelf.load().failing && !shelf.load().full);
 }
 
 #[compio_sim::test]
@@ -154,5 +158,5 @@ async fn test_a_disk_that_fails_while_it_is_full_is_failing() {
     disk.fail_at(3, EIO, probe);
     let result = shelf.stats().await;
     assert!(matches!(result, Err(Error::Io { .. })), "{result:?}");
-    assert!(shelf.full() && shelf.failing());
+    assert!(shelf.load().full && shelf.load().failing);
 }

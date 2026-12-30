@@ -974,7 +974,7 @@ async fn test_a_shelf_that_cant_create_files_gets_no_volumes_until_it_can() {
     assert!(shelf.volume_create().await.is_err(), "the disk fails");
     next_file_fails(ENOSPC);
     sleep(MEASURED).await;
-    assert!(shelf.full());
+    assert!(shelf.load().full);
     assert_eq!(measured(&process, 0).status, ShelfStatus::Failing);
 }
 

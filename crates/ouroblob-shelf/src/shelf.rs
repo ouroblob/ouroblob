@@ -74,6 +74,29 @@ pub struct Stats {
     pub volumes: u64,
 }
 
+/// What a shelf is busy with, and whether it can take new data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Load {
+    /// The space that is left, as in [`Stats`], or 0 if the file system can't
+    /// tell.
+    pub free_bytes: u64,
+    /// The number of volumes that are being written: those of
+    /// [`volume_create`](Shelf::volume_create) that aren't closed or dropped
+    /// yet, and those that are [reserved](Shelf::volume_reserve), on any thread.
+    /// A dropped one counts until what was started is written.
+    pub writing: usize,
+    /// Whether something couldn't be written or created for lack of room, on any
+    /// thread, since [`stats`](Shelf::stats) last found some. There may still be
+    /// free bytes: a file system can also run out of files or of space for its
+    /// own data, and a quota can be used up.
+    pub full: bool,
+    /// Whether the disk has failed to take new data since the shelf was opened,
+    /// for any thread. Reads may still work, but new data should go elsewhere. A
+    /// disk that is full doesn't count as a failing one.
+    pub failing: bool,
+}
+
 /// What a volume is like now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -189,7 +212,7 @@ impl Shelf {
 
     /// Returns how full the shelf is, once a small write to its disk has worked. So
     /// this waits as long as the disk hangs. If there is no room for that write,
-    /// the shelf is [`full`](Self::full); if there is, it isn't any more.
+    /// the shelf is [`full`](Load::full); if there is, it isn't any more.
     ///
     /// In a simulation, the disk has 1 TiB, and is empty unless the test says
     /// otherwise.
@@ -197,7 +220,7 @@ impl Shelf {
     /// # Errors
     ///
     /// When the file system fails. If that was the write, the shelf is
-    /// [`failing`](Self::failing) from now on, as after any other write.
+    /// [`failing`](Load::failing) from now on, as after any other write.
     pub async fn stats(&self) -> Result<Stats, Error> {
         self.probe().await?;
         let space = self.space()?;
@@ -223,14 +246,14 @@ impl Shelf {
         }
     }
 
-    /// Returns the space that is left, as in [`stats`](Self::stats), but doesn't
-    /// wait for the disk.
-    ///
-    /// # Errors
-    ///
-    /// When the file system fails.
-    pub fn free_bytes(&self) -> Result<u64, Error> {
-        Ok(self.space()?.free)
+    /// Returns what the shelf is busy with, and whether it can take new data. This
+    /// never waits for the disk.
+    pub fn load(&self) -> Load {
+        // Before the rest: a writer notes its error, and then it ends. One is the
+        // shelf's own.
+        let writing = Arc::strong_count(&self.0.lock) - 1;
+        let free_bytes = self.space().map_or(0, |space| space.free);
+        Load { free_bytes, writing, full: self.0.health.full(), failing: self.0.health.failing() }
     }
 
     /// Sets the space that is left on a simulated disk.
@@ -243,32 +266,8 @@ impl Shelf {
         self.0.lock.space().map_err(Error::io(&self.0.dir))
     }
 
-    /// Returns the number of volumes that are being written: those of
-    /// [`volume_create`](Self::volume_create) that aren't closed or dropped yet, and
-    /// those that are [reserved](Self::volume_reserve), on any thread. A dropped one counts
-    /// until what was started is written.
-    pub fn writing(&self) -> usize {
-        // One is the shelf's own
-        Arc::strong_count(&self.0.lock) - 1
-    }
-
-    /// Returns whether the disk has failed to take new data since the shelf was
-    /// opened, for any thread. Reads may still work, but new data should go
-    /// elsewhere. A disk that is [full](Self::full) doesn't count as a failing one.
-    pub fn failing(&self) -> bool {
-        self.0.health.failing()
-    }
-
-    /// Returns whether something couldn't be written or created for lack of room,
-    /// on any thread, since [`stats`](Self::stats) last found some. There may still
-    /// be [free bytes](Self::free_bytes): a file system can also run out of files
-    /// or of space for its own data, and a quota can be used up.
-    pub fn full(&self) -> bool {
-        self.0.health.full()
-    }
-
     /// Promises to create a volume soon, on this thread or another one. It counts
-    /// as [`writing`](Self::writing) from now on, so that others can go elsewhere.
+    /// as [`writing`](Load::writing) from now on, so that others can go elsewhere.
     pub fn volume_reserve(&self) -> Reservation {
         Reservation { shelf: self.clone(), lock: self.0.lock.clone() }
     }

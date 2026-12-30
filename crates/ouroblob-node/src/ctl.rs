@@ -377,7 +377,7 @@ impl<M: Meta> Ctl<M> {
     }
 
     fn remember_failure(&self, shelf: &Shelf) {
-        if shelf.failing() {
+        if shelf.load().failing {
             self.failed.borrow_mut().insert(shelf.info().uuid);
         }
     }
@@ -387,7 +387,7 @@ impl<M: Meta> Ctl<M> {
     fn drop_given_up(&self) {
         self.given_up.borrow_mut().retain(|open| {
             // First, as it may fail just before the last writer ends
-            let written = open.shelf.writing() > 0;
+            let written = open.shelf.load().writing > 0;
             self.remember_failure(&open.shelf);
             written
         });
@@ -623,12 +623,11 @@ impl<M: Meta> Ctl<M> {
             .filter(|open| open.shelf.info().disk == disk)
             .filter(|open| open.active && open.stats.status != ShelfStatus::Failing)
             .map(|open| &open.shelf)
-            // All of this may be different from when it was measured
-            .filter(|shelf| !shelf.failing() && !shelf.full())
             .filter(|shelf| !self.failed.borrow().contains(&shelf.info().uuid))
-            .filter_map(|shelf| Some((shelf, shelf.free_bytes().ok()?)))
-            .filter(|(shelf, free_bytes)| has_room(*free_bytes, shelf.writing()))
-            .min_by_key(|(shelf, free_bytes)| (shelf.writing(), Reverse(*free_bytes)))
+            // It may be different from when it was measured
+            .map(|shelf| (shelf, shelf.load()))
+            .filter(|(_, load)| !load.failing && !load.full && has_room(load.free_bytes, load.writing))
+            .min_by_key(|(_, load)| (load.writing, Reverse(load.free_bytes)))
             .map(|(shelf, _)| shelf.volume_reserve())
             .ok_or(Error::NoShelf { disk })
     }

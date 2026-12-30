@@ -17,9 +17,10 @@ const VOLUME: u64 = 256 << 20;
 /// Measures a shelf.
 pub(crate) async fn measure(shelf: &Shelf) -> Result<ShelfStats, ouroblob_shelf::Error> {
     let stats = shelf.stats().await?;
-    let status = if shelf.failing() {
+    let load = shelf.load();
+    let status = if load.failing {
         ShelfStatus::Failing
-    } else if shelf.full() || !has_room(stats.free_bytes, shelf.writing()) {
+    } else if load.full || !has_room(stats.free_bytes, load.writing) {
         ShelfStatus::Full
     } else {
         ShelfStatus::Online

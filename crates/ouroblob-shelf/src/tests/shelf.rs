@@ -252,7 +252,7 @@ async fn test_a_new_volume_never_replaces_one_that_is_there() {
     let error = shelf.volume_create().await.expect_err("there is one");
     assert!(matches!(error, Error::Io { .. }), "{error}");
     assert_eq!(fs::read(&other).expect("is still there"), b"mine");
-    assert!(shelf.failing(), "others go elsewhere");
+    assert!(shelf.load().failing, "others go elsewhere");
 }
 
 #[compio::test]
@@ -263,7 +263,7 @@ async fn test_stats_have_the_space_and_the_number_of_volumes() {
     assert_eq!(stats.volumes, 0);
     assert!(stats.total_bytes > 0);
     assert!(stats.free_bytes <= stats.total_bytes, "{stats:?}");
-    assert!((1..=stats.total_bytes).contains(&shelf.free_bytes().expect("knows it")));
+    assert!((1..=stats.total_bytes).contains(&shelf.load().free_bytes));
     for _ in 0..3 {
         closed_volume(&shelf).await;
     }
@@ -430,11 +430,11 @@ async fn test_volumes_count_as_written_until_they_are_closed_or_dropped() {
     let first = shelf.volume_create().await.expect("creates one");
     let second = shelf.clone().volume_create().await.expect("creates one");
     let _reader = shelf.volume_open(first.id()).await.expect("opens it");
-    assert_eq!(shelf.writing(), 2);
+    assert_eq!(shelf.load().writing, 2);
     first.close().await.expect("closes it");
-    assert_eq!(shelf.writing(), 1);
+    assert_eq!(shelf.load().writing, 1);
     drop(second);
-    assert_eq!(shelf.writing(), 0);
+    assert_eq!(shelf.load().writing, 0);
 }
 
 #[test]
@@ -444,20 +444,20 @@ fn test_a_reserved_volume_counts_as_written_and_any_thread_may_create_it() {
     let shelf = run().block_on(Shelf::open(temp.path(), OPTIONS)).expect("creates it");
     let (first, second) = (shelf.volume_reserve(), shelf.volume_reserve());
     assert_eq!(first.shelf().info(), shelf.info());
-    assert_eq!(shelf.writing(), 2);
+    assert_eq!(shelf.load().writing, 2);
     drop(first);
-    assert_eq!(shelf.writing(), 1);
+    assert_eq!(shelf.load().writing, 1);
 
     let clone = shelf.clone();
     let thread = std::thread::spawn(move || {
         run().block_on(async {
             let volume = second.volume_create().await.expect("creates it");
-            assert_eq!((volume.id().get(), clone.writing()), (1, 1));
+            assert_eq!((volume.id().get(), clone.load().writing), (1, 1));
             volume.close().await.expect("closes it");
         });
     });
     thread.join().expect("the thread ends");
-    assert_eq!(shelf.writing(), 0);
+    assert_eq!(shelf.load().writing, 0);
 }
 
 /// Whether another process could open the shelf in `dir` right now.

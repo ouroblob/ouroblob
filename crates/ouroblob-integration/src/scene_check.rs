@@ -167,7 +167,7 @@ impl Scene {
 /// How a disk that is used should be reported.
 fn expected(disk: &SceneDisk, ctl: &Ctl<RemoteMeta>) -> Option<(ShelfStatus, u64)> {
     let shelf = ctl.shelves().into_iter().find(|shelf| shelf.info().id == disk.shelf())?;
-    let free_bytes = shelf.free_bytes().expect("is known");
+    let free_bytes = shelf.load().free_bytes;
     let status = match free_bytes {
         _ if disk.has_failed() => ShelfStatus::Failing,
         0..GIB => ShelfStatus::Full,
