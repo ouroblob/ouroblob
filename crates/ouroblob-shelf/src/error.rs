@@ -57,6 +57,20 @@ pub enum Error {
         /// What is wrong with it.
         reason: &'static str,
     },
+    /// The caller passed something wrong.
+    #[error("wrong argument: {reason}")]
+    InvalidArgument {
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+    /// The volume takes no more writes. Another one still may.
+    #[error("{} takes no more writes: {reason}", path.display())]
+    NotWritable {
+        /// The file of the volume.
+        path: PathBuf,
+        /// Why it takes none.
+        reason: &'static str,
+    },
 }
 
 impl Error {

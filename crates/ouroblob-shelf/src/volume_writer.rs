@@ -1,14 +1,22 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::io;
+use std::path::PathBuf;
+use std::rc::Rc;
 
 use bytes::Bytes;
+use compio::fs::File;
+use compio::io::AsyncWriteAtExt;
 use futures_channel::oneshot;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
 
+use crate::chunk::BLOCK;
 use crate::chunk::ChunkHeader;
+use crate::chunk::MAX_DATA;
+use crate::chunk::MAX_OWNER;
 use crate::chunk::chunk_size;
 use crate::clock::now_ms;
 use crate::error::Error;
@@ -20,8 +28,14 @@ const BATCH: usize = 16 * 1024 * 1024;
 type Answer<T> = oneshot::Sender<Result<T, Error>>;
 
 /// Everything that changes the file of a volume.
+///
+/// One task at a time does all writes, and nobody can cancel it: the futures of
+/// the callers only wait for its answers. So a caller that goes away leaves no
+/// half-written page behind.
 #[derive(Debug)]
 pub(crate) struct Writer {
+    file: File,
+    path: PathBuf,
     shelf: ShelfId,
     uuid: Uuid,
     id: VolumeId,
@@ -32,6 +46,10 @@ pub(crate) struct Writer {
 #[derive(Debug)]
 struct State {
     writes: VecDeque<Write>,
+    /// Whether the task runs.
+    running: bool,
+    /// Why nothing may be written any more.
+    stopped: Option<&'static str>,
     /// The page where the next batch starts. The system has all before it.
     end: u64,
 }
@@ -53,6 +71,56 @@ struct Batch {
 }
 
 impl Writer {
+    /// The file has just its header, which is on disk.
+    pub(crate) fn new(file: File, path: PathBuf, shelf: ShelfId, uuid: Uuid, id: VolumeId) -> Rc<Self> {
+        let state = State { writes: VecDeque::new(), running: false, stopped: None, end: PAGE as u64 };
+        Rc::new(Self { file, path, shelf, uuid, id, state: RefCell::new(state) })
+    }
+
+    /// The length of the file.
+    pub(crate) fn len(&self) -> u64 {
+        self.state.borrow().end
+    }
+
+    pub(crate) async fn write(self: &Rc<Self>, owner: Bytes, data: Bytes, crc: u32) -> Result<Offset, Error> {
+        if owner.len() > MAX_OWNER {
+            return Err(Error::InvalidArgument { reason: "the owner is longer than 4096 bytes" });
+        }
+        if data.len() > MAX_DATA {
+            return Err(Error::InvalidArgument { reason: "the data is longer than 8 MiB" });
+        }
+        let block_crcs: Vec<u32> = data.chunks(BLOCK).map(crc32c::crc32c).collect();
+        // Made of the CRCs of the blocks, so that those are right as well
+        let data_crc = data
+            .chunks(BLOCK)
+            .zip(&block_crcs)
+            .fold(0, |all, (block, crc)| crc32c::crc32c_combine(all, *crc, block.len()));
+        if data_crc != crc {
+            return Err(Error::InvalidArgument { reason: "the data doesn't match its CRC" });
+        }
+        self.ask(|state, answer| {
+            state.writes.push_back(Write { owner, data, data_crc, block_crcs, answer });
+        })
+        .await
+    }
+
+    /// Queues a request for the task, and waits for the answer.
+    async fn ask<T>(self: &Rc<Self>, queue: impl FnOnce(&mut State, Answer<T>)) -> Result<T, Error> {
+        let (answer, answered) = oneshot::channel();
+        let start = {
+            let mut state = self.state.borrow_mut();
+            if let Some(reason) = state.stopped {
+                return Err(self.not_writable(reason));
+            }
+            queue(&mut state, answer);
+            !std::mem::replace(&mut state.running, true)
+        };
+        if start {
+            compio::runtime::spawn(Task(self.clone()).run()).detach();
+        }
+        answered.await.unwrap_or_else(|_| Err(self.not_writable("its writer ended")))
+    }
+
     /// Takes the next writes, and leaves out those that nobody waits for.
     fn next_batch(&self) -> Option<Batch> {
         let mut state = self.state.borrow_mut();
@@ -99,5 +167,77 @@ impl Writer {
         }
         buf.resize(buf.len().next_multiple_of(PAGE), 0);
         Some(Batch { start, buf, answers })
+    }
+
+    async fn write_batch(&self, batch: Batch) {
+        let end = batch.start + batch.buf.len() as u64;
+        match self.write_at(batch.buf, batch.start).await {
+            Ok(()) => {
+                self.state.borrow_mut().end = end;
+                for (answer, offset) in batch.answers {
+                    // Whoever asked may be gone
+                    let _ = answer.send(Ok(offset));
+                }
+            }
+            Err(error) => {
+                // Some of the pages may be written, and must not be again
+                self.stop("an earlier write failed");
+                for (answer, _) in batch.answers {
+                    let _ = answer.send(Err(self.io(&error)));
+                }
+            }
+        }
+    }
+
+    async fn write_at(&self, buf: Vec<u8>, position: u64) -> io::Result<()> {
+        (&self.file).write_all_at(buf, position).await.0
+    }
+
+    /// Refuses everything that waits, and all that comes later.
+    fn stop(&self, reason: &'static str) {
+        let writes = {
+            let mut state = self.state.borrow_mut();
+            state.stopped = Some(reason);
+            std::mem::take(&mut state.writes)
+        };
+        for write in writes {
+            let _ = write.answer.send(Err(self.not_writable(reason)));
+        }
+    }
+
+    /// The same error for each of those who wait for one operation.
+    fn io(&self, error: &io::Error) -> Error {
+        let source = match error.raw_os_error() {
+            Some(code) => io::Error::from_raw_os_error(code),
+            None => io::Error::new(error.kind(), error.to_string()),
+        };
+        Error::io(&self.path)(source)
+    }
+
+    fn not_writable(&self, reason: &'static str) -> Error {
+        Error::NotWritable { path: self.path.clone(), reason }
+    }
+}
+
+/// The task that writes. It ends when nothing is left to do.
+struct Task(Rc<Writer>);
+
+impl Task {
+    async fn run(self) {
+        let writer = &*self.0;
+        while let Some(batch) = writer.next_batch() {
+            writer.write_batch(batch).await;
+        }
+        writer.state.borrow_mut().running = false;
+    }
+}
+
+impl Drop for Task {
+    /// If the runtime went away in the middle of a write, nobody knows which
+    /// pages are written.
+    fn drop(&mut self) {
+        if self.0.state.borrow().running {
+            self.0.stop("its writer was interrupted");
+        }
     }
 }
