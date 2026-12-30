@@ -4,7 +4,6 @@ use std::time::Duration;
 use std::time::Instant;
 
 use compio::runtime::Runtime;
-use compio::signal::unix::signal;
 use futures_util::future::Either;
 use futures_util::future::select;
 use ouroblob_meta::Meta;
@@ -12,10 +11,10 @@ use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
 use ouroblob_node::Ctl;
 use ouroblob_node::NodeOptions;
-use rustix::process::Signal;
 
 use crate::config::Config;
 use crate::error::Error;
+use crate::stop::stop_signal;
 
 /// How long to wait before it tries again to reach the cluster state, or to get
 /// the id of the node.
@@ -52,16 +51,6 @@ async fn run_node(oxia: OxiaOptions, options: NodeOptions) -> Result<(), Error> 
         tracing::warn!(%error, "can't give up the claims");
     }
     result.map(drop)
-}
-
-/// Waits for SIGTERM or SIGINT. After that, another one ends the program at once.
-async fn stop_signal() -> Result<(), Error> {
-    let terminate = pin!(signal(Signal::TERM.as_raw()));
-    let interrupt = pin!(signal(Signal::INT.as_raw()));
-    let (received, _) = select(terminate, interrupt).await.factor_first();
-    received.map_err(Error::Signal)?;
-    tracing::info!("stop, as a signal says");
-    Ok(())
 }
 
 /// Does some work, or drops it and returns nothing once `stop` is done.

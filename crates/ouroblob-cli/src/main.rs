@@ -6,6 +6,7 @@ mod config;
 mod error;
 mod logs;
 mod node;
+mod stop;
 
 use std::env;
 use std::io;
