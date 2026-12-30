@@ -7,8 +7,8 @@ use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 
 use crate::error::Error;
-use crate::restorer::Restorer;
-use crate::scheme::Scheme;
+use crate::parity::Restorer;
+use crate::parity::Scheme;
 use crate::volume_source::VolumeSource;
 
 /// How long to wait for the next piece before one more volume is read, too.
