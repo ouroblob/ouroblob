@@ -15,8 +15,8 @@ use ouroblob_compactor::CompactorOptions;
 use ouroblob_compactor::VolumeKey;
 use ouroblob_meta::GROUP_PARITY;
 use ouroblob_meta::MemoryStore;
-use ouroblob_meta::ShelfState;
 use ouroblob_meta::Meta;
+use ouroblob_meta::ShelfState;
 
 use crate::group::rounds;
 use crate::node::FLUSH;

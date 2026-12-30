@@ -20,7 +20,15 @@ fn test_help_and_version() {
 
 #[test]
 fn test_wrong_arguments_are_an_error() {
-    for args in [&[][..], &["node"], &["node", "a", "b"], &["nod", "a"], &["--help", "a"]] {
+    let shelves = [
+        &["drain", "a", "1"][..],
+        &["drain", "a", "disk", "1"],
+        &["undrain", "a", "shelf", "one"],
+        &["forget", "a"],
+        &["forget", "a", "1", "--now"],
+    ];
+    let all = [&[][..], &["node"], &["node", "a", "b"], &["nod", "a"], &["--help", "a"]];
+    for args in all.into_iter().chain(shelves) {
         let (success, output, error) = run(args);
         assert!(!success, "{args:?}");
         assert_eq!(output, "");

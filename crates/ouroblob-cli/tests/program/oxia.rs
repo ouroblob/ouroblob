@@ -15,6 +15,7 @@ use crate::client::Client;
 use crate::client::assert_stopped;
 use crate::client::free_address;
 use crate::process::Node;
+use crate::process::program;
 
 /// Starts a node that needs no mounted disks.
 fn start(id: u64, dir: &Path) -> Node {
@@ -92,6 +93,43 @@ async fn test_a_disk_keeps_its_id_and_is_free_after_a_clean_stop() {
     std::fs::rename(temp.path().join("disk1"), temp.path().join("disk2")).expect("moves it");
     node.wait_for("gone");
     assert_eq!(Some(opened(&node, "disk2")), last);
+}
+
+#[compio::test]
+async fn test_a_shelf_is_drained_and_forgotten_while_its_node_runs() {
+    let temp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temporary directory");
+    if let Err(error) = FileSystem::disk(&Directory::open(temp.path()).await.expect("opens it")).await {
+        return eprintln!("skipped: {error}");
+    }
+    std::fs::create_dir(temp.path().join("disk1")).expect("creates it");
+    let node = start(8, temp.path());
+    let shelf = opened(&node, "disk1").to_string();
+    node.wait_for("the node runs");
+
+    // Any config with the address of Oxia will do
+    let config = temp.path().join("any.toml");
+    let oxia = format!("id = 1\n[oxia]\naddress = \"{}\"\nnamespace = \"default\"", address());
+    std::fs::write(&config, oxia).expect("writes it");
+    let run = |verb: &str, more: &[&str]| {
+        let output = program().arg(verb).arg(&config).args(more).output().expect("runs");
+        eprintln!("{output:?}");
+        (output.status.success(), String::from_utf8(output.stdout).expect("text"))
+    };
+    let state = || {
+        let (_, list) = run("shelves", &[]);
+        let mut lines = list.lines().map(|line| line.split_whitespace().collect::<Vec<_>>());
+        lines.find(|line| line[0] == shelf).expect("it is listed")[1].to_owned()
+    };
+    assert_eq!(state(), "active");
+    assert!(run("drain", &["node", "8"]).0);
+    assert_eq!(state(), "draining");
+    node.wait_for("the state of the shelf has changed");
+    assert!(!run("forget", &[&shelf]).0);
+    assert!(run("undrain", &["shelf", &shelf]).0);
+    assert_eq!(state(), "active");
+    assert!(run("forget", &[&shelf, "--force"]).0);
+    assert_eq!(state(), "removed");
+    node.wait_for("can't use the shelf");
 }
 
 #[test]
