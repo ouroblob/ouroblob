@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::future::ready;
 use std::iter;
 use std::mem;
@@ -82,6 +83,8 @@ pub(crate) struct PlaceRequest {
 pub(crate) struct ReplicaSlot {
     node: UnboundedSender<PlaceRequest>,
     shelves: RefCell<HashMap<ShelfId, Shelf>>,
+    /// The disks of those that get no new data.
+    closed: RefCell<HashSet<Uuid>>,
     stop: RefCell<Option<oneshot::Sender<()>>>,
     /// Is done once the slot stops.
     stopped: Shared<oneshot::Receiver<()>>,
@@ -90,7 +93,8 @@ pub(crate) struct ReplicaSlot {
 impl ReplicaSlot {
     pub(crate) fn new(node: UnboundedSender<PlaceRequest>) -> Self {
         let (stop, stopped) = oneshot::channel();
-        Self { node, shelves: RefCell::default(), stop: RefCell::new(Some(stop)), stopped: stopped.shared() }
+        let (shelves, closed) = Default::default();
+        Self { node, shelves, closed, stop: RefCell::new(Some(stop)), stopped: stopped.shared() }
     }
 
     /// Returns a shelf that a caller has asked for.
@@ -113,6 +117,7 @@ impl Mailbox for ReplicaSlot {
 
     async fn on_message(&self, _slot: &SlotContext<Self>, shelves: NodeShelves) {
         self.shelves.replace(shelves.all.into_iter().map(|shelf| (shelf.info().id, shelf)).collect());
+        self.closed.replace(shelves.closed);
     }
 
     /// Whoever writes a volume may take long.
@@ -159,6 +164,10 @@ impl Replica for ReplicaService {
         request: Request<VolumeListRequest>,
     ) -> Result<Response<Self::VolumeListStream>, Status> {
         let shelf = self.slot.local().shelf(ShelfId::new(request.into_inner().shelf))?;
+        // The node reserves no volumes there any more once this slot knows, and those from before
+        // count as being written. First, so that the list has all of them
+        let shelf_closed =
+            self.slot.local().closed.borrow().contains(&shelf.info().uuid) && shelf.load().writing == 0;
         let ids = shelf.volume_ids();
         let look_at = move |id: VolumeId| {
             let shelf = shelf.clone();
@@ -182,7 +191,16 @@ impl Replica for ReplicaService {
                         let closed = !info.in_use;
                         let closed_ms = if closed { info.closed_ms } else { 0 };
                         let (kind, length, abandoned) = (kind.into(), info.len, closed && !info.closed);
-                        Some(Ok(replica::Volume { id: place, kind, length, closed, closed_ms, abandoned }))
+                        let volume = replica::Volume {
+                            id: place,
+                            kind,
+                            length,
+                            closed,
+                            closed_ms,
+                            abandoned,
+                            ..Default::default()
+                        };
+                        Some(Ok(volume))
                     }
                     // Deleted in the meantime
                     Err(Error::NoVolume { .. }) => None,
@@ -199,7 +217,8 @@ impl Replica for ReplicaService {
             }
         };
         let volumes = stream::iter(ids).map(look_at).buffered(VOLUMES).filter_map(ready);
-        Ok(Response::new(volumes.boxed_local()))
+        let closed = shelf_closed.then(|| Ok(replica::Volume { shelf_closed, ..Default::default() }));
+        Ok(Response::new(volumes.chain(stream::iter(closed)).boxed_local()))
     }
 
     type ChunkListStream = LocalBoxStream<'static, Result<Chunk, Status>>;

@@ -27,4 +27,5 @@ pub use nodes::Nodes;
 pub use nodes::VolumeInfo;
 pub use nodes::VolumeKey;
 pub use nodes::VolumeKind;
+pub use nodes::VolumeList;
 pub use nodes::VolumeWriter;

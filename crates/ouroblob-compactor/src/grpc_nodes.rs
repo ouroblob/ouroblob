@@ -48,6 +48,7 @@ use crate::Nodes;
 use crate::VolumeInfo;
 use crate::VolumeKey;
 use crate::VolumeKind;
+use crate::VolumeList;
 use crate::VolumeWriter;
 
 /// The nodes of the cluster, over the network.
@@ -66,13 +67,14 @@ impl<K: Cluster> GrpcNodes<K> {
 impl<K: Cluster> Nodes for GrpcNodes<K> {
     type Writer = GrpcWriter;
 
-    async fn volume_list(&self, shelf: ShelfId) -> Result<Vec<VolumeInfo>, Error> {
+    async fn volume_list(&self, shelf: ShelfId) -> Result<VolumeList, Error> {
         // Any volume of the shelf will do to find it
         let client = self.clients.replica_of(VolumeKey { shelf, volume: VolumeId::new(0) }).await?;
         let request = replica::VolumeListRequest { shelf: shelf.get() };
         let mut listed = in_time(client.volume_list(request)).await?.into_inner();
-        let mut volumes = Vec::new();
+        let (mut volumes, mut is_closed) = (Vec::new(), false);
         while let Some(volume) = in_time(listed.message()).await? {
+            is_closed |= volume.shelf_closed;
             let Some(id) = volume.id.filter(|id| id.shelf == shelf.get()) else { continue };
             // A kind that isn't known here is of a newer version, or the volume can't be read. It is
             // there, and must never be deleted
@@ -89,7 +91,7 @@ impl<K: Cluster> Nodes for GrpcNodes<K> {
                 is_abandoned: volume.abandoned,
             });
         }
-        Ok(volumes)
+        Ok(VolumeList { volumes, is_closed })
     }
 
     fn chunk_list(&self, volume: VolumeKey) -> LocalBoxStream<'_, Result<ListedChunk, Error>> {

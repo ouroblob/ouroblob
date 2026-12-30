@@ -24,7 +24,7 @@ pub trait Nodes {
     /// # Errors
     ///
     /// When no node has the shelf, or its node fails.
-    async fn volume_list(&self, shelf: ShelfId) -> Result<Vec<VolumeInfo>, Error>;
+    async fn volume_list(&self, shelf: ShelfId) -> Result<VolumeList, Error>;
 
     /// Goes through the chunks of a volume that nobody writes to any more, in their
     /// order. If it ends without an error, these were all.
@@ -127,6 +127,16 @@ pub enum VolumeKind {
     Data,
     /// What restores other volumes of its group.
     Parity,
+}
+
+/// What a node says about a shelf.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VolumeList {
+    /// All volumes that are there.
+    pub volumes: Vec<VolumeInfo>,
+    /// Whether these are all that there ever will be, as the shelf should become empty and
+    /// the node knows it.
+    pub is_closed: bool,
 }
 
 /// What a node says about a volume.
