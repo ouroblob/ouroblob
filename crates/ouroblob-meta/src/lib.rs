@@ -15,6 +15,7 @@ mod setting;
 pub use error::Error;
 pub use memory::MemoryMeta;
 pub use memory::MemoryStore;
+pub use meta::Claim;
 pub use meta::Meta;
 #[cfg(not(compio_sim))]
 pub use oxia::OxiaMeta;

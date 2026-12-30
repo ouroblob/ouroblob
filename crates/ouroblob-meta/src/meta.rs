@@ -12,6 +12,16 @@ use crate::ShelfRecord;
 use crate::ShelfState;
 use crate::ShelfStats;
 
+/// Whether this process had already claimed what it claims.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Claim {
+    /// It has it only now: for the first time, or again after the last claim
+    /// was lost, and the stats with it.
+    New,
+    /// It still had it.
+    Kept,
+}
+
 /// The cluster state, as a node sees it.
 ///
 /// What a process claims is its own until it ends or loses its connection to
@@ -48,7 +58,7 @@ pub trait Meta {
     /// # Errors
     ///
     /// When another process has claimed it, or the store fails.
-    async fn claim_shelf(&self, shelf: ShelfId, node: NodeId) -> Result<(), Error>;
+    async fn claim_shelf(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error>;
 
     /// Says that this process is `node`. Doing it again changes nothing,
     /// unless the claim was lost.
@@ -56,7 +66,7 @@ pub trait Meta {
     /// # Errors
     ///
     /// When another process has claimed the id, or the store fails.
-    async fn claim_node(&self, node: NodeId, record: NodeRecord) -> Result<(), Error>;
+    async fn claim_node(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error>;
 
     /// Says how a shelf is doing that this process has claimed. It goes away
     /// with the claim.

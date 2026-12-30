@@ -9,6 +9,7 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
 use crate::AUTO_REGISTER_SHELVES;
+use crate::Claim;
 use crate::Error;
 use crate::Meta;
 use crate::NewShelf;
@@ -102,14 +103,14 @@ impl MemoryMeta {
 
     /// Writes a record that goes away with the session. Returns the value of
     /// the other process instead, if one has the key.
-    fn claim(&self, key: String, value: Vec<u8>) -> Result<(), Vec<u8>> {
+    fn claim(&self, key: String, value: Vec<u8>) -> Result<Claim, Vec<u8>> {
         let mut state = self.store.lock();
         match state.records.get(&key) {
             Some(record) if record.session != Some(self.session) => Err(record.value.clone()),
-            Some(_) => Ok(()),
+            Some(_) => Ok(Claim::Kept),
             None => {
                 state.put(key, value, Some(self.session));
-                Ok(())
+                Ok(Claim::New)
             }
         }
     }
@@ -159,11 +160,11 @@ impl Meta for MemoryMeta {
         Ok(())
     }
 
-    async fn claim_shelf(&self, shelf: ShelfId, node: NodeId) -> Result<(), Error> {
+    async fn claim_shelf(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error> {
         self.store.check()?;
         let key = key::shelf_online(shelf);
         match self.claim(key.clone(), encoding::encode_shelf_online(node)) {
-            Ok(()) => Ok(()),
+            Ok(claim) => Ok(claim),
             Err(other) => {
                 let node = encoding::decode_shelf_online(&key, &other)?;
                 Err(Error::ShelfClaimed { shelf, node })
@@ -171,7 +172,7 @@ impl Meta for MemoryMeta {
         }
     }
 
-    async fn claim_node(&self, node: NodeId, record: NodeRecord) -> Result<(), Error> {
+    async fn claim_node(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error> {
         self.store.check()?;
         self.claim(key::node_online(node), encoding::encode_node(record))
             .map_err(|_| Error::NodeClaimed { node })

@@ -53,7 +53,7 @@ fn record(version: &str) -> NodeRecord {
     NodeRecord { version: version.into(), ..NodeRecord::default() }
 }
 
-fn assert_shelf_claimed(result: Result<(), Error>, by: NodeId) {
+fn assert_shelf_claimed(result: Result<Claim, Error>, by: NodeId) {
     match result {
         Err(Error::ShelfClaimed { node, .. }) => assert_eq!(node, by),
         result => panic!("the shelf is not claimed: {result:?}"),
@@ -194,11 +194,11 @@ pub(crate) async fn test_one_of_two_that_race_for_a_claim_wins(cluster: &impl Cl
         for task in tasks {
             let (node_claim, shelf_claim) = task.await.expect("no panic");
             match node_claim {
-                Ok(()) => wins.0 += 1,
+                Ok(_) => wins.0 += 1,
                 Err(error) => assert!(matches!(error, Error::NodeClaimed { .. }), "{error}"),
             }
             match shelf_claim {
-                Ok(()) => wins.1 += 1,
+                Ok(_) => wins.1 += 1,
                 error => assert_shelf_claimed(error, node),
             }
         }

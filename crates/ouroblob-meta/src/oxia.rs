@@ -10,6 +10,7 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
 use crate::AUTO_REGISTER_SHELVES;
+use crate::Claim;
 use crate::Error;
 use crate::Meta;
 use crate::NewShelf;
@@ -131,18 +132,20 @@ impl OxiaMeta {
     ///
     /// Our own record may belong to a session that is about to end. Whoever needs
     /// the claim to last has to claim again from time to time.
-    async fn claim(&self, key: &str, value: Vec<u8>) -> Result<Option<GetResult>, Error> {
+    async fn claim(&self, key: &str, value: Vec<u8>) -> Result<Result<Claim, GetResult>, Error> {
         let value = Bytes::from(value);
         let started = Instant::now();
+        let mut claim = Claim::Kept;
         loop {
             match self.get(key).await? {
-                Some(record) if self.is_ours(&record) => return Ok(None),
-                Some(record) => return Ok(Some(record)),
-                None => {}
+                Some(record) if self.is_ours(&record) => return Ok(Ok(claim)),
+                Some(record) => return Ok(Err(record)),
+                // If ours is there later, then it is from the write below
+                None => claim = Claim::New,
             }
             let put = self.client.put(key, value.clone()).ephemeral().expected_record_not_exists();
             match put.await {
-                Ok(_) => return Ok(None),
+                Ok(_) => return Ok(Ok(claim)),
                 // Somebody was faster, or our own write was and its reply was lost
                 Err(OxiaError::UnexpectedVersionId) => {}
                 // The client starts a new session once its next heartbeat has
@@ -226,22 +229,20 @@ impl Meta for OxiaMeta {
         }
     }
 
-    async fn claim_shelf(&self, shelf: ShelfId, node: NodeId) -> Result<(), Error> {
+    async fn claim_shelf(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error> {
         let key = key::shelf_online(shelf);
         match self.claim(&key, encoding::encode_shelf_online(node)).await? {
-            None => Ok(()),
-            Some(other) => {
+            Ok(claim) => Ok(claim),
+            Err(other) => {
                 let node = encoding::decode_shelf_online(&key, value(&other))?;
                 Err(Error::ShelfClaimed { shelf, node })
             }
         }
     }
 
-    async fn claim_node(&self, node: NodeId, record: NodeRecord) -> Result<(), Error> {
-        match self.claim(&key::node_online(node), encoding::encode_node(record)).await? {
-            None => Ok(()),
-            Some(_) => Err(Error::NodeClaimed { node }),
-        }
+    async fn claim_node(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error> {
+        let claim = self.claim(&key::node_online(node), encoding::encode_node(record)).await?;
+        claim.map_err(|_| Error::NodeClaimed { node })
     }
 
     async fn report_shelf(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error> {
