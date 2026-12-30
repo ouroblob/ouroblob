@@ -32,6 +32,18 @@ There the volumes are folders of one disk, which `allowUnmounted` lets the nodes
 
 All of them are in [values.yaml](../../charts/ouroblob/values.yaml). The chart runs three nodes, two gateways and a [compactor](../compactor/SKILL.md).
 
+## Zones
+
+If the machines are in several zones, copies are spread over them, so that no data is lost with a zone. Groups of 4 + 2 volumes need three zones for that, with two nodes in each.
+
+| Kubernetes | How a node knows its zone |
+|---|---|
+| 1.35 and later | From the label `topology.kubernetes.io/zone` of its machine, by itself |
+| 1.33 and 1.34 | The same, if the API server runs with `--feature-gates=PodTopologyLabelsAdmission=true` |
+| Older | It doesn't. A policy of the cluster that gives pods the label of their machine works, too |
+
+A pod gets the label only when it is placed: if a machine is labelled later, delete the pod. `node.zone` is the zone of all nodes that have no such label, so set it only if they are all in one.
+
 ## io_uring
 
 The nodes are faster with io_uring, but the default seccomp profile of most container runtimes forbids it. The first line of each log says whether the program uses it, and so does the metric `ouroblob_io_uring`. Choose with `seccompProfile`:
