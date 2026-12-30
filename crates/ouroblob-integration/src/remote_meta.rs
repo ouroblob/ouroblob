@@ -32,22 +32,28 @@ pub struct RemoteMeta {
     meta: MemoryMeta,
     /// Whether some of the questions and the answers get lost.
     lossy: Rc<Cell<bool>>,
-    /// The shelves of which no claims are answered.
+    /// The shelves that can't be claimed.
     unanswered: Rc<RefCell<Vec<ShelfId>>>,
+    slow_release: Rc<Cell<bool>>,
 }
 
 impl RemoteMeta {
     /// While `lossy` is set, half of the calls fail: the question gets lost, or the
     /// answer, after the store has done its part.
     pub fn new(meta: MemoryMeta, lossy: Rc<Cell<bool>>) -> Self {
-        Self { meta, lossy, unanswered: Rc::default() }
+        Self { meta, lossy, unanswered: Rc::default(), slow_release: Rc::default() }
     }
 
-    /// Answers no claims of these shelves from now on, but those of all others. Nor
-    /// does it answer when one is given up, but the store does that in the end.
+    /// Answers no claims of these shelves from now on, but those of all others.
     /// It is the same for all clones.
     pub fn leave_unanswered(&self, shelves: &[ShelfId]) {
         self.unanswered.replace(shelves.to_vec());
+    }
+
+    /// Makes the store give up shelves only after 30 seconds, and without an answer. It
+    /// is the same for all clones.
+    pub fn slow_down_release(&self) {
+        self.slow_release.set(true);
     }
 
     async fn ask<T>(&self, answer: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
@@ -92,8 +98,7 @@ impl Meta for RemoteMeta {
     }
 
     async fn shelf_release(&self, shelf: ShelfId) -> Result<(), Error> {
-        let unanswered = self.unanswered.borrow().contains(&shelf);
-        if unanswered {
+        if self.slow_release.get() {
             sleep(TIME_LIMIT).await;
             self.meta.shelf_release(shelf).await?;
             return Err(Error::Unreachable("no answer".into()));

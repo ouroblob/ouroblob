@@ -55,14 +55,13 @@ async fn test_a_shelf_that_comes_back_while_it_is_given_up_keeps_its_claim() {
     let running = ctl.clone();
     let run = compio::runtime::spawn(async move { running.run().await });
 
-    meta.leave_unanswered(&[shelf]);
+    meta.slow_down_release();
     unplug("/ouroblob/disk1", 1).await.expect("the disk works");
     while !ctl.shelves().is_empty() {
         sleep(Duration::from_secs(1)).await;
     }
-    // Now the claim is about to be given up, for 30 seconds
+    // Now the claim is about to be given up, which takes 30 seconds
     sleep(Duration::from_secs(11)).await;
-    meta.leave_unanswered(&[]);
     plug("/ouroblob/disk1", 1, Disk::Ssd).await.expect("the disk works");
     let mut used = 0;
     for _ in 0..100 {
