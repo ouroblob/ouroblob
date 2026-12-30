@@ -1,3 +1,9 @@
+use std::path::PathBuf;
+
+use ouroblob_types::Disk;
+use ouroblob_types::ShelfId;
+use ouroblob_types::Uuid;
+
 /// Why a node, or one of its shelves, can't be used.
 #[must_use]
 #[non_exhaustive]
@@ -9,4 +15,43 @@ pub enum Error {
     /// The shelf can't be opened.
     #[error(transparent)]
     Shelf(#[from] ouroblob_shelf::Error),
+    /// Two shelves of the node are on the same file system.
+    #[error("{} is on the same file system as {}", dir.display(), other.display())]
+    SameDisk {
+        /// The shelf that is refused.
+        dir: PathBuf,
+        /// The one that comes first in the options.
+        other: PathBuf,
+    },
+    /// The cluster doesn't know the disk, and its settings say not to register
+    /// one just because a node has it.
+    #[error("the disk of {} is not registered: {uuid}", dir.display())]
+    NotRegistered {
+        /// The directory of the shelf.
+        dir: PathBuf,
+        /// The UUID of its file system.
+        uuid: Uuid,
+    },
+    /// The shelf was registered with another kind of disk.
+    #[error("shelf {shelf} is registered as {registered}, not {configured}")]
+    WrongDisk {
+        /// The shelf.
+        shelf: ShelfId,
+        /// What the cluster knows.
+        registered: Disk,
+        /// What the options say.
+        configured: Disk,
+    },
+    /// The shelf was removed from the cluster.
+    #[error("shelf {shelf} was removed from the cluster")]
+    Removed {
+        /// The shelf.
+        shelf: ShelfId,
+    },
+    /// The shelf has volumes, but the cluster has just met it.
+    #[error("{} has the volumes of another cluster", dir.display())]
+    Foreign {
+        /// The directory of the shelf.
+        dir: PathBuf,
+    },
 }
