@@ -55,8 +55,8 @@ impl Part {
 /// been left by a crash.
 #[derive(Debug)]
 pub(crate) struct Reader {
-    file: File,
-    path: PathBuf,
+    pub(crate) file: File,
+    pub(crate) path: PathBuf,
     shelf: ShelfId,
     uuid: Uuid,
     id: VolumeId,
@@ -155,8 +155,19 @@ impl Reader {
         Ok((head?, later.ok()))
     }
 
+    /// Returns the offset of what is at `position` in this volume.
+    pub(crate) fn offset(&self, position: u64) -> Offset {
+        Offset { shelf: self.shelf, volume: self.id, position }
+    }
+
+    /// Returns where the last chunk ends, if the file has `len` bytes and is
+    /// closed.
+    pub(crate) async fn closed_end(&self, len: u64) -> io::Result<Option<u64>> {
+        closed_end(&self.file, len, self.uuid, self.id).await
+    }
+
     /// Checks that a chunk starts at the offset, and that it was written there.
-    fn check_header(&self, offset: Offset, head: &[u8]) -> Result<ChunkHeader, Error> {
+    pub(crate) fn check_header(&self, offset: Offset, head: &[u8]) -> Result<ChunkHeader, Error> {
         if !ChunkHeader::is_at_start_of(head) {
             return Err(Error::NoChunk { offset });
         }
@@ -244,7 +255,7 @@ async fn closed_end(file: &File, len: u64, uuid: Uuid, id: VolumeId) -> io::Resu
 
 /// Appends up to `len` bytes from `position` on to `buf`: fewer only if the
 /// file ends before.
-async fn read_at(file: &File, mut buf: Vec<u8>, position: u64, len: usize) -> io::Result<Vec<u8>> {
+pub(crate) async fn read_at(file: &File, mut buf: Vec<u8>, position: u64, len: usize) -> io::Result<Vec<u8>> {
     let before = buf.len();
     let end = before + len;
     buf.reserve_exact(len);

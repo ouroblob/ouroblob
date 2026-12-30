@@ -16,6 +16,7 @@ use ouroblob_types::VolumeId;
 use crate::error::Error;
 use crate::health::Health;
 use crate::lock::Lock;
+use crate::volume_chunks::Chunks;
 use crate::volume_header::VolumeHeader;
 use crate::volume_reader;
 use crate::volume_reader::Reader;
@@ -141,6 +142,17 @@ impl Volume {
     /// range isn't in the data.
     pub async fn read_range(&self, offset: Offset, range: Range<u64>) -> Result<Bytes, Error> {
         self.reader.read(offset, Some(range)).await
+    }
+
+    /// Goes through all chunks in the order they were written, without their data.
+    /// It reads the file in large pieces.
+    ///
+    /// It is for a volume that is [closed](crate::VolumeInfo::closed), or was left
+    /// by a crash. That one has no footer, so nobody knows what is missing at its
+    /// end, and what was not synced may look damaged. If it is still written to,
+    /// this ends where the file ended when it was opened.
+    pub async fn chunks(&self) -> Chunks<'_> {
+        Chunks::new(&self.reader, self.len()).await
     }
 
     /// Waits until every chunk whose [`write`](Self::write) returned before this
