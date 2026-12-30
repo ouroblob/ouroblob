@@ -13,6 +13,9 @@ workspace = true
 
 [dependencies]
 bytes.workspace = true
+compio = { workspace = true, features = ["io-compat", "net", "time"] }
+futures-util = { workspace = true, features = ["io", "std"] }
+hyper.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

@@ -1,10 +1,15 @@
 //! The S3 interface of ouroblob: an HTTP server, on top of any [`Store`].
 
+mod body;
 mod error;
+#[allow(dead_code, reason = "the server that uses it is still to come")]
+mod gateway;
 mod memory;
 mod object;
 mod options;
 mod store;
+#[allow(dead_code, reason = "the server that uses it is still to come")]
+mod stream;
 
 pub use error::Error;
 pub use memory::MemoryObjectReader;
