@@ -111,7 +111,7 @@ pub(crate) fn write_etag(etag: &str, headers: &mut HeaderMap) {
     }
 }
 
-fn http_date(time: SystemTime) -> HeaderValue {
+pub(crate) fn http_date(time: SystemTime) -> HeaderValue {
     HeaderValue::try_from(httpdate::fmt_http_date(time)).expect("a date has only plain characters")
 }
 

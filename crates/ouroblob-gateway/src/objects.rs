@@ -16,6 +16,7 @@ use crate::gateway::Call;
 use crate::gateway::Gateway;
 use crate::gateway::method_not_allowed;
 use crate::object_headers;
+use crate::object_settings;
 use crate::payload::Digests;
 use crate::payload::Payload;
 use crate::s3_error::Code;
@@ -39,6 +40,11 @@ impl<S: Store> Gateway<S> {
         }
         if *call.method == Method::POST && call.query.has("uploads") {
             return self.create_upload(bucket, name, &call).await;
+        }
+        if *call.method == Method::GET
+            && let Some(setting) = object_settings::find(call.query)
+        {
+            return self.get_object_setting(bucket, name, setting, &call).await;
         }
         if [Method::GET, Method::HEAD].contains(call.method) {
             return self.get_object(bucket, name, &call).await;

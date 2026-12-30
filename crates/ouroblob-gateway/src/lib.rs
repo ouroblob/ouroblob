@@ -20,6 +20,7 @@ mod memory;
 mod object;
 mod object_get;
 mod object_headers;
+mod object_settings;
 mod objects;
 mod options;
 mod payload;
