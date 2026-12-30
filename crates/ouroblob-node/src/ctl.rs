@@ -16,6 +16,7 @@ use ouroblob_meta::Claim;
 use ouroblob_meta::Meta;
 use ouroblob_meta::NewShelf;
 use ouroblob_meta::NodeRecord;
+use ouroblob_meta::NodeStats;
 use ouroblob_meta::ShelfState;
 use ouroblob_meta::ShelfStats;
 use ouroblob_meta::ShelfStatus;
@@ -28,8 +29,11 @@ use crate::Error;
 use crate::NodeOptions;
 use crate::ShelfOptions;
 use crate::probe::probe;
+use crate::stats::add_up;
 use crate::stats::has_room;
 use crate::stats::measure;
+use crate::stats::node_changed;
+use crate::stats::shelf_changed;
 
 /// How often to look whether the claims are still there.
 const CLAIM_EVERY: Duration = Duration::from_secs(10);
@@ -50,6 +54,8 @@ pub struct Ctl<M> {
     started_ms: u64,
     /// One for each shelf of the options. Never borrowed across an await.
     slots: RefCell<Vec<Slot>>,
+    /// What the cluster was told about the node since it was claimed.
+    reported: Cell<Option<NodeStats>>,
     /// Whether the cluster state could not be reached the last time.
     away: Cell<bool>,
 }
@@ -71,6 +77,8 @@ struct Open {
     active: bool,
     /// How it was when it was last measured.
     stats: ShelfStats,
+    /// What the cluster was told since it was claimed.
+    reported: Option<ShelfStats>,
 }
 
 impl<M: Meta> Ctl<M> {
@@ -92,7 +100,8 @@ impl<M: Meta> Ctl<M> {
             Slot { uuid: None, shelf: Err(Arc::new(error)) }
         };
         let slots = RefCell::new(options.shelves.iter().map(slot).collect());
-        let ctl = Self { meta, options, started_ms, slots, away: Cell::new(false) };
+        let (reported, away) = (Cell::default(), Cell::default());
+        let ctl = Self { meta, options, started_ms, slots, reported, away };
         ctl.meta.claim_node(ctl.options.id, ctl.record()).await?;
         ctl.meta.init().await?;
         for index in 0..ctl.options.shelves.len() {
@@ -120,6 +129,7 @@ impl<M: Meta> Ctl<M> {
     /// loop of its own, so that a slow disk holds up nothing else.
     async fn look_after(&self, index: usize) {
         loop {
+            self.report_shelf(index).await;
             let open = self.shelf(index).is_some();
             compio::time::sleep(if open { MEASURE_EVERY } else { RETRY_EVERY }).await;
             match self.shelf(index) {
@@ -148,9 +158,54 @@ impl<M: Meta> Ctl<M> {
         }
     }
 
+    /// Tells the cluster how a shelf is, if that has changed enough.
+    async fn report_shelf(&self, index: usize) {
+        let (shelf, stats) = {
+            let Ok(open) = &mut self.slots.borrow_mut()[index].shelf else { return };
+            if open.reported.is_some_and(|last| !shelf_changed(&last, &open.stats)) {
+                return;
+            }
+            // Before the await, during which it may be lost along with the claim
+            open.reported = Some(open.stats);
+            (open.shelf.info().id, open.stats)
+        };
+        if let Err(error) = self.meta.report_shelf(shelf, stats).await {
+            tracing::debug!(%shelf, %error, "can't report the shelf");
+            self.forget_report(index);
+        }
+    }
+
+    /// Makes the next report of a shelf go out, whether it has changed or not.
+    fn forget_report(&self, index: usize) {
+        if let Ok(open) = &mut self.slots.borrow_mut()[index].shelf {
+            open.reported = None;
+        }
+    }
+
+    /// Tells the cluster how much room the node has, if that has changed enough.
+    async fn report_node(&self) {
+        let stats = {
+            let slots = self.slots.borrow();
+            let usable = |slot: &Slot| Some(slot.shelf.as_ref().ok().filter(|open| open.active)?.stats);
+            let shelves = self.options.shelves.iter().zip(slots.iter());
+            add_up(shelves.map(|(options, slot)| (options.disk, usable(slot))))
+        };
+        if self.reported.get().is_some_and(|last| !node_changed(&last, &stats)) {
+            return;
+        }
+        self.reported.set(Some(stats));
+        if let Err(error) = self.meta.report_node(self.options.id, stats).await {
+            tracing::debug!(%error, "can't report the node");
+            self.reported.set(None);
+        }
+    }
+
     /// Never waits for a disk, and returns why the node has to stop.
     async fn keep_claims(&self) -> Error {
         loop {
+            if !self.away.get() {
+                self.report_node().await;
+            }
             compio::time::sleep(CLAIM_EVERY).await;
             match self.claim_again().await {
                 Ok(()) if self.away.take() => tracing::info!("reached the cluster state again"),
@@ -170,11 +225,15 @@ impl<M: Meta> Ctl<M> {
         let node = self.options.id;
         if self.meta.claim_node(node, self.record()).await? == Claim::New {
             tracing::warn!("claimed the node again");
+            self.reported.set(None);
         }
         for index in 0..self.options.shelves.len() {
             let Some(shelf) = self.shelf(index).map(|shelf| shelf.info().id) else { continue };
             match self.meta.claim_shelf(shelf, node).await {
-                Ok(Claim::New) => tracing::warn!(%shelf, "claimed the shelf again"),
+                Ok(Claim::New) => {
+                    tracing::warn!(%shelf, "claimed the shelf again");
+                    self.forget_report(index);
+                }
                 Ok(Claim::Kept) => {}
                 Err(error @ ouroblob_meta::Error::ShelfClaimed { .. }) => {
                     self.note(index, Err(error.into()));
@@ -304,7 +363,7 @@ impl<M: Meta> Ctl<M> {
         }
         let stats = measure(&shelf).await?;
         self.meta.claim_shelf(id, self.options.id).await?;
-        Ok(Open { shelf, active: record.state != ShelfState::Draining, stats })
+        Ok(Open { shelf, active: record.state != ShelfState::Draining, stats, reported: None })
     }
 
     /// What the cluster is told about the node.
