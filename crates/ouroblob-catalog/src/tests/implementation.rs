@@ -88,3 +88,7 @@ mod oxia {
 /// With faults of the store in memory.
 #[path = "faults.rs"]
 mod faults;
+
+/// With uploads in memory.
+#[path = "interrupted.rs"]
+mod interrupted;
