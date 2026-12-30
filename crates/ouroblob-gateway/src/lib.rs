@@ -10,6 +10,7 @@ mod chunks;
 mod clock;
 mod conditions;
 mod content;
+mod delete_objects;
 mod encoding;
 mod error;
 mod gateway;

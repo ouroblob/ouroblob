@@ -69,6 +69,7 @@ impl<S: Store> Gateway<S> {
         }
         match *call.method {
             Method::GET => self.list_objects(bucket, call.query).await,
+            Method::POST if call.query.has("delete") => self.delete_objects(bucket, call.payload).await,
             Method::PUT => self.create_bucket(bucket, call).await,
             Method::HEAD => {
                 self.store.bucket_get(bucket).await?;
