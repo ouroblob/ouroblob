@@ -38,6 +38,10 @@ macro_rules! catalog_tests {
             test_a_group_is_found_by_each_of_its_volumes
             test_all_groups_are_listed
         }
+        crate::catalog::tests::catalog_tests! { @each list, $store, { $(#[$attr])+ },
+            test_lists_are_like_those_of_a_simple_model
+            test_a_list_has_the_objects_of_its_bucket_only
+        }
     };
     (@each $module:ident, $store:expr, $attrs:tt, $($name:ident)+) => {
         $(crate::catalog::tests::catalog_tests! { @one $module, $store, $attrs, $name })+

@@ -76,3 +76,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/list.rs"]
+pub(crate) mod tests;
