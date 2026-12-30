@@ -60,9 +60,11 @@ pub(crate) fn error_document(error: &S3Error, resource: &str, request_id: &str) 
 pub(crate) enum Code {
     AccessControlListNotSupported,
     AccessDenied,
+    AccessForbidden,
     AuthorizationHeaderMalformed,
     AuthorizationQueryParametersError,
     BadDigest,
+    BadRequest,
     BucketAlreadyOwnedByYou,
     BucketNotEmpty,
     ConditionalRequestConflict,
@@ -116,6 +118,7 @@ impl Code {
     pub(crate) fn status(self) -> StatusCode {
         match self {
             Self::AccessDenied
+            | Self::AccessForbidden
             | Self::InvalidAccessKeyId
             | Self::RequestTimeTooSkewed
             | Self::SignatureDoesNotMatch => StatusCode::FORBIDDEN,

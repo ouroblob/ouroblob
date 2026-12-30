@@ -18,6 +18,7 @@ use hyper::header::CONTENT_LENGTH;
 use hyper::header::EXPECT;
 use hyper::header::HOST;
 use hyper::header::HeaderValue;
+use hyper::header::ORIGIN;
 use ouroblob_metrics::Calls;
 use ouroblob_metrics::Counter;
 use ouroblob_metrics::Page;
@@ -34,6 +35,7 @@ use crate::auth;
 use crate::auth::Keys;
 use crate::auth::amz_name;
 use crate::buckets;
+use crate::cors;
 use crate::encoding::Query;
 use crate::encoding::decode_path;
 use crate::object_read;
@@ -130,6 +132,14 @@ impl<S: Store> Gateway<S> {
             let wrong_uri = || S3Error::new(Code::InvalidURI, "The URI can't be read.");
             let decoded_path = decode_path(path).ok_or_else(wrong_uri)?;
             let mut query = Query::parse(head.uri.query().unwrap_or_default()).ok_or_else(wrong_uri)?;
+            if method == Method::OPTIONS {
+                return match Address::find(host, &decoded_path, domain)? {
+                    Address::Bucket(bucket) | Address::Object(bucket, _) => {
+                        self.preflight(bucket, &head.headers).await
+                    }
+                    Address::Service => Err(not_allowed()),
+                };
+            }
             let now = SystemTime::now();
             let keys = self.settings.keys.read().unwrap_or_else(PoisonError::into_inner).clone();
             let access = keys.check(method, &decoded_path, &query, &head.headers, now)?;
@@ -294,6 +304,16 @@ impl<S: Store> Gateway<S> {
                 answer::error(&error, path, &request_id)
             }
         };
+        // Pages of other origins see even an error only if a rule of the bucket allows it
+        if method != Method::OPTIONS
+            && let Some(origin) = head.headers.get(ORIGIN)
+            && let Some(path) = decode_path(path)
+            && let Ok(Address::Bucket(bucket) | Address::Object(bucket, _)) =
+                Address::find(host, &path, domain)
+            && let Ok(bucket) = self.store.bucket_get(bucket).await
+        {
+            cors::allow(&bucket.cors, origin, method.as_str(), &[], answer.headers_mut());
+        }
         let request_id = HeaderValue::try_from(request_id).expect("it has only hex digits");
         answer.headers_mut().insert("x-amz-request-id", request_id);
 

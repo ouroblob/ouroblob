@@ -1,8 +1,19 @@
 //! What browsers may do from pages of other origins, by the rules of a bucket.
 
+use hyper::HeaderMap;
 use hyper::Method;
 use hyper::StatusCode;
+use hyper::header::ACCESS_CONTROL_ALLOW_CREDENTIALS;
+use hyper::header::ACCESS_CONTROL_ALLOW_HEADERS;
+use hyper::header::ACCESS_CONTROL_ALLOW_METHODS;
+use hyper::header::ACCESS_CONTROL_ALLOW_ORIGIN;
+use hyper::header::ACCESS_CONTROL_EXPOSE_HEADERS;
+use hyper::header::ACCESS_CONTROL_MAX_AGE;
+use hyper::header::ACCESS_CONTROL_REQUEST_HEADERS;
+use hyper::header::ACCESS_CONTROL_REQUEST_METHOD;
 use hyper::header::HeaderValue;
+use hyper::header::ORIGIN;
+use hyper::header::VARY;
 use ouroblob_sdk::BucketChange;
 use ouroblob_sdk::CorsRule;
 
@@ -58,6 +69,76 @@ impl<S: Store> Gateway<S> {
         self.store.bucket_configure(&bucket.name, BucketChange::Cors(rules)).await?;
         Ok(answer::empty(status))
     }
+
+    /// Tells a browser whether it may send a request from a page of another origin. It asks
+    /// that before, and without a signature.
+    pub(crate) async fn preflight(&self, bucket: &str, headers: &HeaderMap) -> Result<Answer, S3Error> {
+        let missing = |name: &str| {
+            S3Error::new(Code::BadRequest, format!("The request needs the header {name} for this method."))
+        };
+        let origin = headers.get(ORIGIN).ok_or_else(|| missing("Origin"))?;
+        let method = headers.get(ACCESS_CONTROL_REQUEST_METHOD);
+        let method = method.ok_or_else(|| missing("Access-Control-Request-Method"))?;
+        let method = method.to_str().unwrap_or_default();
+        let wanted = headers.get_all(ACCESS_CONTROL_REQUEST_HEADERS);
+        // Text that can't be read fits no rule
+        let wanted = wanted.iter().flat_map(|names| names.to_str().unwrap_or("?").split(','));
+        let wanted: Vec<_> =
+            wanted.map(|name| name.trim().to_ascii_lowercase()).filter(|name| !name.is_empty()).collect();
+        let rules = self.store.bucket_get(bucket).await?.cors;
+        let mut answer = answer::empty(StatusCode::OK);
+        if !allow(&rules, origin, method, &wanted, answer.headers_mut()) {
+            let message = "No rule of the bucket allows this request from this origin.";
+            return Err(S3Error::new(Code::AccessForbidden, message));
+        }
+        Ok(answer)
+    }
+}
+
+/// Lets a page of this origin read the answer to a request, if a rule allows the request.
+/// `wanted` are the headers that a browser asks for before it, in lower case.
+pub(crate) fn allow(
+    rules: &[CorsRule],
+    origin: &HeaderValue,
+    method: &str,
+    wanted: &[String],
+    answer: &mut HeaderMap,
+) -> bool {
+    let fits = |pattern: &str, text: &str| match pattern.split_once('*') {
+        None => pattern == text,
+        Some((start, end)) => {
+            text.len() >= start.len() + end.len() && text.starts_with(start) && text.ends_with(end)
+        }
+    };
+    let from = origin.to_str().unwrap_or_default();
+    let rule = rules.iter().find_map(|rule| {
+        let pattern = rule.origins.iter().find(|pattern| fits(pattern, from))?;
+        let mut wanted = wanted.iter();
+        let may =
+            |name: &String| rule.headers.iter().any(|pattern| fits(&pattern.to_ascii_lowercase(), name));
+        (rule.methods.iter().any(|allowed| allowed == method) && wanted.all(may)).then_some((rule, pattern))
+    });
+    let Some((rule, pattern)) = rule else { return false };
+    if pattern == "*" {
+        answer.insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    } else {
+        answer.insert(ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+        answer.insert(ACCESS_CONTROL_ALLOW_CREDENTIALS, HeaderValue::from_static("true"));
+    }
+    let max_age = rule.max_age.map(|age| age.to_string()).unwrap_or_default();
+    for (name, value) in [
+        (ACCESS_CONTROL_ALLOW_METHODS, rule.methods.join(", ")),
+        (ACCESS_CONTROL_ALLOW_HEADERS, wanted.join(", ")),
+        (ACCESS_CONTROL_EXPOSE_HEADERS, rule.exposed.join(", ")),
+        (ACCESS_CONTROL_MAX_AGE, max_age),
+    ] {
+        if let Some(value) = HeaderValue::try_from(value).ok().filter(|value| !value.is_empty()) {
+            answer.insert(name, value);
+        }
+    }
+    let vary = "Origin, Access-Control-Request-Headers, Access-Control-Request-Method";
+    answer.insert(VARY, HeaderValue::from_static(vary));
+    true
 }
 
 fn check_rules(rules: &[CorsRule]) -> Result<(), S3Error> {

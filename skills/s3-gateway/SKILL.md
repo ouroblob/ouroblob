@@ -42,7 +42,8 @@ Keys and certificates can [change without a restart](../disks/SKILL.md#changes-w
 | | Works | Different from S3, or not there |
 |---|---|---|
 | **Buckets** | create, head, list, delete, location | all keys with the right to see a bucket own it; any region is fine |
-| **Settings of buckets** | GET says that nothing is configured | none can be set: no versioning, policies, lifecycle, CORS, website, replication, logging, notifications or tags |
+| **Settings of buckets** | CORS. For the others, GET says that nothing is configured | no others can be set: no versioning, policies, lifecycle, website, replication, logging, notifications or tags |
+| **CORS** | PutBucketCors, GetBucketCors, DeleteBucketCors; `OPTIONS` without a signature; the headers in all answers to a request with `Origin`, also in errors | up to 100 rules and 64 KiB; other gateways may go by the old rules for some milliseconds, or for up to 10 seconds if they lose their connection to Oxia |
 | **Objects** | put, get, head, delete, copy, DeleteObjects, GetObjectAttributes | no append, restore, select, torrent, rename or HTML forms |
 | **Headers of objects** | `Content-Type`, `Cache-Control`, `Content-Disposition`, `Content-Encoding`, `Content-Language`, `Expires`, metadata of the user up to 2 KB, `response-*` in the query | the only storage class is `STANDARD`; no redirects, object lock or encryption with keys |
 | **Tags of objects** | PutObjectTagging, GetObjectTagging, DeleteObjectTagging; `x-amz-tagging` for puts, copies and uploads; `x-amz-tagging-count` | up to 10, as in S3; buckets have none |
@@ -55,7 +56,7 @@ Keys and certificates can [change without a restart](../disks/SKILL.md#changes-w
 | **Checksums** | CRC32, CRC32C, CRC64NVME, SHA1, SHA256 and `Content-MD5`; in headers or trailers; checked, stored and returned | one that the client doesn't send isn't made; not in lists of objects |
 | **Checksums of uploads** | of the whole object for CRCs, of those of the parts for the others | for CRC32 and CRC32C of the parts, CompleteMultipartUpload must say `x-amz-checksum-type: COMPOSITE`, not only CreateMultipartUpload |
 | **Bodies** | `Content-Length`, `aws-chunked` with and without signatures, `Expect: 100-continue` | up to 5 GiB for one request |
-| **Signatures** | version 4, in headers and in URLs. A presigned URL can have `x-amz-` headers in its query, as those of the AWS SDK for JavaScript do. As in S3, checksums there are ignored | no version 2 or 4A, no temporary keys, nothing without a signature |
+| **Signatures** | version 4, in headers and in URLs. A presigned URL can have `x-amz-` headers in its query, as those of the AWS SDK for JavaScript do. As in S3, checksums there are ignored | no version 2 or 4A, no temporary keys, nothing without a signature but `OPTIONS` |
 | **Access** | a list of keys. Each can have all rights, or only read, or only use some buckets, also as the source of a copy: `AccessDenied` otherwise | no ACLs: those that change nothing, such as `private`, are fine, and others are refused |
 | **Addresses** | the bucket in the path, or in the host if a domain is configured; HTTP or HTTPS, 1.1 | not both at once; no HTTP/2 |
 
