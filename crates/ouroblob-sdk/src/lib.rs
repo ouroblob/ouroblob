@@ -42,6 +42,7 @@ pub use ouroblob_archive::Error as ArchiveError;
 pub use ouroblob_catalog::BucketChange;
 pub use ouroblob_catalog::CorsRule;
 pub use ouroblob_catalog::Error as CatalogError;
+pub use ouroblob_catalog::ExpiryRule;
 pub use ouroblob_catalog::Headers;
 pub use ouroblob_catalog::PartRef;
 pub use ouroblob_meta::Error as MetaError;

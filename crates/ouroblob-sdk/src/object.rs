@@ -6,6 +6,7 @@ use std::time::UNIX_EPOCH;
 use ouroblob_catalog::BucketRecord;
 use ouroblob_catalog::Contents;
 use ouroblob_catalog::CorsRule;
+use ouroblob_catalog::ExpiryRule;
 use ouroblob_catalog::Headers;
 use ouroblob_catalog::NewPart;
 use ouroblob_catalog::ObjectPage;
@@ -25,6 +26,8 @@ pub struct Bucket {
     pub replicas: u32,
     /// Which pages of other origins may use it.
     pub cors: Vec<CorsRule>,
+    /// Which objects and uploads are deleted once they are old.
+    pub expiry: Vec<ExpiryRule>,
 }
 
 /// What is known about an object.
@@ -96,8 +99,8 @@ pub struct Part {
 
 impl Bucket {
     pub(crate) fn new(name: String, record: BucketRecord) -> Self {
-        let BucketRecord { created_ms, replicas, cors, .. } = record;
-        Self { name, created: time(created_ms), replicas, cors }
+        let BucketRecord { created_ms, replicas, cors, expiry, .. } = record;
+        Self { name, created: time(created_ms), replicas, cors, expiry }
     }
 }
 
