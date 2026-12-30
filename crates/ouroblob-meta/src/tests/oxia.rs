@@ -166,3 +166,26 @@ async fn test_an_id_that_was_given_out_but_not_used_is_skipped() {
     assert!(meta.register_shelf(shelf).await.expect("registers it").id > skipped);
     assert_eq!(cluster.shelf(skipped).await, None);
 }
+
+#[compio::test]
+#[ignore = "needs an Oxia server"]
+async fn test_stats_have_the_session_of_their_claim() {
+    let cluster = OxiaCluster::connect().await;
+    let owner = cluster.join().await;
+    // So many that they are on all shards
+    for _ in 0..20 {
+        let (node, shelf) = (NodeId::new(cluster.unique()), ShelfId::new(cluster.unique()));
+        owner.claim_node(node, NodeRecord::default()).await.expect("claims it");
+        owner.claim_shelf(shelf, node).await.expect("claims it");
+        owner.report_node(node, NodeStats::default()).await.expect("has it");
+        let stats =
+            ShelfStats { status: crate::ShelfStatus::Online, total_bytes: 2, free_bytes: 1, volumes: 0 };
+        owner.report_shelf(shelf, stats).await.expect("has it");
+        for claim in [key::node_online(node), key::shelf_online(shelf)] {
+            let stats = cluster.stats_of(&claim).await.expect("on the shard of the claim");
+            let claim = cluster.reader.get(&claim).await.expect("reads it").expect("is claimed");
+            assert!(claim.version.session_id.is_some());
+            assert_eq!(stats.version.session_id, claim.version.session_id);
+        }
+    }
+}
