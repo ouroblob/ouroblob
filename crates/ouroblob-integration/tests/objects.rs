@@ -195,3 +195,23 @@ async fn test_a_disk_that_was_put_back_gives_nobody_the_data_of_others() {
     sleep(Duration::from_secs(11)).await;
     scene.check().await;
 }
+
+#[compio_sim::test]
+async fn test_what_was_written_for_a_deleted_bucket_is_written_again_for_the_new_one() {
+    let scene = ObjectScene::start(3, 3).await;
+    let catalog = MemoryCatalog::new(scene.store.connect());
+    for (content, works) in [(Content { seed: 1, size: 0 }, true), (Content { seed: 2, size: 5000 }, false)] {
+        let writer = scene.client.object_writer(BUCKET, "a", WriterOptions::default()).await;
+        let mut writer = writer.expect("the bucket is there");
+        // Through another gateway
+        catalog.bucket_delete(BUCKET).await.expect("it is empty");
+        catalog.bucket_create(BUCKET).await.expect("creates it");
+        writer.write(content.bytes(0..content.size)).await.expect("the nodes work");
+        match writer.close("etag", None).await {
+            Ok(_) => assert!(works, "its chunks are for the old bucket"),
+            Err(error) => assert!(!works && matches!(error, Error::BucketReplaced { .. }), "{error:?}"),
+        }
+        write(&scene, content).await;
+        catalog.object_delete(BUCKET, "a", None).await.expect("deletes it").expect("it was there");
+    }
+}
