@@ -202,8 +202,8 @@ impl Shelf {
     }
 
     /// Returns the number of volumes that are being written: those of
-    /// [`new_volume`](Self::new_volume) that aren't closed or dropped yet, on any
-    /// thread.
+    /// [`new_volume`](Self::new_volume) that aren't closed or dropped yet, and
+    /// those that are [reserved](Self::reserve), on any thread.
     pub fn writing(&self) -> usize {
         // One is the shelf's own
         Arc::strong_count(&self.0.writing) - 1
@@ -216,6 +216,12 @@ impl Shelf {
         self.0.health.failing()
     }
 
+    /// Promises to create a volume soon, on this thread or another one. It counts
+    /// as [`writing`](Self::writing) from now on, so that others can go elsewhere.
+    pub fn reserve(&self) -> Reservation {
+        Reservation { shelf: self.clone(), writing: self.0.writing.clone() }
+    }
+
     /// Creates a volume, for the calling thread to write to.
     ///
     /// Its file is on disk when this returns.
@@ -224,14 +230,10 @@ impl Shelf {
     ///
     /// When the file can't be created.
     pub async fn new_volume(&self) -> Result<Volume, Error> {
-        let volume = self.create_volume().await;
-        if let Err(Error::Io { source, .. }) = &volume {
-            self.0.health.note(source);
-        }
-        volume
+        self.reserve().new_volume().await
     }
 
-    async fn create_volume(&self) -> Result<Volume, Error> {
+    async fn create_volume(&self, writing: Arc<()>) -> Result<Volume, Error> {
         // Only the uniqueness of the id matters
         let id = VolumeId::new(self.0.next_volume.fetch_add(1, Ordering::Relaxed));
         let volumes = self.0.dir.join(VOLUMES);
@@ -240,7 +242,7 @@ impl Shelf {
         let new_path = volumes.join(volume_name(id) + NEW);
         let header = VolumeHeader { shelf: self.0.info.uuid, id, created_ms: now_ms() };
         let created = async {
-            let (writing, health) = (self.0.writing.clone(), self.0.health.clone());
+            let health = self.0.health.clone();
             let volume = Volume::create(new_path.clone(), self.0.info.id, header, writing, health).await?;
             compio::fs::rename(&new_path, &path).await.map_err(Error::io(&path))?;
             Ok(volume)
@@ -354,6 +356,34 @@ impl Shelf {
             }
             error => error,
         }
+    }
+}
+
+/// A volume that will be created on a shelf, from [`Shelf::reserve`]. Dropping it
+/// breaks the promise.
+#[derive(Debug)]
+pub struct Reservation {
+    shelf: Shelf,
+    writing: Arc<()>,
+}
+
+impl Reservation {
+    /// Returns the shelf that gets the volume.
+    pub fn shelf(&self) -> &Shelf {
+        &self.shelf
+    }
+
+    /// Creates the volume, like [`Shelf::new_volume`].
+    ///
+    /// # Errors
+    ///
+    /// When the file can't be created.
+    pub async fn new_volume(self) -> Result<Volume, Error> {
+        let volume = self.shelf.create_volume(self.writing).await;
+        if let Err(Error::Io { source, .. }) = &volume {
+            self.shelf.0.health.note(source);
+        }
+        volume
     }
 }
 

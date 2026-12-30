@@ -26,6 +26,7 @@ mod volume_writer;
 pub use error::Error;
 #[cfg(not(compio_sim))]
 pub use file_system::FileSystem;
+pub use shelf::Reservation;
 pub use shelf::Shelf;
 pub use shelf::ShelfInfo;
 pub use shelf::ShelfOptions;
