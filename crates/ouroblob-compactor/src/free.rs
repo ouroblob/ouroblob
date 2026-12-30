@@ -35,7 +35,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     pub(crate) async fn empty_all(&self, view: &ClusterView, survey: &Survey) {
         for volume in self.old_volumes(survey) {
             let Some(Known::Used { usage, .. }) = self.known.get(volume.key) else { continue };
-            if (usage.bytes as f64) >= self.options.max_used * volume.length as f64 {
+            if !usage.is_little(self.options.max_used) {
                 continue;
             }
             match self.volume_empty(view, volume).await {

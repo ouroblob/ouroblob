@@ -15,7 +15,7 @@ use crate::VolumeInfo;
 use crate::VolumeKey;
 use crate::known::Known;
 use crate::known::Usage;
-use crate::volume_chunks::used_chunks;
+use crate::volume_chunks::all_chunks;
 
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Whether something is so old that everybody who wrote to it has told the catalog, or
@@ -61,7 +61,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             Error::Damaged { .. } => self.known.set(volume.key, Known::damaged()),
             _ if error.may_pass() => {}
             _ => {
-                let usage = Usage { chunks: 1, bytes: volume.length, unique: volume.length };
+                let usage = Usage::unknown(volume.length);
                 self.known.set(volume.key, Known::Used { at: Instant::now(), usage });
             }
         }
@@ -72,13 +72,16 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Finds out how much of a volume is used.
     async fn volume_look(&self, volume: VolumeKey) -> Result<Usage, Error> {
         self.count(|numbers| numbers.volumes_read += 1);
-        let mut chunks = pin!(used_chunks(&self.catalog, &self.nodes, &self.rate, volume));
+        let mut chunks = pin!(all_chunks(&self.catalog, &self.nodes, &self.rate, volume));
         let mut usage = Usage::default();
-        while let Some(used) = chunks.next().await {
-            let used = used?;
-            usage.chunks += 1;
-            usage.bytes += used.listed.length;
-            usage.unique += used.listed.length / used.chunk.offsets.len().max(1) as u64;
+        while let Some(chunk) = chunks.next().await {
+            let (size, used) = chunk?;
+            usage.all += size;
+            if let Some(used) = used {
+                usage.chunks += 1;
+                usage.bytes += size;
+                usage.unique += used.listed.length / used.chunk.offsets.len().max(1) as u64;
+            }
         }
         Ok(usage)
     }

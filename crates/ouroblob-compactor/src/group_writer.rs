@@ -16,9 +16,8 @@ use crate::VolumeKind;
 use crate::VolumeWriter;
 use crate::rate::Rate;
 use crate::restored::PIECE;
+use crate::volume_chunks::OVERHEAD;
 
-/// About what a chunk takes besides its data and its owner.
-const OVERHEAD: u64 = 256;
 /// The most chunks that a volume gets, as it must be remembered where each of them is.
 const MAX_CHUNKS: usize = 100_000;
 

@@ -13,6 +13,9 @@ use crate::rate::Rate;
 /// How many chunks are looked up in the catalog at the same time.
 const LOOKUPS: usize = 32;
 
+/// About what a chunk takes besides its data and its owner.
+pub(crate) const OVERHEAD: u64 = 64;
+
 /// A chunk in a volume that its owner lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UsedChunk {
@@ -34,14 +37,30 @@ pub(crate) fn used_chunks<'a, C: Catalog, N: Nodes>(
     rate: &'a Rate,
     volume: VolumeKey,
 ) -> impl Stream<Item = Result<UsedChunk, Error>> + 'a {
+    let chunks = all_chunks(catalog, nodes, rate, volume);
+    chunks.filter_map(async |found| found.map(|(_, used)| used).transpose())
+}
+
+/// Like [`used_chunks`], but returns something for the others, too. The number is about how
+/// much of the volume a chunk takes.
+pub(crate) fn all_chunks<'a, C: Catalog, N: Nodes>(
+    catalog: &'a C,
+    nodes: &'a N,
+    rate: &'a Rate,
+    volume: VolumeKey,
+) -> impl Stream<Item = Result<(u64, Option<UsedChunk>), Error>> + 'a {
     let paced = nodes.chunk_list(volume).then(move |listed| async move {
         if let Ok(ListedChunk { length, owner, .. }) = &listed {
             rate.take(length + owner.len() as u64).await;
         }
         listed
     });
-    let looked_up = paced.map(move |listed| async move { look_up(catalog, volume, listed?).await });
-    looked_up.buffered(LOOKUPS).filter_map(async |found| found.transpose())
+    let looked_up = paced.map(move |listed: Result<ListedChunk, Error>| async move {
+        let listed = listed?;
+        let size = listed.length + listed.owner.len() as u64 + OVERHEAD;
+        Ok((size, look_up(catalog, volume, listed).await?))
+    });
+    looked_up.buffered(LOOKUPS)
 }
 
 pub(crate) async fn look_up<C: Catalog>(

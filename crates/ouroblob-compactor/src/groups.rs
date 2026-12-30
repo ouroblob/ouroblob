@@ -16,8 +16,12 @@ use crate::VolumeInfo;
 use crate::VolumeKey;
 use crate::group_source::Source;
 use crate::known::Known;
+use crate::known::Usage;
 use crate::presence::Presence;
 use crate::survey::Survey;
+
+/// The length of a volume without chunks.
+const EMPTY: u64 = 8192;
 
 /// How a volume of a group is.
 #[derive(Clone, Copy, Debug)]
@@ -127,6 +131,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Returns the volumes that have something to save, if there is a reason to.
     fn group_sources(&self, group: &GroupRecord, states: &[State], is_urgent: bool) -> Vec<Source> {
         let mut sources = Vec::new();
+        let mut all = Usage::default();
         // One that is away for a moment is no reason to write the others anew
         if !is_urgent && states.iter().any(|state| matches!(state, State::Away)) {
             return sources;
@@ -134,22 +139,23 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         for (number, (volume, state)) in group.data.iter().zip(states).enumerate() {
             let key = key(volume);
             let is_lost = matches!(state, State::Lost);
-            let bytes = match self.known.get(key) {
-                Some(Known::Used { usage, .. }) if !is_lost => usage.bytes,
-                Some(Known::Unused { .. }) => continue,
-                Some(Known::Damaged { is_unused: true, .. }) => continue,
+            let usage = match self.known.get(key) {
+                Some(Known::Used { usage, .. }) if !is_lost => usage,
+                Some(Known::Unused { .. } | Known::Damaged { is_unused: true, .. }) => {
+                    all.all += volume.length.saturating_sub(EMPTY);
+                    continue;
+                }
                 // It was done a while ago, or it is too young to look at
-                _ => volume.length,
+                _ => Usage::unknown(volume.length),
             };
+            all.bytes += usage.bytes;
+            all.all += usage.all;
             if !matches!(state, State::Away) && !self.is_saved(key) {
                 let lost_from = is_lost.then(|| (group.clone(), number));
-                sources.push(Source { volume: key, bytes, is_urgent, lost_from });
+                sources.push(Source { volume: key, bytes: usage.unique, is_urgent, lost_from });
             }
         }
-        let used: u64 = sources.iter().map(|source| source.bytes).sum();
-        let all: u64 = group.data.iter().map(|volume| volume.length).sum();
-        let is_little = (used as f64) < self.options.max_used * all as f64;
-        if is_urgent || is_little { sources } else { Vec::new() }
+        if is_urgent || all.is_little(self.options.max_used) { sources } else { Vec::new() }
     }
 
     /// Whether all that is used in a volume that can't be read as a whole was moved a while

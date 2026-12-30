@@ -9,10 +9,27 @@ use crate::VolumeKey;
 /// How much of a volume is used.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Usage {
+    /// How many chunks are used.
     pub(crate) chunks: u64,
+    /// What they take in the volume.
     pub(crate) bytes: u64,
+    /// What all of its chunks take. The rest of the volume is empty, and would be so in
+    /// another one, too.
+    pub(crate) all: u64,
     /// Its part of the data if each chunk is shared by the volumes that have copies.
     pub(crate) unique: u64,
+}
+
+impl Usage {
+    /// What is known if nobody can tell.
+    pub(crate) fn unknown(length: u64) -> Self {
+        Self { chunks: 1, bytes: length, all: length, unique: length }
+    }
+
+    /// Whether less than a part of it is used.
+    pub(crate) fn is_little(&self, part: f64) -> bool {
+        (self.bytes as f64) < part * self.all as f64
+    }
 }
 
 /// What is known about a volume that nobody writes to any more.
