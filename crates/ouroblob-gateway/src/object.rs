@@ -154,3 +154,7 @@ pub struct PartId {
     /// Its etag.
     pub etag: String,
 }
+
+#[cfg(test)]
+#[path = "tests/object.rs"]
+mod tests;

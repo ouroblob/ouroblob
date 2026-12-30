@@ -2182,6 +2182,7 @@ name = "ouroblob-gateway"
 version = "0.0.1"
 dependencies = [
  "bytes",
+ "compio",
  "thiserror 2.0.27",
 ]
 

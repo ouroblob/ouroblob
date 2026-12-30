@@ -376,3 +376,7 @@ impl ObjectReader for MemoryObjectReader {
         Ok(None)
     }
 }
+
+#[cfg(test)]
+#[path = "tests/memory.rs"]
+mod tests;

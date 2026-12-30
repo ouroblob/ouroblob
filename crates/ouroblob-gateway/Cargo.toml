@@ -14,3 +14,6 @@ workspace = true
 [dependencies]
 bytes.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+compio = { workspace = true, features = ["macros"] }
