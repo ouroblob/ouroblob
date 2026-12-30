@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ouroblob-archive", "crates/ouroblob-catalog", "crates/ouroblob-cli", "crates/ouroblob-compactor", "crates/ouroblob-gateway", "crates/ouroblob-group", "crates/ouroblob-integration", "crates/ouroblob-meta", "crates/ouroblob-metrics", "crates/ouroblob-node", "crates/ouroblob-proto", "crates/ouroblob-sdk", "crates/ouroblob-server", "crates/ouroblob-shelf", "crates/ouroblob-signature", "crates/ouroblob-test-history", "crates/ouroblob-test-oxia", "crates/ouroblob-test-random", "crates/ouroblob-test-s3", "crates/ouroblob-trust", "crates/ouroblob-types"]
+members = ["crates/ouroblob-archive", "crates/ouroblob-catalog", "crates/ouroblob-cli", "crates/ouroblob-compactor", "crates/ouroblob-gateway", "crates/ouroblob-group", "crates/ouroblob-integration", "crates/ouroblob-meta", "crates/ouroblob-metrics", "crates/ouroblob-node", "crates/ouroblob-proto", "crates/ouroblob-sdk", "crates/ouroblob-server", "crates/ouroblob-shelf", "crates/ouroblob-signature", "crates/ouroblob-test-bucket", "crates/ouroblob-test-history", "crates/ouroblob-test-oxia", "crates/ouroblob-test-random", "crates/ouroblob-test-s3", "crates/ouroblob-trust", "crates/ouroblob-types"]
 
 [workspace.package]
 version = "0.1.0"
@@ -25,6 +25,7 @@ ouroblob-sdk = { path = "crates/ouroblob-sdk" }
 ouroblob-server = { path = "crates/ouroblob-server" }
 ouroblob-shelf = { path = "crates/ouroblob-shelf" }
 ouroblob-signature = { path = "crates/ouroblob-signature" }
+ouroblob-test-bucket = { path = "crates/ouroblob-test-bucket" }
 ouroblob-test-history = { path = "crates/ouroblob-test-history" }
 ouroblob-test-oxia = { path = "crates/ouroblob-test-oxia" }
 ouroblob-test-random = { path = "crates/ouroblob-test-random" }
