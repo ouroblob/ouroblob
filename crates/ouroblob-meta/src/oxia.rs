@@ -89,7 +89,12 @@ impl OxiaMeta {
     }
 
     async fn get(&self, key: &str) -> Result<Option<GetResult>, Error> {
-        match self.client.get(key).await {
+        self.get_beside(key, key).await
+    }
+
+    /// Reads a record that is on the shard of the key `beside`.
+    async fn get_beside(&self, key: &str, beside: &str) -> Result<Option<GetResult>, Error> {
+        match self.client.get(key).partition_key(beside).await {
             Ok(record) => Ok(Some(record)),
             Err(OxiaError::KeyNotFound) => Ok(None),
             Err(error) => Err(store(error)),
@@ -154,13 +159,17 @@ impl OxiaMeta {
     }
 
     /// Writes stats next to a claim of this process.
+    ///
+    /// They are on the same shard as the claim. Each shard has a session of its
+    /// own, so elsewhere they could go away while the claim stays.
     async fn report(&self, claim: String, value: Vec<u8>) -> Result<(), Error> {
         match self.get(&claim).await? {
             Some(record) if self.is_ours(&record) => {}
             _ => return Err(Error::NotClaimed { key: claim }),
         }
         // Whatever is there is older: nobody else writes it without the claim
-        match self.client.put(key::stats(&claim), value).ephemeral().await {
+        let put = self.client.put(key::stats(&claim), value).partition_key(claim.as_str()).ephemeral();
+        match put.await {
             Ok(_) => Ok(()),
             // The claim goes away with the session, if it hasn't already
             Err(OxiaError::SessionExpired) => Err(Error::NotClaimed { key: claim }),

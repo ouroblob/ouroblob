@@ -23,7 +23,8 @@ pub(crate) fn node_online(node: NodeId) -> String {
     format!("node:online:{}", digits(node.get()))
 }
 
-/// Holds how a node or shelf is doing, next to its claim.
+/// Holds how a node or shelf is doing, next to its claim. In a store with
+/// shards, it is on the shard of the claim.
 pub(crate) fn stats(claim: &str) -> String {
     format!("{claim}:stats")
 }

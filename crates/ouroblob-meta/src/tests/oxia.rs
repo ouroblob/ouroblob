@@ -28,6 +28,11 @@ impl OxiaCluster {
     async fn connect() -> Self {
         Self { reader: OxiaMeta::connect(options()).await.expect("connects") }
     }
+
+    /// Reads the stats next to a claim.
+    async fn stats_of(&self, claim: &str) -> Option<GetResult> {
+        self.reader.get_beside(&key::stats(claim), claim).await.expect("reads it")
+    }
 }
 
 impl Cluster for OxiaCluster {
@@ -54,16 +59,11 @@ impl Cluster for OxiaCluster {
     }
 
     async fn stats(&self, node: NodeId, shelf: ShelfId) -> (Option<NodeStats>, Option<ShelfStats>) {
-        let node = key::stats(&key::node_online(node));
-        let shelf = key::stats(&key::shelf_online(shelf));
-        let (of_node, of_shelf) = (self.reader.get(&node).await, self.reader.get(&shelf).await);
+        let (node, shelf) = (key::node_online(node), key::shelf_online(shelf));
+        let (of_node, of_shelf) = (self.stats_of(&node).await, self.stats_of(&shelf).await);
         (
-            of_node
-                .expect("reads it")
-                .map(|found| encoding::read::node_stats(&node, value(&found)).expect("stats")),
-            of_shelf
-                .expect("reads it")
-                .map(|found| encoding::read::shelf_stats(&shelf, value(&found)).expect("stats")),
+            of_node.map(|found| encoding::read::node_stats(&node, value(&found)).expect("stats")),
+            of_shelf.map(|found| encoding::read::shelf_stats(&shelf, value(&found)).expect("stats")),
         )
     }
 
