@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::cell::RefCell;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
@@ -11,7 +10,6 @@ use compio_sim::machine;
 use compio_sim::machine::Machine;
 use compio_sim::process;
 use compio_sim::process::Process;
-use futures_channel::oneshot;
 use futures_util::future::select;
 use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MemoryStore;
@@ -96,28 +94,6 @@ impl StorageNode {
     /// Lets the cluster notice that the process has ended.
     pub fn end_session(&self) {
         self.session.borrow().iter().for_each(MemoryMeta::end_session);
-    }
-
-    /// Writes all that the system still has in memory to the disks, as it does after half a
-    /// minute.
-    pub async fn write_back(&self) {
-        let (done, wait) = oneshot::channel();
-        let once = Cell::new(Some(done));
-        let main = move || {
-            let done = once.take();
-            async move {
-                for disk in 1..=DISKS {
-                    let volumes = compio::fs::read_dir(format!("/ouroblob/disk{disk}/volumes")).await;
-                    for volume in volumes.expect("lists them") {
-                        let file = compio::fs::File::open(volume.path()).await.expect("nobody deletes it");
-                        file.sync_data().await.expect("the disk works");
-                    }
-                }
-                let _ = done.map(|done| done.send(()));
-            }
-        };
-        process::spawn_on(self.machine, "system", main);
-        wait.await.expect("the machine runs");
     }
 
     /// Starts it again, after a crash or a power cut.
