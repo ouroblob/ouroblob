@@ -13,7 +13,8 @@ async fn test_many_objects_are_deleted() {
     };
     let answer = delete(
         "<Object><Key>a&amp;</Key></Object><Object><Key> b </Key></Object><Object><Key>c&#x1;</Key></Object>\
-         <Object><Key>none</Key></Object><Object><Key>kept</Key><ETag>a</ETag></Object>",
+         <Object><Key>none</Key></Object><Object><Key>kept</Key><ETag>a</ETag></Object>\
+         <Object><Key>kept</Key><Size>1</Size></Object>",
     );
     assert_eq!(answer.body.matches("<Deleted>").count(), 4, "{}", answer.body);
     let error = "<Error><Key>kept</Key><Code>NotImplemented</Code>";
