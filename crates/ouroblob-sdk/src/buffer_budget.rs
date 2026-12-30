@@ -110,3 +110,7 @@ fn memory() -> u64 {
 fn memory() -> u64 {
     4 << 30
 }
+
+#[cfg(test)]
+#[path = "tests/buffer_budget.rs"]
+mod tests;
