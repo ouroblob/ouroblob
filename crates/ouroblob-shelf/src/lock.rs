@@ -42,6 +42,10 @@ pub(crate) struct Lock {
     unclosed: Mutex<HashSet<VolumeId>>,
 }
 
+/// The most that all volumes of a shelf together may have in the memory of the system, and
+/// not on the disk. A slow disk takes about 2 seconds for it.
+const MAX_UNSYNCED: u64 = 256 << 20;
+
 /// Keeps a shelf locked, and says that a volume is written to, until it is dropped.
 #[derive(Debug)]
 pub(crate) struct Writing {
@@ -54,6 +58,12 @@ impl Writing {
         lock.written().insert(volume);
         lock.unclosed().insert(volume);
         Self { lock, volume }
+    }
+
+    /// Returns how much of the volume may be in memory only, as all that are written to share
+    /// what the shelf may have.
+    pub(crate) fn max_unsynced(&self) -> u64 {
+        MAX_UNSYNCED / self.lock.written().len().max(1) as u64
     }
 
     /// Notes that the volume has an end, which is on disk.
