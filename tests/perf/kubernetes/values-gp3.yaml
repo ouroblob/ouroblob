@@ -1,0 +1,6 @@
+# After values.yaml: the data of the nodes is on volumes of EBS.
+node:
+  emptyDir: false
+  allowUnmounted: false
+  storageClass: sn-ssd
+  diskSize: 100Gi

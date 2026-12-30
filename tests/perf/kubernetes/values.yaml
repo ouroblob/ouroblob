@@ -1,0 +1,47 @@
+# The cluster to measure, on AWS: each pod has a machine of its own, all in one zone, and the
+# data is on the disks of the machines, which are gone with them. See skills/testing.
+image: {repository: docker.io/mattison/ouroblob}
+
+# Some clusters add a proxy to each pod otherwise
+commonLabels: {app.kubernetes.io/part-of: ouroblob-perf, sidecar.istio.io/inject: "false"}
+podAnnotations: {karpenter.sh/do-not-disrupt: "true"}
+affinity:
+  podAntiAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      - topologyKey: kubernetes.io/hostname
+        labelSelector:
+          matchLabels: {app.kubernetes.io/part-of: ouroblob-perf}
+
+# The requests leave little for others on the machines, which have 8 cores
+node:
+  replicas: 3
+  sync: false
+  emptyDir: true
+  allowUnmounted: true
+  diskSize: 1500Gi
+  nodeSelector: &disks
+    kubernetes.io/arch: amd64
+    topology.kubernetes.io/zone: us-east-2c
+    node.kubernetes.io/instance-type: i7i.2xlarge
+  resources:
+    requests: {cpu: 6500m, memory: 48Gi}
+gateway:
+  replicas: 2
+  nodeSelector:
+    kubernetes.io/arch: amd64
+    topology.kubernetes.io/zone: us-east-2c
+    node.kubernetes.io/instance-type: c7i.2xlarge
+  resources:
+    requests: {cpu: 6500m, memory: 10Gi}
+oxia:
+  emptyDir: true
+  size: 200Gi
+  shards: 4
+  nodeSelector: *disks
+  resources:
+    requests: {cpu: 6500m, memory: 48Gi}
+
+# Nothing is old enough to be freed during a benchmark
+compactor: {enabled: false}
+# So that io_uring works
+seccompProfile: {type: Unconfined}
