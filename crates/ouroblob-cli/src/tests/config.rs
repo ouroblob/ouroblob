@@ -158,6 +158,27 @@ fn test_where_users_reach_a_node() {
 }
 
 #[test]
+fn test_where_other_nodes_reach_a_node() {
+    let read_server =
+        |server: &str| read(&format!("{SMALLEST}[server]\nlisten = \"10.0.0.1:7000\"\n{server}\n"));
+    let name = format!("{}:7001", uname().nodename().to_string_lossy());
+    for (server, listen, address) in [
+        ("", None, ""),
+        ("internal_listen = \"10.0.0.1:7001\"", Some("10.0.0.1:7001"), "10.0.0.1:7001"),
+        ("internal_listen = \"[::]:7001\"", Some("[::]:7001"), &name),
+        ("internal_listen = \"0.0.0.0:7001\"\ninternal_advertise = \"n1:1\"", Some("0.0.0.0:7001"), "n1:1"),
+    ] {
+        let config = read_server(server).expect(server);
+        assert_eq!(config.node().replica_address, address);
+        let listen = listen.map(|listen| listen.parse().expect("an address"));
+        assert_eq!(config.server().expect("it serves").internal_listen, listen);
+    }
+    for server in ["internal_listen = \"0.0.0.0:0\"", "internal_advertise = \"n1:1\""] {
+        read_server(server).expect_err(server);
+    }
+}
+
+#[test]
 fn test_a_missing_file_is_an_error() {
     let error = Config::read(Path::new("/missing/node.toml")).expect_err("it is missing").to_string();
     assert!(error.contains("/missing/node.toml"), "{error}");
