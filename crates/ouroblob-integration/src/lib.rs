@@ -3,6 +3,8 @@
 #[cfg(compio_sim)]
 mod node;
 #[cfg(compio_sim)]
+mod node_process;
+#[cfg(compio_sim)]
 mod remote_meta;
 #[cfg(compio_sim)]
 mod synced;
@@ -11,6 +13,8 @@ mod synced;
 pub use node::node_options;
 #[cfg(compio_sim)]
 pub use node::plug;
+#[cfg(compio_sim)]
+pub use node_process::NodeProcess;
 #[cfg(compio_sim)]
 pub use remote_meta::RemoteMeta;
 #[cfg(compio_sim)]
