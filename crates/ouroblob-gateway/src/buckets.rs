@@ -68,6 +68,7 @@ impl<S: Store> Gateway<S> {
             return bucket_settings::answer(setting, &call);
         }
         match *call.method {
+            Method::GET => self.list_objects(bucket, call.query).await,
             Method::PUT => self.create_bucket(bucket, call).await,
             Method::HEAD => {
                 self.store.bucket_get(bucket).await?;
