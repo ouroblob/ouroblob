@@ -101,3 +101,21 @@ fn test_a_node_that_is_late_three_times_counts_as_silent() {
     assert_eq!(nodes.health(late), Health::Silent);
     assert_eq!(nodes.pick(&[]).expect("there is another one").id, NodeId::new(2));
 }
+
+#[test]
+fn test_a_chunk_has_its_turn_after_those_before_it() {
+    let turns = Turns::default();
+    // Before anything is confirmed, nobody knows that the node does something
+    assert!(!turns.is_waiting(turns.take(), ACK_TIMEOUT));
+    // Many that nobody waits for any more don't count
+    (0..1000).for_each(|_| _ = turns.take());
+    turns.give_up(1000);
+    let end = turns.take();
+    for confirmed in 1..=18 {
+        assert_eq!(turns.is_waiting(end, ACK_TIMEOUT), confirmed > 1, "{confirmed}");
+        turns.take();
+        turns.confirm();
+    }
+    assert!(!turns.is_waiting(end, ACK_TIMEOUT), "others are confirmed, but it was forgotten");
+    assert!(!turns.is_waiting(turns.take(), Duration::ZERO));
+}
