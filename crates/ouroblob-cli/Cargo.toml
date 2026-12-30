@@ -18,6 +18,7 @@ workspace = true
 [dependencies]
 compio = { workspace = true, features = ["signal", "time"] }
 futures-util.workspace = true
+ouroblob-gateway.workspace = true
 ouroblob-meta.workspace = true
 ouroblob-node.workspace = true
 ouroblob-server.workspace = true

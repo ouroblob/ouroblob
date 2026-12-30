@@ -1,0 +1,99 @@
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::num::NonZeroUsize;
+use std::path::Path;
+
+use ouroblob_gateway::AccessKey;
+use ouroblob_gateway::ServerOptions;
+use ouroblob_meta::OxiaOptions;
+use serde::Deserialize;
+
+use crate::config_file;
+use crate::config_file::Oxia;
+use crate::error::Error;
+
+/// The config file of a gateway.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GatewayConfig {
+    /// It reads from nodes in the same zone if it can.
+    #[serde(default)]
+    zone: String,
+    oxia: Oxia,
+    gateway: Gateway,
+}
+
+/// How users reach the gateway.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Gateway {
+    #[serde(deserialize_with = "config_file::listen_address")]
+    listen: SocketAddr,
+    domain: Option<String>,
+    region: Option<String>,
+    threads: Option<NonZeroUsize>,
+    max_connections: Option<NonZeroUsize>,
+    keys: Vec<Key>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Key {
+    access_key: String,
+    secret_key: String,
+}
+
+/// Without the secret.
+impl std::fmt::Debug for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Key").field("access_key", &self.access_key).finish_non_exhaustive()
+    }
+}
+
+impl GatewayConfig {
+    pub(crate) fn read(path: &Path) -> Result<Self, Error> {
+        config_file::read(path, |config: &Self| config.gateway.check())
+    }
+
+    /// How to reach the cluster state.
+    pub(crate) fn oxia(&self) -> OxiaOptions {
+        self.oxia.options()
+    }
+
+    pub(crate) fn zone(&self) -> &str {
+        &self.zone
+    }
+
+    pub(crate) fn server(&self) -> ServerOptions {
+        let Gateway { listen, domain, region, threads, max_connections, keys } = &self.gateway;
+        let keys = keys.iter().map(|Key { access_key, secret_key }| AccessKey {
+            access_key: access_key.clone(),
+            secret_key: secret_key.clone(),
+        });
+        let mut options = ServerOptions::new(*listen, keys.collect());
+        options.domain.clone_from(domain);
+        options.region.clone_from(region);
+        options.threads = *threads;
+        if let Some(max) = max_connections {
+            options.max_connections = max.get();
+        }
+        options
+    }
+}
+
+impl Gateway {
+    fn check(&self) -> Result<(), &'static str> {
+        let is_empty = |text: &Option<String>| text.as_deref() == Some("");
+        if is_empty(&self.domain) || is_empty(&self.region) {
+            return Err("`domain` and `region` can be left out, but not be empty");
+        }
+        if self.keys.is_empty() {
+            return Err("nobody can use it without `keys`");
+        }
+        if self.keys.iter().any(|key| key.access_key.is_empty() || key.secret_key.is_empty()) {
+            return Err("a key can't be empty");
+        }
+        let names: BTreeSet<_> = self.keys.iter().map(|key| &key.access_key).collect();
+        if names.len() < self.keys.len() { Err("two keys have the same `access_key`") } else { Ok(()) }
+    }
+}
