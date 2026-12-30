@@ -9,7 +9,7 @@ use ouroblob_types::crc32c;
 use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
-use crate::restored::next_without;
+use crate::restored::Way;
 
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Reads a chunk from the first of its copies that is good, or restores it. It is always
@@ -47,21 +47,9 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         // Nobody knows how long the owner is that comes after the data
         let most = ouroblob_shelf::Chunk::max_size(chunk.length);
         let end = volume.length.min(offset.position.saturating_add(most));
-        let mut without = None;
-        loop {
-            let bytes = self.range_restore(&group, number, without, offset.position..end).await?;
-            match ouroblob_shelf::Chunk::parse(offset, &bytes.into()) {
-                Ok(restored) => {
-                    return check_data(chunk, offset, restored.data.unwrap_or_default()).map(Some);
-                }
-                Err(error) => {
-                    without = next_without(&group, number, without);
-                    if without.is_none() {
-                        return Err(Error::Damaged { volume: offset.into(), reason: error.to_string() });
-                    }
-                }
-            }
-        }
+        let restored = self.chunk_restore(&group, number, offset.position..end, Way::Direct).await;
+        let restored = restored.chunk.ok_or(Error::NotRestored { offset })?;
+        check_data(chunk, offset, restored.data.unwrap_or_default()).map(Some)
     }
 }
 

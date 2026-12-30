@@ -24,6 +24,7 @@ mod placement;
 mod presence;
 mod rate;
 mod repair;
+mod restoration;
 mod restored;
 mod survey;
 mod volume;

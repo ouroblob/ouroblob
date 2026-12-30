@@ -55,6 +55,12 @@ pub enum Error {
     /// A volume can't be restored from the others of its group.
     #[error("can't restore a volume: {0}")]
     Group(#[from] ouroblob_group::Error),
+    /// A chunk can't be put together from what is left of its group.
+    #[error("too much is lost or damaged to restore the chunk at {offset}")]
+    NotRestored {
+        /// Where it was.
+        offset: Offset,
+    },
     /// There is no node for one more copy.
     #[error("no other node has room")]
     NoRoom,
