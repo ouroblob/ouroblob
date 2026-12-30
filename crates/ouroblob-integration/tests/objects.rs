@@ -1,6 +1,8 @@
 //! Clients that store objects on several nodes.
 #![cfg(compio_sim)]
 
+use compio_sim::fs::Disk;
+use compio_sim::rand::below;
 use futures_util::future::join_all;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::ChunkOwner;
@@ -80,4 +82,30 @@ async fn test_a_reader_finds_chunks_that_have_moved() {
         assert!(catalog.chunk_replace(&owner, &old.offsets, &new.offsets).await.expect("works"));
     }
     content.check(reader, 0..content.size).await.expect("finds them");
+}
+
+#[compio_sim::test]
+async fn test_one_good_copy_is_enough() {
+    let scene = ObjectScene::start(3, 3).await;
+    for _ in 0..5 {
+        scene.write(Content::large(2)).await.expect("the nodes work");
+    }
+    for node in scene.nodes.iter().skip(1) {
+        node.cut_power();
+        let disk = Disk::from_machine(node.machine());
+        let mut image = disk.snapshot();
+        for file in image.list().into_iter().filter(|path| path.extension().is_some_and(|name| name == "vol"))
+        {
+            let size = image.read(&file).expect("it is a file").len() as u64;
+            for _ in 0..size >> 20 {
+                // Not the start, so that there still is a volume
+                let start = 4096 + below(size - 8192);
+                image.corrupt(&file, start as usize..(start + 1 + below(4096)) as usize);
+            }
+        }
+        disk.boot(&image);
+        node.restart();
+    }
+    scene.until_ready().await;
+    scene.check().await;
 }
