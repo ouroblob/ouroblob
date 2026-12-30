@@ -60,6 +60,8 @@ docker rm -f oxia
 
 Mount each disk, with ext4 or XFS, in a folder of its own, such as `/ouroblob/disk1` and `/ouroblob/disk2`. Set `dir = "/ouroblob"`, and leave out `allow_unmounted`. The node finds the disks by itself, also those that are mounted later. A disk is known by the UUID of its file system, so it may move to another folder. To move it to another node, stop the node that has it first. A running node also keeps its disks busy, so `umount` works only once it has stopped.
 
+Each disk must be in one machine, or attached to one at a time. Network file systems, such as NFS, are not supported: two nodes could write to the same folder there. Never use a copy of a disk, such as a snapshot or a cloned VM, in the same cluster as the original: both would be the same shelf.
+
 A node serves the clients that write and read chunks if its config has an address to listen on:
 
 ```toml
