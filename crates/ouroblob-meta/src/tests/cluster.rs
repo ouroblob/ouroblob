@@ -3,6 +3,8 @@
 use super::*;
 use crate::DiskStats;
 use crate::Meta;
+use crate::ShelfStats;
+use crate::ShelfStatus;
 use crate::meta::tests::Cluster as TestCluster;
 use crate::meta::tests::soon;
 
@@ -47,4 +49,29 @@ pub(crate) async fn test_the_owner_of_a_shelf_is_known_while_it_has_it(cluster: 
     soon(async || known().await == Some(node)).await;
     owner.shelf_release(shelf).await.expect("gives it up");
     soon(async || known().await.is_none()).await;
+}
+
+pub(crate) async fn test_a_shelf_is_listed_while_a_node_has_it(cluster: &impl TestCluster) {
+    let (first, second, client) = (cluster.join().await, cluster.join().await, cluster.join().await);
+    let shelves = [(); 3].map(|()| ShelfId::new(cluster.unique()));
+    let nodes = [(); 2].map(|()| NodeId::new(cluster.unique()));
+    // Other tests may have shelves too
+    let list = async || {
+        let online = client.shelf_list().await.expect("lists them");
+        assert!(online.is_sorted(), "{online:?}");
+        online.into_iter().filter(|(shelf, _)| shelves.contains(shelf)).collect::<Vec<_>>()
+    };
+    assert_eq!(list().await, []);
+    let stats = ShelfStats { status: ShelfStatus::Online, total_bytes: 2, free_bytes: 1, volumes: 0 };
+    for (meta, shelf, node) in
+        [(&first, shelves[0], nodes[0]), (&second, shelves[1], nodes[1]), (&first, shelves[2], nodes[0])]
+    {
+        meta.shelf_claim(shelf, node).await.expect("claims it");
+        meta.shelf_report(shelf, stats).await.expect("has it");
+    }
+    let mut expected = vec![(shelves[0], nodes[0]), (shelves[1], nodes[1]), (shelves[2], nodes[0])];
+    expected.sort_unstable();
+    assert_eq!(list().await, expected);
+    first.close().await.expect("closes");
+    assert_eq!(list().await, [(shelves[1], nodes[1])]);
 }

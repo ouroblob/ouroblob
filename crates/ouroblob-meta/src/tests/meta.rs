@@ -94,6 +94,7 @@ macro_rules! meta_tests {
         crate::meta::tests::meta_tests! { @each cluster, $cluster, { $(#[$attr])+ },
             test_a_node_is_listed_while_it_lives
             test_the_owner_of_a_shelf_is_known_while_it_has_it
+            test_a_shelf_is_listed_while_a_node_has_it
         }
         crate::meta::tests::meta_tests! { @each records, $cluster, { $(#[$attr])+ },
             test_a_record_changes_only_from_the_expected_version
