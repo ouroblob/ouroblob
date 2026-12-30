@@ -10,10 +10,8 @@ use hyper::body::Incoming;
 use hyper::header::EXPECT;
 use hyper::header::HOST;
 use hyper::header::HeaderValue;
-use hyper::http::request::Parts;
 use uuid::Uuid;
 
-use crate::ServerOptions;
 use crate::Store;
 use crate::answer;
 use crate::answer::Answer;
@@ -31,22 +29,15 @@ const HEALTHY: &str = "/-/healthy";
 
 /// What all threads need to know to understand a request.
 pub(crate) struct Settings {
-    keys: Keys,
-    domain: Option<String>,
-    region: Option<String>,
-}
-
-impl Settings {
-    pub(crate) fn new(options: &ServerOptions) -> Self {
-        let ServerOptions { keys, domain, region, .. } = options;
-        Self { keys: Keys::new(keys.clone()), domain: domain.clone(), region: region.clone() }
-    }
+    pub(crate) keys: Keys,
+    pub(crate) domain: Option<String>,
+    pub(crate) region: Option<String>,
 }
 
 /// Answers the requests of one thread.
 pub(crate) struct Gateway<S> {
     pub(crate) store: S,
-    settings: Arc<Settings>,
+    pub(crate) settings: Arc<Settings>,
 }
 
 /// A request whose signature is right.
@@ -63,22 +54,54 @@ pub(crate) struct Call<'a> {
 }
 
 impl<S: Store> Gateway<S> {
-    pub(crate) fn new(store: S, settings: Arc<Settings>) -> Self {
-        Self { store, settings }
-    }
-
     /// Answers a request, whatever it is.
     pub(crate) async fn answer(&self, request: Request<Incoming>) -> Answer {
         let (head, body) = request.into_parts();
-        let path = head.uri.path();
+        let (method, path) = (&head.method, head.uri.path());
         let host = head.headers.get(HOST).and_then(|host| host.to_str().ok()).unwrap_or_default();
         let domain = self.settings.domain.as_deref();
-        if path == HEALTHY && head.method == Method::GET && bucket_of_host(host, domain).is_none() {
+        if path == HEALTHY && method == Method::GET && bucket_of_host(host, domain).is_none() {
             return Answer::new("ok\n".to_owned().into());
         }
         let request_id = Uuid::new_v4().simple().to_string()[..16].to_ascii_uppercase();
         let mut body = RequestBody::new(body, head.headers.contains_key(EXPECT));
-        let mut answer = match self.check(&head, host, &request_id, &mut body).await {
+
+        let answered: Result<Answer, S3Error> = async {
+            // Who sends it
+            let wrong_uri = || S3Error::new(Code::InvalidURI, "The URI can't be read.");
+            let decoded_path = decode_path(path).ok_or_else(wrong_uri)?;
+            let mut query = Query::parse(head.uri.query().unwrap_or_default()).ok_or_else(wrong_uri)?;
+            let now = SystemTime::now();
+            let access = self.settings.keys.check(method, &decoded_path, &query, &head.headers, now)?;
+            let mut headers = head.headers.clone();
+            if access.is_presigned {
+                auth::take_headers(&mut query, &mut headers)?;
+            } else {
+                auth::refuse_headers(&query)?;
+            }
+
+            // What it is about
+            let address = Address::find(host, &decoded_path, domain)?;
+            let region = self.settings.region.as_deref().unwrap_or(&access.region);
+            let payload = Payload::new(&mut body, &headers, access.content)?;
+            let call = Call {
+                method,
+                path,
+                query: &query,
+                headers: &headers,
+                region,
+                request_id: &request_id,
+                payload,
+            };
+            match address {
+                Address::Service => self.service_call(call).await,
+                Address::Bucket(bucket) => self.bucket_call(bucket, call).await,
+                Address::Object(bucket, name) => self.object_call(bucket, name, call).await,
+            }
+        }
+        .await;
+
+        let mut answer = match answered {
             Ok(answer) => answer,
             Err(error) => {
                 body.drain().await;
@@ -94,42 +117,6 @@ impl<S: Store> Gateway<S> {
         let request_id = HeaderValue::try_from(request_id).expect("it has only hex digits");
         answer.headers_mut().insert("x-amz-request-id", request_id);
         answer
-    }
-
-    /// Finds out who sends the request, and what it is about.
-    async fn check(
-        &self,
-        head: &Parts,
-        host: &str,
-        request_id: &str,
-        body: &mut RequestBody,
-    ) -> Result<Answer, S3Error> {
-        let wrong_uri = || S3Error::new(Code::InvalidURI, "The URI can't be read.");
-        let path = head.uri.path();
-        let decoded_path = decode_path(path).ok_or_else(wrong_uri)?;
-        let mut query = Query::parse(head.uri.query().unwrap_or_default()).ok_or_else(wrong_uri)?;
-        let (method, headers) = (&head.method, &head.headers);
-        let access = self.settings.keys.check(method, &decoded_path, &query, headers, SystemTime::now())?;
-        let mut with_query = headers.clone();
-        if access.is_presigned {
-            auth::take_headers(&mut query, &mut with_query)?;
-        } else {
-            auth::refuse_headers(&query)?;
-        }
-        let headers = &with_query;
-        let address = Address::find(host, &decoded_path, self.settings.domain.as_deref())?;
-        let region = self.settings.region.as_deref().unwrap_or(&access.region);
-        let payload = Payload::new(body, headers, access.content)?;
-        let call = Call { method, path, query: &query, headers, region, request_id, payload };
-        self.route(address, call).await
-    }
-
-    async fn route(&self, address: Address<'_>, call: Call<'_>) -> Result<Answer, S3Error> {
-        match address {
-            Address::Service => self.service_call(call).await,
-            Address::Bucket(bucket) => self.bucket_call(bucket, call).await,
-            Address::Object(bucket, name) => self.object_call(bucket, name, call).await,
-        }
     }
 }
 
@@ -165,7 +152,14 @@ impl<'a> Address<'a> {
 
     /// `name` is empty if it is about the bucket.
     pub(crate) fn new(bucket: &'a str, name: &'a str) -> Result<Self, S3Error> {
-        if !is_bucket_name(bucket) {
+        let is_plain = |character: char| character.is_ascii_lowercase() || character.is_ascii_digit();
+        let is_valid = (3..=63).contains(&bucket.len())
+            && bucket.starts_with(is_plain)
+            && bucket.ends_with(is_plain)
+            && bucket.chars().all(|character| is_plain(character) || "-.".contains(character))
+            && !bucket.contains("..")
+            && bucket.parse::<Ipv4Addr>().is_err();
+        if !is_valid {
             return Err(S3Error::new(Code::InvalidBucketName, "The name of the bucket is not valid."));
         }
         if name.is_empty() {
@@ -190,16 +184,6 @@ pub(crate) fn check_name(name: &str) -> Result<(), S3Error> {
         return Err(S3Error::new(Code::KeyTooLongError, "The key is too long."));
     }
     Ok(())
-}
-
-fn is_bucket_name(name: &str) -> bool {
-    let is_plain = |character: char| character.is_ascii_lowercase() || character.is_ascii_digit();
-    (3..=63).contains(&name.len())
-        && name.starts_with(is_plain)
-        && name.ends_with(is_plain)
-        && name.chars().all(|character| is_plain(character) || "-.".contains(character))
-        && !name.contains("..")
-        && name.parse::<Ipv4Addr>().is_err()
 }
 
 /// The start of headers that ask for something that isn't there. To store an object

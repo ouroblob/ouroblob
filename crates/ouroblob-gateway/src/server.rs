@@ -40,6 +40,7 @@ use rustix::net::shutdown;
 
 use crate::Store;
 use crate::StoreError;
+use crate::auth::Keys;
 use crate::gateway::Gateway;
 use crate::gateway::Settings;
 use crate::steady_store::Background;
@@ -148,7 +149,11 @@ impl Server {
         let (stop_sender, stop) = oneshot::channel();
         let stop = stop.shared();
         let open = Arc::new(open);
-        let settings = Arc::new(Settings::new(&options));
+        let settings = Arc::new(Settings {
+            keys: Keys::new(options.keys),
+            domain: options.domain,
+            region: options.region,
+        });
         let mut server = Self { address: options.address, _stop: stop_sender, ended: Vec::new() };
         for index in 0..threads.map_or(1, NonZeroUsize::get) {
             let (ready_sender, ready) = oneshot::channel();
@@ -231,7 +236,7 @@ fn run_thread<S: Store>(
             return;
         }
         let (background, mut running) = Background::new();
-        let gateway = Rc::new(Gateway::new(SteadyStore::new(store, background), settings));
+        let gateway = Rc::new(Gateway { store: SteadyStore::new(store, background), settings });
         let mut tasks = FuturesUnordered::new();
         let log_panic = |ended: Result<(), _>| {
             if ended.is_err() {
