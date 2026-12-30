@@ -29,7 +29,12 @@ pub(crate) fn read<T: DeserializeOwned>(
             Ok(()) => Ok(config),
             Err(error) => Err(toml::de::Error::custom(error)),
         })
-        .map_err(|source| Error::Config { path: path.to_path_buf(), source })
+        .map_err(|error| {
+            // What it writes by itself has the whole line, and there may be a secret in it
+            let line = error.span().map(|span| text[..span.start].matches('\n').count() + 1);
+            let place = line.map(|line| format!("line {line}: ")).unwrap_or_default();
+            Error::Config { path: path.to_path_buf(), reason: format!("{place}{}", error.message()) }
+        })
 }
 
 /// How to reach the cluster state.

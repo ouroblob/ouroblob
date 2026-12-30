@@ -73,4 +73,7 @@ fn test_wrong_configs() {
 fn test_the_secret_is_never_shown() {
     let config = read(&SMALLEST.replace("\"b\"", "\"hidden\"")).expect("reads it");
     assert!(!format!("{config:?} {:?}", config.server()).contains("hidden"));
+    let error =
+        read(&SMALLEST.replace("secret_key = \"b\"", "secret = \"hidden\"")).expect_err("it is wrong");
+    assert!(error.contains("line 7: unknown field `secret`") && !error.contains("hidden"), "{error}");
 }

@@ -14,8 +14,8 @@ fn config(address: &str) -> String {
 #[test]
 fn test_a_wrong_config_ends_it() {
     let mut node = Node::start("id = 1\nname = \"a\"\n");
-    node.wait_for("node.toml");
-    node.wait_for("unknown field `name`");
+    let error = node.wait_for("unknown field `name`");
+    assert!(error.contains("node.toml: line 2: "), "{error}");
     assert_eq!(node.exit().code(), Some(1));
 }
 

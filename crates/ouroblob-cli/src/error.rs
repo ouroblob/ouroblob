@@ -13,8 +13,8 @@ pub(crate) enum Error {
     #[error("can't read {}: {source}", path.display())]
     ReadConfig { path: PathBuf, source: io::Error },
     /// The config file has something else in it than it should.
-    #[error("wrong config in {}: {source}", path.display())]
-    Config { path: PathBuf, source: toml::de::Error },
+    #[error("wrong config in {}: {reason}", path.display())]
+    Config { path: PathBuf, reason: String },
     /// The config file names a variable that the environment doesn't have.
     #[error("wrong config in {}: `${{{name}}}` must name a variable of the environment", path.display())]
     Variable { path: PathBuf, name: String },
