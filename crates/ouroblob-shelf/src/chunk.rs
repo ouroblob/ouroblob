@@ -409,6 +409,78 @@ fn block_range(data_start: usize, data_end: usize, index: usize) -> Range<usize>
     start..data_end.min(start + BLOCK)
 }
 
+/// Reads part of a chunk that isn't in a file: it says which bytes that takes, and checks
+/// them. As a record tells how long the chunk is, these are known before anything is read.
+#[derive(Clone, Debug)]
+pub struct ChunkRange {
+    /// The length of all data, and the part that is wanted.
+    len: usize,
+    range: Range<usize>,
+    /// The blocks that have it.
+    blocks: Range<usize>,
+}
+
+impl ChunkRange {
+    /// Reads `range` of a chunk with `len` bytes of data, or returns nothing if no chunk has
+    /// that.
+    pub fn new(len: u64, range: Range<u64>) -> Option<Self> {
+        let len = usize::try_from(len).ok().filter(|len| *len <= MAX_DATA)?;
+        let range = usize::try_from(range.start).ok()?..usize::try_from(range.end).ok()?;
+        if range.start > range.end || range.end > len {
+            return None;
+        }
+        // Nothing has no blocks, wherever it is
+        let range = if range.is_empty() { 0..0 } else { range };
+        let blocks = range.start / BLOCK * BLOCK..range.end.next_multiple_of(BLOCK).min(len);
+        Some(Self { len, range, blocks })
+    }
+
+    /// Returns where the header and the CRCs are, counted from the start of the chunk.
+    pub fn head(&self) -> Range<u64> {
+        0..data_start(self.len) as u64
+    }
+
+    /// Returns where the data is that has the range, counted from the start of the chunk.
+    pub fn data(&self) -> Range<u64> {
+        let start = data_start(self.len);
+        (start + self.blocks.start) as u64..(start + self.blocks.end) as u64
+    }
+
+    /// Returns the range that was wanted, from the bytes at [`head`](Self::head) and
+    /// [`data`](Self::data) of the chunk at `offset`, whose data has this CRC32C.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Damaged`] when these are not the bytes that were written.
+    /// - [`Error::Newer`] when a newer version has written them.
+    /// - [`Error::OtherChunk`] when they are of another chunk.
+    pub fn check(&self, offset: Offset, crc: u32, head: &[u8], data: &Bytes) -> Result<Bytes, Error> {
+        let damaged = |reason| Error::unreadable(offset, reason);
+        if !ChunkHeader::is_at_start_of(head) {
+            return Err(damaged("no chunk starts there"));
+        }
+        let header = ChunkHeader::decode(head).map_err(damaged)?;
+        if (header.volume, header.position) != (offset.volume, offset.position) {
+            return Err(damaged("it was written to another place"));
+        }
+        if (header.data_len as usize, header.data_crc) != (self.len, crc) {
+            return Err(Error::OtherChunk { offset });
+        }
+        let crcs = head.get(HEADER + self.blocks.start / BLOCK * CRC..data_start(self.len));
+        let crcs = crcs.ok_or_else(|| damaged("the CRCs are cut off"))?;
+        if data.len() != self.blocks.len() {
+            return Err(damaged("the data is cut off"));
+        }
+        let found = check_blocks(data, crcs).map_err(damaged)?;
+        if self.blocks.len() == self.len && found != crc {
+            return Err(damaged("the data has a wrong CRC"));
+        }
+        // By its full name, as compio adds a method that hides it
+        let start = self.range.start - self.blocks.start;
+        Ok(Bytes::slice(data, start..start + self.range.len()))
+    }
+}
+
 #[cfg(test)]
 #[path = "tests/chunk.rs"]
 mod tests;

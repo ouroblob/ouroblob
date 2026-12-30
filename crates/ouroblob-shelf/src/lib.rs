@@ -22,6 +22,7 @@ mod volume_writer;
 
 pub use chunk::Chunk;
 pub use chunk::ChunkPieces;
+pub use chunk::ChunkRange;
 pub use direct::DataWriter;
 pub use direct::ParityWriter;
 pub use direct::RawVolume;
