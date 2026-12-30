@@ -17,7 +17,6 @@ use futures_util::stream::LocalBoxStream;
 use grpc_compio::Code;
 use grpc_compio::Status;
 use grpc_compio::client::Channel;
-use grpc_compio::client::Endpoint;
 use grpc_compio::codec::Streaming;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::NodeRecord;
@@ -331,11 +330,11 @@ impl<K: Cluster> NodeClients<K> {
         if let Some(channel) = channels.get(address) {
             return Ok(channel.clone());
         }
-        let endpoint = Endpoint::from_shared(format!("http://{address}"))
+        let endpoint = self
+            .trust
+            .endpoint(address)
             .map_err(|error| Error::Node(format!("wrong address {address:?}: {error}")))?;
-        // Nodes are reached directly, whatever the environment says
-        let channel =
-            endpoint.connect_timeout(CONNECT_TIMEOUT).max_frame_size(MAX_FRAME).proxy(None).connect_lazy();
+        let channel = endpoint.connect_timeout(CONNECT_TIMEOUT).max_frame_size(MAX_FRAME).connect_lazy();
         channels.insert(address.to_owned(), channel.clone());
         Ok(channel)
     }
