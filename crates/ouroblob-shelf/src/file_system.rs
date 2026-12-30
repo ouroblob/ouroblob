@@ -19,6 +19,9 @@ use crate::space::Space;
 /// Where udev has a link to the device of each file system, named by its UUID.
 const BY_UUID: &str = "/dev/disk/by-uuid";
 
+/// Where the kernel tells about its devices.
+const SYSFS: &str = "/sys";
+
 /// The file system that a directory is on.
 ///
 /// Its UUID and size are needed to register a shelf, so this works before the
@@ -67,8 +70,8 @@ impl FileSystem {
 
         let mount_point = is_mount_point(&file);
         let mount = Mount::of(&file).unwrap_or_default();
-        let device = device_name(device_number, &mount.source).unwrap_or_default();
-        let serial = fs::canonicalize(Path::new("/sys/class/block").join(&device))
+        let device = device_name(Path::new(SYSFS), device_number, &mount.source).unwrap_or_default();
+        let serial = fs::canonicalize(Path::new(SYSFS).join("class/block").join(&device))
             .ok()
             .filter(|_| !device.is_empty())
             .and_then(|device| serial_number(&device))
@@ -141,12 +144,26 @@ impl Mount {
 
 /// The name of the device with that number. Some file systems, such as btrfs,
 /// have a number of their own: then it's the name in the source of the mount.
-fn device_name(number: u64, source: &str) -> Option<String> {
+fn device_name(sysfs: &Path, number: u64, source: &str) -> Option<String> {
     let (major, minor) = (rustix::fs::major(number), rustix::fs::minor(number));
-    let path = fs::canonicalize(format!("/sys/dev/block/{major}:{minor}"))
+    let path = fs::canonicalize(sysfs.join(format!("dev/block/{major}:{minor}")))
         .ok()
+        .or_else(|| device_of_source(&sysfs.join("class/block"), source))
         .or_else(|| source.starts_with("/dev/").then(|| fs::canonicalize(source).ok())?)?;
     Some(path.file_name()?.to_str()?.into())
+}
+
+/// Finds the directory of the device that `source` names, such as `/dev/sda1`,
+/// among those in `devices`. In a container, `/dev` doesn't have the device.
+fn device_of_source(devices: &Path, source: &str) -> Option<PathBuf> {
+    let name = source.strip_prefix("/dev/")?;
+    // LVM and dm-crypt: the kernel calls it `dm-0`, and knows the other name
+    if let Some(name) = name.strip_prefix("mapper/") {
+        return fs::read_dir(devices).ok()?.flatten().map(|device| device.path()).find(|device| {
+            fs::read_to_string(device.join("dm/name")).is_ok_and(|found| found.trim_end() == name)
+        });
+    }
+    Some(devices.join(name)).filter(|device| device.exists())
 }
 
 /// The serial number of the disk of a device, from its directory in sysfs.

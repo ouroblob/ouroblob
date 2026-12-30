@@ -97,9 +97,9 @@ fn test_a_mount_is_found_by_its_id() {
 
 #[test]
 fn test_a_device_without_a_number_is_named_by_its_source() {
-    assert_eq!(device_name(0, "/dev/null").as_deref(), Some("null"));
-    assert_eq!(device_name(0, "tmpfs"), None);
-    assert_eq!(device_name(0, "/dev/missing"), None);
+    assert_eq!(device_name(Path::new(SYSFS), 0, "/dev/null").as_deref(), Some("null"));
+    assert_eq!(device_name(Path::new(SYSFS), 0, "tmpfs"), None);
+    assert_eq!(device_name(Path::new(SYSFS), 0, "/dev/missing"), None);
 }
 
 #[test]
