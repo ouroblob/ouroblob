@@ -1,6 +1,7 @@
 //! Stores objects in ouroblob, and reads them.
 #![allow(dead_code, reason = "what uses it is still to come")]
 
+mod chunk_writer;
 mod copies;
 mod error;
 mod health;

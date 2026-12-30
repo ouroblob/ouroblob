@@ -12,6 +12,8 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+bytes.workspace = true
+crc32c.workspace = true
 fastrand.workspace = true
 futures-channel.workspace = true
 futures-util.workspace = true

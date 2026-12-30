@@ -2342,8 +2342,10 @@ dependencies = [
 name = "ouroblob-sdk"
 version = "0.0.1"
 dependencies = [
+ "bytes",
  "compio",
  "compio-dst",
+ "crc32c",
  "fastrand",
  "futures-channel",
  "futures-util",
