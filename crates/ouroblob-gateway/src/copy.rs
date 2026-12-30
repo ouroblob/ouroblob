@@ -10,7 +10,6 @@ use crate::StoreError;
 use crate::Upload;
 use crate::Writer;
 use crate::address::Address;
-use crate::answer;
 use crate::answer::Answer;
 use crate::clock::iso8601;
 use crate::conditions;
@@ -19,6 +18,7 @@ use crate::encoding::decode_path;
 use crate::encoding::hex;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
+use crate::late;
 use crate::object_get::parse_range;
 use crate::object_headers;
 use crate::objects::MAX_PUT;
@@ -57,11 +57,14 @@ impl<S: Store> Gateway<S> {
         }
         options.condition = object_headers::write_condition(call.headers)?;
         let writer = self.store.object_writer(bucket, name, options).await?;
-        let Object { etag, modified, .. } = copy(reader, writer).await?;
-        Ok(answer::xml(Xml::document("CopyObjectResult", |xml| {
-            xml.text("LastModified", iso8601(modified));
-            xml.text("ETag", format_args!("\"{etag}\""));
-        })))
+        let work = async {
+            let Object { etag, modified, .. } = copy(reader, writer).await?;
+            Ok(Xml::document("CopyObjectResult", |xml| {
+                xml.text("LastModified", iso8601(modified));
+                xml.text("ETag", format_args!("\"{etag}\""));
+            }))
+        };
+        late::answer(work, call.path, call.request_id).await
     }
 
     /// Makes a part of an upload from the data of an object, or of a range of it.
@@ -88,11 +91,14 @@ impl<S: Store> Gateway<S> {
             return Err(StoreError::OutsideRange.into());
         }
         let writer = self.store.upload_writer(upload, number).await?;
-        let part = copy(reader, writer).await?;
-        Ok(answer::xml(Xml::document("CopyPartResult", |xml| {
-            xml.text("LastModified", iso8601(part.modified));
-            xml.text("ETag", format_args!("\"{}\"", part.etag));
-        })))
+        let work = async {
+            let part = copy(reader, writer).await?;
+            Ok(Xml::document("CopyPartResult", |xml| {
+                xml.text("LastModified", iso8601(part.modified));
+                xml.text("ETag", format_args!("\"{}\"", part.etag));
+            }))
+        };
+        late::answer(work, call.path, call.request_id).await
     }
 
     /// Opens the object to copy, if its conditions allow that.

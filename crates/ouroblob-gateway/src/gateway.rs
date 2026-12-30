@@ -55,6 +55,7 @@ pub(crate) struct Call<'a> {
     pub(crate) headers: &'a HeaderMap,
     /// The region that the client believes to talk to.
     pub(crate) region: &'a str,
+    pub(crate) request_id: &'a str,
     pub(crate) payload: Payload<'a>,
 }
 
@@ -74,7 +75,7 @@ impl<S: Store> Gateway<S> {
         }
         let request_id = Uuid::new_v4().simple().to_string()[..16].to_ascii_uppercase();
         let mut body = RequestBody::new(body, head.headers.contains_key(EXPECT));
-        let mut answer = match self.check(&head, host, &mut body).await {
+        let mut answer = match self.check(&head, host, &request_id, &mut body).await {
             Ok(answer) => answer,
             Err(error) => {
                 body.drain().await;
@@ -92,7 +93,13 @@ impl<S: Store> Gateway<S> {
     }
 
     /// Finds out who sends the request, and what it is about.
-    async fn check(&self, head: &Parts, host: &str, body: &mut RequestBody) -> Result<Answer, S3Error> {
+    async fn check(
+        &self,
+        head: &Parts,
+        host: &str,
+        request_id: &str,
+        body: &mut RequestBody,
+    ) -> Result<Answer, S3Error> {
         let wrong_uri = || S3Error::new(Code::InvalidURI, "The URI can't be read.");
         let path = head.uri.path();
         let decoded_path = decode_path(path).ok_or_else(wrong_uri)?;
@@ -101,7 +108,7 @@ impl<S: Store> Gateway<S> {
         let access = self.settings.keys.check(method, &decoded_path, &query, headers, SystemTime::now())?;
         let address = Address::find(host, &decoded_path, self.settings.domain.as_deref())?;
         let payload = Payload::new(body, headers, access.content)?;
-        let call = Call { method, path, query: &query, headers, region: &access.region, payload };
+        let call = Call { method, path, query: &query, headers, region: &access.region, request_id, payload };
         self.route(address, call).await
     }
 

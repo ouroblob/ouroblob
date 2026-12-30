@@ -15,6 +15,7 @@ mod delete_objects;
 mod encoding;
 mod error;
 mod gateway;
+mod late;
 mod list;
 mod memory;
 mod object;

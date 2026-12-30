@@ -1,6 +1,9 @@
 use std::fmt::Display;
 use std::fmt::Write;
 
+/// What each document starts with.
+pub(crate) const DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+
 /// A document in XML, as it is written.
 #[derive(Debug)]
 pub(crate) struct Xml(String);
@@ -27,7 +30,7 @@ impl Xml {
     }
 
     fn start() -> Self {
-        Self("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n".to_owned())
+        Self(DECLARATION.to_owned())
     }
 
     /// Writes an element with others in it.

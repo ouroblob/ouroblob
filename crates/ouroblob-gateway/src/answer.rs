@@ -25,12 +25,16 @@ pub(crate) fn xml(document: String) -> Answer {
 
 /// Tells the client why a request failed. `resource` is the path that it asked for.
 pub(crate) fn error(error: &S3Error, resource: &str, request_id: &str) -> Answer {
-    let mut answer = xml(Xml::plain_document("Error", |xml| {
+    let mut answer = xml(error_document(error, resource, request_id));
+    *answer.status_mut() = error.code.status();
+    answer
+}
+
+pub(crate) fn error_document(error: &S3Error, resource: &str, request_id: &str) -> String {
+    Xml::plain_document("Error", |xml| {
         xml.text("Code", format_args!("{:?}", error.code));
         xml.text("Message", &error.message);
         xml.text("Resource", resource);
         xml.text("RequestId", request_id);
-    }));
-    *answer.status_mut() = error.code.status();
-    answer
+    })
 }

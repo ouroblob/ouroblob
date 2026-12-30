@@ -138,9 +138,9 @@ pub trait Store: 'static {
 /// Writes an object or a part, which exists only once this is closed. If it is dropped
 /// before, nothing is left.
 #[allow(async_fn_in_trait, reason = "it is used on one thread, so its futures need no Send")]
-pub trait Writer {
+pub trait Writer: 'static {
     /// What exists then.
-    type Written;
+    type Written: 'static;
 
     /// Adds data to the end.
     async fn write(&mut self, data: Bytes) -> Result<(), StoreError>;

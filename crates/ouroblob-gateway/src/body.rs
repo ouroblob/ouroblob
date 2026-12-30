@@ -15,8 +15,8 @@ use crate::ObjectReader;
 /// What an answer says after its headers.
 pub(crate) enum Body {
     Whole(Bytes),
-    /// It comes in pieces, with so many bytes left.
-    Pieces(Pin<Box<dyn Stream<Item = Result<Bytes, Broken>>>>, u64),
+    /// It comes in pieces, with so many bytes left if that is known.
+    Pieces(Pin<Box<dyn Stream<Item = Result<Bytes, Broken>>>>, Option<u64>),
 }
 
 /// The rest of a body can't be sent. The connection is closed then, so that the client
@@ -36,7 +36,13 @@ impl Body {
                 Err(Broken)
             }
         });
-        Self::Pieces(Box::pin(pieces), size)
+        Self::Pieces(Box::pin(pieces), Some(size))
+    }
+
+    /// Sends pieces after a first one. How many they are isn't known.
+    pub(crate) fn from_pieces(first: Bytes, pieces: impl Stream<Item = Bytes> + 'static) -> Self {
+        let pieces = stream::once(async { first }).chain(pieces);
+        Self::Pieces(Box::pin(pieces.map(Ok)), None)
     }
 }
 
@@ -65,7 +71,7 @@ impl hyper::body::Body for Body {
             Self::Pieces(pieces, left) => {
                 let piece = ready!(pieces.poll_next_unpin(cx));
                 let length = piece.as_ref().map_or(0, |piece| piece.as_ref().map_or(0, Bytes::len));
-                *left = left.saturating_sub(length as u64);
+                *left = left.map(|left| left.saturating_sub(length as u64));
                 piece
             }
         };
@@ -77,9 +83,9 @@ impl hyper::body::Body for Body {
     }
 
     fn size_hint(&self) -> SizeHint {
-        SizeHint::with_exact(match self {
-            Self::Whole(data) => data.len() as u64,
-            Self::Pieces(_, left) => *left,
-        })
+        match self {
+            Self::Whole(data) => SizeHint::with_exact(data.len() as u64),
+            Self::Pieces(_, left) => left.map_or_else(SizeHint::default, SizeHint::with_exact),
+        }
     }
 }
