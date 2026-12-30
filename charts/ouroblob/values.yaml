@@ -1,5 +1,5 @@
 image:
-  repository: ouroblob
+  repository: docker.io/ouroblob/ouroblob
   # Empty for the version of the chart.
   tag: ""
   pullPolicy: IfNotPresent

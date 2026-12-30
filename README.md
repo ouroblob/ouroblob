@@ -30,8 +30,7 @@ The name joins *ouroboros*, the snake that eats its own tail, with *blob*. It ke
 With Kubernetes and Helm, here [kind](https://kind.sigs.k8s.io):
 
 ```sh
-just image ouroblob:0.1.0 && kind load docker-image ouroblob:0.1.0
-helm install ouroblob charts/ouroblob --set node.allowUnmounted=true
+helm install ouroblob oci://ghcr.io/ouroblob/charts/ouroblob --set node.allowUnmounted=true
 ```
 
 Helm then prints how to reach it with `aws s3`. [Getting started](skills/getting-started/SKILL.md) runs it on one machine without Kubernetes. Each [skill](skills/README.md) is a short guide for one task, for people and for coding agents.

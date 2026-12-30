@@ -5,23 +5,23 @@ description: Install, configure and remove ouroblob on Kubernetes with its Helm 
 
 # Kubernetes
 
-You need Helm, and Kubernetes 1.30 or later. There is no published image yet, so build one and bring it to your cluster.
+You need Helm, and Kubernetes 1.30 or later. The chart and the image are published for each release, for x86-64 and ARM.
 
 ## kind
 
 ```sh
-just image ouroblob:0.1.0
-kind load docker-image ouroblob:0.1.0
-helm install ouroblob charts/ouroblob --set node.allowUnmounted=true
+helm install ouroblob oci://ghcr.io/ouroblob/charts/ouroblob --set node.allowUnmounted=true
 ```
 
 There the volumes are folders of one disk, which `allowUnmounted` lets the nodes take. Helm prints how to reach S3 and where the keys are.
+
+Helm takes the latest release, or the one that `--version` names.
 
 ## A real cluster
 
 | Value | What it sets |
 |---|---|
-| `image.repository` | Where the image is |
+| `image.repository`, `image.tag` | The image, if not `docker.io/ouroblob/ouroblob` in the version of the chart |
 | `node.disks`, `node.diskSize`, `node.storageClass` | The volumes of each node, each a disk with a file system of its own |
 | `node.sync` | Whether [each write is on disk](../disks/SKILL.md#how-safe-a-write-is) before it is confirmed |
 | `cluster.secret` or `cluster.existingSecret` | What the parts of the cluster know each other by. Random if left out |
@@ -77,6 +77,16 @@ spec:
 ```
 
 Pods see a new certificate, key or secret a minute or two after it has changed, and need no restart. To begin or end with `cluster.tlsSecret`, scale everything down first.
+
+## An image of your own
+
+To try a change, build the image, and install the chart of the repository with it:
+
+```sh
+just image ouroblob:dev
+kind load docker-image ouroblob:dev
+helm install ouroblob charts/ouroblob --set image.repository=ouroblob,image.tag=dev,node.allowUnmounted=true
+```
 
 ## Rules
 
