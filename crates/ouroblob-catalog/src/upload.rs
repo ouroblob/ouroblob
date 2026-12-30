@@ -253,3 +253,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/upload.rs"]
+pub(crate) mod tests;
