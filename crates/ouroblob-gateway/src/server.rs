@@ -1,5 +1,6 @@
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::net::TcpListener;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::thread;
@@ -37,6 +38,9 @@ impl Server {
         options: ServerOptions,
         open: impl AsyncFn() -> Result<S, StoreError> + Send + Sync + 'static,
     ) -> Result<Self, Error> {
+        // Otherwise the port would be shared with another server that runs already
+        TcpListener::bind(options.address)
+            .map_err(|source| Error::Listen { address: options.address, source })?;
         let threads = options.threads.or_else(|| thread::available_parallelism().ok());
         let connections = Connections::new(options.max_connections);
         let (stop_sender, stop) = oneshot::channel();
@@ -105,3 +109,7 @@ fn run_thread<S: Store>(
         }
     });
 }
+
+#[cfg(test)]
+#[path = "tests/server.rs"]
+mod tests;
