@@ -4,6 +4,7 @@
 
 mod bucket;
 mod catalog;
+mod chunk;
 mod encoding;
 mod error;
 mod key;
