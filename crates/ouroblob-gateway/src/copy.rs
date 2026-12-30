@@ -11,6 +11,8 @@ use crate::Upload;
 use crate::Writer;
 use crate::address::Address;
 use crate::answer::Answer;
+use crate::checksum::Algorithm;
+use crate::checksum::Checksum;
 use crate::clock::iso8601;
 use crate::conditions;
 use crate::conditions::Verdict;
@@ -24,6 +26,7 @@ use crate::object_headers;
 use crate::objects::MAX_PUT;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
+use crate::sum::Sum;
 use crate::unsupported;
 use crate::xml::Xml;
 
@@ -56,12 +59,16 @@ impl<S: Store> Gateway<S> {
             (options.headers, options.metadata) = (headers.clone(), metadata.clone());
         }
         options.condition = object_headers::write_condition(call.headers)?;
+        let algorithm = algorithm(call.headers, reader.object())?;
         let writer = self.store.object_writer(bucket, name, options).await?;
-        let work = async {
-            let Object { etag, modified, .. } = copy(reader, writer).await?;
+        let work = async move {
+            let (Object { etag, modified, .. }, sum) = copy(reader, writer, algorithm).await?;
             Ok(Xml::document("CopyObjectResult", |xml| {
                 xml.text("LastModified", iso8601(modified));
                 xml.text("ETag", format_args!("\"{etag}\""));
+                if let Some(sum) = &sum {
+                    sum.write_xml(xml);
+                }
             }))
         };
         late::answer(work, call.path, call.request_id).await
@@ -90,12 +97,16 @@ impl<S: Store> Gateway<S> {
         {
             return Err(StoreError::OutsideRange.into());
         }
+        let algorithm = algorithm(call.headers, reader.object())?;
         let writer = self.store.upload_writer(upload, number).await?;
-        let work = async {
-            let part = copy(reader, writer).await?;
+        let work = async move {
+            let (part, sum) = copy(reader, writer, algorithm).await?;
             Ok(Xml::document("CopyPartResult", |xml| {
                 xml.text("LastModified", iso8601(part.modified));
                 xml.text("ETag", format_args!("\"{}\"", part.etag));
+                if let Some(sum) = &sum {
+                    sum.write_value(xml);
+                }
             }))
         };
         late::answer(work, call.path, call.request_id).await
@@ -124,13 +135,32 @@ impl<S: Store> Gateway<S> {
     }
 }
 
-async fn copy<W: Writer>(mut reader: impl ObjectReader, mut writer: W) -> Result<W::Written, S3Error> {
+/// Copies the data, and returns what was written and its checksum, if there is an algorithm.
+async fn copy<W: Writer>(
+    mut reader: impl ObjectReader,
+    mut writer: W,
+    algorithm: Option<Algorithm>,
+) -> Result<(W::Written, Option<Sum>), S3Error> {
     let mut hash = Md5::new();
+    let mut checksum = algorithm.map(|algorithm| Checksum::new(algorithm, None));
     while let Some(data) = reader.read().await? {
         hash.update(&data);
+        if let Some(checksum) = &mut checksum {
+            checksum.update(&data);
+        }
         writer.write(data).await?;
     }
-    Ok(writer.close(hex(hash.finalize()), None).await?)
+    let sum = checksum.map(Checksum::finish);
+    let written = writer.close(hex(hash.finalize()), sum.as_ref().map(ToString::to_string)).await?;
+    Ok((written, sum))
+}
+
+/// Returns the algorithm that the client wants for the copy, or else that of the source.
+fn algorithm(headers: &HeaderMap, source: &Object) -> Result<Option<Algorithm>, S3Error> {
+    match text(headers, "x-amz-checksum-algorithm") {
+        Some(name) => Algorithm::parse(name).map(Some),
+        None => Ok(source.checksum.as_deref().and_then(Sum::parse).map(|sum| sum.algorithm)),
+    }
 }
 
 /// Returns the bucket and the name of the object to copy.
