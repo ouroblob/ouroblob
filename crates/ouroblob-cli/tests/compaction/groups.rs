@@ -1,6 +1,8 @@
+use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
+use compio::runtime::Runtime;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Condition;
 use ouroblob_catalog::Contents;
@@ -78,8 +80,15 @@ async fn rounds_until(compactor: &RealCompactor, mut done: impl AsyncFnMut(&Numb
     }
 }
 
-#[compio::test]
-async fn test_old_data_takes_less_space_and_survives_a_lost_node() {
+/// It runs with half of the stack of other tests, so that there is room left.
+#[test]
+fn test_old_data_takes_less_space_and_survives_a_lost_node() {
+    let test = || Runtime::new().expect("starts").block_on(takes_less_space_and_survives_a_lost_node());
+    let thread = thread::Builder::new().stack_size(1 << 20).spawn(test).expect("starts");
+    thread.join().expect("the test passes");
+}
+
+async fn takes_less_space_and_survives_a_lost_node() {
     let Some(mut cluster) = Cluster::start(NODES).await else { return };
     let client = cluster.client().await;
     let catalog = OxiaCatalog::new(cluster.meta.clone());
