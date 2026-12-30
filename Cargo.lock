@@ -2561,6 +2561,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ouroblob-trust"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "grpc-compio",
+ "hmac",
+ "ouroblob-types",
+ "sha2",
+ "uuid",
+]
+
+[[package]]
 name = "ouroblob-types"
 version = "0.1.0"
 dependencies = [
