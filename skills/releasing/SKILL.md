@@ -1,0 +1,45 @@
+---
+name: releasing
+description: Publish a version of ouroblob - its image, Helm chart and programs. Use as a maintainer, to make a release or to repair one.
+---
+
+# Releasing
+
+A tag `v*` starts the [workflow](../../.github/workflows/release.yml) that publishes everything of a version:
+
+| What | Where |
+|---|---|
+| The image, for x86-64 and ARM | `ghcr.io/ouroblob/ouroblob:<version>` |
+| The Helm chart | `oci://ghcr.io/ouroblob/charts/ouroblob` |
+| The programs and their `SHA256SUMS` | The [release](https://github.com/ouroblob/ouroblob/releases) of the tag |
+
+There is no image `latest` before 1.0, as versions can still be incompatible.
+
+## Make a release
+
+1. Set the version in `Cargo.toml`, and `version` and `appVersion` in `charts/ouroblob/Chart.yaml`. `cargo check` then sets it in `Cargo.lock`. Merge that.
+2. Wait until CI passes on `main`.
+3. Tag that commit:
+
+   ```sh
+   just release-check v0.1.0
+   git tag -s v0.1.0 -m "ouroblob 0.1.0"
+   git push origin v0.1.0
+   ```
+
+4. Write the notes of the release, before the workflow ends or after it. It never changes the notes of a release that is there, and creates one with a list of the changes otherwise.
+
+A version such as `0.2.0-rc.1` is a pre-release: `helm install` and the link to the latest programs skip it.
+
+## If it fails
+
+Run the failed jobs again. The image gets its tag only when it works on both platforms, and the chart and the programs come after it. If the code must change, make a new version: don't move a tag that others may have.
+
+## Once for the repository
+
+- After the first release, make both packages public, `ouroblob` and `charts/ouroblob`: *Package settings*, *Change visibility*. New ones are private.
+- If the workflow may not push, check that the organization lets its members create public packages, and that both packages give this repository the role *Write* under *Manage Actions access*.
+
+## The programs
+
+They need Linux with glibc 2.34 or later, such as Ubuntu 22.04, Debian 12 or RHEL 9. The [Dockerfile](../../Dockerfile) builds them on Debian 12 for that, and the workflow runs them on AlmaLinux 9. They are the same as in the image.

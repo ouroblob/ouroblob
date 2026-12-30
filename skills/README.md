@@ -17,3 +17,4 @@ Each skill is a folder with a `SKILL.md`: a short guide for one task, readable h
 | Skill | Use it to |
 |---|---|
 | [testing](testing/SKILL.md) | Check a change, run the S3 tests of Ceph, and measure the performance |
+| [releasing](releasing/SKILL.md) | Publish a version, as a maintainer |
