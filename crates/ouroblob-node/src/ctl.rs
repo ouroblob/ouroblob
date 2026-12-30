@@ -85,6 +85,12 @@ struct Slot {
     shelf: Result<Open, Arc<Error>>,
 }
 
+impl Slot {
+    fn new(dir: &Path) -> Self {
+        Self { disk: None, uuid: None, shelf: Err(Arc::new(Error::NotOpen { dir: dir.into() })) }
+    }
+}
+
 /// A shelf that is open and claimed.
 #[derive(Debug)]
 struct Open {
@@ -118,10 +124,7 @@ impl<M: Meta> Ctl<M> {
         ctl.meta.claim_node(ctl.options.id, ctl.record()).await?;
         ctl.meta.init().await?;
         for dir in ctl.dirs() {
-            // The others don't wait for a disk that hangs, which `run` tries again
-            if compio::time::timeout(PATIENCE, ctl.open(&dir)).await.is_err() {
-                tracing::error!(dir = %dir.display(), "the disk doesn't answer");
-            }
+            ctl.open_in_time(&dir).await;
         }
         Ok(ctl)
     }
@@ -139,6 +142,14 @@ impl<M: Meta> Ctl<M> {
             Either::Left((error, _)) => error,
             // There are no shelves
             Either::Right((_, claims)) => claims.await,
+        }
+    }
+
+    /// Opens a shelf, but leaves a disk that hangs to a later try, so that the next
+    /// ones don't wait.
+    async fn open_in_time(&self, dir: &Path) {
+        if compio::time::timeout(PATIENCE, self.open(dir)).await.is_err() {
+            tracing::error!(dir = %dir.display(), "the disk doesn't answer");
         }
     }
 
@@ -161,10 +172,14 @@ impl<M: Meta> Ctl<M> {
     }
 
     /// Measures a shelf from time to time, or tries again to open it. Each has a
-    /// loop of its own, so that a slow disk holds up nothing else.
+    /// loop of its own, so that a slow disk holds up nothing else. It ends if there is
+    /// no directory.
     async fn look_after(&self, dir: &Path) {
         loop {
             self.report_shelf(dir).await;
+            if !self.slots.borrow().contains_key(dir) {
+                return;
+            }
             let open = self.shelf(dir).is_some();
             compio::time::sleep(if open { MEASURE_EVERY } else { RETRY_EVERY }).await;
             self.drop_given_up();
@@ -420,11 +435,16 @@ impl<M: Meta> Ctl<M> {
             .ok_or(Error::NoShelf { disk })
     }
 
-    /// Opens a shelf, and notes whether it can be used.
+    /// Opens a shelf, and notes whether it can be used. Forgets it if it is no
+    /// directory.
     async fn open(&self, dir: &Path) {
-        let opened = match self.find(dir).await {
-            Ok(found) => self.open_found(dir, found).await,
-            Err(error) => Err(error),
+        let opened = match compio::fs::metadata(dir).await {
+            Ok(found) if !found.is_dir() => {
+                self.slots.borrow_mut().remove(dir);
+                return;
+            }
+            Ok(_) => self.open_directory(dir).await,
+            Err(source) => Err(ouroblob_shelf::Error::Io { path: dir.into(), source }.into()),
         };
         self.note(dir, opened);
     }
@@ -444,6 +464,11 @@ impl<M: Meta> Ctl<M> {
             self.given_up.borrow_mut().push(last.shelf);
             self.drop_given_up();
         }
+    }
+
+    async fn open_directory(&self, dir: &Path) -> Result<Open, Error> {
+        let found = self.find(dir).await?;
+        self.open_found(dir, found).await
     }
 
     /// Finds the file system of a shelf, which no other shelf may be on.
@@ -532,11 +557,7 @@ fn open_at<'a>(slots: &'a mut BTreeMap<PathBuf, Slot>, dir: &Path) -> Option<&'a
 
 /// The slots of a node before it starts, and after it has stopped.
 fn closed(options: &NodeOptions) -> BTreeMap<PathBuf, Slot> {
-    let slot = |dir: &PathBuf| {
-        let error = Error::NotOpen { dir: dir.clone() };
-        (dir.clone(), Slot { disk: None, uuid: None, shelf: Err(Arc::new(error)) })
-    };
-    options.shelves.iter().map(slot).collect()
+    options.shelves.iter().map(|dir| (dir.clone(), Slot::new(dir))).collect()
 }
 
 #[cfg(all(test, compio_sim))]
