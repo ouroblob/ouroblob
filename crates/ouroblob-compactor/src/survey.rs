@@ -34,6 +34,8 @@ pub(crate) struct Survey {
     /// Those of the shelves that could be asked.
     pub(crate) volumes: BTreeMap<ShelfId, BTreeMap<VolumeKey, VolumeInfo>>,
     pub(crate) groups: BTreeMap<Uuid, Rc<GroupRecord>>,
+    /// Whether there are others that can't be read.
+    pub(crate) has_unread_groups: bool,
     /// Which group a volume is in.
     pub(crate) grouped: HashMap<VolumeKey, Uuid>,
 }
@@ -100,8 +102,20 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         }
         // After the volumes: whoever has made one that is old now has written its group long
         // ago, or never will
-        for group in self.again.call(async || self.catalog.group_list().await).await? {
-            survey.add_group(group);
+        let mut start = None;
+        loop {
+            let walk = async || self.catalog.group_walk(start.as_deref(), PAGE).await;
+            let page = self.again.call(walk).await?;
+            for error in page.damaged {
+                self.note_problem();
+                tracing::error!(%error, "can't read a group, so its volumes stay, and nobody repairs them");
+                survey.has_unread_groups = true;
+            }
+            page.found.into_iter().for_each(|group| survey.add_group(group));
+            start = page.next;
+            if start.is_none() {
+                break;
+            }
         }
         for (shelf, volumes) in &survey.volumes {
             let is_there = |key: &VolumeKey| volumes.contains_key(key) || survey.is_grouped(*key);
@@ -112,6 +126,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     }
 }
 
+/// How many groups are listed at once.
+const PAGE: usize = 1000;
 /// About what the largest chunk takes that there can be.
 const MAX_CHUNK: u64 = 9 << 20;
 

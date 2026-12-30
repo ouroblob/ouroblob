@@ -410,7 +410,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// bucket wants, or as it takes to survive what a whole group does. A chunk stays in its
     /// group if that can lose more now than the copies. Returns whether all were written.
     pub(crate) async fn sources_scatter(&self, sources: &mut VecDeque<Source>) -> Result<bool, Error> {
-        let buckets = self.again.call(async || self.catalog.bucket_list().await).await?.into_iter();
+        let buckets = self.all_buckets().await?.found.into_iter();
         let replicas: HashMap<_, _> =
             buckets.map(|(_, bucket)| (bucket.id, bucket.replicas as usize)).collect();
         let mut are_whole = true;
