@@ -26,13 +26,16 @@ pub(crate) const PIECE: u64 = 1 << 20;
 struct GroupVolumes<'a, N> {
     nodes: &'a N,
     group: &'a GroupRecord,
+    /// One that isn't trusted.
+    without: Option<usize>,
 }
 
 impl<N: Nodes> VolumeSource for GroupVolumes<'_, N> {
     type Error = Error;
 
     async fn read(&self, volume: usize, range: Range<u64>) -> Result<Bytes, Error> {
-        let volume = self.group.volumes().nth(volume).ok_or(Error::NoCopy)?;
+        let trusted = Some(volume).filter(|volume| Some(*volume) != self.without);
+        let volume = trusted.and_then(|volume| self.group.volumes().nth(volume)).ok_or(Error::NoCopy)?;
         self.nodes.volume_read(VolumeKey { shelf: volume.shelf, volume: volume.volume }, range).await
     }
 }
@@ -41,11 +44,19 @@ impl<N: Nodes> VolumeSource for GroupVolumes<'_, N> {
 struct Progress {
     parser: VolumeParser,
     position: u64,
+    without: Option<usize>,
+}
+
+/// Returns which volume of a group to leave out in the next try, if what was restored
+/// without this one is wrong: one of the others must be damaged, and nobody knows which.
+pub(crate) fn next_without(group: &GroupRecord, lost: usize, without: Option<usize>) -> Option<usize> {
+    let volumes = group.data.len() + group.parity.len();
+    (without.map_or(0, |last| last + 1)..volumes).find(|volume| *volume != lost)
 }
 
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Restores a volume with data piece by piece, and returns its chunks. If it ends
-    /// without an error, these were all.
+    /// without an error, these were all. Some may come more than once.
     pub(crate) fn chunks_restore<'a>(
         &'a self,
         group: &'a GroupRecord,
@@ -53,15 +64,25 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     ) -> impl Stream<Item = Result<(ListedChunk, Bytes), Error>> + 'a {
         let lost = group.data[number];
         let volume = VolumeKey { shelf: lost.shelf, volume: lost.volume };
-        let parser = VolumeParser::new(lost.shelf, lost.volume, lost.length);
+        let start = move |without| {
+            let parser = VolumeParser::new(lost.shelf, lost.volume, lost.length);
+            Progress { parser, position: 0, without }
+        };
         let damaged = move |reason: String| Error::Damaged { volume, reason };
-        stream::try_unfold(Progress { parser, position: 0 }, move |mut progress| async move {
+        stream::try_unfold(start(None), move |mut progress| async move {
             loop {
-                if let Some(chunk) =
-                    progress.parser.next_chunk().map_err(|error| damaged(error.to_string()))?
-                {
-                    let listed = ListedChunk { offset: chunk.offset, length: chunk.len, owner: chunk.owner };
-                    return Ok(Some(((listed, chunk.data.unwrap_or_default()), progress)));
+                match progress.parser.next_chunk() {
+                    Ok(Some(chunk)) => {
+                        let ouroblob_shelf::Chunk { offset, len: length, owner, data, .. } = chunk;
+                        let listed = ListedChunk { offset, length, owner };
+                        return Ok(Some(((listed, data.unwrap_or_default()), progress)));
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        let without = next_without(group, number, progress.without);
+                        progress = start(Some(without.ok_or_else(|| damaged(error.to_string()))?));
+                        continue;
+                    }
                 }
                 if progress.parser.is_done() {
                     return Ok(None);
@@ -70,20 +91,23 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                     return Err(damaged("its end is missing".to_owned()));
                 }
                 let end = lost.length.min(progress.position + PIECE);
-                progress.parser.push(&self.range_restore(group, number, progress.position..end).await?);
+                let range = progress.position..end;
+                progress.parser.push(&self.range_restore(group, number, progress.without, range).await?);
                 progress.position = end;
             }
         })
     }
 
-    async fn range_restore(
+    /// Restores some bytes of a volume with data.
+    pub(crate) async fn range_restore(
         &self,
         group: &GroupRecord,
         number: usize,
+        without: Option<usize>,
         range: Range<u64>,
     ) -> Result<Vec<u8>, Error> {
         let scheme = Scheme::new(group.data.len(), group.parity.len())?;
         self.rate.take((range.end - range.start) * group.data.len() as u64).await;
-        Ok(restore(&GroupVolumes { nodes: &self.nodes, group }, scheme, number, range).await?)
+        Ok(restore(&GroupVolumes { nodes: &self.nodes, group, without }, scheme, number, range).await?)
     }
 }
