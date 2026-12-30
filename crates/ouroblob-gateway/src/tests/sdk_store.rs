@@ -1,5 +1,9 @@
+use ouroblob_catalog::Catalog;
+use ouroblob_catalog::Condition as CatalogCondition;
 use ouroblob_catalog::MemoryCatalog;
+use ouroblob_catalog::NewObject;
 use ouroblob_meta::MemoryStore;
+use ouroblob_meta::MetaCache;
 
 use super::*;
 
@@ -111,4 +115,41 @@ async fn test_uploads_of_longer_names_are_listed_after_a_name() {
     let page = store.upload_list("bucket", "", Some(("a", None)), 9).await.expect("lists them");
     let names: Vec<_> = page.uploads.iter().map(|upload| upload.name.as_str()).collect();
     assert_eq!(names, ["a-b", "a/b", "b"]);
+}
+
+#[compio::test]
+async fn test_a_request_is_not_refused_by_what_the_gateway_remembers() {
+    let shared = MemoryStore::new();
+    let other = MemoryCatalog::new(shared.connect());
+    other.bucket_create("bucket").await.expect("creates it");
+    // It never hears of what others write
+    let open = async move || {
+        let meta = shared.connect_with(MetaCache::new(100_000));
+        Ok(Client::new(MemoryCatalog::new(meta.clone()), meta, ""))
+    };
+    let gateway = crate::client::Client::start_on(open, |_| {}).await;
+    let etag = |answer: crate::client::Answer| (answer.status, answer.header("etag").map(str::to_owned));
+    let mut last = String::new();
+    for (number, method) in ["GET", "HEAD", "PUT"].into_iter().enumerate() {
+        let next = format!("{number:032}");
+        let object = NewObject { etag: next.clone(), ..NewObject::default() };
+        other.object_commit("bucket", "a", object, CatalogCondition::None).await.expect("writes it");
+        let quoted = format!("\"{next}\"");
+        if !last.is_empty() {
+            let found = etag(gateway.send("GET", "/bucket/a", &[], ""));
+            assert_eq!(found, (200, Some(format!("\"{last}\""))), "it hasn't heard of the new one");
+        }
+        let answer = match method {
+            "PUT" => {
+                let source = [("x-amz-copy-source", "/bucket/a"), ("x-amz-copy-source-if-match", &quoted)];
+                gateway.send("PUT", "/bucket/b", &source, "")
+            }
+            _ => gateway.send(method, "/bucket/a", &[("if-match", &quoted)], ""),
+        };
+        assert_eq!(answer.status, 200, "{method}: {}", answer.body);
+        assert_eq!(etag(gateway.send("GET", "/bucket/a", &[], "")), (200, Some(quoted)));
+        last = next;
+    }
+    let refused = gateway.send("GET", "/bucket/a", &[("if-match", "\"other\"")], "");
+    assert_eq!(refused.status, 412);
 }
