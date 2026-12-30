@@ -66,8 +66,9 @@ fn oxia() -> String {
     format!("[oxia]\naddress = \"{}\"\nnamespace = \"default\"\n", ouroblob_test_oxia::address())
 }
 
-/// Returns an address that nobody listens on.
+/// Returns an address that nobody listens on. No connection of another test
+/// can take it before it is used, as those come from 127.0.0.1.
 fn free_address() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let listener = TcpListener::bind("127.0.0.2:0").expect("a free port");
     listener.local_addr().expect("its address").to_string()
 }

@@ -14,9 +14,10 @@ use ouroblob_proto::ouroblob_client::OuroblobClient;
 
 const DATA: Bytes = Bytes::from_static(b"a chunk");
 
-/// Returns an address that nobody listens on.
+/// Returns an address that nobody listens on. No connection of another test
+/// can take it before it is used, as those come from 127.0.0.1.
 pub fn free_address() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let listener = TcpListener::bind("127.0.0.2:0").expect("a free port");
     listener.local_addr().expect("its address").to_string()
 }
 
