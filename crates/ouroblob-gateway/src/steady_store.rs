@@ -141,3 +141,7 @@ impl<S: Store> Store for SteadyStore<S> {
         self.store.part_list(upload, after, limit).await
     }
 }
+
+#[cfg(test)]
+#[path = "tests/steady_store.rs"]
+mod tests;

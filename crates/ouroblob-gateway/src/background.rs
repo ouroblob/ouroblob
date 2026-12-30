@@ -38,3 +38,7 @@ impl Background {
         receiver.await.unwrap_or_else(|_| Err(StoreError::Other("a panic ended it".into())))
     }
 }
+
+#[cfg(test)]
+#[path = "tests/background.rs"]
+mod tests;
