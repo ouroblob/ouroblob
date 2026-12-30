@@ -15,6 +15,8 @@ use futures_util::future::Either;
 use futures_util::future::join;
 use futures_util::future::join_all;
 use futures_util::future::select;
+use futures_util::stream;
+use futures_util::stream::StreamExt;
 use ouroblob_meta::AUTO_REGISTER_SHELVES;
 use ouroblob_meta::Claim;
 use ouroblob_meta::Meta;
@@ -34,6 +36,7 @@ use crate::Error;
 use crate::NodeOptions;
 use crate::probe::Found;
 use crate::probe::disk_kind;
+use crate::probe::list;
 use crate::probe::probe;
 use crate::stats::add_up;
 use crate::stats::has_room;
@@ -43,6 +46,8 @@ use crate::stats::shelf_changed;
 
 /// How often to look whether the claims are still there.
 const CLAIM_EVERY: Duration = Duration::from_secs(10);
+/// How often to look for new disks.
+const SEARCH_EVERY: Duration = Duration::from_secs(10);
 /// How often to try a shelf again that can't be used.
 const RETRY_EVERY: Duration = Duration::from_secs(10);
 /// How often to measure a shelf.
@@ -117,13 +122,12 @@ impl<M: Meta> Ctl<M> {
     pub async fn start(meta: M, options: NodeOptions) -> Result<Self, Error> {
         let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let started_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
-        let slots = RefCell::new(closed(&options));
-        let (given_up, failed) = (RefCell::default(), RefCell::default());
+        let (slots, given_up, failed) = (RefCell::default(), RefCell::default(), RefCell::default());
         let (reported, away) = (Cell::default(), Cell::default());
         let ctl = Self { meta, options, started_ms, slots, given_up, failed, reported, away };
         ctl.meta.claim_node(ctl.options.id, ctl.record()).await?;
         ctl.meta.init().await?;
-        for dir in ctl.dirs() {
+        for dir in ctl.search().await {
             ctl.open_in_time(&dir).await;
         }
         Ok(ctl)
@@ -136,13 +140,31 @@ impl<M: Meta> Ctl<M> {
     /// Returns why the node has to stop: another process has taken its id.
     pub async fn run(&self) -> Error {
         let claims = pin!(self.keep_claims());
-        let dirs = self.dirs();
-        let shelves = dirs.iter().map(|dir| self.look_after(dir));
-        match select(claims, pin!(join_all(shelves))).await {
+        match select(claims, pin!(self.look_after_all())).await {
             Either::Left((error, _)) => error,
-            // There are no shelves
+            // It never ends
             Either::Right((_, claims)) => claims.await,
         }
+    }
+
+    /// Looks after the shelves, also after those whose directories come later.
+    async fn look_after_all(&self) {
+        let dirs = self.dirs();
+        let first = join_all(dirs.iter().map(|dir| self.look_after(dir)));
+        let searches = stream::repeat(()).then(|()| async {
+            compio::time::sleep(SEARCH_EVERY).await;
+            self.search().await
+        });
+        join(first, searches.for_each_concurrent(None, |dirs| self.look_after_new(dirs))).await;
+    }
+
+    /// Opens new shelves one after the other, and looks after each of them.
+    async fn look_after_new(&self, dirs: Vec<PathBuf>) {
+        let opened = stream::iter(dirs).then(|dir| async {
+            self.open_in_time(&dir).await;
+            dir
+        });
+        opened.for_each_concurrent(None, |dir| async move { self.look_after(&dir).await }).await;
     }
 
     /// Opens a shelf, but leaves a disk that hangs to a later try, so that the next
@@ -163,12 +185,29 @@ impl<M: Meta> Ctl<M> {
     /// crash.
     pub async fn stop(&self) -> Result<(), Error> {
         // The disks first, since others may take them as soon as the claims are gone
-        self.slots.replace(closed(&self.options));
+        self.slots.take();
         self.given_up.take();
         match compio::time::timeout(PATIENCE, self.meta.close()).await {
             Ok(closed) => Ok(closed?),
             Err(_) => Err(Error::ClaimsStay),
         }
+    }
+
+    /// Looks for directories, and returns the new ones in the order of their names, so
+    /// that new disks get their ids in that order.
+    async fn search(&self) -> Vec<PathBuf> {
+        let mut dirs = match list(&self.options.dir).await {
+            Ok(dirs) => dirs,
+            Err(error) => {
+                tracing::error!(dir = %self.options.dir.display(), %error, "can't look for disks");
+                return Vec::new();
+            }
+        };
+        let mut slots = self.slots.borrow_mut();
+        dirs.retain(|dir| !is_hidden(dir) && !slots.contains_key(dir));
+        dirs.sort();
+        slots.extend(dirs.iter().map(|dir| (dir.clone(), Slot::new(dir))));
+        dirs
     }
 
     /// Measures a shelf from time to time, or tries again to open it. Each has a
@@ -555,9 +594,9 @@ fn open_at<'a>(slots: &'a mut BTreeMap<PathBuf, Slot>, dir: &Path) -> Option<&'a
     slots.get_mut(dir)?.shelf.as_mut().ok()
 }
 
-/// The slots of a node before it starts, and after it has stopped.
-fn closed(options: &NodeOptions) -> BTreeMap<PathBuf, Slot> {
-    options.shelves.iter().map(|dir| (dir.clone(), Slot::new(dir))).collect()
+/// Whether the name starts with a dot.
+fn is_hidden(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
 }
 
 #[cfg(all(test, compio_sim))]

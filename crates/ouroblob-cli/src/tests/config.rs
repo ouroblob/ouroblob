@@ -1,6 +1,6 @@
 use super::*;
 
-const SMALLEST: &str = "id = 1\nshelves = []\noxia.address = \"oxia:6648\"\n";
+const SMALLEST: &str = "id = 1\ndir = \"/data\"\noxia.address = \"oxia:6648\"\n";
 
 /// Reads a file with that text. An error must name it.
 fn read(text: &str) -> Result<Config, String> {
@@ -20,23 +20,17 @@ fn test_a_config_with_everything() {
         r#"
         id = 7
         zone = "a"
+        dir = "/data"
 
         [oxia]
         address = "oxia:6648"
         namespace = "blobs"
-
-        [[shelves]]
-        dir = "/data/disk1"
-
-        [[shelves]]
-        dir = "/data/disk2"
         "#,
     )
     .expect("reads it");
     let oxia = OxiaOptions { namespace: "blobs".into(), ..OxiaOptions::new("oxia:6648") };
     assert_eq!(config.oxia(), oxia);
-    let shelves = vec!["/data/disk1".into(), "/data/disk2".into()];
-    assert_eq!(config.node(), NodeOptions { id: NodeId::new(7), zone: "a".into(), shelves });
+    assert_eq!(config.node(), NodeOptions { id: NodeId::new(7), zone: "a".into(), dir: "/data".into() });
 }
 
 #[test]
@@ -52,6 +46,7 @@ fn test_what_a_config_must_not_have() {
         ("shelf = 1", "unknown field `shelf`"),
         ("oxia.adress = \"oxia:6648\"", "unknown field `adress`"),
         ("id = 2", "duplicate key"),
+        ("[[shelves]]\ndir = \"/data/disk1\"", "unknown field `shelves`"),
     ] {
         let error = read(&format!("{SMALLEST}{line}\n")).expect_err(line);
         assert!(error.contains(reason), "{error}");
@@ -63,9 +58,8 @@ fn test_what_a_config_must_have() {
     for (right, wrong, reason) in [
         ("id = 1", "", "missing field `id`"),
         ("id = 1", "id = 0", "nonzero"),
-        ("shelves = []", "", "missing field `shelves`"),
+        ("dir = \"/data\"", "", "missing field `dir`"),
         ("oxia.address = \"oxia:6648\"", "", "missing field `oxia`"),
-        ("shelves = []", "shelves = [{ dir = \"/data\", disk = \"ssd\" }]", "unknown field `disk`"),
     ] {
         let error = read(&SMALLEST.replace(right, wrong)).expect_err(reason);
         assert!(error.contains(reason), "{error}");

@@ -3,7 +3,7 @@ use ouroblob_types::NodeId;
 use super::*;
 
 fn node(zone: &str) -> NodeOptions {
-    NodeOptions { id: NodeId::new(7), zone: zone.into(), shelves: Vec::new() }
+    NodeOptions { id: NodeId::new(7), zone: zone.into(), dir: "/data".into() }
 }
 
 /// What is to the right of the logo in each line, which must be the logo itself.

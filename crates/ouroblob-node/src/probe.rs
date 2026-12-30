@@ -1,5 +1,9 @@
+use std::io;
 use std::path::Path;
+use std::path::PathBuf;
 
+#[cfg(not(compio_sim))]
+use compio::runtime::ResumeUnwind;
 use ouroblob_shelf::Error;
 use ouroblob_types::Disk;
 use ouroblob_types::Uuid;
@@ -13,6 +17,21 @@ pub(crate) struct Found {
     pub(crate) filesystem: String,
     pub(crate) device: String,
     pub(crate) serial: String,
+}
+
+/// The paths of all that is in `dir`, without looking at any of it: one may be
+/// where a disk is that hangs.
+#[cfg(not(compio_sim))]
+pub(crate) async fn list(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let dir = dir.to_path_buf();
+    let list = move || std::fs::read_dir(dir)?.map(|entry| Ok(entry?.path())).collect();
+    compio::runtime::spawn_blocking(list).await.resume_unwind().expect("nobody cancels it")
+}
+
+/// The paths of all that is in `dir`.
+#[cfg(compio_sim)]
+pub(crate) async fn list(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    Ok(compio::fs::read_dir(dir).await?.map(|entry| entry.path()).collect())
 }
 
 /// Finds out about the file system of `dir`.
@@ -41,7 +60,7 @@ pub(crate) async fn probe(dir: &Path) -> Result<Found, Error> {
     let told = tell(dir).await?;
     let uuid = told.split_whitespace().next().unwrap_or_default();
     let uuid = Uuid::parse_str(uuid)
-        .map_err(|error| Error::Io { path: dir.into(), source: std::io::Error::other(error) })?;
+        .map_err(|error| Error::Io { path: dir.into(), source: io::Error::other(error) })?;
     Ok(Found {
         uuid,
         capacity_bytes: 1 << 40,
@@ -57,7 +76,7 @@ pub(crate) async fn disk_kind(dir: &Path) -> Result<Disk, Error> {
     match tell(dir).await?.split_whitespace().nth(1) {
         None => Ok(Disk::Ssd),
         Some("hdd") => Ok(Disk::Hdd),
-        Some(kind) => Err(Error::UnknownDisk { dir: dir.into(), source: std::io::Error::other(kind) }),
+        Some(kind) => Err(Error::UnknownDisk { dir: dir.into(), source: io::Error::other(kind) }),
     }
 }
 

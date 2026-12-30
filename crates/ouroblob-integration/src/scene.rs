@@ -59,7 +59,7 @@ impl Scene {
         for disk in &scene.disks {
             plug(disk.dir, disk.number.into(), disk.kind).await.expect("the disk works");
         }
-        let options = node_options(NODE.get(), &scene.disks.each_ref().map(|disk| disk.dir));
+        let options = node_options(NODE.get());
         let (store, lossy) = (scene.store.clone(), scene.lossy.clone());
         let connect = move || {
             let meta = store.connect();

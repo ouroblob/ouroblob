@@ -13,9 +13,9 @@ use rustix::process::Signal;
 use crate::process::Node;
 
 /// Starts a node, in the only namespace of a standalone server.
-fn start(id: u64, shelves: &str) -> Node {
+fn start(id: u64, dir: &Path) -> Node {
     let oxia = format!("{{ address = \"{}\", namespace = \"default\" }}", address());
-    Node::start(&format!("id = {id}\noxia = {oxia}\nshelves = [{shelves}]\n"))
+    Node::start(&format!("id = {id}\noxia = {oxia}\ndir = {dir:?}\n"))
 }
 
 /// Which of the keys are in Oxia.
@@ -41,11 +41,11 @@ async fn test_a_disk_keeps_its_id_and_is_free_after_a_clean_stop() {
         Err(error) => return eprintln!("skipped: {error}"),
     };
     let client = OxiaClient::builder().service_address(address()).build().await.expect("connects");
-    let shelf = |dir: &Path| format!("{{ dir = \"{}\" }}", dir.display());
+    std::fs::create_dir(temp.path().join("disk1")).expect("creates it");
 
     let mut last = None;
     for _ in 0..2 {
-        let mut node = start(1, &shelf(temp.path()));
+        let mut node = start(1, temp.path());
         let opened = node.wait_for("opened the shelf");
         let id = opened.rsplit_once("shelf=").expect("the id").1.parse::<u64>().expect("a number");
         assert_eq!(*last.get_or_insert(id), id);
@@ -62,7 +62,7 @@ async fn test_a_disk_keeps_its_id_and_is_free_after_a_clean_stop() {
 
 #[test]
 fn test_after_a_crash_a_node_is_refused_until_its_session_has_ended() {
-    let mut node = start(2, "");
+    let mut node = start(2, Path::new("/missing"));
     node.wait_for("the node runs");
     node.signal(Signal::KILL);
     node.exit();
@@ -70,7 +70,7 @@ fn test_after_a_crash_a_node_is_refused_until_its_session_has_ended() {
     let crashed = Instant::now();
     let mut refused = 0;
     loop {
-        let mut node = start(2, "");
+        let mut node = start(2, Path::new("/missing"));
         let line = node.wait_for("runs");
         if line.contains("the node runs") {
             break;

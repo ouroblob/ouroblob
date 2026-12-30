@@ -9,6 +9,7 @@ pub struct NodeOptions {
     pub id: NodeId,
     /// The zone it is in.
     pub zone: String,
-    /// The directories of its shelves.
-    pub shelves: Vec<PathBuf>,
+    /// Where its disks are: each directory in it is a shelf, and its name is only
+    /// for people.
+    pub dir: PathBuf,
 }

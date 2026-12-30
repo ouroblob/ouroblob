@@ -26,7 +26,7 @@ pub enum Error {
     SameDisk {
         /// The shelf that is refused.
         dir: PathBuf,
-        /// The one that comes first in the options.
+        /// The one that has it.
         other: PathBuf,
     },
     /// The cluster doesn't know the disk, and its settings say not to register

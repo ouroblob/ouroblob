@@ -18,7 +18,7 @@ pub(crate) struct Config {
     #[serde(default)]
     zone: String,
     oxia: Oxia,
-    shelves: Vec<Shelf>,
+    dir: PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
@@ -26,12 +26,6 @@ pub(crate) struct Config {
 struct Oxia {
     address: String,
     namespace: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Shelf {
-    dir: PathBuf,
 }
 
 impl Config {
@@ -51,11 +45,7 @@ impl Config {
     }
 
     pub(crate) fn node(&self) -> NodeOptions {
-        NodeOptions {
-            id: NodeId::new(self.id.get()),
-            zone: self.zone.clone(),
-            shelves: self.shelves.iter().map(|shelf| shelf.dir.clone()).collect(),
-        }
+        NodeOptions { id: NodeId::new(self.id.get()), zone: self.zone.clone(), dir: self.dir.clone() }
     }
 }
 

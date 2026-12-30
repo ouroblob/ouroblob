@@ -41,7 +41,7 @@ async fn sync_names() -> io::Result<()> {
     Ok(())
 }
 
-/// The options of a node that has these directories as shelves.
-pub fn node_options(id: u64, shelves: &[&str]) -> NodeOptions {
-    NodeOptions { id: NodeId::new(id), zone: "a".into(), shelves: shelves.iter().map(Into::into).collect() }
+/// The options of a node that has all disks at `/ouroblob`.
+pub fn node_options(id: u64) -> NodeOptions {
+    NodeOptions { id: NodeId::new(id), zone: "a".into(), dir: "/ouroblob".into() }
 }

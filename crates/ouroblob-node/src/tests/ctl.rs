@@ -86,14 +86,14 @@ fn simulated_disk() -> compio_sim::fs::Disk {
     compio_sim::fs::Disk::current()
 }
 
-fn options(disks: &[u32]) -> NodeOptions {
-    NodeOptions { id: NODE, zone: "a".into(), shelves: disks.iter().copied().map(dir).collect() }
+fn options() -> NodeOptions {
+    NodeOptions { id: NODE, zone: "a".into(), dir: "/ouroblob".into() }
 }
 
 /// Starts a process that has these disks. It ends with its session.
-async fn start(store: &MemoryStore, disks: &[u32]) -> (MemoryMeta, Ctl<MemoryMeta>) {
+async fn start(store: &MemoryStore, _disks: &[u32]) -> (MemoryMeta, Ctl<MemoryMeta>) {
     let meta = store.connect();
-    let ctl = Ctl::start(meta.clone(), options(disks)).await.expect("starts");
+    let ctl = Ctl::start(meta.clone(), options()).await.expect("starts");
     (meta, ctl)
 }
 
@@ -174,7 +174,7 @@ async fn test_a_node_is_refused_until_the_last_process_has_ended() {
     plug(1).await;
     let (last, ctl) = start(&store, &[1]).await;
     drop(ctl);
-    let error = Ctl::start(store.connect(), options(&[1])).await.expect_err("the id is taken");
+    let error = Ctl::start(store.connect(), options()).await.expect_err("the id is taken");
     assert!(matches!(error, Error::Meta(ouroblob_meta::Error::NodeClaimed { .. })), "{error}");
     last.end_session();
     assert_eq!(ids(&start(&store, &[1]).await.1), [1]);
@@ -195,7 +195,7 @@ async fn test_a_disk_that_is_missing_doesnt_stop_the_others() {
 /// Starts and ends a process of another node on the same machine, where only the
 /// disk 1 is. Returns why it can't use it.
 async fn refused(store: &MemoryStore) -> Arc<Error> {
-    let options = NodeOptions { id: NodeId::new(2), ..options(&[1]) };
+    let options = NodeOptions { id: NodeId::new(2), ..options() };
     let meta = store.connect();
     let ctl = Ctl::start(meta.clone(), options).await.expect("starts");
     meta.end_session();
@@ -567,7 +567,7 @@ async fn test_a_shelf_that_cant_create_files_gets_no_volumes_until_it_can() {
 async fn test_a_shelf_that_cant_be_measured_gets_no_volumes_until_it_can_be() {
     let process = run(&MemoryStore::new(), &[1]).await;
     let before = measured(&process, 0);
-    simulated_disk().fail_at(1, EIO, OpFilter::any().kinds([DiskOp::ReadDir]));
+    simulated_disk().fail_at(1, EIO, OpFilter::any().under("/ouroblob/disk1").kinds([DiskOp::ReadDir]));
     sleep(MEASURED).await;
     assert_eq!(measured(&process, 0), ShelfStats { status: ShelfStatus::Failing, ..before });
     assert_no_shelf(&process.ctl, Disk::Ssd);

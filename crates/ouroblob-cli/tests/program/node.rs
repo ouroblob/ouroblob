@@ -5,7 +5,7 @@ use rustix::process::Signal;
 use crate::process::Node;
 
 fn config(address: &str) -> String {
-    format!("id = 1\nshelves = []\noxia.address = \"{address}\"\n")
+    format!("id = 1\ndir = \"/missing\"\noxia.address = \"{address}\"\n")
 }
 
 #[test]
