@@ -157,3 +157,24 @@ fn test_objects_in_groups_can_be_read_when_volumes_are_damaged() {
 fn test_a_slow_compactor_makes_groups() {
     long("slow", slow);
 }
+
+/// What can't be read then must fail, and not wait forever.
+async fn silent() {
+    let scene = grouped().await;
+    scene.nodes[0].kill();
+    // Makes connections for restoring
+    scene.check().await;
+    for node in &scene.nodes[1..4] {
+        compio_sim::net::partition(compio_sim::net::Group::outside(), node.machine());
+    }
+    let names: Vec<_> = scene.written.borrow().keys().cloned().collect();
+    for name in names {
+        let read = compio::time::timeout(300 * SECOND, scene.read(&name)).await;
+        assert!(read.is_ok(), "{name} hangs");
+    }
+}
+
+#[test]
+fn test_a_read_ends_when_nodes_do_not_answer() {
+    long("silent", silent);
+}
