@@ -227,6 +227,7 @@ async fn test_stats_have_the_space_and_the_number_of_volumes() {
     assert_eq!(stats.volumes, 0);
     assert!(stats.total_bytes > 0);
     assert!(stats.free_bytes <= stats.total_bytes, "{stats:?}");
+    assert!((1..=stats.total_bytes).contains(&shelf.free_bytes().expect("knows it")));
     for _ in 0..3 {
         closed_volume(&shelf).await;
     }
@@ -397,5 +398,28 @@ async fn test_volumes_count_as_written_until_they_are_closed_or_dropped() {
     first.close().await.expect("closes it");
     assert_eq!(shelf.writing(), 1);
     drop(second);
+    assert_eq!(shelf.writing(), 0);
+}
+
+#[test]
+fn test_a_reserved_volume_counts_as_written_and_any_thread_may_create_it() {
+    let temp = temp_dir();
+    let run = || compio::runtime::Runtime::new().expect("a runtime");
+    let shelf = run().block_on(Shelf::open(temp.path(), OPTIONS)).expect("creates it");
+    let (first, second) = (shelf.reserve(), shelf.reserve());
+    assert_eq!(first.shelf().info(), shelf.info());
+    assert_eq!(shelf.writing(), 2);
+    drop(first);
+    assert_eq!(shelf.writing(), 1);
+
+    let clone = shelf.clone();
+    let thread = std::thread::spawn(move || {
+        run().block_on(async {
+            let volume = second.new_volume().await.expect("creates it");
+            assert_eq!((volume.id().get(), clone.writing()), (1, 1));
+            volume.close().await.expect("closes it");
+        });
+    });
+    thread.join().expect("the thread ends");
     assert_eq!(shelf.writing(), 0);
 }

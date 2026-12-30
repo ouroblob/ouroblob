@@ -39,3 +39,13 @@ async fn test_a_shelf_is_failing_after_any_error_of_its_disk() {
         }
     }
 }
+
+#[compio_sim::test]
+async fn test_a_simulated_disk_has_the_space_that_the_test_says() {
+    let shelf = Shelf::open("/shelf", OPTIONS).await.expect("creates it");
+    assert_eq!(shelf.free_bytes().expect("knows it"), 1 << 40);
+    shelf.clone().set_free_bytes(7);
+    assert_eq!(shelf.free_bytes().expect("knows it"), 7);
+    let stats = shelf.stats().await.expect("has some");
+    assert_eq!((stats.free_bytes, stats.total_bytes), (7, 1 << 40));
+}
