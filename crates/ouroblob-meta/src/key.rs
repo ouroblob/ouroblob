@@ -13,6 +13,15 @@ pub(crate) fn shelf(uuid: Uuid) -> String {
     format!("shelf:{uuid}")
 }
 
+/// The keys of the registered shelves are between these two, and no others.
+pub(crate) const SHELVES: &str = "shelf:0";
+pub(crate) const SHELVES_END: &str = "shelf:g";
+
+/// Returns the UUID that a key of [`shelf`] has.
+pub(crate) fn registered_shelf(key: &str) -> Option<Uuid> {
+    key.strip_prefix("shelf:")?.parse().ok()
+}
+
 /// The keys of the shelves that nodes have and their stats start with it, and no
 /// others.
 pub(crate) const SHELVES_ONLINE: &str = "shelf:online:";

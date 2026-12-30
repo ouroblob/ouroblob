@@ -78,6 +78,7 @@ macro_rules! meta_tests {
             test_the_state_changes_and_the_index_still_finds_the_shelf
             test_an_unknown_shelf_has_no_state
             test_a_state_changes_only_from_the_expected_one
+            test_all_shelves_are_listed_with_their_states
             test_one_of_two_that_race_to_change_a_state_wins
             test_a_claimed_shelf_is_refused_to_others
             test_a_claimed_node_is_refused_to_others
@@ -170,12 +171,34 @@ pub(crate) async fn test_a_shelf_registered_by_two_at_once_gets_one_id(cluster: 
 pub(crate) async fn test_the_state_changes_and_the_index_still_finds_the_shelf(cluster: &impl Cluster) {
     let meta = cluster.join().await;
     let mut shelf = meta.shelf_register(new_shelf(cluster)).await.expect("registers it");
-    for state in [ShelfState::Active, ShelfState::Active, ShelfState::Draining, ShelfState::Removed] {
+    for state in [
+        ShelfState::Active,
+        ShelfState::Active,
+        ShelfState::Draining,
+        ShelfState::Drained,
+        ShelfState::Removed,
+    ] {
         meta.shelf_set_state(shelf.shelf.uuid, shelf.state, state).await.expect("changes it");
         shelf.state = state;
         assert_eq!(cluster.shelf(shelf.id).await.as_ref(), Some(&shelf));
     }
     assert_eq!(meta.shelf_register(shelf.shelf.clone()).await.expect("finds it"), shelf);
+}
+
+pub(crate) async fn test_all_shelves_are_listed_with_their_states(cluster: &impl Cluster) {
+    let meta = cluster.join().await;
+    let mut shelves = Vec::new();
+    for state in [ShelfState::Registered, ShelfState::Active, ShelfState::Drained] {
+        let shelf = meta.shelf_register(new_shelf(cluster)).await.expect("registers it");
+        meta.shelf_set_state(shelf.shelf.uuid, ShelfState::Registered, state).await.expect("changes it");
+        shelves.push(ShelfRecord { state, ..shelf });
+    }
+    // Neither claims nor stats are among them
+    meta.shelf_claim(shelves[0].id, new_node(cluster)).await.expect("claims it");
+    let mut listed = meta.shelf_records().await.expect("lists them");
+    assert!(listed.is_sorted_by_key(|shelf| shelf.id));
+    listed.retain(|shelf| shelves.iter().any(|known| known.id == shelf.id));
+    assert_eq!(listed, shelves);
 }
 
 pub(crate) async fn test_an_unknown_shelf_has_no_state(cluster: &impl Cluster) {
@@ -191,7 +214,7 @@ fn assert_state(result: Result<(), Error>, expected: ShelfState) {
 
 pub(crate) async fn test_a_state_changes_only_from_the_expected_one(cluster: &impl Cluster) {
     let (node, other) = (cluster.join().await, cluster.join().await);
-    for state in [ShelfState::Draining, ShelfState::Removed] {
+    for state in [ShelfState::Draining, ShelfState::Drained, ShelfState::Removed] {
         let shelf = node.shelf_register(new_shelf(cluster)).await.expect("registers it");
         let uuid = shelf.shelf.uuid;
         other.shelf_set_state(uuid, ShelfState::Registered, state).await.expect("changes it");

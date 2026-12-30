@@ -908,7 +908,7 @@ async fn look_at(dir: &Directory) -> Result<Found, Error> {
 fn check_record(dir: &Path, shelf: ShelfId, record: Option<&ShelfRecord>) -> Result<bool, Error> {
     let Some(record) = record else { return Err(Error::UnknownShelf { shelf, dir: dir.into() }) };
     match record.state {
-        ShelfState::Active | ShelfState::Draining if record.id == shelf => {
+        ShelfState::Active | ShelfState::Draining | ShelfState::Drained if record.id == shelf => {
             Ok(record.state == ShelfState::Active)
         }
         ShelfState::Removed if record.id == shelf => Err(Error::Removed { shelf }),

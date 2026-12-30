@@ -322,6 +322,19 @@ impl Meta for MemoryMeta {
         self.shelf_find(uuid).await
     }
 
+    async fn shelf_records(&self) -> Result<Vec<ShelfRecord>, Error> {
+        self.check()?;
+        let state = self.store.lock();
+        let found = state.records.range(key::SHELVES.to_owned()..key::SHELVES_END.to_owned());
+        let shelves = found.map(|(key, record)| {
+            let uuid = key::registered_shelf(key).ok_or_else(|| encoding::invalid(key, "it has no UUID"))?;
+            encoding::decode_shelf(key, uuid, &record.value)
+        });
+        let mut shelves = shelves.collect::<Result<Vec<_>, _>>()?;
+        shelves.sort_by_key(|shelf| shelf.id);
+        Ok(shelves)
+    }
+
     async fn shelf_set_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error> {
         self.check()?;
         let mut store = self.store.lock();
