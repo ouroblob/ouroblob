@@ -1,11 +1,18 @@
+use std::rc::Rc;
+
+use compio::runtime::JoinHandle;
+use compio::time::sleep;
 use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MemoryStore;
 use ouroblob_types::Disk;
 use ouroblob_types::NodeId;
+use ouroblob_types::ShelfId;
 
 use super::*;
 
 const NODE: NodeId = NodeId::new(1);
+/// Enough to notice that something has changed.
+const SOON: Duration = Duration::from_secs(11);
 
 /// Puts the disk with that UUID at `/disk<number>`.
 async fn plug_as(number: u32, uuid: u128) {
@@ -292,4 +299,85 @@ async fn test_no_volume_goes_to_a_shelf_that_is_being_emptied() {
     assert_no_shelf(&ctl, Disk::Ssd);
     let record = meta.find_shelf(Uuid::from_u128(1)).await.expect("reads it").expect("is there");
     assert_eq!(record.state, ShelfState::Draining);
+}
+
+/// A process that runs until it is dropped.
+struct Process {
+    meta: MemoryMeta,
+    ctl: Rc<Ctl<MemoryMeta>>,
+    task: JoinHandle<Error>,
+}
+
+async fn run(store: &MemoryStore, disks: &[u32]) -> Process {
+    for number in disks {
+        plug(*number).await;
+    }
+    let (meta, ctl) = start(store, disks).await;
+    let ctl = Rc::new(ctl);
+    let task = compio::runtime::spawn({
+        let ctl = ctl.clone();
+        async move { ctl.run().await }
+    });
+    Process { meta, ctl, task }
+}
+
+fn assert_claimed(store: &MemoryStore, shelves: &[u64]) {
+    assert_eq!(store.node(NODE).expect("the node is claimed").zone, "a");
+    for shelf in shelves {
+        assert_eq!(store.shelf_owner(ShelfId::new(*shelf)), Some(NODE));
+    }
+}
+
+#[compio_sim::test]
+async fn test_lost_claims_are_claimed_again() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1, 2]).await;
+    for _ in 0..3 {
+        assert_claimed(&store, &[1, 2]);
+        process.meta.end_session();
+        assert_eq!(store.node(NODE), None);
+        sleep(SOON).await;
+    }
+    assert_claimed(&store, &[1, 2]);
+    assert_eq!(ids(&process.ctl), [1, 2]);
+}
+
+#[compio_sim::test]
+async fn test_a_node_goes_on_while_the_store_is_away() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1, 2]).await;
+    store.set_away(true);
+    // Its session ends in the meantime
+    process.meta.end_session();
+    sleep(Duration::from_secs(600)).await;
+    assert_eq!(ids(&process.ctl), [1, 2]);
+    process.ctl.reserve(Disk::Ssd).expect("has room").new_volume().await.expect("creates it");
+    store.set_away(false);
+    sleep(SOON).await;
+    assert_claimed(&store, &[1, 2]);
+}
+
+#[compio_sim::test]
+async fn test_a_node_stops_if_another_process_has_taken_its_id() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1]).await;
+    process.meta.end_session();
+    store.connect().claim_node(NODE, NodeRecord::default()).await.expect("is free");
+    let error = process.task.await.expect("doesn't panic");
+    assert!(matches!(error, Error::Meta(ouroblob_meta::Error::NodeClaimed { node: NODE })), "{error}");
+}
+
+#[compio_sim::test]
+async fn test_a_shelf_that_another_node_has_taken_is_not_used_any_more() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1, 2]).await;
+    process.meta.end_session();
+    let other = NodeId::new(2);
+    store.connect().claim_shelf(ShelfId::new(1), other).await.expect("is free");
+    sleep(SOON).await;
+    assert_eq!(ids(&process.ctl), [2]);
+    let error = only_problem(&process.ctl).1;
+    assert!(matches!(*error, Error::Meta(ouroblob_meta::Error::ShelfClaimed { node, .. }) if node == other));
+    assert_claimed(&store, &[2]);
+    assert_eq!(store.shelf_owner(ShelfId::new(1)), Some(other));
 }
