@@ -163,7 +163,7 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
             self.free_all().await;
             // What it says about groups may be unreadable, which is no reason to do nothing else
             let scheme = self.scheme().await;
-            let sources = self.groups_look(matches!(scheme, Ok(Some(_)))).await;
+            let sources = self.groups_look(scheme.as_ref().ok().copied().flatten()).await;
             // What a group leaves that fails takes space until it is old
             let may_make = self.group_failed.get().is_none_or(|(at, wait)| at.elapsed() >= wait);
             let made = match scheme {

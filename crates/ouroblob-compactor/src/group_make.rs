@@ -101,7 +101,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 _ => continue,
             };
             let Usage { unique: bytes, largest, .. } = usage;
-            sources.push_back(Source { volume: volume.key, bytes, largest, restored: None });
+            let (restored, must_move) = (None, false);
+            sources.push_back(Source { volume: volume.key, bytes, largest, restored, must_move });
         }
 
         let must_outlive = self.can_outlive_zone(scheme);
@@ -145,7 +146,30 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
         };
         let all = join_all((0..self.group_slots.count).map(|_| make())).await;
-        all.into_iter().collect()
+        all.into_iter().collect::<Result<(), Error>>()?;
+
+        // What must move anyway goes into a smaller one if it can't fill one
+        let mut sources = left.into_inner();
+        sources.retain(|source| source.must_move);
+        while !sources.is_empty() {
+            self.step().await;
+            let _slot = self.group_slots.take().await;
+            let limit = self.limit_for(scheme, &sources);
+            let Some(writer) = self.group_begin(scheme, limit, must_outlive) else { break };
+            self.group_make(writer, &mut sources, &taken).await?;
+        }
+        Ok(())
+    }
+
+    /// Returns how large the volumes of a new group must be for all that these sources have,
+    /// although none can be filled to the last byte. If it is little, they are smaller rather
+    /// than empty.
+    pub(crate) fn limit_for(&self, scheme: Scheme, sources: &VecDeque<Source>) -> u64 {
+        let bytes: u64 = sources.iter().map(|source| source.bytes).sum();
+        let largest = sources.iter().map(|source| source.largest).max().unwrap_or_default();
+        let share = bytes.div_ceil(scheme.data() as u64);
+        let most = self.options.group_volume;
+        (share + share / 20 + largest).clamp(most / 256, 2 * most)
     }
 
     /// Finds another node for each volume of a new group, which get about so many bytes, if
@@ -342,6 +366,8 @@ pub(crate) struct Source {
     pub(crate) largest: u64,
     /// How its bytes are found if it is lost or damaged.
     pub(crate) restored: Option<Restored>,
+    /// Whether it can't stay until there is enough for a full group.
+    pub(crate) must_move: bool,
 }
 
 /// A volume of a group that nobody can go through as usual.
