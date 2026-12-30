@@ -1,5 +1,6 @@
 use std::cell::Cell;
 
+use futures_channel::mpsc::UnboundedSender;
 use ouroblob_proto::WriteRequest;
 use ouroblob_shelf::Error;
 use ouroblob_shelf::Volume;
@@ -8,32 +9,48 @@ use ouroblob_types::Offset;
 /// About the most that a volume gets.
 const FULL: u64 = 256 << 20;
 
-/// A volume that takes the chunks of a slot.
+/// A volume that takes the chunks of a slot. It is closed once nobody uses it any more.
 #[derive(Debug)]
 pub(crate) struct OpenVolume {
-    volume: Volume,
+    /// It is there until this is dropped.
+    volume: Option<Volume>,
+    /// Where it goes then.
+    closer: UnboundedSender<Volume>,
     /// The bytes of the chunks that wait to be written.
     waiting: Cell<u64>,
 }
 
 impl OpenVolume {
-    pub(crate) fn new(volume: Volume) -> Self {
-        Self { volume, waiting: Cell::default() }
+    pub(crate) fn new(volume: Volume, closer: UnboundedSender<Volume>) -> Self {
+        Self { volume: Some(volume), closer, waiting: Cell::default() }
+    }
+
+    fn volume(&self) -> &Volume {
+        self.volume.as_ref().expect("only the drop takes it")
     }
 
     /// Whether a chunk still fits.
     pub(crate) fn has_room(&self, chunk: &WriteRequest) -> bool {
-        self.volume.len() + self.waiting.get() + size(chunk) <= FULL
+        self.volume().len() + self.waiting.get() + size(chunk) <= FULL
     }
 
     /// Writes a chunk. It is on disk when this returns. Those that are written at the same
     /// time share a sync.
     pub(crate) async fn write(&self, chunk: WriteRequest) -> Result<Offset, Error> {
         let waiting = Waiting::new(self, size(&chunk));
-        let offset = self.volume.write(chunk.owner, chunk.data, chunk.crc32c).await?;
+        let offset = self.volume().write(chunk.owner, chunk.data, chunk.crc32c).await?;
         drop(waiting);
-        self.volume.sync().await?;
+        self.volume().sync().await?;
         Ok(offset)
+    }
+}
+
+impl Drop for OpenVolume {
+    fn drop(&mut self) {
+        if let Some(volume) = self.volume.take() {
+            // The closer goes away only with the slot
+            let _ = self.closer.unbounded_send(volume);
+        }
     }
 }
 

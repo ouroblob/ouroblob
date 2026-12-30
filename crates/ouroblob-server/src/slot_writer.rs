@@ -11,6 +11,7 @@ use ouroblob_shelf::Error;
 use ouroblob_shelf::Reservation;
 use ouroblob_types::Offset;
 
+use crate::closer::Closer;
 use crate::open_volume::OpenVolume;
 
 /// Asks the node for a volume, and is where the answer goes.
@@ -25,13 +26,30 @@ pub(crate) struct SlotWriter {
     volume: RefCell<Option<Rc<OpenVolume>>>,
     /// Tells when the next volume is there, while it is being opened.
     opening: RefCell<Option<Opening>>,
+    /// None once the slot stops.
+    closer: RefCell<Option<Closer>>,
 }
 
 type Opening = Shared<oneshot::Receiver<Result<(), Status>>>;
 
 impl SlotWriter {
     pub(crate) fn new(node: UnboundedSender<VolumeRequest>) -> Rc<Self> {
-        Rc::new(Self { node, volume: RefCell::default(), opening: RefCell::default() })
+        let closer = RefCell::new(Some(Closer::new()));
+        Rc::new(Self { node, volume: RefCell::default(), opening: RefCell::default(), closer })
+    }
+
+    /// Closes all volumes, once nobody writes any more.
+    pub(crate) async fn close(&self) {
+        let opening = self.opening.borrow().clone();
+        if let Some(opening) = opening {
+            // If it fails, there is nothing to close
+            let _ = opening.await;
+        }
+        self.volume.take();
+        let closer = self.closer.take();
+        if let Some(closer) = closer {
+            closer.finish().await;
+        }
     }
 
     /// Writes a chunk. It is on disk when this returns.
@@ -44,8 +62,10 @@ impl SlotWriter {
             }
             Err(error) => error,
         };
-        // It takes no more chunks
-        self.volume.borrow_mut().take_if(|current| Rc::ptr_eq(current, &volume));
+        // It takes no more chunks. Only the first who finds out tells it.
+        if self.volume.borrow_mut().take_if(|current| Rc::ptr_eq(current, &volume)).is_some() {
+            tracing::error!(%error, "can't write to the volume");
+        }
         Err(Status::unavailable(error.to_string()))
     }
 
@@ -86,7 +106,9 @@ impl SlotWriter {
         let reservation = answer.await.map_err(|_| stopping())?;
         let reservation = reservation.map_err(|error| Status::resource_exhausted(error.to_string()))?;
         let volume = reservation.volume_create().await;
-        Ok(OpenVolume::new(volume.map_err(|error| Status::unavailable(error.to_string()))?))
+        let volume = volume.map_err(|error| Status::unavailable(error.to_string()))?;
+        let volumes = self.closer.borrow().as_ref().map(Closer::volumes);
+        Ok(OpenVolume::new(volume, volumes.ok_or_else(stopping)?))
     }
 }
 

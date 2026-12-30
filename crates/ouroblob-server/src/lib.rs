@@ -1,5 +1,6 @@
 //! The service of a node: its clients write chunks to its shelves, and read them.
 
+mod closer;
 mod error;
 mod open_volume;
 mod options;

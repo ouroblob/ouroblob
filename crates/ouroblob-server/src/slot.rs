@@ -29,4 +29,8 @@ impl Mailbox for DataSlot {
     async fn on_message(&self, _slot: &SlotContext<Self>, shelves: Vec<Shelf>) {
         self.reader.set_shelves(shelves);
     }
+
+    async fn stop(&self, _slot: &SlotContext<Self>) {
+        self.writer.close().await;
+    }
 }
