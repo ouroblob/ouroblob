@@ -221,6 +221,19 @@ async fn test_a_volume_that_cannot_be_created_leaves_nothing() {
 }
 
 #[compio::test]
+async fn test_a_new_volume_never_replaces_one_that_is_there() {
+    let temp = temp_dir();
+    let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
+    // As after another disk was mounted over this one
+    let other = temp.path().join("volumes/1.vol");
+    fs::write(&other, "mine").expect("writes it");
+    let error = shelf.new_volume().await.expect_err("there is one");
+    assert!(matches!(error, Error::Io { .. }), "{error}");
+    assert_eq!(fs::read(&other).expect("is still there"), b"mine");
+    assert!(shelf.failing(), "others go elsewhere");
+}
+
+#[compio::test]
 async fn test_stats_have_the_space_and_the_number_of_volumes() {
     let temp = temp_dir();
     let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
