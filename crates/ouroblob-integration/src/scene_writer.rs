@@ -52,14 +52,14 @@ impl Scene {
         let index = self.disks.iter().position(|disk| disk.shelf() == id).expect("is one of them");
         let disk = &self.disks[index];
         assert_eq!(disk.kind, kind);
-        assert!(!disk.has_failed(), "a volume goes to {}, which had an error", disk.dir);
-        assert!(!disk.hangs(), "a volume goes to {}, which hangs", disk.dir);
+        assert!(!disk.has_failed(), "a volume goes to {}, which had an error", disk.dir());
+        assert!(!disk.hangs(), "a volume goes to {}, which hangs", disk.dir());
         let has_room = shelf.free_bytes().expect("is known") >= GIB && !shelf.full();
-        assert!(has_room, "a volume goes to {}, which is full", disk.dir);
+        assert!(has_room, "a volume goes to {}, which is full", disk.dir());
         for other in ctl.shelves() {
             if let Some(other_disk) = self.fine_disk(kind, &other) {
                 // One is the new one
-                assert!(other.writing() >= shelf.writing() - 1, "{} has fewer volumes", other_disk.dir);
+                assert!(other.writing() >= shelf.writing() - 1, "{} has fewer volumes", other_disk.dir());
             }
         }
         sometimes!(self.away.get(), "wrote while the store was away");
@@ -70,7 +70,7 @@ impl Scene {
     fn check_refused(&self, kind: Disk, ctl: &Ctl<RemoteMeta>) {
         for shelf in ctl.shelves() {
             let disk = self.fine_disk(kind, &shelf);
-            assert!(disk.is_none(), "{} should take a volume", disk.expect("is one").dir);
+            assert!(disk.is_none(), "{} should take a volume", disk.expect("is one").dir());
         }
     }
 

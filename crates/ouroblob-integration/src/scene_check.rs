@@ -52,7 +52,7 @@ impl Scene {
             if hangs {
                 let stats = self.store.shelf_stats(disk.shelf());
                 let status = stats.map(|stats| stats.status);
-                assert_eq!(status, Some(ShelfStatus::Failing), "{} hangs", disk.dir);
+                assert_eq!(status, Some(ShelfStatus::Failing), "{} hangs", disk.dir());
             }
         }
         if quiet.len() < self.disks.len() {
@@ -75,18 +75,18 @@ impl Scene {
                     disk.used_since.set(Some(elapsed()));
                 }
                 (Some(_), 0) => {
-                    assert!(disk.taken.get(), "{} was given up", disk.dir);
+                    assert!(disk.taken.get(), "{} was given up", disk.dir());
                     disk.taken.set(disk.other.borrow().is_some() || disk.missing.get());
                     disk.used_since.set(None);
                 }
-                (_, count) => panic!("{} is used {count} times", disk.dir),
+                (_, count) => panic!("{} is used {count} times", disk.dir()),
             }
         }
     }
 
     /// Checks a disk that nothing has happened to for a while.
     fn check_disk(&self, disk: &SceneDisk, ctl: &Ctl<RemoteMeta>) {
-        let (dir, id) = (disk.dir, disk.shelf());
+        let (dir, id) = (disk.dir(), disk.shelf());
         let problem = ctl.problems().into_iter().find(|(problem, _)| problem == dir.as_ref() as &Path);
         let taken = disk.other.borrow().is_some();
         disk.known.set(disk.known.get() || !disk.missing.get());

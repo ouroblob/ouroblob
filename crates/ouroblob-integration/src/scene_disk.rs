@@ -27,8 +27,6 @@ const ENOENT: i32 = 2;
 /// A disk of the node of a [`Scene`](crate::Scene), and what has happened to it.
 #[derive(Debug)]
 pub struct SceneDisk {
-    /// Its directory, such as `/ouroblob/disk1`.
-    pub dir: &'static str,
     /// Its kind.
     pub kind: Disk,
     /// The number of its shelf and its UUID.
@@ -49,8 +47,25 @@ pub struct SceneDisk {
     pub(crate) process_since: Cell<Duration>,
     /// When the node began to use it.
     pub(crate) used_since: Cell<Option<Duration>>,
+    /// Where it is, after all places where it was.
+    places: RefCell<Vec<Place>>,
     armed: RefCell<Vec<Armed>>,
     quiet_from: Cell<Duration>,
+}
+
+/// A directory where a disk is or was.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    /// Such as `/ouroblob/disk1`.
+    dir: &'static str,
+    since: Duration,
+    until: Duration,
+}
+
+impl Place {
+    fn new(dir: &'static str) -> Self {
+        Self { dir, since: elapsed(), until: Duration::MAX }
+    }
 }
 
 /// Something that goes wrong as soon as the disk has done some more operations.
@@ -64,7 +79,6 @@ struct Armed {
 impl SceneDisk {
     pub(crate) fn new(dir: &'static str, kind: Disk, number: u64) -> Self {
         Self {
-            dir,
             kind,
             number,
             missing: Cell::default(),
@@ -75,9 +89,31 @@ impl SceneDisk {
             bad: Cell::default(),
             process_since: Cell::default(),
             used_since: Cell::default(),
+            places: RefCell::new(vec![Place::new(dir)]),
             armed: RefCell::default(),
             quiet_from: Cell::default(),
         }
+    }
+
+    /// Its directory, or the one where it was before it was unplugged.
+    pub fn dir(&self) -> &'static str {
+        self.places.borrow().last().expect("it was plugged in at the start").dir
+    }
+
+    /// Plugs it in again, now at that directory.
+    ///
+    /// # Panics
+    ///
+    /// When the simulated disk fails, or it isn't unplugged.
+    pub async fn plug_at(&self, dir: &'static str) {
+        assert!(self.missing.get() && !self.covered.get(), "something is at {}", self.dir());
+        self.places.borrow_mut().last_mut().expect("it was plugged in at the start").until = elapsed();
+        self.places.borrow_mut().push(Place::new(dir));
+        // It has not looked there yet
+        self.known.set(false);
+        self.set_missing(false).await;
+        // It lets go of it at the old place first
+        self.disturb(Duration::from_secs(30));
     }
 
     /// Unplugs it, or plugs it in. Does nothing while faults are still to come, since
@@ -93,8 +129,8 @@ impl SceneDisk {
         }
         // The node may notice before it is done
         self.taken.set(self.taken.get() || missing);
-        let plugged = async || plug(self.dir, self.number.into(), self.kind).await;
-        let done = if missing { unplug(self.dir, self.number.into()).await } else { plugged().await };
+        let plugged = async || plug(self.dir(), self.number.into(), self.kind).await;
+        let done = if missing { unplug(self.dir(), self.number.into()).await } else { plugged().await };
         done.expect("the disk works");
         self.missing.set(missing);
         self.covered.set(false);
@@ -110,14 +146,14 @@ impl SceneDisk {
     pub async fn cover(&self) {
         self.set_missing(true).await;
         if self.missing.get() {
-            plug_unknown(self.dir, u128::from(self.number) + 100).await.expect("the disk works");
+            plug_unknown(self.dir(), u128::from(self.number) + 100).await.expect("the disk works");
             self.covered.set(true);
         }
     }
 
     /// Makes the operation number `nth` from now on in its directory fail.
     pub fn fail_at(&self, nth: u64, errno: i32) {
-        let filter = OpFilter::any().under(self.dir);
+        let filter = OpFilter::any().under(self.dir());
         self.arm(nth, Duration::ZERO, &filter);
         compio_sim::fs::Disk::current().fail_at(nth, errno, filter);
     }
@@ -133,8 +169,8 @@ impl SceneDisk {
             return false;
         }
         let filter = match self.used_since.get() {
-            Some(_) => OpFilter::any().under(self.dir),
-            None => OpFilter::any().under(format!("{}.uuid", self.dir)).kinds([DiskOp::Read]),
+            Some(_) => OpFilter::any().under(self.dir()),
+            None => OpFilter::any().under(format!("{}.uuid", self.dir())).kinds([DiskOp::Read]),
         };
         self.arm(operations, lasts, &filter);
         for nth in 1..=operations {
@@ -176,7 +212,7 @@ impl SceneDisk {
     pub(crate) fn hangs(&self) -> bool {
         let Some(since) = self.used_since.get() else { return false };
         !self.is_quiet()
-            && compio_sim::fs::Disk::current().trace(Path::new(self.dir).join("volumes")).iter().any(|op| {
+            && compio_sim::fs::Disk::current().trace(Path::new(self.dir()).join("volumes")).iter().any(|op| {
                 op.kind == DiskOp::ReadDir
                     && op.result.is_none()
                     && op.at >= since
@@ -190,17 +226,20 @@ impl SceneDisk {
         if self.bad.get() {
             return true;
         }
-        let mut last_failed = false;
-        compio_sim::fs::Disk::current().trace(Path::new(self.dir).join("probe")).iter().any(|op| {
-            // A measurement tells its first error, and removes its file after it
-            let first = !(last_failed && op.kind == DiskOp::Unlink);
-            last_failed = matches!(op.result, Some(Err(_)));
-            // It may just have been unplugged
-            let gone = op.kind == DiskOp::Open && op.result == Some(Err(ENOENT));
-            first
-                && (gone || op.result == Some(Err(EIO)))
-                && op.at >= self.process_since.get()
-                && op.at + PATIENCE <= elapsed()
+        self.places.borrow().iter().any(|place| {
+            let mut last_failed = false;
+            compio_sim::fs::Disk::current().trace(Path::new(place.dir).join("probe")).iter().any(|op| {
+                // A measurement tells its first error, and removes its file after it
+                let first = !(last_failed && op.kind == DiskOp::Unlink);
+                last_failed = matches!(op.result, Some(Err(_)));
+                // It may just have been unplugged
+                let gone = op.kind == DiskOp::Open && op.result == Some(Err(ENOENT));
+                first
+                    && (gone || op.result == Some(Err(EIO)))
+                    && op.at >= self.process_since.get().max(place.since)
+                    && op.at <= place.until
+                    && op.at + PATIENCE <= elapsed()
+            })
         })
     }
 
