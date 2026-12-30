@@ -22,6 +22,7 @@ ouroblob-proto = { path = "crates/ouroblob-proto" }
 ouroblob-sdk = { path = "crates/ouroblob-sdk" }
 ouroblob-server = { path = "crates/ouroblob-server" }
 ouroblob-shelf = { path = "crates/ouroblob-shelf" }
+ouroblob-test-history = { path = "crates/ouroblob-test-history" }
 ouroblob-test-oxia = { path = "crates/ouroblob-test-oxia" }
 ouroblob-test-s3 = { path = "crates/ouroblob-test-s3" }
 ouroblob-types = { path = "crates/ouroblob-types" }

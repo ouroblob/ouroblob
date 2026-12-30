@@ -2383,6 +2383,7 @@ dependencies = [
  "ouroblob-sdk",
  "ouroblob-server",
  "ouroblob-shelf",
+ "ouroblob-test-history",
  "ouroblob-types",
 ]
 
@@ -2495,6 +2496,9 @@ dependencies = [
 [[package]]
 name = "ouroblob-test-history"
 version = "0.1.0"
+dependencies = [
+ "futures-util",
+]
 
 [[package]]
 name = "ouroblob-test-oxia"
