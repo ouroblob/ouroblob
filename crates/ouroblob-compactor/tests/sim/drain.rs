@@ -1,0 +1,125 @@
+//! Shelves are emptied, so that their disks can be taken away.
+
+use std::time::Duration;
+
+use futures_util::future::join;
+use ouroblob_meta::ShelfState;
+use ouroblob_types::ShelfId;
+
+use crate::group::grouped;
+use crate::group::groups;
+use crate::group::rounds;
+use crate::scene::SECOND;
+use crate::scene::Scene;
+use crate::scene::options;
+
+#[compio_sim::test]
+async fn test_a_shelf_is_emptied_while_objects_are_written() {
+    let scene = Scene::new(5).await;
+    for index in 0..20 {
+        scene.put(&format!("{index}"), Duration::ZERO).await;
+    }
+    scene.upload("upload").await;
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    compactor.round().await.expect("works");
+    let node = &scene.nodes()[0];
+    assert!(!scene.listed_on(node.shelf_id()).await.is_empty());
+
+    // The copies go at once, but the shelf is empty only once no slow writer can come
+    let slow = async {
+        for index in 0..5 {
+            scene.put(&format!("slow{index}"), 25 * SECOND).await;
+        }
+    };
+    let drain = async {
+        node.change_state(ShelfState::Draining).await;
+        let mut waited = 0;
+        while node.state().await == ShelfState::Draining {
+            assert!(waited < 60, "{:?}", scene.listed_on(node.shelf_id()).await);
+            rounds(&compactor, 5).await;
+            waited += 1;
+        }
+        assert_eq!(scene.listed_on(node.shelf_id()).await, []);
+        assert!(waited >= 12, "a new record could still list it after {waited}");
+    };
+    join(slow, drain).await;
+    node.lose();
+    scene.check(3).await;
+}
+
+#[compio_sim::test]
+async fn test_volumes_of_groups_leave_a_shelf() {
+    let (scene, compactor) = grouped(40).await;
+    let shelf = groups(&scene).await[0].data[0].shelf;
+    let node = scene.nodes().iter().find(|node| node.shelf_id() == shelf).expect("it is there");
+    node.change_state(ShelfState::Draining).await;
+    // Nothing has to be restored
+    let mut waited = 0;
+    while node.state().await == ShelfState::Draining {
+        assert!(waited < 60, "{:?}", scene.listed_on(shelf).await);
+        rounds(&compactor, 5).await;
+        waited += 1;
+    }
+    assert_eq!(scene.listed_on(shelf).await, []);
+    node.lose();
+    let numbers = rounds(&compactor, 60).await;
+    assert!(numbers.iter().all(|numbers| numbers.copies_made == 0), "{numbers:?}");
+    scene.check(3).await;
+}
+
+#[compio_sim::test]
+async fn test_a_shelf_that_is_used_again_gets_data_again() {
+    let scene = Scene::new(4).await;
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    let node = &scene.nodes()[0];
+    for state in [ShelfState::Draining, ShelfState::Drained] {
+        scene.put("before", Duration::ZERO).await;
+        node.change_state(ShelfState::Draining).await;
+        let is_drained = state == ShelfState::Drained;
+        rounds(&compactor, if is_drained { 200 } else { 20 }).await;
+        assert_eq!(node.state().await, state);
+        node.change_state(ShelfState::Active).await;
+        for index in 0..20 {
+            scene.put(&format!("{index}"), Duration::ZERO).await;
+        }
+        rounds(&compactor, 200).await;
+        assert_eq!(node.state().await, ShelfState::Active);
+        assert!(!scene.listed_on(node.shelf_id()).await.is_empty());
+        scene.check(3).await;
+    }
+}
+
+/// With three nodes there is no other place, so nothing is given up.
+#[compio_sim::test]
+async fn test_a_shelf_stays_as_long_as_there_is_no_room_elsewhere() {
+    let scene = Scene::new(3).await;
+    for index in 0..5 {
+        scene.put(&format!("{index}"), Duration::ZERO).await;
+    }
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    let node = &scene.nodes()[0];
+    node.change_state(ShelfState::Draining).await;
+    let numbers = rounds(&compactor, 200).await;
+    assert!(numbers.iter().any(|numbers| numbers.problems > 0), "{numbers:?}");
+    assert_eq!(node.state().await, ShelfState::Draining);
+    scene.check(3).await;
+}
+
+#[compio_sim::test]
+async fn test_a_broken_disk_can_be_taken_out_of_service() {
+    let scene = Scene::new(5).await;
+    for index in 0..20 {
+        scene.put(&format!("{index}"), Duration::ZERO).await;
+    }
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    compactor.round().await.expect("works");
+    let node = &scene.nodes()[0];
+    node.lose();
+    node.change_state(ShelfState::Draining).await;
+    // Nobody waits until it counts as lost
+    rounds(&compactor, 25).await;
+    assert_eq!(scene.listed_on(ShelfId::new(1)).await, []);
+    rounds(&compactor, 100).await;
+    assert_eq!(node.state().await, ShelfState::Drained);
+    scene.check(3).await;
+}

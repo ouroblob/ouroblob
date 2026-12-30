@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
@@ -12,14 +13,17 @@ use compio_sim::rand::below;
 use compio_sim::rand::chance;
 use futures_util::future::select;
 use ouroblob_catalog::Catalog;
+use ouroblob_catalog::Contents;
 use ouroblob_catalog::Groups;
 use ouroblob_catalog::MemoryCatalog;
 use ouroblob_catalog::Read;
 use ouroblob_compactor::Compactor;
 use ouroblob_compactor::CompactorOptions;
+use ouroblob_compactor::VolumeKey;
 use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MemoryStore;
 use ouroblob_types::Offset;
+use ouroblob_types::ShelfId;
 
 use crate::client::BUCKET;
 use crate::client::Client;
@@ -216,6 +220,26 @@ impl Scene {
             assert!(tries < 100 && error.contains("is down"), "{name}: {error}");
             sleep(SECOND).await;
         }
+    }
+
+    /// Returns the volumes of a shelf that any record lists.
+    pub async fn listed_on(&self, shelf: ShelfId) -> Vec<VolumeKey> {
+        let catalog = &self.client.catalog;
+        let mut listed = BTreeSet::new();
+        let bucket = catalog.bucket_get(BUCKET, Read::Fresh).await.expect("works").expect("it is there");
+        let objects = catalog.object_walk(bucket.id, None, 1000).await.expect("works").found;
+        let parts = catalog.part_chunks(None, 1000).await.expect("works");
+        let chunks = objects.into_iter().filter_map(|(_, object)| match object.contents {
+            Contents::Chunks(chunks) => Some(chunks),
+            Contents::Parts { .. } => None,
+        });
+        for chunk in chunks.chain(parts.into_iter().map(|(.., chunks)| chunks)).flatten() {
+            listed.extend(chunk.offsets.into_iter().map(VolumeKey::from));
+        }
+        for group in catalog.group_list().await.expect("works") {
+            listed.extend(group.volumes().map(|v| VolumeKey { shelf: v.shelf, volume: v.volume }));
+        }
+        listed.into_iter().filter(|volume| volume.shelf == shelf).collect()
     }
 
     pub async fn is_grouped(&self, offset: Offset) -> bool {
