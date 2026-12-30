@@ -557,6 +557,22 @@ async fn test_a_disk_that_hangs_gets_no_volumes_until_it_answers() {
     assert_eq!(reserve(&process.ctl, &mut reserved, 1), [1]);
 }
 
+#[compio_sim::test]
+async fn test_a_disk_that_hangs_at_the_start_doesnt_hold_up_the_others() {
+    let store = MemoryStore::new();
+    let hang = Duration::from_secs(300);
+    simulated_disk().pause_at(1, hang, OpFilter::any().under("/disk1.uuid").kinds([DiskOp::Read]));
+    let before = compio::time::Instant::now();
+    let process = run(&store, &[1, 2]).await;
+    assert!(before.elapsed() < PATIENCE * 2);
+    assert_eq!(process.ctl.shelves()[0].info().uuid, Uuid::from_u128(2));
+    let (dir, error) = only_problem(&process.ctl);
+    assert_eq!(dir, PathBuf::from("/disk1"));
+    assert!(matches!(*error, Error::NotOpen { .. }), "{error}");
+    sleep(SOON).await;
+    assert_eq!(process.ctl.shelves().len(), 2);
+}
+
 /// Stops a process as the program does.
 async fn stop(process: Process) -> Result<(), Error> {
     process.task.cancel().await;
