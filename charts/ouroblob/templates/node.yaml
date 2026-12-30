@@ -43,6 +43,8 @@ spec:
   replicas: {{ $node.replicas }}
   # They don't wait for each other to start, but an upgrade takes one at a time
   podManagementPolicy: Parallel
+  # Clients need a moment to use a node again, before the next one stops
+  minReadySeconds: 15
   selector:
     matchLabels: {{- include "ouroblob.selector" $part | nindent 6 }}
   template:
