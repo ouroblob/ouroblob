@@ -1,0 +1,138 @@
+//! The values of the records, in protobuf. The numbers of the fields and of
+//! the enum values are stored, so they must never change.
+
+use ouroblob_types::Disk;
+use ouroblob_types::ShelfId;
+use ouroblob_types::Uuid;
+use prost::Message;
+
+use crate::Error;
+use crate::NewShelf;
+use crate::ShelfRecord;
+use crate::ShelfState;
+
+#[derive(Clone, PartialEq, Message)]
+struct ShelfSequence {
+    #[prost(uint64, tag = "1")]
+    last: u64,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct Shelf {
+    #[prost(uint64, tag = "1")]
+    id: u64,
+    #[prost(enumeration = "DiskValue", tag = "2")]
+    disk: i32,
+    #[prost(enumeration = "StateValue", tag = "3")]
+    state: i32,
+    #[prost(string, tag = "4")]
+    zone: String,
+    #[prost(uint64, tag = "5")]
+    capacity_bytes: u64,
+    #[prost(uint64, tag = "6")]
+    created_ms: u64,
+    #[prost(string, tag = "7")]
+    filesystem: String,
+    #[prost(string, tag = "8")]
+    device: String,
+    #[prost(string, tag = "9")]
+    serial: String,
+}
+
+/// Declares the stored numbers of an enum. 0 means that it is not set.
+macro_rules! stored_enum {
+    ($stored:ident for $public:ident, $what:literal, { $($name:ident = $number:literal),+ $(,)? }) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
+        #[repr(i32)]
+        enum $stored {
+            Unset = 0,
+            $($name = $number,)+
+        }
+
+        impl $stored {
+            fn number(value: $public) -> i32 {
+                match value {
+                    $($public::$name => Self::$name as i32,)+
+                }
+            }
+
+            fn read(key: &str, number: i32) -> Result<$public, Error> {
+                match Self::try_from(number) {
+                    $(Ok(Self::$name) => Ok($public::$name),)+
+                    Ok(Self::Unset) => Err(invalid(key, concat!($what, " is not set"))),
+                    Err(_) => Err(invalid(key, format!(concat!("unknown ", $what, " {}"), number))),
+                }
+            }
+        }
+    };
+}
+
+stored_enum!(DiskValue for Disk, "disk type", { Ssd = 1, Hdd = 2 });
+stored_enum!(StateValue for ShelfState, "shelf state", {
+    Registered = 1,
+    Active = 2,
+    Draining = 3,
+    Removed = 4,
+});
+
+pub(crate) fn invalid(key: &str, reason: impl Into<String>) -> Error {
+    Error::Invalid { key: key.to_owned(), reason: reason.into() }
+}
+
+fn decode<M: Message + Default>(key: &str, value: &[u8]) -> Result<M, Error> {
+    M::decode(value).map_err(|error| invalid(key, error.to_string()))
+}
+
+/// Reads an id. They start at 1, so 0 means that it is missing.
+fn id(key: &str, what: &str, id: u64) -> Result<u64, Error> {
+    if id == 0 { Err(invalid(key, format!("{what} is not set"))) } else { Ok(id) }
+}
+
+pub(crate) fn encode_sequence(last: ShelfId) -> Vec<u8> {
+    ShelfSequence { last: last.get() }.encode_to_vec()
+}
+
+/// Returns the id after the last one that was given out. There is no value
+/// before the first one.
+pub(crate) fn next_shelf_id(key: &str, value: Option<&[u8]>) -> Result<ShelfId, Error> {
+    let last = match value {
+        Some(value) => id(key, "last id", decode::<ShelfSequence>(key, value)?.last)?,
+        None => 0,
+    };
+    last.checked_add(1).map(ShelfId::new).ok_or_else(|| invalid(key, "no ids are left"))
+}
+
+pub(crate) fn encode_shelf(record: &ShelfRecord) -> Vec<u8> {
+    let shelf = &record.shelf;
+    Shelf {
+        id: record.id.get(),
+        disk: DiskValue::number(shelf.disk),
+        state: StateValue::number(record.state),
+        zone: shelf.zone.clone(),
+        capacity_bytes: shelf.capacity_bytes,
+        created_ms: record.created_ms,
+        filesystem: shelf.filesystem.clone(),
+        device: shelf.device.clone(),
+        serial: shelf.serial.clone(),
+    }
+    .encode_to_vec()
+}
+
+/// Reads a shelf. Its uuid is in the key only.
+pub(crate) fn decode_shelf(key: &str, uuid: Uuid, value: &[u8]) -> Result<ShelfRecord, Error> {
+    let shelf: Shelf = decode(key, value)?;
+    Ok(ShelfRecord {
+        id: ShelfId::new(id(key, "shelf id", shelf.id)?),
+        state: StateValue::read(key, shelf.state)?,
+        created_ms: shelf.created_ms,
+        shelf: NewShelf {
+            uuid,
+            disk: DiskValue::read(key, shelf.disk)?,
+            zone: shelf.zone,
+            capacity_bytes: shelf.capacity_bytes,
+            filesystem: shelf.filesystem,
+            device: shelf.device,
+            serial: shelf.serial,
+        },
+    })
+}
