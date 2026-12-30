@@ -11,6 +11,7 @@ use crate::config_file;
 use crate::config_file::Oxia;
 use crate::duration::duration;
 use crate::error::Error;
+use crate::metrics::Metrics;
 
 /// The config file of a compactor. Everything but `oxia` can be left out.
 #[derive(Debug, Deserialize)]
@@ -44,6 +45,8 @@ pub(crate) struct CompactorConfig {
     /// How often it reads all old data to find what is damaged.
     #[serde(default = "check_interval", deserialize_with = "duration")]
     check_interval: Duration,
+    /// Where to ask how it is, if anyone may.
+    metrics: Option<Metrics>,
 }
 
 fn interval() -> Duration {
@@ -93,6 +96,10 @@ impl CompactorConfig {
             }
             Ok(())
         })
+    }
+
+    pub(crate) fn metrics(&self) -> Option<Metrics> {
+        self.metrics
     }
 
     /// How to reach the cluster state.

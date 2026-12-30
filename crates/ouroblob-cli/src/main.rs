@@ -14,6 +14,7 @@ mod files;
 mod gateway;
 mod gateway_config;
 mod logs;
+mod metrics;
 mod node;
 mod shelves;
 mod stop;

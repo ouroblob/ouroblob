@@ -2278,6 +2278,7 @@ dependencies = [
  "ouroblob-compactor",
  "ouroblob-gateway",
  "ouroblob-meta",
+ "ouroblob-metrics",
  "ouroblob-node",
  "ouroblob-proto",
  "ouroblob-sdk",

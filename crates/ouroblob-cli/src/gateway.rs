@@ -10,6 +10,7 @@ use ouroblob_gateway::StoreError;
 use ouroblob_meta::MetaCache;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
+use ouroblob_metrics::Page;
 use ouroblob_sdk::BufferBudget;
 use ouroblob_sdk::Client;
 use ouroblob_sdk::memory;
@@ -17,6 +18,7 @@ use ouroblob_sdk::memory;
 use crate::error::Error;
 use crate::gateway_config::GatewayConfig;
 use crate::logs;
+use crate::metrics::Shown;
 use crate::stop::stop_signal;
 use crate::wait::unless_stopped;
 use crate::wait::until_possible;
@@ -29,13 +31,16 @@ const MAX_CACHE: u64 = 1 << 30;
 pub(crate) fn run(config: &GatewayConfig) -> Result<(), Error> {
     let runtime = Runtime::new().map_err(Error::Runtime)?;
     let cache = MetaCache::new((memory() / 20).min(MAX_CACHE));
-    runtime.block_on(logs::write_while(run_gateway(
+    let shown = Shown::new();
+    let gateway = run_gateway(
         config.oxia(),
         cache,
         config.zone().to_owned(),
         config.buffers(),
         config.server(),
-    )))
+        &shown,
+    );
+    runtime.block_on(logs::write_while(shown.serve_while(config.metrics(), gateway)))
 }
 
 async fn run_gateway(
@@ -44,13 +49,21 @@ async fn run_gateway(
     zone: String,
     buffers: BufferBudget,
     options: ServerOptions,
+    shown: &Shown,
 ) -> Result<(), Error> {
     let mut stop = pin!(stop_signal());
+    let shared = cache.clone();
     let open = async move || Ok(open_store(&oxia, &cache, &zone).await?.with_buffers(buffers.clone()));
     let start = async { Ok(Server::start(options, open).await?) };
     let Some(server) = unless_stopped(stop.as_mut(), start).await? else { return Ok(()) };
+    let write = move |page: &mut Page| {
+        ouroblob_gateway::metrics(page);
+        shared.metrics(page);
+    };
+    shown.set(write, || Ok(()));
     tracing::info!(address = %server.address(), "the gateway runs");
     let result = unless_stopped(stop, pending::<Result<(), _>>()).await;
+    shown.stop();
     server.stop().await;
     result.map(drop)
 }

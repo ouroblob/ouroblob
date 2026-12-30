@@ -11,6 +11,7 @@ use std::time::Duration;
 use compio::io::AsyncWrite;
 use compio::io::AsyncWriteExt;
 use futures_util::task::AtomicWaker;
+use ouroblob_metrics::Counter;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::SubscriberExt;
@@ -25,6 +26,13 @@ const PATIENCE: Duration = Duration::from_secs(1);
 
 /// The lines of this process that aren't written yet.
 static LINES: Lines = Lines::new();
+
+/// How many lines were left out since the program has started.
+static LEFT_OUT: Counter = Counter::new();
+
+pub(crate) fn left_out() -> u64 {
+    LEFT_OUT.get()
+}
 
 /// Lets the logs of the program go to stderr from now on: those that `RUST_LOG` asks for, such
 /// as `info,ouroblob_node=debug`, or else from level info on. They wait until
@@ -89,6 +97,7 @@ impl Lines {
         let mut waiting = self.lock();
         if waiting.bytes + line.len() > MAX_WAITING {
             waiting.left_out += 1;
+            LEFT_OUT.add(1);
             return;
         }
         waiting.bytes += line.len();
