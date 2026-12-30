@@ -249,3 +249,97 @@ async fn test_a_copy_has_the_checksum_of_the_source_or_another_one() {
     let object = client.send("HEAD", "/bucket/b", &[("x-amz-checksum-mode", "ENABLED")], "");
     assert_eq!(object.header("x-amz-checksum-crc64nvme"), Some("rosUhgp5mIg="));
 }
+
+/// Returns the tags of an object as `key=value`, and how many a HEAD says there are.
+fn tags(client: &Client, uri: &str) -> (String, Option<String>) {
+    let body = client.send("GET", &format!("{uri}?tagging"), &[], "").body;
+    let text = |from: &str, name: &str| {
+        let (_, rest) = from.split_once(&format!("<{name}>"))?;
+        Some(rest.split_once('<')?.0.to_owned())
+    };
+    let tags = body.split("<Tag>").skip(1);
+    let tags =
+        tags.map(|tag| [text(tag, "Key"), text(tag, "Value")].map(Option::unwrap_or_default).join("="));
+    let head = client.send("HEAD", uri, &[], "");
+    (tags.collect::<Vec<_>>().join(" "), head.header("x-amz-tagging-count").map(str::to_owned))
+}
+
+fn tagging(tags: &[(&str, &str)]) -> String {
+    let tag = |(key, value): &(&str, &str)| format!("<Tag><Key>{key}</Key><Value>{value}</Value></Tag>");
+    format!("<Tagging><TagSet>{}</TagSet></Tagging>", tags.iter().map(tag).collect::<String>())
+}
+
+#[compio::test]
+async fn test_the_tags_of_an_object_change_without_it() {
+    let client = client().await;
+    let set = |tags: &[(&str, &str)]| client.send("PUT", "/bucket/a?tagging", &[], &tagging(tags));
+    assert_eq!(set(&[("a", "1")]).error(), (404, "NoSuchKey"));
+    assert_eq!(
+        client.send("PUT", "/bucket/a", &[("x-amz-tagging", "a=1&b%20c&d=%C3%A9")], "123").status,
+        200
+    );
+    assert_eq!(tags(&client, "/bucket/a"), ("a=1 b c= d=é".into(), Some("3".into())));
+    let before = client.send("HEAD", "/bucket/a", &[], "").header("last-modified").map(str::to_owned);
+
+    assert_eq!(set(&[("a", "2"), ("e/@", "")]).status, 200);
+    assert_eq!(tags(&client, "/bucket/a"), ("a=2 e/@=".into(), Some("2".into())));
+    let object = client.send("GET", "/bucket/a", &[], "");
+    assert_eq!((object.body.as_str(), object.header("x-amz-tagging-count")), ("123", Some("2")));
+    assert_eq!(object.header("last-modified").map(str::to_owned), before);
+    assert_eq!(client.send("DELETE", "/bucket/a?tagging", &[], "").status, 204);
+    assert_eq!(tags(&client, "/bucket/a"), (String::new(), None));
+    assert_eq!(client.send("GET", "/bucket/a", &[], "").body, "123");
+    assert_eq!(set(&[]).status, 200);
+    assert_eq!(client.send("POST", "/bucket/a?tagging", &[], "").error(), (405, "MethodNotAllowed"));
+}
+
+#[compio::test]
+async fn test_tags_have_limits() {
+    let client = client().await;
+    client.send("PUT", "/bucket/a", &[], "");
+    let set = |tags: &[(&str, &str)]| client.send("PUT", "/bucket/a?tagging", &[], &tagging(tags));
+    let numbers: Vec<_> = (0..11).map(|number| number.to_string()).collect();
+    let many: Vec<_> = numbers.iter().map(|number| (number.as_str(), "x")).collect();
+    assert_eq!(set(&many[..10]).status, 200);
+    let (key, value) = ("é".repeat(129), "é".repeat(257));
+    assert_eq!(set(&[(&key[2..], &value[2..])]).status, 200);
+    for wrong in [&many[..], &[(&key, "")], &[("a", &value)], &[("", "a")], &[("a", "1"), ("a", "2")]] {
+        assert_eq!(set(wrong).error(), (400, "InvalidTag"));
+    }
+    for wrong in [("aws:a", "1"), ("a*", "1"), ("a", "(1)")] {
+        assert_eq!(set(&[wrong]).error(), (400, "InvalidTag"), "{wrong:?}");
+    }
+    let wrong = "<Tagging><TagSet><Tag><Key>a</Key></Tag></TagSet></Tagging>";
+    assert_eq!(client.send("PUT", "/bucket/a?tagging", &[], wrong).error(), (400, "MalformedXML"));
+    for (header, code) in [("a=1&a=2", "InvalidTag"), ("a=%ff", "InvalidArgument")] {
+        assert_eq!(client.send("PUT", "/bucket/b", &[("x-amz-tagging", header)], "").error(), (400, code));
+    }
+}
+
+#[compio::test]
+async fn test_a_copy_and_an_upload_have_tags() {
+    let client = client().await;
+    client.send("PUT", "/bucket/a", &[("x-amz-tagging", "a=1")], "123");
+    for (directive, expected, status) in [
+        (None, "a=1", 200),
+        (Some("COPY"), "a=1", 200),
+        (Some("REPLACE"), "b=2", 200),
+        (Some("MOVE"), "", 400),
+    ] {
+        let mut headers = vec![("x-amz-copy-source", "/bucket/a"), ("x-amz-tagging", "b=2")];
+        headers.extend(directive.map(|directive| ("x-amz-tagging-directive", directive)));
+        assert_eq!(client.send("PUT", "/bucket/b", &headers, "").status, status, "{directive:?}");
+        if status == 200 {
+            assert_eq!(tags(&client, "/bucket/b").0, expected, "{directive:?}");
+        }
+    }
+    let started = client.send("POST", "/bucket/c?uploads", &[("x-amz-tagging", "c=3")], "");
+    let id = started.text("UploadId").expect("it has an id");
+    let part = client.send("PUT", &format!("/bucket/c?uploadId={id}&partNumber=1"), &[], "1");
+    let etag = part.header("etag").expect("it has an etag");
+    let parts = format!(
+        "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>{etag}</ETag></Part></CompleteMultipartUpload>"
+    );
+    assert_eq!(client.send("POST", &format!("/bucket/c?uploadId={id}"), &[], &parts).status, 200);
+    assert_eq!(tags(&client, "/bucket/c").0, "c=3");
+}
