@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ouroblob-catalog", "crates/ouroblob-cli", "crates/ouroblob-compactor", "crates/ouroblob-gateway", "crates/ouroblob-group", "crates/ouroblob-integration", "crates/ouroblob-meta", "crates/ouroblob-metrics", "crates/ouroblob-node", "crates/ouroblob-proto", "crates/ouroblob-sdk", "crates/ouroblob-server", "crates/ouroblob-shelf", "crates/ouroblob-test-history", "crates/ouroblob-test-oxia", "crates/ouroblob-test-random", "crates/ouroblob-test-s3", "crates/ouroblob-types"]
+members = ["crates/ouroblob-catalog", "crates/ouroblob-cli", "crates/ouroblob-compactor", "crates/ouroblob-gateway", "crates/ouroblob-group", "crates/ouroblob-integration", "crates/ouroblob-meta", "crates/ouroblob-metrics", "crates/ouroblob-node", "crates/ouroblob-proto", "crates/ouroblob-sdk", "crates/ouroblob-server", "crates/ouroblob-shelf", "crates/ouroblob-test-history", "crates/ouroblob-test-oxia", "crates/ouroblob-test-random", "crates/ouroblob-test-s3", "crates/ouroblob-trust", "crates/ouroblob-types"]
 
 [workspace.package]
 version = "0.1.0"
