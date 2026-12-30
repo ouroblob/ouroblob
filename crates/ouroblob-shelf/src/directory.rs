@@ -18,8 +18,6 @@ use compio::fs::File;
 use compio::fs::OpenOptions;
 use compio::io::AsyncWriteAtExt;
 
-#[cfg(not(compio_sim))]
-use crate::blocking;
 use crate::error::Error;
 use crate::format::PAGE;
 
@@ -107,17 +105,11 @@ impl Directory {
         self.path.join(name)
     }
 
-    /// Returns a descriptor of it that may go to another thread.
-    #[cfg(not(compio_sim))]
-    pub(crate) fn descriptor(&self) -> io::Result<OwnedFd> {
-        self.fd.try_clone()
-    }
-
     /// Returns it for use on this thread.
     #[cfg(not(compio_sim))]
     #[allow(unsafe_code)]
     fn dir(&self) -> io::Result<Dir> {
-        let fd = self.descriptor()?;
+        let fd = self.fd.try_clone()?;
         // SAFETY: the descriptor is a new one, and nobody else owns it
         Ok(unsafe { Dir::from_raw_fd(fd.into_raw_fd()) })
     }
@@ -125,20 +117,6 @@ impl Directory {
     #[cfg(compio_sim)]
     fn dir(&self) -> io::Result<Dir> {
         Ok(self.dir.clone())
-    }
-
-    /// The names in it.
-    pub(crate) async fn list(&self) -> Result<Vec<String>, Error> {
-        #[cfg(compio_sim)]
-        let names = compio::fs::read_dir(&self.path)
-            .await
-            .map(|entries| entries.map(|entry| entry.file_name().to_string_lossy().into_owned()).collect());
-        #[cfg(not(compio_sim))]
-        let names = match self.descriptor() {
-            Ok(fd) => blocking::run(move || read_names(&fd)).await,
-            Err(error) => Err(error),
-        };
-        names.map_err(Error::io(&self.path))
     }
 
     /// Opens a file in it.
@@ -250,19 +228,6 @@ fn changed(file: &File) -> io::Result<SystemTime> {
     let stat = rustix::fs::fstat(file)?;
     let seconds = u64::try_from(stat.st_ctime).unwrap_or_default();
     Ok(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
-}
-
-/// Lists an open directory.
-#[cfg(not(compio_sim))]
-fn read_names(dir: &OwnedFd) -> io::Result<Vec<String>> {
-    let mut names = Vec::new();
-    for entry in rustix::fs::Dir::read_from(dir)? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
-        if name != "." && name != ".." {
-            names.push(name);
-        }
-    }
-    Ok(names)
 }
 
 /// Creates a small file, and writes it to disk.

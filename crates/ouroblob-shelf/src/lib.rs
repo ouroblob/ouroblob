@@ -4,8 +4,6 @@
 //! A [`Shelf`] is opened once and cloned to every thread that uses it. A
 //! [`Volume`] stays on the thread that opened it.
 
-#[cfg(not(compio_sim))]
-mod blocking;
 mod chunk;
 mod chunk_pieces;
 mod clock;
