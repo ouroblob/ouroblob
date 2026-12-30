@@ -1,6 +1,6 @@
 ---
 name: disks
-description: Configure an ouroblob node and its disks, move a disk to another node, and choose whether writes are synced. Use when running nodes on real machines.
+description: Configure an ouroblob node and its disks, move a disk to another node, take a disk or a node out of service, and choose whether writes are synced. Use when running nodes on real machines.
 ---
 
 # Nodes and their disks
@@ -38,6 +38,24 @@ An object is written to three nodes, and confirmed once two of them have it. The
 A disk is known by the UUID of its file system, so it may be mounted in another folder. To move it to another node, stop the node that has it first. A running node keeps its disks busy, so `umount` works only once it has stopped.
 
 Move a disk only into a node that is new or has no other disks, or into a machine that takes the place of its old node. Never bring disks of different nodes together in one: both can have a copy of the same object, or a part of the same group. The copies are on different nodes only when they are written, and nothing notices or repairs it when two of them come to the same node later. If that node is lost then, both are gone at once.
+
+## Take a disk or a node out of service
+
+Each disk is a shelf with a number of its own. These commands need a config file with the `[oxia]` part, such as that of the node:
+
+```sh
+ouroblob shelves node.toml           # all shelves: their state, their node and their disk
+ouroblob drain node.toml shelf 5     # or `node 2`, for all shelves that node 2 has now
+```
+
+A drained shelf gets nothing new after about half a minute. What is on it can still be read, and the compactor copies it to other disks, as fast as `repair_rate` allows. It needs room there, and as many other nodes as an object has copies. Its state goes from `draining` to `drained` once nothing needs the disk any more, which takes a day or longer: a slow writer may still be about to finish an object there. Then
+
+1. take the disk away, or stop the node,
+2. `ouroblob forget node.toml 5`: the shelf is gone for good, and no node uses its disk again until it has a new file system.
+
+`ouroblob undrain node.toml shelf 5` puts it back to use at any time before that. Only a running compactor empties a shelf.
+
+If a disk is broken, nothing has to be done: its data is repaired after `repair_after`. Drain it all the same to get rid of it in the list. `forget --force` gives up on a shelf in any state. **That loses every object that has no other copy.**
 
 ## Rules
 
