@@ -2603,6 +2603,7 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "grpc-compio",
+ "ouroblob-archive",
  "ouroblob-catalog",
  "ouroblob-group",
  "ouroblob-meta",

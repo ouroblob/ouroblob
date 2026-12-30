@@ -299,6 +299,7 @@ impl From<Error> for StoreError {
             Error::Cluster(_)
             | Error::NotStored { .. }
             | Error::Unreadable { .. }
+            | Error::Archive(_)
             | Error::BucketReplaced { .. } => Self::Unavailable(error.into()),
             _ => Self::Other(error.into()),
         }

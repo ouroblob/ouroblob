@@ -2,6 +2,7 @@
 
 #![cfg_attr(test, allow(clippy::disallowed_methods, reason = "a test may block its thread"))]
 
+mod archives;
 mod buffer_budget;
 mod chunk_writer;
 mod client;
@@ -36,6 +37,8 @@ pub use object::WriterOptions;
 pub use object_reader::ObjectReader;
 pub use object_writer::ObjectWriter;
 pub use object_writer::PartWriter;
+pub use ouroblob_archive::BucketOptions;
+pub use ouroblob_archive::Error as ArchiveError;
 pub use ouroblob_catalog::Error as CatalogError;
 pub use ouroblob_catalog::Headers;
 pub use ouroblob_catalog::PartRef;

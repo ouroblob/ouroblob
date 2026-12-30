@@ -18,6 +18,7 @@ use futures_util::future::join_all;
 use futures_util::stream;
 use grpc_compio::Code;
 use grpc_compio::Status;
+use ouroblob_archive::Error as ArchiveError;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Chunk;
 use ouroblob_catalog::Contents;
@@ -297,7 +298,7 @@ async fn chunk_read<C: Catalog, K: Cluster>(
     read: PlannedRead,
     pieces: mpsc::UnboundedSender<Result<Bytes, Error>>,
 ) {
-    let Client { catalog, nodes, .. } = client;
+    let Client { catalog, nodes, archives, .. } = client;
     let PlannedRead { source, index, mut chunk, mut range } = read;
     let mut error = Error::Unreadable { reason: None };
     for round in 0..ROUNDS {
@@ -308,7 +309,8 @@ async fn chunk_read<C: Catalog, K: Cluster>(
             error = failure.into();
             Vec::new()
         });
-        let mut missing = 0;
+        let (mut missing, mut has_archive_failed) = (0, false);
+        let on_nodes: Vec<_> = copies.iter().map(|(_, offset)| offset.shelf).collect();
         for (node, offset) in copies {
             let read = async {
                 let (shelf, volume) = (offset.shelf.get(), offset.volume.get());
@@ -343,6 +345,27 @@ async fn chunk_read<C: Catalog, K: Cluster>(
             }
             error = Error::Unreadable { reason: Some(status) };
         }
+        // No node has what is in an archive
+        for offset in chunk.offsets.iter().filter(|offset| !on_nodes.contains(&offset.shelf)) {
+            let read = Box::pin(async {
+                let Some(archive) = archives.find(&*catalog, offset.shelf).await? else { return Ok(None) };
+                let data = archive.chunk_read(*offset, chunk.length, chunk.crc32c, range.clone()).await?;
+                Ok::<_, Error>(Some(data))
+            });
+            match read.await {
+                Ok(Some(data)) => {
+                    // It is fine if nobody wants it any more
+                    _ = pieces.unbounded_send(Ok(data));
+                    return;
+                }
+                Ok(None) => {}
+                Err(failure) => {
+                    missing += usize::from(matches!(failure, Error::Archive(ArchiveError::NotFound(_))));
+                    has_archive_failed |= matches!(failure, Error::Archive(_));
+                    error = failure;
+                }
+            }
+        }
         let is_gone = missing == chunk.offsets.len();
         // If the catalog fails, the copies may still be where they were
         let Ok(now) = source.chunks(&*catalog, Read::Fresh).await else { continue };
@@ -355,6 +378,8 @@ async fn chunk_read<C: Catalog, K: Cluster>(
                 error = Error::Gone;
                 break;
             }
+            // It was tried several times already
+            Some(_) if has_archive_failed => break,
             _ => {}
         }
         // Each time, as others of the group may be back. This is rare and large, so not every
