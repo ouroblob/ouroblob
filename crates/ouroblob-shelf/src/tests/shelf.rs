@@ -5,6 +5,14 @@ use super::*;
 const OPTIONS: ShelfOptions =
     ShelfOptions { id: ShelfId::new(1), uuid: Uuid::from_u128(7), disk: Disk::Ssd, create: true };
 
+/// Creates a volume and closes it.
+async fn closed_volume(shelf: &Shelf) -> VolumeId {
+    let volume = shelf.new_volume().await.expect("creates one");
+    let id = volume.id();
+    volume.close().await.expect("closes it");
+    id
+}
+
 fn temp_dir() -> tempfile::TempDir {
     tempfile::tempdir().expect("a temporary directory")
 }
@@ -207,4 +215,93 @@ async fn test_a_volume_that_cannot_be_created_leaves_nothing() {
     assert!(matches!(error, Error::Io { .. }), "{error}");
     assert!(!temp.path().join("volumes/1.vol.new").exists());
     assert_eq!(shelf.new_volume().await.expect("the next one works").id().get(), 2);
+}
+
+#[compio::test]
+async fn test_stats_have_the_space_and_the_number_of_volumes() {
+    let temp = temp_dir();
+    let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
+    let stats = shelf.stats().await.expect("has some");
+    assert_eq!(stats.volumes, 0);
+    assert!(stats.total_bytes > 0);
+    assert!(stats.free_bytes <= stats.total_bytes, "{stats:?}");
+    for _ in 0..3 {
+        closed_volume(&shelf).await;
+    }
+    assert_eq!(shelf.stats().await.expect("has some").volumes, 3);
+    shelf.delete_volume(VolumeId::new(2)).await.expect("deletes it");
+    assert_eq!(shelf.stats().await.expect("has some").volumes, 2);
+}
+
+#[compio::test]
+async fn test_a_deleted_volume_is_in_the_trash_and_its_number_stays_taken() {
+    let temp = temp_dir();
+    let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
+    let id = closed_volume(&shelf).await;
+    let content = fs::read(temp.path().join("volumes/1.vol")).expect("reads it");
+    shelf.delete_volume(id).await.expect("deletes it");
+    assert!(!temp.path().join("volumes/1.vol").exists());
+    assert_eq!(fs::read(temp.path().join("trash/1.vol")).expect("reads it"), content);
+    shelf.delete_volume(id).await.expect("may be repeated");
+
+    drop(shelf);
+    let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("opens it");
+    shelf.delete_volume(id).await.expect("may be repeated later");
+    assert_eq!(shelf.new_volume().await.expect("creates one").id().get(), 2);
+}
+
+#[compio::test]
+async fn test_deleting_an_unknown_volume_is_an_error() {
+    let temp = temp_dir();
+    let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
+    shelf.new_volume().await.expect("creates one");
+    let error = shelf.delete_volume(VolumeId::new(2)).await.expect_err("unknown");
+    assert!(matches!(error, Error::NoVolume { id, .. } if id.get() == 2), "{error}");
+}
+
+#[compio::test]
+async fn test_a_delete_that_left_both_names_is_finished() {
+    let temp = temp_dir();
+    let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
+    let id = closed_volume(&shelf).await;
+    let (path, trashed) = (temp.path().join("volumes/1.vol"), temp.path().join("trash/1.vol"));
+    fs::hard_link(&path, &trashed).expect("links it");
+    shelf.delete_volume(id).await.expect("finishes it");
+    assert!(!path.exists() && trashed.exists());
+}
+
+#[test]
+fn test_threads_with_clones_create_and_delete_at_once() {
+    let temp = temp_dir();
+    let run = || compio::runtime::Runtime::new().expect("a runtime");
+    let shelf = run().block_on(Shelf::open(temp.path(), OPTIONS)).expect("creates it");
+    // All threads delete this one, too
+    let shared = run().block_on(closed_volume(&shelf));
+    let threads: Vec<_> = (0..4)
+        .map(|_| {
+            let shelf = shelf.clone();
+            std::thread::spawn(move || {
+                run().block_on(async {
+                    shelf.delete_volume(shared).await.expect("deletes it, or finds it deleted");
+                    for number in 0..10 {
+                        let id = closed_volume(&shelf).await;
+                        if number % 2 == 0 {
+                            shelf.delete_volume(id).await.expect("deletes it");
+                        }
+                        shelf.stats().await.expect("has some");
+                    }
+                })
+            })
+        })
+        .collect();
+    // The threads still have it open
+    drop(shelf);
+    for thread in threads {
+        thread.join().expect("the thread ends");
+    }
+    run().block_on(async {
+        let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("opens it");
+        assert_eq!(shelf.stats().await.expect("has some").volumes, 20);
+        assert_eq!(shelf.new_volume().await.expect("creates one").id().get(), 42);
+    });
 }
