@@ -2,6 +2,8 @@ use std::collections::VecDeque;
 use std::iter;
 use std::mem::replace;
 use std::ops::Range;
+use std::pin::Pin;
+use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -317,9 +319,9 @@ async fn chunk_read<C: Catalog, K: Cluster>(
                 let offset = ouroblob_proto::Offset { shelf, volume, position: offset.position };
                 let (start, length) = (range.start, range.end - range.start);
                 let request = ReadRequest { offset: Some(offset), start, length, crc32c: chunk.crc32c };
-                let mut stream = in_time(node.client.read(request)).await?.into_inner();
+                let mut stream = in_time(pin!(node.client.read(request))).await?.into_inner();
                 while !range.is_empty() {
-                    let piece = in_time(stream.message()).await?;
+                    let piece = in_time(pin!(stream.message())).await?;
                     let piece = piece.ok_or_else(|| Status::data_loss("the node has sent too little"))?;
                     let length = piece.data.len() as u64;
                     let fits = (1..=range.end - range.start).contains(&length);
@@ -333,7 +335,7 @@ async fn chunk_read<C: Catalog, K: Cluster>(
                     }
                 }
                 // Everything is there, but this lets the call end in order
-                _ = in_time(stream.message()).await;
+                _ = in_time(pin!(stream.message())).await;
                 Ok(())
             };
             let Err(status) = read.await else { return };
@@ -444,7 +446,9 @@ async fn chunk_read<C: Catalog, K: Cluster>(
     _ = pieces.unbounded_send(Err(error));
 }
 
-async fn in_time<T>(answer: impl Future<Output = Result<T, Status>>) -> Result<T, Status> {
+/// Waits for an answer of a node, but not for too long. The answer is pinned, as it would be
+/// moved, and need its room several times, on its way to where it is polled.
+async fn in_time<T>(answer: Pin<&mut impl Future<Output = Result<T, Status>>>) -> Result<T, Status> {
     let too_slow = |_| Err(Status::deadline_exceeded("the node doesn't answer"));
     timeout(READ_TIMEOUT, answer).await.unwrap_or_else(too_slow)
 }
