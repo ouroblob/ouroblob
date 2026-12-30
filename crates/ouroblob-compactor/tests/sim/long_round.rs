@@ -117,10 +117,7 @@ async fn damaged_groups_are_freed_while_others_are_saved() {
     rounds(&compactor, 200).await;
     let before = groups(&scene).await.len();
     sleep(6000 * SECOND).await;
-    for node in &scene.nodes()[..2] {
-        node.kill();
-        node.end_session();
-    }
+    scene.nodes()[0].lose();
     let (_, compactor) = scene.compactor(slow(), 0.0);
     compactor.round().await.expect("works");
     sleep(31 * SECOND).await;

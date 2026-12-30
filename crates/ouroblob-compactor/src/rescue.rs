@@ -60,7 +60,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
             self.group_tend(&group).await;
             // Or no old group could go before all are rescued, for which there may be no room
-            if self.is_list_due()
+            if !only_last
+                && self.is_list_due()
                 && let Err(error) = self.walk(Aim::List, shelves).await
             {
                 self.note_problem();
