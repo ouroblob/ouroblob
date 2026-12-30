@@ -307,3 +307,7 @@ pub(crate) fn decode_part(key: &str, value: &[u8]) -> Result<Part, Error> {
     };
     Ok(Part { object, versions: versions.into_iter().map(version).collect() })
 }
+
+#[cfg(test)]
+#[path = "tests/encoding.rs"]
+mod tests;
