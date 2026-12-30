@@ -97,8 +97,8 @@ async fn test_a_group_that_can_not_be_saved_makes_no_new_groups_forever() {
         }
         made.push(sum(&rounds(&compactor, 100).await, |round| round.groups_made));
     }
-    // One for what is left, and one for the new data
-    assert!((1..=2).contains(&made.iter().sum::<u64>()), "{made:?}");
+    // One for what is left, one that joins it with another small one, and one for the new data
+    assert!((1..=3).contains(&made.iter().sum::<u64>()), "{made:?}");
     for turn in 0..15 {
         scene.read_once(&format!("new{turn}"), Duration::ZERO).await;
     }
