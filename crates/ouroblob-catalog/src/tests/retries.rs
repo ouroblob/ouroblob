@@ -10,8 +10,11 @@ use lossy::Lost;
 use ouroblob_types::Uuid;
 
 use super::*;
+use crate::ChunkOwner;
 use crate::Condition;
 use crate::Contents;
+use crate::NewObject;
+use crate::NewUpload;
 use crate::ObjectRecord;
 use crate::catalog::tests::Store;
 use crate::catalog::tests::chunk;
@@ -164,4 +167,44 @@ pub(crate) async fn test_a_part_never_comes_back_over_a_later_one(store: &impl S
             assert_eq!(etags, [if replaced { "12" } else { "11" }], "{lost:?}");
         }
     }
+}
+
+pub(crate) async fn test_a_new_bucket_is_written_into_by_those_who_remember_the_old_one(store: &impl Store) {
+    let (lossy, other) = (Lossy::new(store.records().await), store.join().await);
+    let catalog = RecordCatalog::new(lossy.clone());
+    let bucket = new_bucket(store, &other).await;
+    let owner = async || {
+        let id = other.bucket_get(&bucket, Read::Fresh).await.expect("reads it").expect("it is there").id;
+        ChunkOwner::object(id, "a").expect("a good name")
+    };
+    let old = owner().await;
+    let key = key::bucket(&bucket).expect("a good name");
+    let stale = lossy.record_get(&key).await.expect("reads it").expect("it is there");
+    lossy.remember(stale.clone());
+    other.bucket_delete(&bucket).await.expect("it is empty");
+    other.bucket_create(&bucket).await.expect("creates it");
+    let new = owner().await;
+
+    let commit = async |owner| {
+        let object = NewObject { owner, ..object(1) };
+        catalog.object_commit(&bucket, "a", object, Condition::None).await
+    };
+    // Its chunks are for the old one
+    let result = commit(Some(old)).await;
+    assert!(matches!(result, Err(Error::NoSuchBucket { .. })), "{result:?}");
+    for owner in [None, Some(new)] {
+        lossy.remember(stale.clone());
+        commit(owner).await.expect("the bucket is there");
+        assert_eq!(etag_of(&other, &bucket, "a", Read::Fresh).await, text("1"));
+    }
+    lossy.remember(stale.clone());
+    let upload = catalog.upload_create(&bucket, "b", NewUpload::default()).await.expect("starts it");
+    assert!(other.upload_get(&bucket, "b", upload).await.expect("reads it").is_some());
+
+    lossy.remember(stale.clone());
+    other.upload_abort(&bucket, "b", upload).await.expect("aborts it");
+    other.object_delete(&bucket, "a", None).await.expect("deletes it");
+    other.bucket_delete(&bucket).await.expect("it is empty");
+    let result = commit(None).await;
+    assert!(matches!(result, Err(Error::NoSuchBucket { .. })), "{result:?}");
 }

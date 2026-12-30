@@ -50,11 +50,13 @@ pub(crate) struct Lossy<S> {
     next: Rc<RefCell<Option<Next>>>,
     /// Whether the next read fails.
     away: Rc<Cell<bool>>,
+    /// A record that has changed since it was remembered.
+    stale: Rc<RefCell<Option<StoredRecord>>>,
 }
 
 impl<S> Lossy<S> {
     pub(crate) fn new(store: S) -> Self {
-        Self { store, next: Rc::default(), away: Rc::default() }
+        Self { store, next: Rc::default(), away: Rc::default(), stale: Rc::default() }
     }
 
     pub(crate) fn lose(
@@ -64,6 +66,11 @@ impl<S> Lossy<S> {
         meanwhile: impl Future<Output = ()> + 'static,
     ) {
         *self.next.borrow_mut() = Some((prefix, lost, Box::pin(meanwhile)));
+    }
+
+    /// Remembers a record like this, whatever there is now.
+    pub(crate) fn remember(&self, stale: StoredRecord) {
+        *self.stale.borrow_mut() = Some(stale);
     }
 
     /// Returns whether the answer is still to be lost.
@@ -81,10 +88,14 @@ impl<S: Records> Records for Lossy<S> {
     }
 
     async fn record_get_cached(&self, key: &str) -> Result<Option<Bytes>, MetaError> {
+        if let Some(stale) = self.stale.borrow().as_ref().filter(|stale| stale.key == key) {
+            return Ok(Some(stale.value.clone()));
+        }
         self.store.record_get_cached(key).await
     }
 
     fn record_forget(&self, key: &str) {
+        self.stale.borrow_mut().take_if(|stale| stale.key == key);
         self.store.record_forget(key);
     }
 

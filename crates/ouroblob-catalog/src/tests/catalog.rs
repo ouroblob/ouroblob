@@ -69,6 +69,7 @@ macro_rules! catalog_tests {
             test_a_commit_does_not_bring_back_what_was_deleted
             test_an_object_from_an_upload_never_comes_back_either
             test_a_part_never_comes_back_over_a_later_one
+            test_a_new_bucket_is_written_into_by_those_who_remember_the_old_one
         }
         crate::catalog::tests::catalog_tests! { @each chunk, $store, { $(#[$attr])+ },
             test_a_chunk_is_used_while_its_owner_lists_it
