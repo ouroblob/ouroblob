@@ -178,6 +178,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     let Some(now) = self.again.call(find).await? else { return Ok(()) };
                     let others: Vec<_> =
                         now.offsets.iter().copied().filter(|offset| *offset != from).collect();
+                    let (view, places) = (self.view(), self.places_of(&others));
+                    let crowd = |at: Offset| view.zones.get(at.shelf).map_or(0, |zone| places.count_in(zone));
+                    if crowd(to) > crowd(from) {
+                        return Ok(());
+                    }
                     self.place_check(to, &others).await?;
                     chunk = now;
                 }
