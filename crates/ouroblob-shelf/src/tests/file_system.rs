@@ -103,6 +103,38 @@ fn test_a_device_without_a_number_is_named_by_its_source() {
 }
 
 #[test]
+fn test_a_device_that_dev_does_not_have_is_found_in_sysfs() {
+    let temp = temp_dir();
+    let create = |dir: &str| fs::create_dir_all(temp.path().join(dir)).expect("creates it");
+    create("class/block/missing1");
+    create("class/block/dm-0/dm");
+    create("class/block/dm-1/dm");
+    let name = |device: &str, name: &str| {
+        fs::write(temp.path().join("class/block").join(device).join("dm/name"), name).expect("writes it");
+    };
+    name("dm-0", "group-other\n");
+    name("dm-1", "group-data\n");
+    let found = |source: &str| device_name(temp.path(), 0, source);
+    assert_eq!(found("/dev/missing1").as_deref(), Some("missing1"));
+    assert_eq!(found("/dev/mapper/group-data").as_deref(), Some("dm-1"));
+    assert_eq!(found("/dev/missing2"), None);
+    assert_eq!(found("/dev/mapper/group"), None);
+    assert_eq!(found("missing1"), None);
+}
+
+#[test]
+fn test_a_device_is_found_by_its_number_first() {
+    let temp = temp_dir();
+    let create = |dir: &str| fs::create_dir_all(temp.path().join(dir)).expect("creates it");
+    create("devices/sda/sda1");
+    create("class/block/sdb1");
+    create("dev/block");
+    symlink("../../devices/sda/sda1", temp.path().join("dev/block/8:1")).expect("links it");
+    let number = rustix::fs::makedev(8, 1);
+    assert_eq!(device_name(temp.path(), number, "/dev/sdb1").as_deref(), Some("sda1"));
+}
+
+#[test]
 fn test_the_serial_number_is_that_of_the_disk() {
     let temp = temp_dir();
     let part = temp.path().join("sda1");
