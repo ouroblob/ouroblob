@@ -1,3 +1,4 @@
+use std::fmt::Display;
 use std::fs;
 use std::fs::File;
 use std::io;
@@ -6,6 +7,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::path::PathBuf;
 
+use ouroblob_types::Disk;
 use ouroblob_types::Uuid;
 use rustix::fs::AtFlags;
 use rustix::fs::StatxAttributes;
@@ -55,6 +57,32 @@ impl FileSystem {
     pub async fn of(dir: impl AsRef<Path>) -> Result<Self, Error> {
         let dir = dir.as_ref().to_path_buf();
         blocking::run(move || Self::read(&dir)).await
+    }
+
+    /// Finds out whether `dir`, which must exist, is on an SSD or a hard disk.
+    /// It's what Linux says, and virtual machines often call an SSD a hard disk.
+    ///
+    /// # Errors
+    ///
+    /// When `dir` can't be read, or its disk isn't known, as for a file system
+    /// in memory or on the network.
+    pub async fn disk(dir: impl AsRef<Path>) -> Result<Disk, Error> {
+        let dir = dir.as_ref().to_path_buf();
+        blocking::run(move || Self::read_disk(&dir)).await
+    }
+
+    fn read_disk(dir: &Path) -> Result<Disk, Error> {
+        let file = File::open(dir).map_err(Error::io(dir))?;
+        let number = file.metadata().map_err(Error::io(dir))?.dev();
+        let mount = Mount::of(&file).unwrap_or_default();
+        device_name(Path::new(SYSFS), number, &mount.source)
+            .ok_or_else(|| {
+                let reason = format!("no disk is known for {:?} of type {:?}", mount.source, mount.kind);
+                io::Error::new(io::ErrorKind::NotFound, reason)
+            })
+            .and_then(|device| fs::canonicalize(Path::new(SYSFS).join("class/block").join(device)))
+            .and_then(|device| disk_kind(&device))
+            .map_err(|source| Error::UnknownDisk { dir: dir.into(), source })
     }
 
     fn read(dir: &Path) -> Result<Self, Error> {
@@ -166,11 +194,28 @@ fn device_of_source(devices: &Path, source: &str) -> Option<PathBuf> {
     Some(devices.join(name)).filter(|device| device.exists())
 }
 
+/// The directory in sysfs of the disk that a device is, or is a partition of.
+fn whole_disk(device: &Path) -> &Path {
+    // The directory of a partition is in the one of its disk
+    device.parent().filter(|_| device.join("partition").exists()).unwrap_or(device)
+}
+
+/// Tells the kind of the disk of a device, from its directory in sysfs. LVM,
+/// dm-crypt and md say that they are a hard disk if any disk below them is one.
+fn disk_kind(device: &Path) -> io::Result<Disk> {
+    let path = whole_disk(device).join("queue/rotational");
+    let problem = |kind, what: &dyn Display| io::Error::new(kind, format!("{}: {what}", path.display()));
+    let rotational = fs::read_to_string(&path).map_err(|error| problem(error.kind(), &error))?;
+    match rotational.trim_end() {
+        "0" => Ok(Disk::Ssd),
+        "1" => Ok(Disk::Hdd),
+        _ => Err(problem(io::ErrorKind::InvalidData, &"it is neither 0 nor 1")),
+    }
+}
+
 /// The serial number of the disk of a device, from its directory in sysfs.
 fn serial_number(device: &Path) -> Option<String> {
-    // The directory of a partition is in the one of its disk
-    let disk: PathBuf =
-        if device.join("partition").exists() { device.parent()?.into() } else { device.into() };
+    let disk = whole_disk(device);
     // virtio has the first one, NVMe the second
     let text = ["serial", "device/serial"].iter().find_map(|name| fs::read(disk.join(name)).ok());
     // SCSI and SATA: page 0x80 of the vital product data, after its header

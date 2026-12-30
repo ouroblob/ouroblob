@@ -83,6 +83,14 @@ pub enum Error {
         /// What the kernel answered.
         source: io::Error,
     },
+    /// Whether the directory is on an SSD or a hard disk can't be found.
+    #[error("{}: can't tell if it is on an SSD or a hard disk: {source}", dir.display())]
+    UnknownDisk {
+        /// The directory.
+        dir: PathBuf,
+        /// What went wrong.
+        source: io::Error,
+    },
     /// No chunk starts at the offset. Either the offset is wrong, or the file
     /// lost what was there.
     #[error("no chunk at {offset}")]
