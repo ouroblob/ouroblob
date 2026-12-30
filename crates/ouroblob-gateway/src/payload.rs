@@ -86,20 +86,29 @@ impl<'a> Payload<'a> {
     /// Returns the next data, or nothing at the end. Before the end, nothing is sure to
     /// be right.
     pub(crate) async fn read(&mut self) -> Result<Option<Bytes>, S3Error> {
-        loop {
+        let data = loop {
             if let Some(chunks) = &mut self.chunks
                 && let Some(data) = chunks.next()?
             {
-                return self.take(data).map(Some);
+                break data;
             }
             match (self.body.read().await?, &mut self.chunks) {
                 (Some(input), Some(chunks)) => chunks.feed(input),
-                (Some(data), None) => return self.take(data).map(Some),
+                (Some(data), None) => break data,
                 (None, None) if self.left == 0 => return Ok(None),
                 (None, Some(chunks)) if self.left == 0 && chunks.is_complete() => return Ok(None),
                 (None, _) => return Err(RequestBody::wrong_size()),
             }
+        };
+        self.left = self.left.checked_sub(data.len() as u64).ok_or_else(RequestBody::wrong_size)?;
+        self.md5.update(&data);
+        if let Some((hash, _)) = &mut self.sha256 {
+            hash.update(&data);
         }
+        if let Some(checksum) = &mut self.checksum {
+            checksum.update(&data);
+        }
+        Ok(Some(data))
     }
 
     /// Compares the data with everything that the client says about it, once all of it
@@ -121,18 +130,6 @@ impl<'a> Payload<'a> {
             None => None,
         };
         Ok(Digests { md5: md5.into(), checksum })
-    }
-
-    fn take(&mut self, data: Bytes) -> Result<Bytes, S3Error> {
-        self.left = self.left.checked_sub(data.len() as u64).ok_or_else(RequestBody::wrong_size)?;
-        self.md5.update(&data);
-        if let Some((hash, _)) = &mut self.sha256 {
-            hash.update(&data);
-        }
-        if let Some(checksum) = &mut self.checksum {
-            checksum.update(&data);
-        }
-        Ok(data)
     }
 }
 
@@ -288,83 +285,73 @@ impl Chunks {
             if self.state == State::End && !self.input.is_empty() {
                 return Err(wrong_chunks());
             }
-            let Some(line) = self.next_line()? else { return Ok(None) };
+
+            // Everything else is in lines, whose start may have come before
+            let feed = self.input.iter().position(|byte| *byte == b'\n');
+            let length = feed.map_or(self.input.len(), |feed| feed + 1);
+            if self.line.len() + length > MAX_LINE {
+                return Err(wrong_chunks());
+            }
+            self.line.extend_from_slice(&self.input.split_to(length));
+            if feed.is_none() {
+                return Ok(None);
+            }
+            if !self.line.ends_with(b"\r\n") {
+                continue;
+            }
+            let line = String::from_utf8(std::mem::take(&mut self.line)).map_err(|_| wrong_chunks())?;
+            // Some clients end a trailer with one more line feed
+            let line = line.trim_end_matches(['\r', '\n']);
+
             self.state = match self.state {
-                State::Start => self.start_chunk(&line)?,
+                State::Start => {
+                    let (size, extension) = line.split_once(';').unwrap_or((line, ""));
+                    let size = u64::from_str_radix(size, 16).map_err(|_| wrong_chunks())?;
+                    let signature = extension.strip_prefix("chunk-signature=").unwrap_or_default();
+                    self.chunk = (Sha256::new(), signature.to_owned());
+                    if size > 0 {
+                        State::Data(size)
+                    } else {
+                        self.check_chunk()?;
+                        State::Trailers
+                    }
+                }
                 State::DataEnd if line.is_empty() => {
                     self.check_chunk()?;
                     State::Start
                 }
                 State::Trailers if line.is_empty() => {
-                    self.check_trailers()?;
+                    let signature = self.trailer(SIGNATURE_TRAILER).unwrap_or_default().to_owned();
+                    self.trailers.retain(|(name, _)| name != SIGNATURE_TRAILER);
+                    let lines = self.trailers.iter().map(|(name, value)| format!("{name}:{value}\n"));
+                    let lines: String = lines.collect();
+                    if let Some(signer) = &mut self.signer
+                        && self.may_have_trailers
+                        && !signer.verify_trailers(&lines, &signature)
+                    {
+                        return Err(wrong_signature());
+                    }
                     State::End
                 }
-                State::Trailers => self.add_trailer(&line)?,
+                State::Trailers => {
+                    let trailer = line.split_once(':').filter(|_| self.trailers.len() < MAX_TRAILERS);
+                    let Some((name, value)) = trailer.filter(|_| self.may_have_trailers) else {
+                        let message = "The trailers of the body are wrong.";
+                        return Err(S3Error::new(Code::MalformedTrailerError, message));
+                    };
+                    self.trailers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
+                    State::Trailers
+                }
                 State::Data(_) | State::DataEnd | State::End => return Err(wrong_chunks()),
             };
         }
     }
 
-    /// Returns the next line without its end, or nothing if that is still to come.
-    fn next_line(&mut self) -> Result<Option<String>, S3Error> {
-        while let Some(feed) = self.input.iter().position(|byte| *byte == b'\n') {
-            self.extend_line(feed + 1)?;
-            if self.line.ends_with(b"\r\n") {
-                let line = String::from_utf8(std::mem::take(&mut self.line)).map_err(|_| wrong_chunks())?;
-                // Some clients end a trailer with one more line feed
-                return Ok(Some(line.trim_end_matches(['\r', '\n']).to_owned()));
-            }
-        }
-        self.extend_line(self.input.len())?;
-        Ok(None)
-    }
-
-    fn extend_line(&mut self, length: usize) -> Result<(), S3Error> {
-        if self.line.len() + length > MAX_LINE {
-            return Err(wrong_chunks());
-        }
-        self.line.extend_from_slice(&self.input.split_to(length));
-        Ok(())
-    }
-
-    fn start_chunk(&mut self, line: &str) -> Result<State, S3Error> {
-        let (size, extension) = line.split_once(';').unwrap_or((line, ""));
-        let size = u64::from_str_radix(size, 16).map_err(|_| wrong_chunks())?;
-        let signature = extension.strip_prefix("chunk-signature=").unwrap_or_default();
-        self.chunk = (Sha256::new(), signature.to_owned());
-        if size > 0 {
-            return Ok(State::Data(size));
-        }
-        self.check_chunk()?;
-        Ok(State::Trailers)
-    }
-
+    /// Checks the signature of the chunk whose data has come.
     fn check_chunk(&mut self) -> Result<(), S3Error> {
         let (hash, signature) = std::mem::take(&mut self.chunk);
         if let Some(signer) = &mut self.signer
             && !signer.verify_chunk(hash, &signature)
-        {
-            return Err(wrong_signature());
-        }
-        Ok(())
-    }
-
-    fn add_trailer(&mut self, line: &str) -> Result<State, S3Error> {
-        let trailer = line.split_once(':').filter(|_| self.trailers.len() < MAX_TRAILERS);
-        let Some((name, value)) = trailer.filter(|_| self.may_have_trailers) else {
-            return Err(S3Error::new(Code::MalformedTrailerError, "The trailers of the body are wrong."));
-        };
-        self.trailers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
-        Ok(State::Trailers)
-    }
-
-    fn check_trailers(&mut self) -> Result<(), S3Error> {
-        let signature = self.trailer(SIGNATURE_TRAILER).unwrap_or_default().to_owned();
-        self.trailers.retain(|(name, _)| name != SIGNATURE_TRAILER);
-        let lines: String = self.trailers.iter().map(|(name, value)| format!("{name}:{value}\n")).collect();
-        if let Some(signer) = &mut self.signer
-            && self.may_have_trailers
-            && !signer.verify_trailers(&lines, &signature)
         {
             return Err(wrong_signature());
         }
