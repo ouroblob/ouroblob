@@ -64,8 +64,12 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         checked.retain(|key, _| survey.volume(*key).is_some() || !survey.volumes.contains_key(&key.shelf));
         let mut due = Vec::new();
         for volume in survey.volumes.values().flat_map(|volumes| volumes.values()) {
-            let is_over =
-                matches!(self.known.get(volume.key), Some(Known::Unused { .. } | Known::Damaged { .. }));
+            let is_over = match self.known.get(volume.key) {
+                Some(Known::Damaged { .. }) => true,
+                // The others of a group may need it, whatever is in it
+                Some(Known::Unused { .. }) => !survey.is_grouped(volume.key),
+                _ => false,
+            };
             if is_over || !volume.closed_ms.is_some_and(|closed_ms| self.is_old(closed_ms)) {
                 continue;
             }

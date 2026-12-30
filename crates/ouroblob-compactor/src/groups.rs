@@ -82,14 +82,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         group.volumes().map(|volume| self.volume_state(volume)).collect()
     }
 
-    /// Whether a volume of a group can't be read as a whole, but may have something that is
-    /// used, or restore it.
+    /// Whether a volume of a group can't be read as a whole. Also one of which nothing is used
+    /// is needed to restore the others.
     pub(crate) fn has_damaged(&self, group: &GroupRecord) -> bool {
-        let known = |volume| self.known.get(key(volume));
-        let is_damaged = |volume| matches!(known(volume), Some(Known::Damaged { is_unused: false, .. }));
-        // The catalog never lists parity
-        let has_none = |volume| matches!(known(volume), Some(Known::Damaged { .. }));
-        group.data.iter().any(is_damaged) || group.parity.iter().any(has_none)
+        group.volumes().any(|volume| matches!(self.known.get(key(volume)), Some(Known::Damaged { .. })))
     }
 
     fn volume_state(&self, volume: &GroupVolume) -> State {
