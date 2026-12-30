@@ -14,6 +14,7 @@ mod owner;
 mod part;
 mod record;
 mod record_catalog;
+mod record_groups;
 mod upload;
 
 pub use catalog::Catalog;
