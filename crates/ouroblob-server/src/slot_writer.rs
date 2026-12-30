@@ -15,7 +15,7 @@ use ouroblob_shelf::Error;
 use ouroblob_shelf::Reservation;
 use ouroblob_shelf::Shelf;
 use ouroblob_types::Offset;
-use ouroblob_types::ShelfId;
+use ouroblob_types::Uuid;
 
 use crate::closer::Closer;
 use crate::open_volume::OpenVolume;
@@ -37,10 +37,11 @@ pub(crate) struct SlotWriter {
     volume: RefCell<Option<Rc<OpenVolume>>>,
     /// Tells when the next volume is there, while it is being opened.
     opening: RefCell<Option<Opening>>,
-    /// The shelves that the node has.
-    shelves: RefCell<HashSet<ShelfId>>,
+    /// The disks of the shelves that the node has. Their ids can come back with others if
+    /// the cluster has lost its data.
+    shelves: RefCell<HashSet<Uuid>>,
     /// Those that it had, and has let go of.
-    gone: RefCell<HashSet<ShelfId>>,
+    gone: RefCell<HashSet<Uuid>>,
     /// None once the slot stops.
     closer: RefCell<Option<Closer>>,
 }
@@ -61,7 +62,7 @@ impl SlotWriter {
 
     /// Writes nothing more to the shelves that the node had, unless they are among these.
     pub(crate) fn set_shelves(&self, shelves: &[Shelf]) {
-        let shelves: HashSet<_> = shelves.iter().map(|shelf| shelf.info().id).collect();
+        let shelves: HashSet<_> = shelves.iter().map(|shelf| shelf.info().uuid).collect();
         let mut gone = self.gone.borrow_mut();
         gone.extend(self.shelves.replace(shelves.clone()));
         gone.retain(|shelf| !shelves.contains(shelf));
@@ -97,20 +98,22 @@ impl SlotWriter {
         let mut failures = 0;
         loop {
             let volume = self.volume_for(&chunk).await?;
-            let error = match volume.write(chunk.clone()).await {
+            let reason = match volume.write(chunk.clone()).await {
+                // Nobody finds it there any more
+                Ok(_) if self.gone.borrow().contains(&volume.shelf()) => "the shelf went away".to_owned(),
                 Ok(offset) => return Ok(offset),
                 Err(error @ Error::InvalidArgument { .. }) => {
                     return Err(Status::invalid_argument(error.to_string()));
                 }
-                Err(error) => error,
+                Err(error) => error.to_string(),
             };
             // It takes no more chunks. Only the first who finds out tells it.
             if self.volume.borrow_mut().take_if(|current| Rc::ptr_eq(current, &volume)).is_some() {
-                tracing::error!(%error, "can't write to the volume");
+                tracing::error!(error = reason, "can't write to the volume");
             }
             failures += 1;
             if failures == ATTEMPTS {
-                return Err(Status::unavailable(error.to_string()));
+                return Err(Status::unavailable(reason));
             }
         }
     }
@@ -164,16 +167,16 @@ impl SlotWriter {
         self.node.unbounded_send(request).map_err(|_| stopping())?;
         let reservation = answer.await.map_err(|_| stopping())?;
         let reservation = reservation.map_err(|error| Status::resource_exhausted(error.to_string()))?;
-        let shelf = reservation.shelf().info().id;
+        let (shelf, uuid) = (reservation.shelf().info().id, reservation.shelf().info().uuid);
         let volume = reservation.volume_create().await.map_err(|error| {
-            tracing::error!(%error, "can\x27t create a volume");
+            tracing::error!(%error, "can't create a volume");
             Status::unavailable(error.to_string())
         })?;
-        if self.gone.borrow().contains(&shelf) {
+        if self.gone.borrow().contains(&uuid) {
             return Err(Status::unavailable(format!("shelf {shelf} went away")));
         }
         let volumes = self.closer.borrow().as_ref().map(Closer::volumes);
-        Ok(OpenVolume::new(shelf, volume, volumes.ok_or_else(stopping)?))
+        Ok(OpenVolume::new(uuid, volume, volumes.ok_or_else(stopping)?))
     }
 }
 

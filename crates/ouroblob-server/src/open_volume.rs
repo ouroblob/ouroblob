@@ -7,7 +7,7 @@ use ouroblob_proto::WriteRequest;
 use ouroblob_shelf::Error;
 use ouroblob_shelf::Volume;
 use ouroblob_types::Offset;
-use ouroblob_types::ShelfId;
+use ouroblob_types::Uuid;
 
 /// About the most that a volume gets.
 const FULL: u64 = 256 << 20;
@@ -20,7 +20,8 @@ const MAX_AGE: Duration = Duration::from_secs(60 * 60);
 /// A volume that takes the chunks of a slot. It is closed once nobody uses it any more.
 #[derive(Debug)]
 pub(crate) struct OpenVolume {
-    shelf: ShelfId,
+    /// The UUID of its shelf.
+    shelf: Uuid,
     /// It is there until this is dropped.
     volume: Option<Volume>,
     /// Where it goes then.
@@ -34,14 +35,14 @@ pub(crate) struct OpenVolume {
 }
 
 impl OpenVolume {
-    pub(crate) fn new(shelf: ShelfId, volume: Volume, closer: UnboundedSender<Volume>) -> Self {
+    pub(crate) fn new(shelf: Uuid, volume: Volume, closer: UnboundedSender<Volume>) -> Self {
         let empty_len = volume.len();
         let (waiting, has_chunks_since) = (Cell::default(), Cell::default());
         Self { shelf, volume: Some(volume), closer, waiting, empty_len, has_chunks_since }
     }
 
-    /// Returns the shelf that has it.
-    pub(crate) fn shelf(&self) -> ShelfId {
+    /// Returns the UUID of the shelf that has it.
+    pub(crate) fn shelf(&self) -> Uuid {
         self.shelf
     }
 

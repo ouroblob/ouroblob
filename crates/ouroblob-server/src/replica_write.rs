@@ -19,6 +19,7 @@ use ouroblob_proto::replica::volume_write_response::Part as Answer;
 use ouroblob_shelf::DataWriter;
 use ouroblob_shelf::ParityWriter;
 use ouroblob_types::ShelfId;
+use ouroblob_types::Uuid;
 
 use crate::replica_service::status;
 use crate::replica_slot::ReplicaSlot;
@@ -53,10 +54,12 @@ struct VolumeWrite {
     state: State,
 }
 
+#[allow(clippy::large_enum_variant, reason = "there is only one for each call")]
 enum State {
     /// Nothing has come yet.
     New,
-    Open(ShelfId, Writer),
+    /// With the shelf that has the volume, and its UUID.
+    Open(ShelfId, Uuid, Writer),
     /// The last part has come.
     Ended,
 }
@@ -73,11 +76,11 @@ impl VolumeWrite {
             let part = self.part().await?;
             match (&mut self.state, part) {
                 (State::New, Part::Start(start)) => return self.start(start).await,
-                (State::Open(_, Writer::Data(writer)), Part::Chunk(chunk)) => {
+                (State::Open(_, _, Writer::Data(writer)), Part::Chunk(chunk)) => {
                     let offset = writer.write(chunk.owner, chunk.data, chunk.crc32c).await;
                     return Ok(Answer::Position(offset.map_err(|error| status(&error))?.position));
                 }
-                (State::Open(_, Writer::Parity(writer)), Part::Bytes(bytes)) => {
+                (State::Open(_, _, Writer::Parity(writer)), Part::Bytes(bytes)) => {
                     if crc32c::crc32c(&bytes.data) != bytes.crc32c {
                         return Err(Status::invalid_argument("the bytes don't match their CRC"));
                     }
@@ -97,10 +100,8 @@ impl VolumeWrite {
         };
         let part = part.map_err(|_| Status::deadline_exceeded("nothing has come for a minute"))??;
         let part = part.ok_or_else(|| Status::aborted("the stream has ended before the volume"))?;
-        if let State::Open(shelf, _) = &self.state
-            && self.slot.local().find(*shelf).is_none()
-        {
-            return Err(Status::unavailable(format!("shelf {shelf} went away")));
+        if let State::Open(shelf, uuid, _) = self.state {
+            check_shelf(self.slot.local(), shelf, uuid)?;
         }
         part.part.ok_or_else(|| Status::invalid_argument("a part is empty, or not known here"))
     }
@@ -112,7 +113,7 @@ impl VolumeWrite {
         }
         let avoid = start.avoid_shelves.into_iter().map(ShelfId::new).collect();
         let place = self.slot.local().place(start.length, avoid).await?;
-        let shelf = place.shelf().info().id;
+        let (shelf, uuid) = (place.shelf().info().id, place.shelf().info().uuid);
         let writer = match kind {
             replica::VolumeKind::Parity => place.parity_writer().await.map(Writer::Parity),
             _ => place.data_writer().await.map(Writer::Data),
@@ -122,18 +123,27 @@ impl VolumeWrite {
             Writer::Data(writer) => writer.id(),
             Writer::Parity(writer) => writer.id(),
         };
-        self.state = State::Open(shelf, writer);
+        self.state = State::Open(shelf, uuid, writer);
         Ok(Answer::Start(replica::VolumeId { shelf: shelf.get(), volume: volume.get() }))
     }
 
     async fn close(&mut self) -> Result<Answer, Status> {
-        let State::Open(_, writer) = mem::replace(&mut self.state, State::Ended) else {
+        let State::Open(shelf, uuid, writer) = mem::replace(&mut self.state, State::Ended) else {
             return Err(Status::internal("no volume is open"));
         };
         let closed = match writer {
             Writer::Data(writer) => writer.close().await,
             Writer::Parity(writer) => writer.close().await,
         };
-        Ok(Answer::ClosedLength(closed.map_err(|error| status(&error))?))
+        let length = closed.map_err(|error| status(&error))?;
+        // Nobody finds it there otherwise
+        check_shelf(self.slot.local(), shelf, uuid)?;
+        Ok(Answer::ClosedLength(length))
     }
+}
+
+/// Fails if the node has let go of a shelf, also if another one has its id now.
+fn check_shelf(slot: &ReplicaSlot, id: ShelfId, uuid: Uuid) -> Result<(), Status> {
+    let now = slot.find(id).map(|shelf| shelf.info().uuid);
+    if now == Some(uuid) { Ok(()) } else { Err(Status::unavailable(format!("shelf {id} went away"))) }
 }
