@@ -8,7 +8,6 @@ use std::time::Instant;
 
 use futures_util::future::join_all;
 use grpc_compio::client::Channel;
-use grpc_compio::client::Endpoint;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Error;
 use ouroblob_meta::Node;
@@ -103,6 +102,7 @@ impl<K: Cluster> Nodes<K> {
     /// Trusts the nodes that this trusts, instead of all.
     pub(crate) fn set_trust(&self, trust: Trust) {
         self.trust.replace(trust);
+        self.connections.borrow_mut().clear();
         self.replicas.borrow_mut().clear();
     }
 
@@ -227,7 +227,7 @@ impl<K: Cluster> Nodes<K> {
         if let Some(client) = replicas.get(&key) {
             return Some(client.clone());
         }
-        let channel = channel(address)?.interceptor(self.trust.borrow().caller(owner));
+        let channel = self.channel(address)?.interceptor(self.trust.borrow().caller(owner));
         let client = ReplicaClient::new(channel).max_decoding_message_size(MAX_MESSAGE);
         replicas.insert(key, client.clone());
         Some(client)
@@ -272,18 +272,17 @@ impl<K: Cluster> Nodes<K> {
         let mut connections = self.connections.borrow_mut();
         let address = &node.record.data_address;
         if !connections.contains_key(address) {
-            let client = OuroblobClient::new(channel(address)?).max_decoding_message_size(MAX_MESSAGE);
+            let client = OuroblobClient::new(self.channel(address)?).max_decoding_message_size(MAX_MESSAGE);
             connections.insert(address.clone(), client);
         }
         let client = connections[address].clone();
         Some(NodeClient { id: node.id, zone: node.record.zone.clone(), client })
     }
-}
 
-fn channel(address: &str) -> Option<Channel> {
-    let endpoint = Endpoint::from_shared(format!("http://{address}")).ok()?;
-    // Nodes are reached directly, whatever the environment says
-    Some(endpoint.connect_timeout(CONNECT_TIMEOUT).max_frame_size(MAX_FRAME).proxy(None).connect_lazy())
+    fn channel(&self, address: &str) -> Option<Channel> {
+        let endpoint = self.trust.borrow().endpoint(address).ok()?;
+        Some(endpoint.connect_timeout(CONNECT_TIMEOUT).max_frame_size(MAX_FRAME).connect_lazy())
+    }
 }
 
 #[cfg(test)]

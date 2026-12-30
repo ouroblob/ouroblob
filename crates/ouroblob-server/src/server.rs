@@ -12,6 +12,7 @@ use futures_util::future::join3;
 use futures_util::future::select;
 use grpc_compio::server::Slots;
 use grpc_compio::server::SlotsHandle;
+use grpc_compio::transport::ServerTransportSecurity;
 use ouroblob_meta::Meta;
 use ouroblob_metrics::Page;
 use ouroblob_node::Ctl;
@@ -94,27 +95,35 @@ struct Replicas {
 
 impl Server {
     /// Starts the slots of a node, and returns once all of them listen. They have no shelves
-    /// until [`run`](Self::run) gives them some. What it
-    /// does for other nodes, it does only for those that know a secret.
+    /// until [`run`](Self::run) gives them some. What it does for other nodes, it
+    /// does only for those that know a secret. With certificates, all who connect need one, too.
     ///
     /// # Errors
     ///
-    /// When the address can't be used, a thread can't be started, or others are to be served
-    /// and there is no secret to know them by.
+    /// When the address can't be used, a thread can't be started, the certificates are wrong, or
+    /// others are to be served and there is no secret to know them by.
     pub async fn start(options: ServerOptions, node: NodeId, trust: Trust) -> Result<Self, Error> {
         if options.internal_listen.is_some() && !trust.secrets().can_guard() {
             return Err(Error::NoSecret);
         }
+        if let Some(tls) = trust.server_tls() {
+            ServerTransportSecurity::new(tls)?;
+        }
+        let encrypted = trust.clone();
+        let builder = move || {
+            let builder = grpc_compio::server::Server::builder().http2_keepalive_interval(KEEPALIVE);
+            match encrypted.server_tls() {
+                Some(tls) => builder.tls_config(tls).expect("it was tried above"),
+                None => builder,
+            }
+        };
+        let internal_builder = builder.clone();
         let (sender, requests) = mpsc::unbounded();
         let slots = Slots::new("data", options.slots.get())
             .mailbox(move |slot| DataSlot::new(&slot, sender.clone(), options.sync))
             .add_server(move |slot| {
                 let service = OuroblobServer::new(Service { slot }).max_decoding_message_size(MAX_MESSAGE);
-                grpc_compio::server::Server::builder()
-                    .listen(options.listen)
-                    .http2_keepalive_interval(KEEPALIVE)
-                    .max_frame_size(MAX_FRAME)
-                    .add_service(service)
+                builder().listen(options.listen).max_frame_size(MAX_FRAME).add_service(service)
             })
             .serve();
         slots.ready().await?;
@@ -125,9 +134,8 @@ impl Server {
                     .mailbox(move |_| ReplicaSlot::new(sender.clone()))
                     .add_server(move |slot| {
                         let service = ReplicaServer::new(ReplicaService { slot });
-                        grpc_compio::server::Server::builder()
+                        internal_builder()
                             .listen(listen)
-                            .http2_keepalive_interval(KEEPALIVE)
                             .interceptor(trust.guard(node))
                             .add_service(service.max_decoding_message_size(MAX_MESSAGE))
                     })
