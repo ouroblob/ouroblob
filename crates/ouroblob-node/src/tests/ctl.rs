@@ -19,6 +19,7 @@ const SOON: Duration = Duration::from_secs(11);
 /// Enough to measure every shelf again.
 const MEASURED: Duration = Duration::from_secs(31);
 const EIO: i32 = 5;
+const ENOSPC: i32 = 28;
 
 /// Puts the disk with that UUID at `/disk<number>`.
 async fn plug_as(number: u32, uuid: u128) {
@@ -445,6 +446,35 @@ async fn test_a_shelf_is_measured_again_and_again() {
         assert_eq!(measured(&process, 0), stats);
         shelf.new_volume().await.expect("creates one");
     }
+}
+
+#[compio_sim::test]
+async fn test_a_shelf_that_cant_create_files_gets_no_volumes_until_it_can() {
+    let process = run(&MemoryStore::new(), &[1, 2]).await;
+    let shelf = process.ctl.shelves().remove(0);
+    let next_file_fails = |errno| {
+        simulated_disk().fail_at(1, errno, OpFilter::any().under("/disk1").kinds([DiskOp::Open]));
+    };
+    next_file_fails(ENOSPC);
+    assert!(shelf.new_volume().await.is_err(), "it is full");
+    let mut reserved = Vec::new();
+    assert_eq!(reserve(&process.ctl, &mut reserved, 3), [2, 2, 2]);
+    // The measurement finds no room either
+    next_file_fails(ENOSPC);
+    sleep(MEASURED).await;
+    assert_eq!(measured(&process, 0), ShelfStats { status: ShelfStatus::Full, ..measured(&process, 1) });
+    assert_eq!(reserve(&process.ctl, &mut reserved, 1), [2]);
+    sleep(MEASURED).await;
+    assert_eq!(measured(&process, 0).status, ShelfStatus::Online);
+    assert_eq!(reserve(&process.ctl, &mut reserved, 1), [1]);
+
+    // Failing is worse than full
+    next_file_fails(EIO);
+    assert!(shelf.new_volume().await.is_err(), "the disk fails");
+    next_file_fails(ENOSPC);
+    sleep(MEASURED).await;
+    assert!(shelf.full());
+    assert_eq!(measured(&process, 0).status, ShelfStatus::Failing);
 }
 
 #[compio_sim::test]
