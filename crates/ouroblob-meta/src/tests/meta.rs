@@ -69,6 +69,7 @@ macro_rules! meta_tests {
             test_a_claimed_node_is_refused_to_others
             test_one_of_two_that_race_for_a_claim_wins
             test_claims_go_away_when_their_owner_gives_them_up
+            test_closing_leaves_the_claims_of_others_alone
             test_stats_are_reported_by_the_owner_only
             test_a_shelf_is_found_once_it_is_registered
             test_a_setting_is_the_same_for_all
@@ -220,6 +221,25 @@ pub(crate) async fn test_claims_go_away_when_their_owner_gives_them_up(cluster: 
     other.claim_node(node, record("3")).await.expect("the node is free");
     other.claim_shelf(registered.id, other_node).await.expect("the shelf is free");
     assert_eq!(cluster.shelf(registered.id).await, Some(registered));
+}
+
+pub(crate) async fn test_closing_leaves_the_claims_of_others_alone(cluster: &impl Cluster) {
+    let (owner, other) = (cluster.join().await, cluster.join().await);
+    let (node, other_node) = (new_node(cluster), new_node(cluster));
+    let shelf = owner.register_shelf(new_shelf(cluster)).await.expect("registers it").id;
+    owner.claim_node(node, record("1")).await.expect("claims it");
+    owner.claim_shelf(shelf, node).await.expect("claims it");
+    owner.report_node(node, node_stats(1)).await.expect("has it");
+    owner.report_shelf(shelf, shelf_stats(1)).await.expect("has it");
+    assert!(other.claim_node(node, record("2")).await.is_err());
+    assert_shelf_claimed(other.claim_shelf(shelf, other_node).await, node);
+    for _ in 0..2 {
+        other.close().await.expect("closes, also when it has closed already");
+    }
+
+    assert_eq!(cluster.node(node).await, Some(record("1")));
+    assert_eq!(cluster.stats(node, shelf).await, (Some(node_stats(1)), Some(shelf_stats(1))));
+    assert_eq!(owner.claim_shelf(shelf, node).await.expect("has it still"), Claim::Kept);
 }
 
 fn node_stats(shelves: u32) -> NodeStats {

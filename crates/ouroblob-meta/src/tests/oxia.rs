@@ -189,3 +189,23 @@ async fn test_stats_have_the_session_of_their_claim() {
         }
     }
 }
+
+#[compio::test]
+#[ignore = "needs an Oxia server"]
+async fn test_a_process_that_lost_claims_closes_and_leaves_the_new_owner_alone() {
+    let cluster = OxiaCluster::connect().await;
+    let (old, new) = (connect_with_short_session().await, cluster.join().await);
+    let (taken, free) = (NodeId::new(cluster.unique()), NodeId::new(cluster.unique()));
+    for node in [taken, free] {
+        old.claim_node(node, NodeRecord::default()).await.expect("claims it");
+        old.report_node(node, NodeStats::default()).await.expect("has it");
+    }
+    outlive_short_sessions(&cluster, taken).await;
+    let record = NodeRecord { version: "new".into(), ..NodeRecord::default() };
+    new.claim_node(taken, record.clone()).await.expect("the node is free");
+    new.report_node(taken, NodeStats::default()).await.expect("has it");
+
+    old.close().await.expect("closes");
+    assert_eq!(cluster.node(taken).await, Some(record));
+    assert!(cluster.stats_of(&key::node_online(taken)).await.is_some());
+}
