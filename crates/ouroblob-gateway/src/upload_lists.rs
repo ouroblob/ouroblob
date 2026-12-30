@@ -86,3 +86,7 @@ fn write_who(xml: &mut Xml) {
     owner(xml);
     xml.text("StorageClass", "STANDARD");
 }
+
+#[cfg(test)]
+#[path = "tests/upload_lists.rs"]
+mod tests;
