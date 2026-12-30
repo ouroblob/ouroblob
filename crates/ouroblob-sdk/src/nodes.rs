@@ -19,9 +19,13 @@ use ouroblob_proto::replica::replica_client::ReplicaClient;
 use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
+use ouroblob_types::Stopwatch;
 
 /// How old the list of nodes may be.
 const LIST_AGE: Duration = Duration::from_secs(3);
+/// How old it may be when something is written. A shelf that no node has had for long counts
+/// as empty, so nothing more may come to it from those who don't know that.
+const MAX_LIST_AGE: Duration = Duration::from_secs(60);
 /// How long a node may take to accept a connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a failure of a node is remembered.
@@ -38,6 +42,8 @@ pub(crate) struct Nodes<K> {
     listed: Cell<Option<Instant>>,
     /// Why the list can't be read, since it was read last.
     problem: RefCell<Option<String>>,
+    /// Since when at least the list was right.
+    is_from: Cell<Option<Stopwatch>>,
     connections: RefCell<HashMap<String, OuroblobClient<Channel>>>,
     /// Those that are only used to restore chunks.
     replicas: RefCell<HashMap<String, ReplicaClient<Channel>>>,
@@ -82,6 +88,7 @@ impl<K: Cluster> Nodes<K> {
             list: RefCell::default(),
             listed: Cell::default(),
             problem: RefCell::default(),
+            is_from: Cell::default(),
             connections: RefCell::default(),
             replicas: RefCell::default(),
             failures: RefCell::default(),
@@ -90,27 +97,28 @@ impl<K: Cluster> Nodes<K> {
     }
 
     /// Asks for the nodes again if that was a while ago. It goes on with those it knows
-    /// while it asks, and if the store fails.
+    /// while it asks, and if the store fails, but not if they are too old to write to them.
     pub(crate) async fn refresh(&self) -> Result<(), Error> {
         if self.listed.get().is_some_and(|listed| listed.elapsed() < LIST_AGE) {
             return Ok(());
         }
-        let is_first = self.list.borrow().is_empty();
-        if !is_first {
+        let is_too_old = self.is_from.get().is_none_or(|from| from.elapsed() > MAX_LIST_AGE);
+        if !is_too_old {
             self.listed.set(Some(Instant::now()));
         }
+        let began = Stopwatch::start();
         let list = match self.cluster.node_list().await {
             Ok(list) => list,
-            Err(error) if is_first => return Err(error),
             Err(error) => {
                 // Once, as it asks again every few seconds
                 let reason = Some(error.to_string());
-                if self.problem.replace(reason.clone()) != reason {
+                if !self.list.borrow().is_empty() && self.problem.replace(reason.clone()) != reason {
                     tracing::warn!(%error, "goes on with the nodes that it knows, as it can't list them");
                 }
-                return Ok(());
+                return if is_too_old { Err(error) } else { Ok(()) };
             }
         };
+        self.is_from.set(Some(began));
         let is_known = |address: &str| list.iter().any(|node| node.record.data_address == address);
         self.connections.borrow_mut().retain(|address, _| is_known(address));
         let is_known = |address: &str| list.iter().any(|node| node.record.replica_address == address);
@@ -163,7 +171,10 @@ impl<K: Cluster> Nodes<K> {
     /// answer come first, then those in the zone of this client, and the others in a
     /// random order.
     pub(crate) async fn copies(&self, offsets: &[Offset]) -> Result<Vec<(NodeClient, Offset)>, Error> {
-        self.refresh().await?;
+        let refreshed = self.refresh().await;
+        if self.list.borrow().is_empty() {
+            refreshed?;
+        }
         let owners = join_all(offsets.iter().map(|offset| self.cluster.shelf_owner(offset.shelf))).await;
         let list = self.list.borrow();
         let mut copies = Vec::new();
