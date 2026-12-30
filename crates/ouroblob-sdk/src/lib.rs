@@ -18,7 +18,6 @@ mod object;
 mod object_reader;
 mod object_writer;
 mod read_plan;
-mod uploads;
 
 pub use buffer_budget::BufferBudget;
 pub use buffer_budget::memory;
