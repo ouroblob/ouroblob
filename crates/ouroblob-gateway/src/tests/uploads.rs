@@ -1,0 +1,85 @@
+use super::*;
+use crate::client::Client;
+
+/// Makes a bucket, and an upload whose URI is returned.
+async fn client() -> (Client, String) {
+    let client = Client::start().await;
+    client.send("PUT", "/bucket", &[], "");
+    let answer = client.send("POST", "/bucket/a?uploads", &[("x-amz-meta-a", "1")], "");
+    let uri = format!("/bucket/a?uploadId={}", answer.text("UploadId").expect("it is made"));
+    (client, uri)
+}
+
+fn put_part(client: &Client, upload: &str, number: &str, data: &str) -> String {
+    let answer = client.send("PUT", &format!("{upload}&partNumber={number}"), &[], data);
+    answer.header("etag").expect("it is written").to_owned()
+}
+
+fn document(parts: &[(u32, &str)]) -> String {
+    let part = |(number, etag)| format!("<Part><ETag>{etag}</ETag><PartNumber>{number}</PartNumber></Part>");
+    let parts: String = parts.iter().copied().map(part).collect();
+    format!("<CompleteMultipartUpload>{parts}</CompleteMultipartUpload>")
+}
+
+#[test]
+fn test_the_etag_of_parts() {
+    // What `printf 1 | md5sum` and `printf 2 | md5sum` say
+    let part = |number, etag: &str| PartId { number, etag: etag.to_owned() };
+    let parts = [part(1, "c4ca4238a0b923820dcc509a6f75849b"), part(5, "c81e728d9d4c2f636f067f89cc14862c")];
+    assert_eq!(etag_of_parts(&parts).as_deref(), Some("62be021ce84139205cdaf464abcd82ff-2"));
+    assert_eq!(etag_of_parts(&[part(1, "x")]), None);
+}
+
+#[compio::test]
+async fn test_parts_become_an_object() {
+    let (client, upload) = client().await;
+    let first = "1".repeat(5 << 20);
+    let last = put_part(&client, &upload, "7", "end");
+    let first_etag = put_part(&client, &upload, "2", &first);
+    put_part(&client, &upload, "9", "not wanted");
+    assert_eq!(client.send("GET", "/bucket/a", &[], "").status, 404);
+    let parts = document(&[(2, &first_etag), (7, &last)]);
+    let wrong_size = [("x-amz-mp-object-size", "3")];
+    assert_eq!(client.send("POST", &upload, &wrong_size, &parts).error(), (400, "InvalidRequest"));
+    let answer = client.send("POST", &upload, &[("if-none-match", "*")], &parts);
+    assert_eq!((answer.status, answer.text("Key")), (200, Some("a")), "{}", answer.body);
+    assert_eq!(answer.text("Location"), Some("http://localhost/bucket/a"));
+    let object = client.send("GET", "/bucket/a", &[], "");
+    assert_eq!(object.body, first + "end");
+    assert!(object.header("etag").is_some_and(|etag| etag.ends_with("-2\"")));
+    assert_eq!(object.header("x-amz-meta-a"), Some("1"));
+    assert_eq!(client.send("POST", &upload, &[], &parts).error(), (404, "NoSuchUpload"));
+}
+
+#[compio::test]
+async fn test_wrong_parts() {
+    let (client, upload) = client().await;
+    let (one, two) = (put_part(&client, &upload, "1", "1"), put_part(&client, &upload, "2", "2"));
+    for (parts, code) in [
+        (document(&[]), "MalformedXML"),
+        (document(&[(2, &two), (1, &one)]), "InvalidPartOrder"),
+        (document(&[(1, &one), (1, &one)]), "InvalidPartOrder"),
+        (document(&[(1, &two)]), "InvalidPart"),
+        (document(&[(3, &one)]), "InvalidPart"),
+        (document(&[(1, &one), (2, &two)]), "EntityTooSmall"),
+    ] {
+        assert_eq!(client.send("POST", &upload, &[], &parts).error(), (400, code), "{parts}");
+    }
+    for number in ["", "0", "10001", "x"] {
+        let answer = client.send("PUT", &format!("{upload}&partNumber={number}"), &[], "");
+        assert_eq!(answer.error(), (400, "InvalidArgument"), "{number}");
+    }
+    let complete = client.send("POST", &upload, &[], &document(&[(1, &one)]));
+    assert_eq!(complete.status, 200, "the last part may be small");
+}
+
+#[compio::test]
+async fn test_an_upload_is_given_up() {
+    let (client, upload) = client().await;
+    assert_eq!(client.send("DELETE", "/bucket", &[], "").error(), (409, "BucketNotEmpty"));
+    assert_eq!(client.send("DELETE", &upload, &[], "").status, 204);
+    assert_eq!(client.send("DELETE", &upload, &[], "").error(), (404, "NoSuchUpload"));
+    let answer = client.send("PUT", &format!("{upload}&partNumber=1"), &[], "1");
+    assert_eq!(answer.error(), (404, "NoSuchUpload"));
+    assert_eq!(client.send("DELETE", "/bucket", &[], "").status, 204);
+}

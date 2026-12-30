@@ -151,3 +151,7 @@ fn etag_of_parts(parts: &[PartId]) -> Option<String> {
     }
     Some(format!("{}-{}", hex(hash.finalize()), parts.len()))
 }
+
+#[cfg(test)]
+#[path = "tests/uploads.rs"]
+mod tests;
