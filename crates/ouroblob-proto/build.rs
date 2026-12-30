@@ -3,7 +3,7 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The data is handed on without a copy
     grpc_compio_build::configure()
-        .bytes(".ouroblob.v1")
-        .compile_protos(&["proto/ouroblob.proto"], &["proto"])?;
+        .bytes(".ouroblob")
+        .compile_protos(&["proto/ouroblob.proto", "proto/replica.proto"], &["proto"])?;
     Ok(())
 }

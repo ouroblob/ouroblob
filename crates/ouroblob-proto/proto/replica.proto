@@ -1,0 +1,136 @@
+// What nodes do for the program that moves and repairs data, and for readers
+// when a disk is gone. Users don't need it, so it has an address of its own.
+// The numbers of the fields must never change.
+
+syntax = "proto3";
+
+package ouroblob.replica.v1;
+
+service Replica {
+  // Lists the volumes of a shelf.
+  rpc VolumeList(VolumeListRequest) returns (stream Volume);
+
+  // Lists the chunks of a volume that nobody writes to any more, in their order.
+  rpc ChunkList(ChunkListRequest) returns (stream Chunk);
+
+  // Moves a volume to the trash. One that is gone already is fine.
+  rpc VolumeDelete(VolumeDeleteRequest) returns (VolumeDeleteResponse);
+
+  // Writes a whole new volume, past the cache of the system. It is there, and on
+  // disk, only once the response says so: if the stream ends early, nothing stays.
+  rpc VolumeWrite(stream VolumeWriteRequest) returns (stream VolumeWriteResponse);
+
+  // Reads the bytes of a closed volume as they are, past the cache of the system.
+  // Behind its end there are zeros.
+  rpc VolumeRead(VolumeReadRequest) returns (stream VolumeReadResponse);
+}
+
+message VolumeId {
+  uint64 shelf = 1;
+  uint64 volume = 2;
+}
+
+enum VolumeKind {
+  VOLUME_KIND_UNSET = 0;
+  // It has chunks.
+  VOLUME_KIND_DATA = 1;
+  // It has what restores other volumes of its group.
+  VOLUME_KIND_PARITY = 2;
+}
+
+message VolumeListRequest {
+  uint64 shelf = 1;
+}
+
+message Volume {
+  VolumeId id = 1;
+  VolumeKind kind = 2;
+  // The size of its file.
+  uint64 length = 3;
+  // Whether nobody writes to it any more.
+  bool closed = 4;
+  // Since when, in milliseconds since 1970.
+  uint64 closed_ms = 5;
+}
+
+message ChunkListRequest {
+  VolumeId id = 1;
+}
+
+message Chunk {
+  oneof result {
+    ChunkInfo chunk = 1;
+    // Something between two chunks can't be read or understood. What was there
+    // must count as used.
+    string damaged = 2;
+  }
+}
+
+message ChunkInfo {
+  uint64 position = 1;
+  uint32 length = 2;
+  bytes owner = 3;
+}
+
+message VolumeDeleteRequest {
+  VolumeId id = 1;
+}
+
+message VolumeDeleteResponse {}
+
+message VolumeWriteRequest {
+  oneof part {
+    // The first message.
+    VolumeWriteStart start = 1;
+    // One chunk, for a volume with data.
+    WriteChunk chunk = 2;
+    // The next bytes, for a volume with parity.
+    WriteBytes bytes = 3;
+    // The last message: closes the volume.
+    VolumeWriteEnd end = 4;
+  }
+}
+
+message VolumeWriteStart {
+  VolumeKind kind = 1;
+  // About how large it will be, to find a shelf with room.
+  uint64 length = 2;
+  // Shelves that must not have it.
+  repeated uint64 avoid_shelves = 3;
+}
+
+message WriteChunk {
+  bytes owner = 1;
+  bytes data = 2;
+  fixed32 crc32c = 3;
+}
+
+message WriteBytes {
+  bytes data = 1;
+  fixed32 crc32c = 2;
+}
+
+message VolumeWriteEnd {}
+
+message VolumeWriteResponse {
+  oneof part {
+    // The first message: where the volume will be.
+    VolumeId start = 1;
+    // Where a chunk is, in the order of the chunks. It counts only once the
+    // volume is closed.
+    uint64 position = 2;
+    // The last message: the volume is closed and on disk, with this size.
+    uint64 closed_length = 3;
+  }
+}
+
+message VolumeReadRequest {
+  VolumeId id = 1;
+  uint64 start = 2;
+  uint64 length = 3;
+}
+
+message VolumeReadResponse {
+  bytes data = 1;
+  fixed32 crc32c = 2;
+}

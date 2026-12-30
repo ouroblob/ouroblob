@@ -3,6 +3,12 @@
 
 grpc_compio::include_proto!("ouroblob.v1");
 
+/// What nodes do for the program that moves and repairs data: see
+/// `proto/replica.proto`.
+pub mod replica {
+    grpc_compio::include_proto!("ouroblob.replica.v1");
+}
+
 /// The most data that a chunk can have.
 pub const MAX_CHUNK: usize = 8 << 20;
 
