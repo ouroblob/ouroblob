@@ -54,11 +54,11 @@ pub enum StoreError {
 #[allow(async_fn_in_trait, reason = "it is used on one thread, so its futures need no Send")]
 pub trait Store: 'static {
     /// Writes an object.
-    type ObjectWriter: ObjectWriter;
+    type ObjectWriter: Writer<Written = Object>;
     /// Reads an object.
     type ObjectReader: ObjectReader;
     /// Writes a part of an upload.
-    type PartWriter: PartWriter;
+    type PartWriter: Writer<Written = Part>;
 
     /// Makes a bucket. If there is one, it stays, and that is an error.
     async fn bucket_create(&self, bucket: &str) -> Result<(), StoreError>;
@@ -135,24 +135,17 @@ pub trait Store: 'static {
     async fn part_list(&self, upload: &Upload, after: u32, limit: usize) -> Result<PartList, StoreError>;
 }
 
-/// Writes an object, which exists only once this is closed. If it is dropped before,
-/// nothing is left.
+/// Writes an object or a part, which exists only once this is closed. If it is dropped
+/// before, nothing is left.
 #[allow(async_fn_in_trait, reason = "it is used on one thread, so its futures need no Send")]
-pub trait ObjectWriter {
-    /// Adds data to the end.
-    async fn write(&mut self, data: Bytes) -> Result<(), StoreError>;
-    /// Makes the object exist, if the condition is true.
-    async fn close(self, etag: String) -> Result<Object, StoreError>;
-}
+pub trait Writer {
+    /// What exists then.
+    type Written;
 
-/// Writes a part, which exists only once this is closed. If it is dropped before,
-/// nothing is left.
-#[allow(async_fn_in_trait, reason = "it is used on one thread, so its futures need no Send")]
-pub trait PartWriter {
     /// Adds data to the end.
     async fn write(&mut self, data: Bytes) -> Result<(), StoreError>;
-    /// Makes the part exist.
-    async fn close(self, etag: String) -> Result<Part, StoreError>;
+    /// Makes it exist, if the condition is true.
+    async fn close(self, etag: String) -> Result<Self::Written, StoreError>;
 }
 
 /// Reads an object, or a range of it.

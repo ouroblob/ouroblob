@@ -51,10 +51,9 @@ pub use options::AccessKey;
 pub use options::ServerOptions;
 pub use server::Server;
 pub use store::ObjectReader;
-pub use store::ObjectWriter;
-pub use store::PartWriter;
 pub use store::Store;
 pub use store::StoreError;
+pub use store::Writer;
 
 #[cfg(test)]
 #[path = "tests/client.rs"]

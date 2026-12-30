@@ -14,17 +14,16 @@ use crate::Object;
 use crate::ObjectEntry;
 use crate::ObjectList;
 use crate::ObjectReader;
-use crate::ObjectWriter;
 use crate::Part;
 use crate::PartId;
 use crate::PartList;
-use crate::PartWriter;
 use crate::Range;
 use crate::Store;
 use crate::StoreError;
 use crate::Upload;
 use crate::UploadEntry;
 use crate::UploadList;
+use crate::Writer;
 use crate::WriterOptions;
 
 /// A store in memory, for tests. Clones are the same store.
@@ -311,7 +310,9 @@ pub struct MemoryObjectWriter {
     data: Vec<Bytes>,
 }
 
-impl ObjectWriter for MemoryObjectWriter {
+impl Writer for MemoryObjectWriter {
+    type Written = Object;
+
     async fn write(&mut self, data: Bytes) -> Result<(), StoreError> {
         self.data.push(data);
         Ok(())
@@ -334,7 +335,9 @@ pub struct MemoryPartWriter {
     data: Vec<Bytes>,
 }
 
-impl PartWriter for MemoryPartWriter {
+impl Writer for MemoryPartWriter {
+    type Written = Part;
+
     async fn write(&mut self, data: Bytes) -> Result<(), StoreError> {
         self.data.push(data);
         Ok(())
