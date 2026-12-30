@@ -13,6 +13,7 @@ use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
 
 use crate::Error;
+use crate::buffer_budget::Buffers;
 use crate::chunk_restore::chunk_restore;
 use crate::copy_reader::copy_read;
 use crate::health::Health;
@@ -28,6 +29,8 @@ const PAUSE: Duration = Duration::from_millis(200);
 #[derive(Debug)]
 pub(crate) struct ChunkReader {
     pieces: mpsc::UnboundedReceiver<Result<Bytes, Error>>,
+    /// What the bytes take that nobody has taken yet.
+    buffers: Buffers,
     _task: JoinHandle<()>,
 }
 
@@ -36,6 +39,7 @@ impl ChunkReader {
         catalog: Rc<C>,
         nodes: Rc<Nodes<K>>,
         read: PlannedRead,
+        buffers: Buffers,
     ) -> Self {
         let (sender, pieces) = mpsc::unbounded();
         let task = spawn(async move {
@@ -44,12 +48,14 @@ impl ChunkReader {
                 _ = sender.unbounded_send(Err(error));
             }
         });
-        Self { pieces, _task: task }
+        Self { pieces, buffers, _task: task }
     }
 
     /// Returns the next bytes, or nothing after the last ones.
     pub(crate) async fn next(&mut self) -> Result<Option<Bytes>, Error> {
-        self.pieces.next().await.transpose()
+        let piece = self.pieces.next().await.transpose()?;
+        self.buffers.shrink(piece.as_ref().map_or(0, |piece| piece.len() as u64));
+        Ok(piece)
     }
 }
 

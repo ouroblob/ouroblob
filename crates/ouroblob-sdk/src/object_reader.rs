@@ -2,8 +2,10 @@ use std::collections::VecDeque;
 use std::mem::replace;
 
 use bytes::Bytes;
+use futures_util::FutureExt;
 use ouroblob_catalog::Catalog;
 use ouroblob_meta::Cluster;
+use ouroblob_proto::MAX_CHUNK;
 
 use crate::Client;
 use crate::Error;
@@ -12,8 +14,12 @@ use crate::ReaderOptions;
 use crate::chunk_reader::ChunkReader;
 use crate::read_plan::ReadPlan;
 
-/// How many chunks to read at once.
-const MAX_READING: usize = 4;
+/// How much is read at once at first, and always at least.
+const PIECE: u64 = 1 << 20;
+/// How far to read ahead at first.
+const MIN_AHEAD: u64 = 2 * PIECE;
+/// How far to read ahead at most.
+const MAX_AHEAD: u64 = 4 * MAX_CHUNK as u64;
 
 /// Reads an object, or a range of it. It goes on with the same object also if that is
 /// replaced meanwhile.
@@ -23,6 +29,12 @@ pub struct ObjectReader<C, K> {
     object: Object,
     plan: ReadPlan,
     reading: VecDeque<ChunkReader>,
+    /// How far to read ahead now.
+    ahead: u64,
+    /// How many bytes the caller hasn't taken yet of what is being read, and how many it
+    /// has.
+    untaken: u64,
+    taken: u64,
     has_failed: bool,
 }
 
@@ -47,9 +59,17 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Client<C, K> {
                 Some(range) => range.resolve(size).ok_or(Error::OutsideRange { size })?,
             };
             if let Some(plan) = ReadPlan::new(&*self.catalog, bucket, name, &record, range).await? {
-                let reading = VecDeque::with_capacity(MAX_READING);
                 let (client, object) = (self.clone(), record.into());
-                return Ok(ObjectReader { client, object, plan, reading, has_failed: false });
+                return Ok(ObjectReader {
+                    client,
+                    object,
+                    plan,
+                    reading: VecDeque::new(),
+                    ahead: MIN_AHEAD,
+                    untaken: 0,
+                    taken: 0,
+                    has_failed: false,
+                });
             }
             // Another one is there now, or none
             let last = replace(&mut record, self.object_find(bucket, name).await?);
@@ -83,17 +103,50 @@ impl<C: Catalog + 'static, K: Cluster + 'static> ObjectReader<C, K> {
 
     async fn read_next(&mut self) -> Result<Option<Bytes>, Error> {
         loop {
-            while self.reading.len() < MAX_READING
-                && let Some(read) = self.plan.next()
-            {
-                let (catalog, nodes) = (self.client.catalog.clone(), self.client.nodes.clone());
-                self.reading.push_back(ChunkReader::start(catalog, nodes, read));
-            }
+            self.read_ahead();
             let Some(chunk) = self.reading.front_mut() else { return Ok(None) };
-            if let Some(piece) = chunk.next().await? {
+            let piece = match chunk.next().now_or_never() {
+                Some(piece) => piece?,
+                None => {
+                    // The caller is faster than the nodes. One that takes little gets no
+                    // more than that ahead
+                    let ahead = self.ahead.max(self.taken).min(2 * self.ahead);
+                    self.ahead = ahead.min(MAX_AHEAD);
+                    self.read_ahead();
+                    self.reading.front_mut().expect("it was there").next().await?
+                }
+            };
+            if let Some(piece) = piece {
+                self.untaken -= piece.len() as u64;
+                self.taken += piece.len() as u64;
                 return Ok(Some(piece));
             }
             self.reading.pop_front();
+        }
+    }
+
+    /// Starts to read what comes next, as far as the budget allows it, but always one
+    /// piece. Everything that is asked for is taken from the nodes at once: they share
+    /// a connection with others, who would have to wait for it.
+    fn read_ahead(&mut self) {
+        let size = (self.ahead / 4).clamp(PIECE, MAX_CHUNK as u64);
+        while let Some(mut length) = self.plan.next_length(size) {
+            let is_needed = self.reading.is_empty();
+            if !is_needed && self.untaken + length > self.ahead {
+                return;
+            }
+            let buffers = match self.client.buffers.try_take(length) {
+                Some(buffers) => buffers,
+                None if is_needed => {
+                    length = length.min(PIECE);
+                    self.client.buffers.take(length)
+                }
+                None => return,
+            };
+            let Some(read) = self.plan.next(length) else { return };
+            let (catalog, nodes) = (self.client.catalog.clone(), self.client.nodes.clone());
+            self.reading.push_back(ChunkReader::start(catalog, nodes, read, buffers));
+            self.untaken += length;
         }
     }
 }

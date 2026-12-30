@@ -7,6 +7,7 @@ use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
 
 use crate::Bucket;
+use crate::BufferBudget;
 use crate::Error;
 use crate::Object;
 use crate::ObjectList;
@@ -19,11 +20,12 @@ use crate::nodes::Nodes;
 pub struct Client<C, K> {
     pub(crate) catalog: Rc<C>,
     pub(crate) nodes: Rc<Nodes<K>>,
+    pub(crate) buffers: BufferBudget,
 }
 
 impl<C, K> Clone for Client<C, K> {
     fn clone(&self) -> Self {
-        Self { catalog: self.catalog.clone(), nodes: self.nodes.clone() }
+        Self { catalog: self.catalog.clone(), nodes: self.nodes.clone(), buffers: self.buffers.clone() }
     }
 }
 
@@ -31,7 +33,14 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
     /// Makes a client of this catalog and these nodes. It reads from nodes in `zone` if it
     /// can, unless that is empty.
     pub fn new(catalog: C, cluster: K, zone: &str) -> Self {
-        Self { catalog: Rc::new(catalog), nodes: Rc::new(Nodes::new(cluster, zone.to_owned())) }
+        let nodes = Rc::new(Nodes::new(cluster, zone.to_owned()));
+        Self { catalog: Rc::new(catalog), nodes, buffers: BufferBudget::default() }
+    }
+
+    /// Uses this budget for what is read ahead and not stored yet. Without this, each new
+    /// client has a default one for itself.
+    pub fn with_buffers(self, buffers: BufferBudget) -> Self {
+        Self { buffers, ..self }
     }
 
     /// Creates a bucket.

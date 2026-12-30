@@ -21,7 +21,7 @@ const LOOKUPS: usize = 128;
 const MAX_CACHED: usize = 100;
 
 /// Some bytes of a chunk.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct PlannedRead {
     /// The record that lists the chunk, and the place of the chunk in its list.
     pub(crate) source: Rc<ChunkSource>,
@@ -71,14 +71,29 @@ impl ReadPlan {
         }
     }
 
-    /// Returns what to read next.
-    pub(crate) fn next(&mut self) -> Option<PlannedRead> {
+    /// Returns how many bytes can be read next at once, up to `max`, or nothing at the
+    /// end.
+    pub(crate) fn next_length(&mut self, max: u64) -> Option<u64> {
         while self.chunks.is_empty()
             && let Some((source, chunks, range)) = self.parts.pop_front()
         {
             self.chunks = plan(source, chunks, range);
         }
-        self.chunks.pop_front()
+        let range = &self.chunks.front()?.range;
+        Some(max.min(range.end - range.start))
+    }
+
+    /// Returns what to read next, up to so many bytes.
+    pub(crate) fn next(&mut self, length: u64) -> Option<PlannedRead> {
+        let length = self.next_length(length)?;
+        let first = self.chunks.front_mut()?;
+        let end = first.range.start + length;
+        if end == first.range.end {
+            return self.chunks.pop_front();
+        }
+        let range = first.range.start..end;
+        first.range.start = end;
+        Some(PlannedRead { range, ..first.clone() })
     }
 }
 
