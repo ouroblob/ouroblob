@@ -545,6 +545,56 @@ async fn test_each_directory_is_a_shelf_and_nothing_else() {
     }
 }
 
+/// The operations that write in `/ouroblob/disk1`.
+fn writes() -> u64 {
+    let kinds = [DiskOp::Open, DiskOp::Write, DiskOp::Mkdir, DiskOp::Unlink, DiskOp::Sync];
+    simulated_disk().ops(&OpFilter::any().under(dir(1)).kinds(kinds))
+}
+
+#[compio_sim::test]
+async fn test_a_directory_must_be_a_mount_point() {
+    let store = MemoryStore::new();
+    // First for a new disk, and then for a known one
+    for known in [false, true] {
+        for (kind, told) in [("ssd false", true), ("ssd what", false)] {
+            plug_disk(1, 1, kind).await;
+            let before = writes();
+            let (meta, ctl) = start(&store).await;
+            let (path, error) = only_problem(&ctl);
+            assert_eq!(path, dir(1));
+            assert!(error.to_string().contains("/ouroblob/disk1 is"), "{error}");
+            match &*error {
+                Error::NotMounted { .. } => assert!(told),
+                Error::UnknownMount { .. } => assert!(!told),
+                error => panic!("{error}"),
+            }
+            assert_eq!(writes(), before, "it was used");
+            assert_eq!(meta.find_shelf(Uuid::from_u128(1)).await.expect("reads it").is_some(), known);
+            meta.end_session();
+        }
+        let process = run_as_it_is(&store).await;
+        plug(1).await;
+        sleep(SOON).await;
+        assert_eq!(ids(&process.ctl), [1]);
+        stop(process).await.expect("stops");
+    }
+}
+
+#[compio_sim::test]
+async fn test_a_directory_may_be_unmounted_if_the_options_say_so() {
+    for kind in ["ssd false", "ssd what"] {
+        plug_disk(1, 7, kind).await;
+        plug_disk(2, 7, kind).await;
+        let options = NodeOptions { allow_unmounted: true, ..options() };
+        let ctl = Ctl::start(MemoryStore::new().connect(), options).await.expect("starts");
+        assert_eq!(ids(&ctl), [1]);
+        let (path, error) = only_problem(&ctl);
+        assert!(path == dir(2) && matches!(*error, Error::SameDisk { .. }), "{error}");
+        unplug(2).await;
+        compio::fs::rename("/unplugged", format!("/old-{kind}")).await.expect("moves it");
+    }
+}
+
 /// Mounts something over `/ouroblob`, or takes it away again.
 async fn cover(covered: bool) {
     if covered {
