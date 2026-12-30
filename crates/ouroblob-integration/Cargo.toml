@@ -16,8 +16,13 @@ bytes.workspace = true
 compio-dst = { workspace = true, features = ["time"] }
 compio-sim.workspace = true
 crc32c.workspace = true
+futures-channel.workspace = true
+futures-util.workspace = true
+grpc-compio.workspace = true
 ouroblob-meta.workspace = true
 ouroblob-node.workspace = true
+ouroblob-proto.workspace = true
+ouroblob-server.workspace = true
 ouroblob-shelf.workspace = true
 ouroblob-types.workspace = true
 

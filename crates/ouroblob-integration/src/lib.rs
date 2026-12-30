@@ -19,6 +19,8 @@ mod scene_disk;
 #[cfg(compio_sim)]
 mod scene_writer;
 #[cfg(compio_sim)]
+mod server_process;
+#[cfg(compio_sim)]
 mod synced;
 
 #[cfg(compio_sim)]
@@ -41,5 +43,7 @@ pub use remote_meta::RemoteMeta;
 pub use scene::Scene;
 #[cfg(compio_sim)]
 pub use scene_disk::SceneDisk;
+#[cfg(compio_sim)]
+pub use server_process::ServerProcess;
 #[cfg(compio_sim)]
 pub use synced::Synced;
