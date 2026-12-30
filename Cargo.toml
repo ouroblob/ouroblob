@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ouroblob-cli", "crates/ouroblob-integration", "crates/ouroblob-meta", "crates/ouroblob-node", "crates/ouroblob-shelf", "crates/ouroblob-test-oxia", "crates/ouroblob-types"]
+members = ["crates/ouroblob-cli", "crates/ouroblob-integration", "crates/ouroblob-meta", "crates/ouroblob-node", "crates/ouroblob-proto", "crates/ouroblob-shelf", "crates/ouroblob-test-oxia", "crates/ouroblob-types"]
 
 [workspace.package]
 version = "0.0.1"
@@ -14,6 +14,7 @@ repository = "https://github.com/ouroblob/ouroblob"
 [workspace.dependencies]
 ouroblob-meta = { path = "crates/ouroblob-meta" }
 ouroblob-node = { path = "crates/ouroblob-node" }
+ouroblob-proto = { path = "crates/ouroblob-proto" }
 ouroblob-shelf = { path = "crates/ouroblob-shelf" }
 ouroblob-test-oxia = { path = "crates/ouroblob-test-oxia" }
 ouroblob-types = { path = "crates/ouroblob-types" }
@@ -27,9 +28,11 @@ compio-sim = "0.4.12"
 crc32c = "0.6"
 futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false }
+grpc-compio = "0.14"
+grpc-compio-build = "0.14"
 lru = "0.19"
 oxia-client = "0.3.1"
-prost = { version = "0.13", default-features = false, features = ["derive", "std"] }
+prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
 rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"

@@ -1,0 +1,11 @@
+//! The protocol between a node of ouroblob and its clients: see
+//! `proto/ouroblob.proto`.
+
+grpc_compio::include_proto!("ouroblob.v1");
+
+/// The most data that a chunk can have.
+pub const MAX_CHUNK: usize = 8 << 20;
+
+/// What a server and a client must accept as one message: a whole chunk, with
+/// its owner.
+pub const MAX_MESSAGE: usize = MAX_CHUNK + (64 << 10);

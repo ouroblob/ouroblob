@@ -1,0 +1,53 @@
+// What a node does for its clients. It only knows chunks, and neither buckets
+// nor objects. The numbers of the fields must never change.
+
+syntax = "proto3";
+
+package ouroblob.v1;
+
+service Ouroblob {
+  // Writes chunks. Each gets an ack once it is on disk, in the order of the
+  // requests.
+  //
+  // If one fails, the stream ends with the reason, and those without an ack have
+  // to be written again, here or on another node. A chunk that is written twice
+  // is just unused space.
+  rpc Write(stream WriteRequest) returns (stream WriteAck);
+
+  // Reads a chunk, or a part of it. Large ones come in several pieces.
+  rpc Read(ReadRequest) returns (stream ReadResponse);
+}
+
+// Where a chunk is. It never changes.
+message Offset {
+  uint64 shelf = 1;
+  uint64 volume = 2;
+  uint64 position = 3;
+}
+
+message WriteRequest {
+  // A whole chunk, of up to 8 MiB.
+  bytes data = 1;
+  // Whose it is: the key of the record that refers to it. Up to 4096 bytes.
+  bytes owner = 2;
+  // The CRC32C of the data.
+  fixed32 crc32c = 3;
+}
+
+message WriteAck {
+  Offset offset = 1;
+}
+
+message ReadRequest {
+  Offset offset = 1;
+  // The first byte to read of the chunk.
+  uint64 start = 2;
+  // How many bytes, or 0 for all up to the end of the chunk.
+  uint64 length = 3;
+}
+
+message ReadResponse {
+  bytes data = 1;
+  // The CRC32C of the data in this message.
+  fixed32 crc32c = 2;
+}

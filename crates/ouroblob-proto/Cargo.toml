@@ -1,0 +1,20 @@
+[package]
+name = "ouroblob-proto"
+description = "The protocol between a node of ouroblob and its clients"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(compio_sim)"] }
+
+[dependencies]
+bytes.workspace = true
+grpc-compio.workspace = true
+prost.workspace = true
+
+[build-dependencies]
+grpc-compio-build.workspace = true

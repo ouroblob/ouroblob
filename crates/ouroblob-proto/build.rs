@@ -1,0 +1,9 @@
+//! Generates the messages, the client and the server from the proto file.
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // The data is handed on without a copy
+    grpc_compio_build::configure()
+        .bytes(".ouroblob.v1")
+        .compile_protos(&["proto/ouroblob.proto"], &["proto"])?;
+    Ok(())
+}
