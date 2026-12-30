@@ -2,6 +2,8 @@
 mod address;
 mod answer;
 mod auth;
+#[allow(dead_code, reason = "what uses it is still to come")]
+mod background;
 mod body;
 mod bucket_settings;
 mod buckets;
@@ -33,6 +35,8 @@ mod sdk_object;
 mod sdk_store;
 mod server;
 mod signature;
+#[allow(dead_code, reason = "what uses it is still to come")]
+mod steady_writer;
 mod store;
 mod stream;
 mod sum;
