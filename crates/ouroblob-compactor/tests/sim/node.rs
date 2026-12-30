@@ -124,6 +124,23 @@ impl Node {
     /// Ends the process as a power cut does: any pages can be lost that were written less than
     /// [`FLUSH`] ago and that nobody has put on disk. Others may be there.
     pub async fn cut_power(&self) {
+        let pages = |rest: &mut Vec<u8>| {
+            if chance(0.5) {
+                rest.truncate(below(rest.len() as u64 + 1) as usize);
+            }
+            rest.chunks_mut(PAGE).filter(|_| chance(0.5)).for_each(|page| page.fill(0));
+        };
+        self.cut_power_with(pages).await;
+    }
+
+    /// Like [`cut_power`](Self::cut_power), but all of these pages are lost, and the file ends
+    /// before them. Nothing in it tells that.
+    pub async fn cut_short(&self) {
+        self.cut_power_with(Vec::clear).await;
+    }
+
+    /// Ends the process, and changes what was not on disk.
+    async fn cut_power_with(&self, change: impl Fn(&mut Vec<u8>)) {
         self.kill();
         let mut durable = self.synced.get();
         for (at, end) in self.unsynced.take() {
@@ -135,14 +152,9 @@ impl Node {
         let path = format!("{}/volumes/{left}.vol", self.dir());
         let mut content = compio::fs::read(&path).await.expect("reads it");
         let first = (durable as usize).next_multiple_of(PAGE).min(content.len());
-        if chance(0.5) {
-            content.truncate(first + below((content.len() - first) as u64 + 1) as usize);
-        }
-        for page in content[first..].chunks_mut(PAGE) {
-            if chance(0.5) {
-                page.fill(0);
-            }
-        }
+        let mut rest = content.split_off(first);
+        change(&mut rest);
+        content.extend(rest);
         compio::fs::write(&path, content).await.0.expect("writes it");
     }
 

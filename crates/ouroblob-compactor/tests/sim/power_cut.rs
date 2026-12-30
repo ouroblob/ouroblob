@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use compio::time::sleep;
+use futures_util::StreamExt;
 use ouroblob_compactor::Nodes;
 use ouroblob_types::ShelfId;
 
@@ -116,4 +117,56 @@ async fn test_what_a_power_cut_takes_is_copied_again_soon() {
         assert!(numbers.iter().all(|numbers| numbers.copies_made == 0 && numbers.problems == 0));
         scene.check(3).await;
     }
+}
+
+/// Nothing is damaged in such a volume, and only the catalog knows what is missing.
+#[compio_sim::test]
+async fn test_what_is_missing_at_the_end_of_a_volume_is_copied_again() {
+    let scene = scene(4).await;
+    let node = &scene.nodes()[0];
+    node.cut_short().await;
+    node.start().await;
+    let mut abandoned = 0;
+    for volume in node.volumes().await.expect("it runs") {
+        abandoned += usize::from(volume.is_abandoned);
+        let mut chunks = scene.client.nodes.chunk_list(volume.key);
+        while let Some(chunk) = chunks.next().await {
+            chunk.expect("it is not damaged");
+        }
+    }
+    assert_eq!(abandoned, 1);
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    rounds(&compactor, 30).await;
+    scene.check(3).await;
+    // Everybody forgets what is known, and it goes on
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    rounds(&compactor, 150).await;
+    let left = node.volumes().await.expect("it runs");
+    assert!(left.iter().all(|volume| !volume.is_abandoned), "{left:?}");
+    scene.check(3).await;
+}
+
+/// A crash and all repairs happen while somebody still writes a large object.
+#[compio_sim::test]
+async fn test_an_object_that_is_committed_after_the_repair_gets_its_copies() {
+    // Each node gets a copy
+    let scene = Scene::new(3).await;
+    let node = &scene.nodes()[0];
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    let after_the_first_chunks = async {
+        node.cut_short().await;
+        node.start().await;
+        rounds(&compactor, 20).await;
+    };
+    let written = scene.client.object_put_after("large", Duration::ZERO, after_the_first_chunks).await;
+    let etag = written.expect("two copies are there");
+    let (taken, good) = missing(&scene, "large").await;
+    assert!(taken > 0 && good.len() == 2, "{taken}, {good:?}");
+    rounds(&compactor, 60).await;
+    assert_eq!(missing(&scene, "large").await.0, 0);
+    // The others can go now
+    scene.nodes()[1..].iter().for_each(|node| node.lose());
+    let object = scene.client.object_get("large").await.expect("it is there");
+    let chunks = scene.client.chunks("large", &object).await.expect("they are there");
+    scene.client.chunks_check(&chunks, &etag).await.expect("the new copies are good");
 }
