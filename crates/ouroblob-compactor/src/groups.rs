@@ -40,17 +40,30 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         let mut sources = VecDeque::new();
         let groups = self.survey.borrow().all_groups();
         for group in &groups {
-            let states = self.group_states(group);
-            if self.group_is_over(group, &states).await {
-                if let Err(error) = self.group_free(group, &states).await {
-                    self.note_problem();
-                    tracing::warn!(group = %group.id, %error, "can't delete a group");
-                }
-            } else if self.group_lost(group) == 0 && !self.has_damaged(group) {
+            self.pause().await;
+            if !self.survey.borrow().groups.contains_key(&group.id) {
+                continue;
+            }
+            if !self.group_tend(group).await && self.group_lost(group) == 0 && !self.has_damaged(group) {
                 sources.extend(self.group_sources(group, false));
             }
         }
         sources
+    }
+
+    /// Deletes a group if nothing in it was used for a while, and otherwise finds out more
+    /// about it. Returns whether it is gone.
+    pub(crate) async fn group_tend(&self, group: &GroupRecord) -> bool {
+        let states = self.group_states(group);
+        if !self.group_is_over(group, &states).await {
+            return false;
+        }
+        if let Err(error) = self.group_free(group, &states).await {
+            self.note_problem();
+            tracing::warn!(group = %group.id, %error, "can't delete a group");
+            group.data.iter().for_each(|volume| self.known.put_off(key(volume)));
+        }
+        true
     }
 
     /// Returns how many volumes of a group are lost.
@@ -139,6 +152,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         }
         // Last, as nobody would know what belongs together
         self.catalog.group_delete(group.id).await?;
+        self.survey.borrow_mut().group_forget(group.id);
         self.count(|numbers| numbers.groups_freed += 1);
         tracing::debug!(group = %group.id, "deleted a group");
         Ok(())

@@ -59,6 +59,8 @@ pub struct Compactor<C, M, N> {
     pub(crate) view: RefCell<Rc<ClusterView>>,
     pub(crate) shelves: Shelves,
     pub(crate) survey: RefCell<Survey>,
+    /// When it was last looked for what can't wait.
+    pub(crate) paused: Cell<Option<Instant>>,
     /// When the copies of all chunks were last looked at, and which shelves were gone.
     pub(crate) walked: RefCell<Option<(Instant, BTreeSet<ShelfId>)>>,
     /// What was done in this round.
@@ -90,6 +92,7 @@ impl<C, M, N> Compactor<C, M, N> {
             distrusted: RefCell::default(),
             view: RefCell::default(),
             survey: RefCell::default(),
+            paused: Cell::default(),
             shelves: Shelves::new(options.repair_after),
             walked: RefCell::default(),
             numbers: Cell::default(),

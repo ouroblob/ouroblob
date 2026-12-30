@@ -71,6 +71,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         sources.extend(self.old_sources());
         let full = self.options.group_volume * scheme.data() as u64;
         loop {
+            self.pause().await;
             if sources.iter().map(|source| source.bytes).sum::<u64>() < full {
                 return Ok(());
             }
@@ -151,7 +152,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             self.catalog.group_create(&group).await?;
             self.count(|numbers| numbers.groups_made += 1);
             tracing::debug!(group = %group.id, chunks = moved.len(), "made a group");
-            self.survey.borrow_mut().add_group(group);
+            self.survey.borrow_mut().add_new_group(group);
             let changes = stream::iter(mem::take(&mut moved)).map(|chunk| self.chunk_regroup(chunk, started));
             pin!(changes.buffer_unordered(CHANGES)).try_collect::<()>().await?;
         }

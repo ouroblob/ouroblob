@@ -87,6 +87,13 @@ impl KnownVolumes {
         self.0.borrow_mut().insert(volume, known);
     }
 
+    /// Lets a volume that nothing uses wait once more.
+    pub(crate) fn put_off(&self, volume: VolumeKey) {
+        if let Some(Known::Unused { since }) = self.0.borrow_mut().get_mut(&volume) {
+            *since = Instant::now();
+        }
+    }
+
     pub(crate) fn forget(&self, volume: VolumeKey) {
         self.0.borrow_mut().remove(&volume);
     }

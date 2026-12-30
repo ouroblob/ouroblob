@@ -13,6 +13,7 @@ use crate::Error;
 use crate::Nodes;
 use crate::VolumeInfo;
 use crate::VolumeKey;
+use crate::VolumeKind;
 
 /// The volumes and groups as they were at some time, and the groups that were made since.
 #[derive(Clone, Debug, Default)]
@@ -25,10 +26,41 @@ pub(crate) struct Survey {
 }
 
 impl Survey {
-    pub(crate) fn add_group(&mut self, group: GroupRecord) {
+    fn add_group(&mut self, group: GroupRecord) {
         let keys = group.volumes().map(|volume| VolumeKey { shelf: volume.shelf, volume: volume.volume });
         self.grouped.extend(keys.map(|key| (key, group.id)));
         self.groups.insert(group.id, Rc::new(group));
+    }
+
+    /// Adds a group that was just made, with its volumes, which are not in the list yet.
+    pub(crate) fn add_new_group(&mut self, group: GroupRecord) {
+        for (number, volume) in group.volumes().enumerate() {
+            let key = VolumeKey { shelf: volume.shelf, volume: volume.volume };
+            let kind = if number < group.data.len() { VolumeKind::Data } else { VolumeKind::Parity };
+            let info = VolumeInfo { key, kind, length: volume.length, closed_ms: Some(group.created_ms) };
+            if let Some(volumes) = self.volumes.get_mut(&key.shelf) {
+                volumes.insert(key, info);
+            }
+        }
+        self.add_group(group);
+    }
+
+    /// Forgets a group whose volumes are deleted.
+    pub(crate) fn group_forget(&mut self, group: Uuid) {
+        self.groups.remove(&group);
+        self.grouped.retain(|_, id| *id != group);
+    }
+
+    pub(crate) fn volume_forget(&mut self, volume: VolumeKey) {
+        if let Some(volumes) = self.volumes.get_mut(&volume.shelf) {
+            volumes.remove(&volume);
+        }
+    }
+
+    /// Whether a volume is still there, and in no group.
+    pub(crate) fn is_free(&self, volume: VolumeKey) -> bool {
+        let volumes = self.volumes.get(&volume.shelf);
+        volumes.is_some_and(|volumes| volumes.contains_key(&volume)) && !self.is_grouped(volume)
     }
 
     pub(crate) fn is_grouped(&self, volume: VolumeKey) -> bool {

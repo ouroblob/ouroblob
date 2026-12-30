@@ -19,19 +19,32 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// the others.
     pub(crate) async fn free_all(&self) {
         for volume in &self.old_volumes() {
-            let freed = match volume.kind {
-                VolumeKind::Data => self.volume_free(volume).await,
-                VolumeKind::Parity => self.parity_free(volume).await,
-            };
-            if let Err(error) = freed {
-                self.note_unknown(volume, &error);
+            self.pause().await;
+            if self.survey.borrow().is_free(volume.key) {
+                self.volume_tend(volume).await;
             }
+        }
+    }
+
+    /// Does the next step to free an old volume in no group, if there is one to do now.
+    pub(crate) async fn volume_tend(&self, volume: &VolumeInfo) {
+        let freed = match volume.kind {
+            VolumeKind::Data => self.volume_free(volume).await,
+            VolumeKind::Parity => self.parity_free(volume).await,
+        };
+        if let Err(error) = freed {
+            self.note_unknown(volume, &error);
+            self.known.put_off(volume.key);
         }
     }
 
     /// Moves what is used out of the volumes that hold little of it, and are in no group.
     pub(crate) async fn empty_all(&self) {
         for volume in &self.old_volumes() {
+            self.pause().await;
+            if !self.survey.borrow().is_free(volume.key) {
+                continue;
+            }
             let Some(Known::Used { usage, .. }) = self.known.get(volume.key) else { continue };
             if !usage.is_little(self.options.max_used) {
                 continue;
@@ -101,6 +114,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Deletes a volume. Nothing in it was used when it was looked at twice.
     pub(crate) async fn volume_delete(&self, volume: &VolumeInfo) -> Result<(), Error> {
         self.nodes.volume_delete(volume.key).await?;
+        self.survey.borrow_mut().volume_forget(volume.key);
         self.count(|numbers| {
             numbers.volumes_freed += 1;
             numbers.bytes_freed += volume.length;

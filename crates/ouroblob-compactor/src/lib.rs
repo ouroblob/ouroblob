@@ -20,6 +20,7 @@ mod node_clients;
 mod nodes;
 mod numbers;
 mod options;
+mod pause;
 mod placement;
 mod presence;
 mod rate;
