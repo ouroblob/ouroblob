@@ -426,3 +426,36 @@ async fn test_a_process_that_crashes_loses_nothing_without_a_sync() {
         acked.check(&node.client().await).await;
     }
 }
+
+#[compio_sim::test]
+async fn test_what_was_confirmed_is_on_disk_a_few_seconds_later() {
+    let node = ServerProcess::spawn_with(MemoryStore::new(), 1, false);
+    let acked = Acked::default();
+    for _ in 0..3 {
+        acked.write(&node.client().await, 20).await.expect("nothing fails");
+        sleep(Duration::from_secs(6)).await;
+        node.cut_power();
+        acked.check(&node.client().await).await;
+    }
+}
+
+#[compio_sim::test]
+async fn test_a_volume_that_could_not_be_put_on_disk_takes_no_more() {
+    let node = ServerProcess::spawn_with(MemoryStore::new(), 2, false);
+    let client = node.client().await;
+    let acked = Acked::default();
+    acked.write(&client, 5).await.expect("nothing fails");
+    let shelf = acked.0.borrow()[0].0.shelf;
+    let volumes = format!("/ouroblob/disk{shelf}/volumes");
+    let syncs = OpFilter::any().under(volumes).kinds([DiskOp::DataSync]);
+    Disk::from_machine(node.machine()).fail_at(1, EIO, syncs);
+    sleep(Duration::from_secs(6)).await;
+    acked.write(&client, 5).await.expect("there is another disk");
+    assert!(acked.0.borrow()[5..].iter().all(|(offset, _)| offset.shelf != shelf));
+    let shelves = node.ctl().expect("it serves").shelves();
+    let shelf = shelves.into_iter().find(|other| other.info().id.get() == shelf).expect("is there");
+    assert!(shelf.load().failing);
+    // The compactor can tell that something may be missing
+    let volumes = node.beside(async move { shelf.volume_list().await.expect("lists them") }).await;
+    assert!(volumes.iter().all(|volume| !volume.closed && !volume.in_use), "{volumes:?}");
+}
