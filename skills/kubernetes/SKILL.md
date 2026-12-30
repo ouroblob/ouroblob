@@ -28,6 +28,18 @@ There the volumes are folders of one disk, which `allowUnmounted` lets the nodes
 
 All of them are in [values.yaml](../../charts/ouroblob/values.yaml). The chart runs three nodes, two gateways and a [compactor](../compactor/SKILL.md).
 
+## io_uring
+
+The nodes are faster with io_uring, but the default seccomp profile of most container runtimes forbids it. The first line of each log says whether the program uses it, and so does the metric `ouroblob_io_uring`. Choose with `seccompProfile`:
+
+| Value | |
+|---|---|
+| `{type: RuntimeDefault}` | The default. It works everywhere, but mostly without io_uring: a pool of threads reads and writes the files then |
+| `{type: Unconfined}` | io_uring works, unless the machine forbids it with the sysctl `kernel.io_uring_disabled`. Nothing limits the system calls of the pods any more, and namespaces with the pod security level `baseline` or `restricted` refuse it |
+| `{type: Localhost, localhostProfile: ouroblob/seccomp-io-uring.json}` | io_uring works, everything else is as strict as the default, and `restricted` allows it. But each machine needs the file first |
+
+That file is [seccomp-io-uring.json](../../charts/ouroblob/files/seccomp-io-uring.json): the [default profile of Docker](https://github.com/moby/profiles/tree/main/seccomp) for containers without capabilities, and the three calls of io_uring. Put it in `/var/lib/kubelet/seccomp/ouroblob/` on each machine, as you put other files there, or with the [Security Profiles Operator](https://github.com/kubernetes-sigs/security-profiles-operator). The chart changes nothing on machines.
+
 ## Watch it
 
 Each pod shows [metrics](../metrics/SKILL.md) at port 7002, and is ready once it can do its work. With the Prometheus operator, `--set metrics.serviceMonitor.enabled=true` lets Prometheus find them. Add the labels that yours looks for in `metrics.serviceMonitor.labels`.

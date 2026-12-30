@@ -32,6 +32,7 @@ There is no password: keep the port inside your network.
 |---|---|
 | `ouroblob_disks_unusable` | More than 0: the log of the node says why |
 | `ouroblob_shelf_state{state="failing"}` | 1: the disk had an error, and gets nothing new until the node starts again |
+| `ouroblob_io_uring` | 0: files are read and written by a pool of threads, which is slower. See [io_uring](../kubernetes/SKILL.md#io_uring) |
 | `ouroblob_shelf_free_bytes` | Close to 1 GiB: the disk is full then |
 | `ouroblob_sync_lag_seconds` | More than 30: a disk is too slow, and a power cut can take more than the last seconds. Not used with `sync = true` |
 | `ouroblob_sync_failed_total` | Goes up: chunks may be lost that were confirmed |
