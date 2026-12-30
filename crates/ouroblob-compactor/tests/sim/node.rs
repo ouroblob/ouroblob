@@ -184,6 +184,20 @@ impl Node {
         file.write_all_at(vec![!byte[0]], position).await.0.expect("writes it");
     }
 
+    /// Changes the first chunk of a volume as if a newer version had written it: it is whole,
+    /// but has a flag that nobody knows.
+    pub async fn make_newer(&self, volume: VolumeId) {
+        let path = format!("{}/volumes/{volume}.vol", self.dir());
+        let mut file =
+            compio::fs::OpenOptions::new().read(true).write(true).open(path).await.expect("opens it");
+        let BufResult(read, mut header) = file.read_exact_at(vec![0; 64], PAGE as u64).await;
+        read.expect("it is there");
+        header[4] |= 2;
+        let crc = crc32c::crc32c(&header[..60]);
+        header[60..].copy_from_slice(&crc.to_le_bytes());
+        file.write_all_at(header, PAGE as u64).await.0.expect("writes it");
+    }
+
     /// Gives up the claim of the shelf, as if it was not there yet. The node still writes to
     /// it.
     pub async fn release_shelf(&self) {
@@ -281,6 +295,7 @@ pub fn damaged(volume: VolumeKey) -> impl Fn(ouroblob_shelf::Error) -> Error {
         Damaged { .. } | Invalid { .. } | NoVolume { .. } | NoChunk { .. } | OtherChunk { .. } => {
             Error::Damaged { volume, reason: error.to_string() }
         }
+        Newer { .. } => Error::Unknown { volume, reason: error.to_string() },
         error => failed(error),
     }
 }

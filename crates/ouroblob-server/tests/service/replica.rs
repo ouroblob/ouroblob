@@ -252,3 +252,42 @@ async fn test_a_node_stops_while_a_volume_is_written() {
     assert!(begin.elapsed() < Duration::from_secs(5));
     assert_eq!(answers.message().await.expect_err("it has stopped").code(), Code::Unavailable);
 }
+
+/// Whoever moves or repairs data must not take it for damaged.
+#[compio::test]
+async fn test_what_a_newer_version_has_written_is_told_from_damage() {
+    let Some(node) = Node::start(1).await else { return };
+    let (client, user) = (node.replica_client().await, node.client().await);
+    let (id, positions, _) = volume(&client, VolumeKind::Data, vec![chunk(1, 100), chunk(2, 100)]).await;
+    let path = node.shelf().join("volumes").join(format!("{}.vol", id.volume));
+    // Changes a byte of a header, which is whole after that
+    let change = |start: usize, len: usize, at: usize| {
+        let mut file = std::fs::read(&path).expect("reads it");
+        file[start + at] |= 4;
+        let end = start + len - 4;
+        let crc = crc32c::crc32c(&file[start..end]).to_le_bytes();
+        file[end..end + 4].copy_from_slice(&crc);
+        std::fs::write(&path, file).expect("writes it");
+    };
+
+    // The flags of the first chunk
+    change(positions[0] as usize, 64, 4);
+    let list = client.chunk_list(ChunkListRequest { id: Some(id) }).await.expect("lists them").into_inner();
+    let found: Vec<_> = list.map(|chunk| chunk.expect("lists it").result).collect().await;
+    assert!(matches!(&found[..], [None, ..]), "{found:?}");
+    let offset = ouroblob_proto::Offset { shelf: id.shelf, volume: id.volume, position: positions[0] };
+    let request =
+        ReadRequest { offset: Some(offset), crc32c: crc32c::crc32c(&data(1, 100)), ..Default::default() };
+    let answer = async {
+        let mut pieces = user.read(request).await?.into_inner();
+        pieces.message().await
+    };
+    assert_eq!(answer.await.expect_err("nobody knows it").code(), Code::Unimplemented);
+
+    // The version of the volume
+    change(0, 4096, 8);
+    let listed = self::list(&client, id.shelf).await.remove(0);
+    assert_eq!((listed.kind(), listed.closed, listed.abandoned), (VolumeKind::Unset, true, false));
+    assert_eq!(chunks(&client, id).await.expect_err("nobody knows it").code(), Code::Unimplemented);
+    node.stop().await;
+}

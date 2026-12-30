@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use compio::time::sleep;
+use ouroblob_catalog::Chunk;
 use ouroblob_compactor::CompactorOptions;
 use ouroblob_types::ShelfId;
 use ouroblob_types::VolumeId;
@@ -129,4 +130,74 @@ async fn test_damage_in_a_volume_that_is_not_used_is_found() {
     rounds(&compactor, 900).await;
     assert!(!groups(&scene).await.contains(&group), "nobody has noticed");
     scene.check(3).await;
+}
+
+async fn make_newer(scene: &Scene, shelf: ShelfId, volume: VolumeId) {
+    let node = scene.nodes().iter().find(|node| node.shelf_id() == shelf).expect("there is one");
+    node.make_newer(volume).await;
+}
+
+/// The chunks of all objects, and where the catalog says that they are.
+async fn all_chunks(scene: &Scene, objects: u32) -> Vec<Chunk> {
+    let mut all = Vec::new();
+    for index in 0..objects {
+        let name = format!("{index}");
+        let object = scene.client.object_get(&name).await.expect("it is there");
+        let chunks = scene.client.chunks(&name, &object).await.expect("they are there");
+        all.extend(chunks.into_iter().map(|(_, chunk)| chunk));
+    }
+    all
+}
+
+/// It isn't damaged, and whoever takes it for that would make copies again and again.
+#[compio_sim::test]
+async fn test_copies_that_a_newer_version_has_written_are_left_alone() {
+    let scene = Scene::new(3).await;
+    for index in 0..20 {
+        scene.put(&format!("{index}"), Duration::ZERO).await;
+    }
+    for node in scene.nodes() {
+        node.close().await;
+    }
+    sleep(61 * SECOND).await;
+    let before = all_chunks(&scene, 20).await;
+    let mut volumes = Vec::new();
+    for node in scene.nodes() {
+        for volume in node.volumes().await.expect("it runs") {
+            make_newer(&scene, volume.key.shelf, volume.key.volume).await;
+            volumes.push(volume.key);
+        }
+    }
+    let (_, compactor) = scene.compactor(checking(), 0.0);
+    let numbers = rounds(&compactor, 600).await;
+    assert!(numbers.iter().all(|numbers| numbers.copies_made == 0), "{numbers:?}");
+    assert!(numbers.iter().any(|numbers| numbers.problems > 0), "nobody hears of it");
+    assert_eq!(all_chunks(&scene, 20).await, before);
+    for node in scene.nodes() {
+        let left = node.volumes().await.expect("it runs");
+        assert!(
+            volumes
+                .iter()
+                .filter(|key| key.shelf == node.shelf_id())
+                .all(|key| left.iter().any(|volume| volume.key == *key))
+        );
+    }
+}
+
+#[compio_sim::test]
+async fn test_a_group_that_a_newer_version_has_written_is_left_alone() {
+    let scene = old_objects(40).await;
+    let (_, compactor) = scene.compactor(checking(), 0.0);
+    rounds(&compactor, 200).await;
+    let (made, before) = (groups(&scene).await, all_chunks(&scene, 40).await);
+    for volume in made.iter().flat_map(|group| &group.data).filter(|volume| volume.length > 8192) {
+        make_newer(&scene, volume.shelf, volume.volume).await;
+    }
+    let numbers = rounds(&compactor, 600).await;
+    assert!(
+        numbers.iter().all(|numbers| (numbers.copies_made, numbers.groups_made) == (0, 0)),
+        "{numbers:?}"
+    );
+    assert_eq!(groups(&scene).await, made);
+    assert_eq!(all_chunks(&scene, 40).await, before);
 }

@@ -150,3 +150,21 @@ async fn test_it_goes_on_with_the_batch_after_a_damaged_one() {
         expected.into_iter().filter(|chunk| !(damaged..next).contains(&(chunk.offset.position as usize)));
     assert_eq!(found, left.collect::<Vec<_>>());
 }
+
+#[compio::test]
+async fn test_what_a_newer_version_has_written_is_not_damaged() {
+    let (bytes, expected) = volume(&[10, 20]).await;
+    // A flag of the first chunk, and the version of the volume
+    for (start, len, at) in [(PAGE, HEADER, 4), (0, PAGE, 8)] {
+        let mut newer = bytes.clone();
+        newer[start + at] |= 4;
+        crate::format::seal(&mut newer[start..start + len]);
+        let error = parse(&newer, bytes.len(), bytes.len()).expect_err("nobody knows it");
+        assert!(matches!(error, Error::Newer { .. }), "{error}");
+    }
+    let mut newer = bytes[PAGE..].to_vec();
+    newer[4] |= 4;
+    crate::format::seal(&mut newer[..HEADER]);
+    let error = Chunk::parse(expected[0].offset, &newer.into()).expect_err("nobody knows it");
+    assert!(matches!(error, Error::Newer { .. }), "{error}");
+}
