@@ -21,7 +21,6 @@ use crate::buckets::write_who;
 use crate::checksum::Algorithm;
 use crate::checksum::Checksum;
 use crate::checksum::Sum;
-use crate::copy::COPY_SOURCE;
 use crate::encoding::Query;
 use crate::encoding::hex;
 use crate::encoding::iso8601;
@@ -30,10 +29,11 @@ use crate::gateway;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
 use crate::gateway::method_not_allowed;
-use crate::object_headers;
-use crate::objects::check_size;
-use crate::objects::receive;
-use crate::objects::write_checksum;
+use crate::object_write;
+use crate::object_write::COPY_SOURCE;
+use crate::object_write::check_size;
+use crate::object_write::receive;
+use crate::object_write::write_checksum;
 use crate::xml;
 use crate::xml::CompleteMultipartUpload;
 use crate::xml::CompletedPart;
@@ -53,7 +53,7 @@ impl<S: Store> Gateway<S> {
         call: &Call<'_>,
     ) -> Result<Answer, S3Error> {
         gateway::check_headers(call.headers)?;
-        let options = object_headers::writer_options(call.headers)?;
+        let options = object_write::writer_options(call.headers)?;
         let algorithm = call.headers.get("x-amz-checksum-algorithm");
         let algorithm =
             algorithm.map(|name| Algorithm::parse(name.to_str().unwrap_or_default())).transpose()?;
@@ -135,7 +135,7 @@ impl<S: Store> Gateway<S> {
         let writer = self.store.upload_writer(upload, number).await?;
         let (Part { etag, .. }, digests) = receive(call.payload, writer).await?;
         let mut answer = answer::empty(StatusCode::OK);
-        object_headers::write_etag(&etag, answer.headers_mut());
+        object_write::write_etag(&etag, answer.headers_mut());
         write_checksum(digests, answer.headers_mut());
         Ok(answer)
     }
@@ -190,7 +190,7 @@ impl<S: Store> Gateway<S> {
         parts: &[PartId],
         headers: &HeaderMap,
     ) -> Result<Object, S3Error> {
-        let condition = object_headers::write_condition(headers)?;
+        let condition = object_write::write_condition(headers)?;
         let found = self.find_parts(upload, parts).await?;
         completed.iter().zip(&found).try_for_each(|(completed, part)| check_part(completed, part))?;
         let checksum = of_object(headers, &found)?.as_ref().map(ToString::to_string);

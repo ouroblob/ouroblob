@@ -4,14 +4,12 @@ mod auth;
 mod buckets;
 mod checksum;
 mod conditions;
-mod copy;
 mod encoding;
 mod gateway;
 #[cfg(test)]
 mod memory;
-mod object_headers;
 mod object_read;
-mod objects;
+mod object_write;
 mod payload;
 mod sdk_object;
 mod sdk_store;

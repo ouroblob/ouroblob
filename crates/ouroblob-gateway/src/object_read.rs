@@ -26,7 +26,7 @@ use crate::encoding::Query;
 use crate::gateway;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
-use crate::object_headers;
+use crate::object_write;
 use crate::xml::Xml;
 
 impl<S: Store> Gateway<S> {
@@ -76,13 +76,13 @@ pub(crate) fn describe(
         Verdict::Failed => return Err(StoreError::ConditionFailed.into()),
         Verdict::NotModified => {
             let mut answer = answer::empty(StatusCode::NOT_MODIFIED);
-            object_headers::write_version(object, answer.headers_mut());
+            object_write::write_version(object, answer.headers_mut());
             return Ok((answer, None));
         }
         Verdict::Read => {}
     }
     let mut answer = answer::empty(StatusCode::OK);
-    object_headers::write(object, call.query, answer.headers_mut())?;
+    object_write::write(object, call.query, answer.headers_mut())?;
     let mut size = object.size;
     if let Some(range) = range {
         let range = range.resolve(object.size).ok_or(StoreError::OutsideRange)?;
@@ -250,7 +250,7 @@ impl<S: Store> Gateway<S> {
                         xml.text("ObjectSize", object.size);
                     }
                 }));
-                answer.headers_mut().insert(LAST_MODIFIED, object_headers::http_date(object.modified));
+                answer.headers_mut().insert(LAST_MODIFIED, object_write::http_date(object.modified));
                 Ok(answer)
             }
             "legal-hold" | "retention" => {
