@@ -48,6 +48,8 @@ pub struct Compactor<C, M, N> {
     pub(crate) known: KnownVolumes,
     /// The damaged and lost volumes whose used chunks were moved, and when.
     pub(crate) saved: RefCell<HashMap<VolumeKey, Instant>>,
+    /// When a group could not be made.
+    group_failed: Cell<Option<Instant>>,
     pub(crate) shelves: Shelves,
     /// When the copies of all chunks were last looked at, and which shelves were gone.
     pub(crate) walked: RefCell<Option<(Instant, BTreeSet<ShelfId>)>>,
@@ -75,6 +77,7 @@ impl<C, M, N> Compactor<C, M, N> {
             rate,
             known: KnownVolumes::default(),
             saved: RefCell::default(),
+            group_failed: Cell::default(),
             shelves: Shelves::new(options.repair_after),
             walked: RefCell::default(),
             numbers: Cell::default(),
@@ -102,9 +105,12 @@ impl<C: Catalog + Groups, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
     async fn round_with(&self, view: &ClusterView) -> Result<(), Error> {
         let mut survey = self.survey(view.shelves.keys().copied()).await?;
         let sources = self.groups_look(&survey).await;
-        if let Some(scheme) = self.scheme().await?
+        // What a group leaves that fails takes space until it is old
+        let may_make = self.group_failed.get().is_none_or(|at| at.elapsed() >= self.options.repair_interval);
+        if let Some(scheme) = self.scheme().await?.filter(|_| may_make)
             && let Err(error) = self.groups_make(view, &mut survey, scheme, sources).await
         {
+            self.group_failed.set(Some(Instant::now()));
             self.note_problem();
             tracing::warn!(%error, "can't make a group");
         }

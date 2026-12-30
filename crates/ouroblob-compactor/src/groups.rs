@@ -75,6 +75,10 @@ impl<C: Catalog + Groups, M: Cluster, N: Nodes> Compactor<C, M, N> {
             match (self.known.get(key(volume)), state) {
                 (_, State::Away) => return false,
                 (Some(Known::Damaged { is_unused: true, .. }), _) => {}
+                // It is gone since nothing in it was used
+                (Some(Known::Unused { since }), State::Lost)
+                    if since.elapsed() >= self.options.delete_delay => {}
+                (Some(Known::Unused { .. }), State::Lost) => waiting.push(None),
                 // Only a look at the whole catalog can tell
                 (Some(Known::Damaged { .. }), State::Lost) => waiting.push(None),
                 (_, State::Lost) => {
@@ -124,12 +128,16 @@ impl<C: Catalog + Groups, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Returns the volumes that have something to save, if there is a reason to.
     fn group_sources(&self, group: &GroupRecord, states: &[State], is_urgent: bool) -> Vec<Source> {
         let mut sources = Vec::new();
+        // One that is away for a moment is no reason to write the others anew
+        if !is_urgent && states.iter().any(|state| matches!(state, State::Away)) {
+            return sources;
+        }
         for (number, (volume, state)) in group.data.iter().zip(states).enumerate() {
             let key = key(volume);
             let is_lost = matches!(state, State::Lost);
             let bytes = match self.known.get(key) {
                 Some(Known::Used { usage, .. }) if !is_lost => usage.bytes,
-                Some(Known::Unused { .. }) if !is_lost => continue,
+                Some(Known::Unused { .. }) => continue,
                 Some(Known::Damaged { is_unused: true, .. }) => continue,
                 // It was done a while ago, or it is too young to look at
                 _ => volume.length,
