@@ -11,6 +11,7 @@ use bytes::Bytes;
 use compio_sim::fs::CrashPoint;
 use compio_sim::fs::Disk;
 use compio_sim::fs::DiskImage;
+use compio_sim::fs::DiskOp;
 use compio_sim::fs::OpFilter;
 use compio_sim::fs::power_loss;
 use compio_sim::rand::below;
@@ -37,6 +38,8 @@ const DISKS: [(&str, u128); 3] = [("/new1", 11), ("/known", 7), ("/new2", 12)];
 /// Enough for a node to try a shelf again and to report it: both happen every 10
 /// seconds.
 const SOON: Duration = Duration::from_secs(25);
+/// Enough for a node to do everything that it does from time to time.
+const ROUND: Duration = Duration::from_secs(39);
 const EIO: i32 = 5;
 
 fn options() -> NodeOptions {
@@ -253,5 +256,37 @@ async fn test_any_operation_on_the_cluster_state_fails() {
 async fn test_any_operation_on_the_disks_fails() {
     for n in 1..=disk_ops_of_a_start().await {
         check_a_failure_in_the_start(|_| Disk::current().fail_at(n, EIO, OpFilter::any())).await;
+    }
+}
+
+/// Fails one operation of a node that runs, and lets it go on.
+async fn check_a_failure_later(fail: impl Fn(&FaultyMeta)) {
+    let mut cluster = Cluster::new().await;
+    let meta = cluster.connect();
+    let ctl = Ctl::start(meta.clone(), options()).await.expect("starts");
+    fail(&meta);
+    run(&ctl, ROUND * 2).await;
+    assert!(!meta.is_armed(), "nothing failed");
+    cluster.check(&ctl).await;
+    cluster.check_reports();
+}
+
+#[compio_sim::test]
+async fn test_any_operation_of_a_node_that_runs_fails() {
+    let (disk, meta) = (Disk::current(), Cluster::new().await.connect());
+    let ctl = Ctl::start(meta.clone(), options()).await.expect("starts");
+    // After an error of a write, which measures too, a disk gets nothing new
+    let lists = OpFilter::any().kinds([DiskOp::ReadDir]);
+    let before = (meta.ops(), disk.ops(&lists));
+    run(&ctl, ROUND).await;
+    let (meta_ops, disk_ops) = (meta.ops() - before.0, disk.ops(&lists) - before.1);
+    // Claims the node and three shelves three times, and reports all four. It
+    // measures the shelves once
+    assert_eq!((meta_ops, disk_ops), (16, 3));
+    for (n, point) in steps(meta_ops) {
+        check_a_failure_later(|meta| meta.fail_at(n, point)).await;
+    }
+    for n in 1..=disk_ops {
+        check_a_failure_later(|_| disk.fail_at(n, EIO, lists.clone())).await;
     }
 }
