@@ -107,13 +107,14 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
         Ok(page.into())
     }
 
-    /// Deletes an object. If there is none, that is fine.
+    /// Deletes an object, but only if it has this etag, if one is given. If there is no
+    /// object, that is fine.
     ///
     /// # Errors
     ///
-    /// When there is no such bucket, or the catalog fails.
-    pub async fn object_delete(&self, bucket: &str, name: &str) -> Result<(), Error> {
-        if self.catalog.object_delete(bucket, name).await?.is_none() {
+    /// When the object has another etag, there is no such bucket, or the catalog fails.
+    pub async fn object_delete(&self, bucket: &str, name: &str, etag: Option<&str>) -> Result<(), Error> {
+        if self.catalog.object_delete(bucket, name, etag).await?.is_none() {
             self.bucket_find(bucket, Read::Fresh).await?;
         }
         Ok(())

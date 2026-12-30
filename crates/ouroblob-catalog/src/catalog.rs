@@ -117,12 +117,18 @@ pub trait Catalog {
     async fn object_get(&self, bucket: &str, name: &str, read: Read) -> Result<Option<ObjectRecord>, Error>;
 
     /// Deletes an object, and returns it. If there is none, that is fine. It
-    /// doesn't tell whether the bucket is there.
+    /// doesn't tell whether the bucket is there. With an etag, it deletes only an
+    /// object that has it.
     ///
     /// # Errors
     ///
-    /// When a name is not allowed, or the store fails.
-    async fn object_delete(&self, bucket: &str, name: &str) -> Result<Option<ObjectRecord>, Error>;
+    /// When the object has another etag, a name is not allowed, or the store fails.
+    async fn object_delete(
+        &self,
+        bucket: &str,
+        name: &str,
+        etag: Option<&str>,
+    ) -> Result<Option<ObjectRecord>, Error>;
 
     /// Returns up to `limit` objects and common prefixes, of the objects whose
     /// names start with `prefix` and come after `start_after`.

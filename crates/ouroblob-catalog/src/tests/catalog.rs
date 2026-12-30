@@ -105,7 +105,7 @@ pub(crate) async fn test_a_bucket_with_anything_in_it_is_not_deleted(store: &imp
     catalog.object_commit(&bucket, "c", object(2), Condition::None).await.expect("it can still be used");
     for name in ["a/b", "c"] {
         refused().await;
-        catalog.object_delete(&bucket, name).await.expect("deletes it");
+        catalog.object_delete(&bucket, name, None).await.expect("deletes it");
     }
     let upload = catalog.upload_create(&bucket, "a", NewUpload::default()).await.expect("starts it");
     refused().await;

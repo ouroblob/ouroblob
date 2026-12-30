@@ -87,8 +87,8 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
         Ok(self.object_list(bucket, prefix, delimiter, start_after, limit).await?.into())
     }
 
-    async fn object_delete(&self, bucket: &str, name: &str) -> Result<(), StoreError> {
-        Ok(self.object_delete(bucket, name).await?)
+    async fn object_delete(&self, bucket: &str, name: &str, etag: Option<&str>) -> Result<(), StoreError> {
+        Ok(self.object_delete(bucket, name, etag).await?)
     }
 
     async fn upload_create(

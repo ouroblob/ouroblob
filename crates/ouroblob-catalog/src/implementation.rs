@@ -64,8 +64,13 @@ impl<S: Meta + Records> Catalog for RecordCatalog<S> {
         self.object_get(bucket, name, read).await
     }
 
-    async fn object_delete(&self, bucket: &str, name: &str) -> Result<Option<ObjectRecord>, Error> {
-        self.object_delete(bucket, name).await
+    async fn object_delete(
+        &self,
+        bucket: &str,
+        name: &str,
+        etag: Option<&str>,
+    ) -> Result<Option<ObjectRecord>, Error> {
+        self.object_delete(bucket, name, etag).await
     }
 
     async fn object_list(

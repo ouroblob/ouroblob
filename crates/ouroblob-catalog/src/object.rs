@@ -90,10 +90,14 @@ impl<S: Meta + Records> RecordCatalog<S> {
         &self,
         bucket: &str,
         name: &str,
+        etag: Option<&str>,
     ) -> Result<Option<ObjectRecord>, Error> {
         let key = key::object(bucket, name)?;
         let mut current = self.object_find(&key).await?;
         while let Some(found) = current {
+            if etag.is_some_and(|etag| etag != found.object.etag) {
+                return Err(Error::ConditionFailed { found: Some(found.object.etag) });
+            }
             let deleted = self.store.record_delete(&key, found.stored.version).await?;
             current = if deleted { None } else { self.object_find(&key).await? };
             match &current {
