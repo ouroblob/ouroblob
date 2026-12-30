@@ -6,8 +6,6 @@ mod compactor;
 mod error;
 mod free;
 mod group_make;
-mod group_source;
-mod group_writer;
 mod groups;
 mod grpc_nodes;
 mod nodes;
