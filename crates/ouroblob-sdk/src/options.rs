@@ -62,3 +62,12 @@ impl ByteRange {
         (!range.is_empty()).then_some(range)
     }
 }
+
+/// What an object gets that is uploaded in parts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UploadOptions {
+    /// The content type and other headers that are returned with it.
+    pub headers: Headers,
+    /// What the user says about it.
+    pub metadata: Headers,
+}

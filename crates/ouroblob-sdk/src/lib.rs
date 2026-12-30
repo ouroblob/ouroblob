@@ -18,6 +18,7 @@ mod object_writer;
 mod options;
 mod picker;
 mod read_plan;
+mod uploads;
 
 pub use client::Client;
 pub use error::Error;
@@ -32,6 +33,7 @@ pub use object_writer::ObjectWriter;
 pub use options::ByteRange;
 pub use options::Condition;
 pub use options::ReaderOptions;
+pub use options::UploadOptions;
 pub use options::WriterOptions;
 pub use ouroblob_catalog::Headers;
 pub use ouroblob_types::Uuid;

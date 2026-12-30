@@ -67,3 +67,14 @@ pub(crate) async fn object_commit<C: Catalog>(
         }
     }
 }
+
+/// Does something in the catalog that can be done again, until its store doesn't fail.
+pub(crate) async fn until_known<T>(attempt: impl AsyncFn() -> Result<T, Error>) -> Result<T, Error> {
+    let start = Instant::now();
+    loop {
+        match attempt().await {
+            Err(Error::Meta(_)) if start.elapsed() < TIMEOUT => sleep(PAUSE).await,
+            result => return result,
+        }
+    }
+}
