@@ -2304,6 +2304,7 @@ dependencies = [
  "compio-dst",
  "compio-sim",
  "crc32c",
+ "futures-channel",
  "futures-util",
  "grpc-compio",
  "ouroblob-catalog",

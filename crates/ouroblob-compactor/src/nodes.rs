@@ -45,3 +45,32 @@ pub trait Nodes {
     /// When the node fails. The chunk may be there all the same, and nobody knows it.
     async fn chunk_write(&self, node: NodeId, owner: Bytes, data: Bytes) -> Result<Offset, Error>;
 }
+
+/// Writes a volume, which is there only once it is closed. If this is dropped before,
+/// nothing stays.
+#[allow(async_fn_in_trait, reason = "it is used on one thread, so its futures need no Send")]
+pub trait VolumeWriter {
+    /// Returns which volume it will be.
+    fn volume(&self) -> VolumeKey;
+
+    /// Adds a chunk to a volume with data, and returns where it will be.
+    ///
+    /// # Errors
+    ///
+    /// When the node fails.
+    async fn chunk_write(&mut self, owner: Bytes, data: Bytes) -> Result<Offset, Error>;
+
+    /// Adds bytes to a volume with parity.
+    ///
+    /// # Errors
+    ///
+    /// When the node fails.
+    async fn bytes_write(&mut self, data: Bytes) -> Result<(), Error>;
+
+    /// Ends the volume, and returns the length of its file. It is there and on disk then.
+    ///
+    /// # Errors
+    ///
+    /// When the node fails. The volume may be there all the same.
+    async fn close(self) -> Result<u64, Error>;
+}
