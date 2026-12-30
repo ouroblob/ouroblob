@@ -62,7 +62,7 @@ pub struct Node {
     /// Where that begins.
     synced: Cell<u64>,
     /// Whether it knows that its shelf should become empty.
-    is_closed: Cell<bool>,
+    pub is_closed: Cell<bool>,
 }
 
 /// What doesn't work on a node that is there.
@@ -146,11 +146,16 @@ impl Node {
         self.store.connect().shelf_find(uuid).await.expect("the store works").expect("it was started").state
     }
 
-    /// Changes the state of the shelf. The node finds out about it a while later, if it runs.
-    pub async fn change_state(&self, to: ShelfState) {
+    /// Changes the state of the shelf, and doesn't tell the node.
+    pub async fn set_state(&self, to: ShelfState) {
         let uuid = Uuid::from_u128(self.id.get().into());
         // A compactor may change it at the same time
         while self.store.connect().shelf_set_state(uuid, self.state().await, to).await.is_err() {}
+    }
+
+    /// Changes the state of the shelf. The node finds out about it a while later, if it runs.
+    pub async fn change_state(&self, to: ShelfState) {
+        self.set_state(to).await;
         sleep(Duration::from_millis(below(5000))).await;
         self.is_closed.set(to != ShelfState::Active);
         self.report().await;

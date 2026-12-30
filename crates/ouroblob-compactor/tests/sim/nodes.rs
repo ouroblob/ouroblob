@@ -15,9 +15,9 @@ use futures_util::stream::LocalBoxStream;
 use ouroblob_compactor::Error;
 use ouroblob_compactor::ListedChunk;
 use ouroblob_compactor::Nodes;
-use ouroblob_compactor::VolumeInfo;
 use ouroblob_compactor::VolumeKey;
 use ouroblob_compactor::VolumeKind;
+use ouroblob_compactor::VolumeList;
 use ouroblob_compactor::VolumeWriter;
 use ouroblob_shelf::DataWriter;
 use ouroblob_shelf::ParityWriter;
@@ -174,11 +174,16 @@ impl VolumeWriter for RemoteWriter {
 impl Nodes for RemoteNodes {
     type Writer = RemoteWriter;
 
-    async fn volume_list(&self, shelf: ShelfId) -> Result<Vec<VolumeInfo>, Error> {
+    async fn volume_list(&self, shelf: ShelfId) -> Result<VolumeList, Error> {
         self.reach(self.at(shelf), false).await?;
-        let volumes = self.call(self.at(shelf).volumes()).await;
+        let list = async {
+            let node = self.at(shelf);
+            let is_closed = node.is_closed.get() && node.running()?.shelf.load().writing == 0;
+            Ok(VolumeList { volumes: node.volumes().await?, is_closed })
+        };
+        let list = self.call(list).await;
         self.after.call("volume_list", shelf).await;
-        volumes
+        list
     }
 
     fn chunk_list(&self, volume: VolumeKey) -> LocalBoxStream<'_, Result<ListedChunk, Error>> {
