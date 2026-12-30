@@ -180,7 +180,9 @@ impl Directory {
         let changed = async {
             let mut options = OpenOptions::new();
             let file = self.dir()?.open_file_with(name, options.read(true)).await?;
-            changed(&file)
+            // Compio can't tell it. The inode is in memory, so this doesn't wait for the disk.
+            let seconds = u64::try_from(rustix::fs::fstat(&file)?.st_ctime).unwrap_or_default();
+            io::Result::Ok(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
         }
         .await;
         // A simulated disk doesn't know when it was moved
@@ -211,7 +213,15 @@ impl Directory {
     /// So the disk has to work, and there must be room for one more file. It doesn't
     /// matter if others do the same at once, or if a crash left the file.
     pub(crate) async fn probe(&self, name: &str) -> [io::Result<()>; 2] {
-        let written = async { write_probe(&self.dir()?, name).await };
+        let written = async {
+            let mut options = OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            let mut file = self.dir()?.open_file_with(name, &options).await?;
+            // Some file systems keep less than this next to the name of the file
+            file.write_all_at(vec![0; PAGE], 0).await.0?;
+            file.sync_all().await?;
+            file.close().await
+        };
         // Also after an error: the next one must need a new file again
         [written.await, self.remove(name).await]
     }
@@ -227,21 +237,32 @@ impl Directory {
     }
 }
 
-/// Returns when an open file was last written to or moved, which compio can't tell. Its
-/// inode is in memory, so this doesn't wait for the disk.
-#[cfg(not(compio_sim))]
-fn changed(file: &File) -> io::Result<SystemTime> {
-    let stat = rustix::fs::fstat(file)?;
-    let seconds = u64::try_from(stat.st_ctime).unwrap_or_default();
-    Ok(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+/// The space of a file system, in bytes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Space {
+    /// Its size, which doesn't change with its use.
+    pub(crate) total: u64,
+    /// What is left for a normal user, without what it keeps for root.
+    pub(crate) free: u64,
 }
 
-/// Creates a small file, and writes it to disk.
-async fn write_probe(dir: &Dir, name: &str) -> io::Result<()> {
-    let mut options = OpenOptions::new();
-    let mut file = dir.open_file_with(name, options.write(true).create(true).truncate(true)).await?;
-    // Some file systems keep less than this next to the name of the file
-    file.write_all_at(vec![0; PAGE], 0).await.0?;
-    file.sync_all().await?;
-    file.close().await
+#[cfg(not(compio_sim))]
+impl Space {
+    /// The space of the file system of an open file. The kernel has it in
+    /// memory, so this doesn't wait for the disk.
+    pub(crate) fn of(file: impl std::os::fd::AsFd) -> std::io::Result<Self> {
+        Ok(rustix::fs::fstatvfs(file)?.into())
+    }
 }
+
+#[cfg(not(compio_sim))]
+impl From<rustix::fs::StatVfs> for Space {
+    fn from(stat: rustix::fs::StatVfs) -> Self {
+        let bytes = |blocks: u64| blocks.saturating_mul(stat.f_frsize);
+        Self { total: bytes(stat.f_blocks), free: bytes(stat.f_bavail) }
+    }
+}
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/directory.rs"]
+mod tests;
