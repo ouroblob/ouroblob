@@ -1,12 +1,16 @@
 //! The compactor of ouroblob: it frees the space of deleted objects, and makes the
 //! copies that are missing.
+#![allow(dead_code, reason = "what uses it is still to come")]
 
 mod error;
 mod nodes;
+mod options;
+mod rate;
 mod volume;
 
 pub use error::Error;
 pub use nodes::Nodes;
+pub use options::CompactorOptions;
 pub use volume::ListedChunk;
 pub use volume::VolumeInfo;
 pub use volume::VolumeKey;

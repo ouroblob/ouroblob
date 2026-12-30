@@ -2292,6 +2292,8 @@ name = "ouroblob-compactor"
 version = "0.0.1"
 dependencies = [
  "bytes",
+ "compio",
+ "compio-dst",
  "futures-util",
  "ouroblob-catalog",
  "ouroblob-types",

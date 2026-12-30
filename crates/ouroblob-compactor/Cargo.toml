@@ -17,3 +17,9 @@ futures-util.workspace = true
 ouroblob-catalog.workspace = true
 ouroblob-types.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(not(compio_sim))'.dependencies]
+compio = { workspace = true, features = ["time"] }
+
+[target.'cfg(compio_sim)'.dependencies]
+compio-dst = { workspace = true, features = ["time"] }
