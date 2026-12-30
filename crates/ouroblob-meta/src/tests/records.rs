@@ -72,3 +72,20 @@ pub(crate) async fn test_own_writes_are_remembered_and_others_heard_of(cluster: 
     assert_eq!(writer.record_get_cached(&key).await.expect("reads it"), None);
     soon(async || reader.record_get_cached(&key).await.expect("reads it").is_none()).await;
 }
+
+pub(crate) async fn test_only_one_of_two_changes_of_the_same_version_is_done(cluster: &impl Cluster) {
+    let stores = [cluster.join().await, cluster.join().await];
+    for round in 0..200 {
+        let key = new_prefix(cluster);
+        let version = stores[0].record_put(&key, "1".into(), None).await.expect("works").expect("is new");
+        let (store, other) = (stores[0].clone(), stores[round % 2].clone());
+        let (first, second) = (key.clone(), key.clone());
+        let put =
+            compio::runtime::spawn(async move { store.record_put(&first, "2".into(), Some(version)).await });
+        let delete = compio::runtime::spawn(async move { other.record_delete(&second, version).await });
+        let put = put.await.expect("no panic").expect("works").is_some();
+        let deleted = delete.await.expect("no panic").expect("works");
+        let left = value(&stores[0], &key).await.is_some();
+        assert_eq!((put, left), (!deleted, !deleted), "{round}");
+    }
+}

@@ -98,6 +98,7 @@ macro_rules! meta_tests {
             test_a_record_changes_only_from_the_expected_version
             test_records_are_listed_in_the_order_of_the_bytes
             test_own_writes_are_remembered_and_others_heard_of
+            test_only_one_of_two_changes_of_the_same_version_is_done
         }
     };
     (@each $module:ident, $cluster:expr, $attrs:tt, $($name:ident)+) => {
