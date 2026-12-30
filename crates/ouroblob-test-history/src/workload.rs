@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -10,9 +11,6 @@ use crate::Answer;
 use crate::Condition;
 use crate::Event;
 use crate::Request;
-
-/// How long an object may stay unreadable once nothing fails any more.
-const PATIENCE: Duration = Duration::from_secs(120);
 
 /// Some gateways as clients reach them, and what else the clients need.
 #[allow(async_fn_in_trait, reason = "it is used on one thread, so its futures need no Send")]
@@ -48,12 +46,16 @@ pub struct Round {
     pub is_mixed: bool,
     /// How long a client waits at most before its next request.
     pub pause: Duration,
+    /// How long an object may stay unreadable once nothing fails any more.
+    pub patience: Duration,
 }
 
 /// Clients that write, read, list and delete the same few objects.
 #[derive(Debug)]
 pub struct Workload<T> {
     target: T,
+    /// What the names of all objects start with.
+    prefix: String,
     start: Instant,
     now: Cell<Duration>,
     rounds: Cell<u64>,
@@ -61,10 +63,10 @@ pub struct Workload<T> {
 }
 
 impl<T: Target> Workload<T> {
-    /// Starts the clock.
-    pub fn new(target: T) -> Self {
+    /// Starts the clock. No other workload may use this prefix in the same bucket.
+    pub fn new(target: T, prefix: &str) -> Self {
         let (now, rounds, versions) = Default::default();
-        Self { target, start: Instant::now(), now, rounds, versions }
+        Self { target, prefix: prefix.to_owned(), start: Instant::now(), now, rounds, versions }
     }
 
     /// Returns what the clients talk to.
@@ -80,7 +82,7 @@ impl<T: Target> Workload<T> {
     /// When one can't be read then.
     pub async fn round(&self, round: Round, calm: impl Future<Output = ()>) -> Vec<Event> {
         self.rounds.update(|rounds| rounds + 1);
-        let prefix = format!("round{}/", self.rounds.get());
+        let prefix = format!("{}round{}/", self.prefix, self.rounds.get());
         let names: Vec<_> = (0..round.objects).map(|index| format!("{prefix}object {index}")).collect();
         // The last version of each that somebody knows of
         let known = RefCell::new(BTreeMap::<String, u64>::new());
@@ -164,7 +166,7 @@ impl<T: Target> Workload<T> {
         join_all((0..round.clients).map(client)).await;
 
         calm.await;
-        let end = Instant::now() + PATIENCE;
+        let end = Instant::now() + round.patience;
         for gateway in 0..round.gateways {
             for name in &names {
                 while !read(gateway, name).await {
@@ -178,6 +180,14 @@ impl<T: Target> Workload<T> {
             }
         }
         events.into_inner()
+    }
+
+    /// Deletes the objects of a round, if it can.
+    pub async fn forget(&self, events: &[Event]) {
+        let names: BTreeSet<_> = events.iter().map(|event| &event.name).collect();
+        for name in names {
+            self.target.delete(0, name, Condition::None).await;
+        }
     }
 
     /// Returns the time since the start, but never the same twice.

@@ -20,9 +20,9 @@ impl Content {
     pub fn of(version: u64, least_part: u64) -> Self {
         let random = mix(version);
         let size = 8 + (random >> 32) % (1 << (random % 17));
-        match (random >> 8) % 32 {
+        match (random >> 8) % 64 {
             0 => Self { version, size: size + CHUNK - 100, first_part: None },
-            1..=6 => Self { version, size: least_part + size, first_part: Some(least_part + size / 2) },
+            1..=2 => Self { version, size: least_part + size, first_part: Some(least_part + size / 2) },
             _ => Self { version, size, first_part: None },
         }
     }

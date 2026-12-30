@@ -124,7 +124,7 @@ async fn run(is_mixed: bool, repeats_new: bool) {
     }
 
     gateways.iter().for_each(|gateway| gateway.faults.repeats_new.set(repeats_new));
-    let workload = Workload::new(GatewayClients(gateways.clone()));
+    let workload = Workload::new(GatewayClients(gateways.clone()), "");
     let round = Round {
         gateways: GATEWAYS,
         clients: 8,
@@ -132,6 +132,7 @@ async fn run(is_mixed: bool, repeats_new: bool) {
         objects: 3,
         is_mixed,
         pause: Duration::from_millis(500),
+        patience: Duration::from_secs(120),
     };
     for _ in 0..2 {
         let is_over = Cell::new(false);
