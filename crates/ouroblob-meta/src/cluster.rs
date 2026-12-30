@@ -1,9 +1,11 @@
 use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 
+use crate::CompactorStats;
 use crate::Error;
 use crate::NodeRecord;
 use crate::NodeStats;
+use crate::ShelfStats;
 
 /// A live node, as others see it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +46,22 @@ pub trait Cluster {
     ///
     /// When the store fails or has a damaged record.
     async fn shelf_list(&self) -> Result<Vec<(ShelfId, NodeId)>, Error>;
+
+    /// Returns how the shelves are that nodes have now, as far as those have told it, in the
+    /// order of their ids. It always asks the store.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails or has a damaged record.
+    async fn shelf_stats_list(&self) -> Result<Vec<(ShelfId, ShelfStats)>, Error>;
+
+    /// Returns what the last compactor has found out, if there was one. It always asks the
+    /// store.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails or has a damaged record.
+    async fn compactor_stats(&self) -> Result<Option<CompactorStats>, Error>;
 }
 
 #[cfg(test)]

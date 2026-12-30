@@ -8,6 +8,7 @@ use compio_sim::rand::below;
 use compio_sim::rand::chance;
 use ouroblob_meta::Claim;
 use ouroblob_meta::Cluster;
+use ouroblob_meta::CompactorStats;
 use ouroblob_meta::ConfigKey;
 use ouroblob_meta::ConfigValue;
 use ouroblob_meta::Error;
@@ -123,6 +124,14 @@ impl Cluster for LossyStore {
     async fn shelf_list(&self) -> Result<Vec<(ShelfId, NodeId)>, Error> {
         self.ask(async || self.store.shelf_list().await).await
     }
+
+    async fn shelf_stats_list(&self) -> Result<Vec<(ShelfId, ShelfStats)>, Error> {
+        self.ask(async || self.store.shelf_stats_list().await).await
+    }
+
+    async fn compactor_stats(&self) -> Result<Option<CompactorStats>, Error> {
+        self.ask(async || self.store.compactor_stats().await).await
+    }
 }
 
 /// Hands on what a gateway hardly ever asks.
@@ -149,6 +158,7 @@ impl Meta for LossyStore {
         node_claim(node: NodeId, record: NodeRecord) -> Claim;
         node_report(node: NodeId, stats: NodeStats) -> ();
         compactor_claim() -> Claim;
+        compactor_report(stats: CompactorStats) -> ();
         close() -> ();
     }
 

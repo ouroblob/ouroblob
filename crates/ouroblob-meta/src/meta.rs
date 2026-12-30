@@ -2,6 +2,7 @@ use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
+use crate::CompactorStats;
 use crate::ConfigKey;
 use crate::ConfigValue;
 use crate::Error;
@@ -145,6 +146,13 @@ pub trait Meta {
     ///
     /// When another process is, or the store fails.
     async fn compactor_claim(&self) -> Result<Claim, Error>;
+
+    /// Says what this process has found out as the compactor. It stays when this one ends.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    async fn compactor_report(&self, stats: CompactorStats) -> Result<(), Error>;
 
     /// Returns a config of the cluster, or its default if nobody has set it.
     ///

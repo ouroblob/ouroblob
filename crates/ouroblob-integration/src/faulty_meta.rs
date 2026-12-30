@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use compio_sim::fs::CrashPoint;
 use ouroblob_meta::Claim;
+use ouroblob_meta::CompactorStats;
 use ouroblob_meta::ConfigKey;
 use ouroblob_meta::ConfigValue;
 use ouroblob_meta::Error;
@@ -155,6 +156,10 @@ impl Meta for FaultyMeta {
 
     async fn compactor_claim(&self) -> Result<Claim, Error> {
         self.run(self.meta.compactor_claim()).await
+    }
+
+    async fn compactor_report(&self, stats: CompactorStats) -> Result<(), Error> {
+        self.run(self.meta.compactor_report(stats)).await
     }
 
     async fn config_get<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error> {

@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use bytes::Bytes;
 use ouroblob_meta::Claim;
+use ouroblob_meta::CompactorStats;
 use ouroblob_meta::ConfigKey;
 use ouroblob_meta::ConfigValue;
 use ouroblob_meta::Error as MetaError;
@@ -176,6 +177,7 @@ impl<S: Meta> Meta for Lossy<S> {
         node_claim(node: NodeId, record: NodeRecord) -> Claim;
         node_report(node: NodeId, stats: NodeStats) -> ();
         compactor_claim() -> Claim;
+        compactor_report(stats: CompactorStats) -> ();
         close() -> ();
     }
 

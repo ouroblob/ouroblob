@@ -42,6 +42,9 @@ pub(crate) fn online_shelf(key: &str) -> Option<ShelfId> {
 /// Is there as long as the process lives that is the compactor.
 pub(crate) const COMPACTOR: &str = "compactor:online";
 
+/// Holds what the last compactor has found out. It stays when that one ends.
+pub(crate) const COMPACTOR_STATS: &str = "compactor:stats";
+
 /// The keys of the live nodes and their stats start with it, and no others.
 pub(crate) const NODES: &str = "node:online:";
 /// Comes after all keys that start with [`NODES`].

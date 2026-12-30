@@ -16,6 +16,7 @@ use ouroblob_types::Uuid;
 
 use crate::Claim;
 use crate::Cluster;
+use crate::CompactorStats;
 use crate::ConfigKey;
 use crate::ConfigValue;
 use crate::Error;
@@ -159,7 +160,7 @@ impl MemoryStore {
 
     /// Returns what was reported about a claimed shelf.
     pub fn shelf_stats(&self, shelf: ShelfId) -> Option<ShelfStats> {
-        self.read(&key::stats(&key::shelf_online(shelf)), encoding::read::shelf_stats)
+        self.read(&key::stats(&key::shelf_online(shelf)), encoding::decode_shelf_stats)
     }
 
     fn read<T>(&self, key: &str, decode: impl Fn(&str, &[u8]) -> Result<T, Error>) -> Option<T> {
@@ -423,6 +424,13 @@ impl Meta for MemoryMeta {
         self.claim(key::COMPACTOR.to_owned(), Vec::new()).map_err(|_| Error::CompactorClaimed)
     }
 
+    async fn compactor_report(&self, stats: CompactorStats) -> Result<(), Error> {
+        self.check()?;
+        let value = encoding::encode_compactor_stats(stats);
+        self.store.lock().put(key::COMPACTOR_STATS.to_owned(), value, None);
+        Ok(())
+    }
+
     async fn config_get<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error> {
         self.check()?;
         key.decode(self.store.lock().value(&key.key()))
@@ -455,6 +463,17 @@ impl Cluster for MemoryMeta {
     async fn shelf_list(&self) -> Result<Vec<(ShelfId, NodeId)>, Error> {
         let records = self.record_scan(key::SHELVES_ONLINE, key::SHELVES_ONLINE_END, usize::MAX).await?;
         encoding::decode_shelves_online(&records)
+    }
+
+    async fn shelf_stats_list(&self) -> Result<Vec<(ShelfId, ShelfStats)>, Error> {
+        let records = self.record_scan(key::SHELVES_ONLINE, key::SHELVES_ONLINE_END, usize::MAX).await?;
+        encoding::decode_shelves_stats(&records)
+    }
+
+    async fn compactor_stats(&self) -> Result<Option<CompactorStats>, Error> {
+        let key = key::COMPACTOR_STATS;
+        let found = self.record_get(key).await?;
+        found.map(|found| encoding::decode_compactor_stats(key, &found.value)).transpose()
     }
 }
 
