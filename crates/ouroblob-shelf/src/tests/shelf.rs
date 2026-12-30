@@ -242,11 +242,56 @@ async fn test_a_volume_that_cannot_be_created_leaves_nothing() {
     assert_eq!(shelf.volume_create().await.expect("the next one works").id().get(), 2);
 }
 
+/// The paths of all files in `dir`, and their lengths.
+fn files(dir: &Path) -> Vec<(PathBuf, u64)> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).expect("lists it") {
+        let path = entry.expect("lists it").path();
+        if path.is_dir() {
+            files.extend(self::files(&path));
+        } else {
+            files.push((path.clone(), fs::metadata(&path).expect("is there").len()));
+        }
+    }
+    files.sort();
+    files
+}
+
+/// As when another disk is mounted over an open one.
+#[compio::test]
+async fn test_an_open_shelf_stays_in_its_directory_when_another_takes_its_path() {
+    let temp = temp_dir();
+    let (dir, old, other) = (temp.path().join("disk"), temp.path().join("old"), temp.path().join("other"));
+    drop(Shelf::open(&other, OPTIONS).await.expect("creates it"));
+    let shelf = Shelf::open(&dir, OPTIONS).await.expect("creates it");
+    let first = closed_volume(&shelf).await;
+    fs::rename(&dir, &old).expect("moves it");
+    fs::rename(&other, &dir).expect("moves it");
+    let before = files(&dir);
+
+    let volume = shelf.volume_create().await.expect("creates one");
+    let data = Bytes::from_static(b"meow");
+    let offset = volume.write(Bytes::new(), data.clone(), crc32c::crc32c(&data)).await.expect("writes it");
+    volume.close().await.expect("closes it");
+    let reader = shelf.volume_open(offset.volume).await.expect("opens it");
+    assert_eq!(reader.read(offset).await.expect("reads it"), data);
+    shelf.volume_delete(first).await.expect("deletes it");
+    assert_eq!(shelf.stats().await.expect("has some").volumes, 1);
+    let volumes = shelf.volume_list().await.expect("lists them");
+    assert_eq!(volumes.iter().map(|volume| volume.id).collect::<Vec<_>>(), [offset.volume]);
+
+    assert_eq!(files(&dir), before, "the other one has changed");
+    assert!(old.join("volumes/2.vol").exists() && old.join("trash/1.vol").exists());
+    let error = Shelf::open(&old, OPTIONS).await.expect_err("is still open");
+    assert!(matches!(error, Error::Locked { .. }), "{error}");
+    drop((shelf, reader));
+    Shelf::open(&old, OPTIONS).await.expect("is whole");
+}
+
 #[compio::test]
 async fn test_a_new_volume_never_replaces_one_that_is_there() {
     let temp = temp_dir();
     let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
-    // As after another disk was mounted over this one
     let other = temp.path().join("volumes/1.vol");
     fs::write(&other, "mine").expect("writes it");
     let error = shelf.volume_create().await.expect_err("there is one");
