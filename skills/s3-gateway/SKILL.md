@@ -7,6 +7,7 @@ description: Configure the S3 gateway of ouroblob, connect clients, and see whic
 
 ```toml
 oxia = { address = "oxia:6648", namespace = "default" }
+cluster.secret = "${CLUSTER_SECRET}"   # the one that the nodes have: needed to restore lost data
 
 [gateway]
 listen = "0.0.0.0:9000"
@@ -22,7 +23,8 @@ secret_key = "${SECRET_KEY}"   # a variable of the environment
 ```
 
 ```sh
-SECRET_KEY=secret ouroblob gateway gateway.toml
+export CLUSTER_SECRET SECRET_KEY
+ouroblob gateway gateway.toml
 ```
 
 Clients need its address and a key, and nothing else. There can be many gateways, as they keep nothing themselves. They have no TLS, so put a proxy in front of them. `GET /-/healthy` answers `ok` to everybody.
