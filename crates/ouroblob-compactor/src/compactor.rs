@@ -11,7 +11,9 @@ use std::time::Instant;
 
 use compio::time::sleep;
 use compio::time::timeout;
+use futures_channel::oneshot;
 use futures_util::future::select;
+use futures_util::lock::Mutex;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Error as CatalogError;
 use ouroblob_meta::Claim;
@@ -38,6 +40,12 @@ use crate::watched::Watched;
 const CLAIM_EVERY: Duration = Duration::from_secs(5);
 /// How long the store may take to say so.
 const CLAIM_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// What the largest chunk takes.
+const CHUNK_MEMORY: u64 = 8 << 20;
+/// What it takes at most to make a group: ten chunks that are read and written, two pieces of
+/// each volume, and where its chunks were and are.
+const GROUP_MEMORY: u64 = 180 << 20;
 
 /// Frees the space of deleted objects, and repairs what has lost copies.
 ///
@@ -71,6 +79,12 @@ pub struct Compactor<C, M, N> {
     pub(crate) checked: RefCell<HashMap<VolumeKey, u64>>,
     /// Whether records with too few good copies were left alone since they are new.
     pub(crate) has_young: Cell<bool>,
+    /// Each chunk that is copied takes one.
+    pub(crate) chunk_slots: Slots,
+    /// Each group that is made takes one.
+    pub(crate) group_slots: Slots,
+    /// Only one looks for what goes first, and all others wait until that is done.
+    pub(crate) stepping: Mutex<()>,
     /// What was done in this round.
     numbers: Cell<Numbers>,
 }
@@ -107,6 +121,9 @@ impl<C, M, N> Compactor<C, M, N> {
             listed: Cell::default(),
             checked: RefCell::default(),
             has_young: Cell::default(),
+            chunk_slots: Slots::new(options.max_memory / 4 / CHUNK_MEMORY),
+            group_slots: Slots::new(options.max_memory / 4 * 3 / GROUP_MEMORY),
+            stepping: Mutex::default(),
             numbers: Cell::default(),
         })
     }
@@ -238,6 +255,9 @@ pub struct CompactorOptions {
     pub max_rate: u64,
     /// The same while it repairs what was lost.
     pub repair_rate: u64,
+    /// About how much memory it takes for the data that it moves. A quarter of that is for
+    /// chunks that are copied, and the rest for groups that are made or saved.
+    pub max_memory: u64,
     /// How long it goes by what it knows about a volume, before it looks again.
     pub look_again: Duration,
     /// How often it looks at the copies of all chunks.
@@ -263,6 +283,7 @@ impl Default for CompactorOptions {
             group_volume: 256 << 20,
             max_rate: 100 << 20,
             repair_rate: 400 << 20,
+            max_memory: 1 << 30,
             look_again: 6 * HOUR,
             repair_interval: HOUR,
             repair_after: HOUR,
@@ -309,6 +330,46 @@ impl fmt::Display for Numbers {
             self.copies_made,
             self.problems
         )
+    }
+}
+
+/// Lets only so many tasks at once have something that takes memory.
+#[derive(Debug)]
+pub(crate) struct Slots {
+    /// How many there are.
+    pub(crate) count: usize,
+    free: Cell<usize>,
+    waiting: RefCell<Vec<oneshot::Sender<()>>>,
+}
+
+/// One of the [`Slots`], until it is dropped.
+#[derive(Debug)]
+pub(crate) struct Slot<'a>(&'a Slots);
+
+impl Slots {
+    fn new(count: u64) -> Self {
+        let count = usize::try_from(count).unwrap_or(usize::MAX).max(1);
+        Self { count, free: Cell::new(count), waiting: RefCell::default() }
+    }
+
+    pub(crate) async fn take(&self) -> Slot<'_> {
+        loop {
+            if let Some(free) = self.free.get().checked_sub(1) {
+                self.free.set(free);
+                return Slot(self);
+            }
+            let (sender, is_free) = oneshot::channel();
+            self.waiting.borrow_mut().push(sender);
+            _ = is_free.await;
+        }
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.free.set(self.0.free.get() + 1);
+        // All of them, as one may have stopped to wait
+        self.0.waiting.take().into_iter().for_each(|waiting| _ = waiting.send(()));
     }
 }
 

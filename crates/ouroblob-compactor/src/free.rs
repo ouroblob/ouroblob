@@ -1,11 +1,13 @@
 //! How the space of volumes is freed that hold little or nothing that is used.
 
+use std::collections::BTreeMap;
 use std::pin::pin;
 use std::time::Duration;
 use std::time::Instant;
 
 use futures_util::StreamExt;
 use futures_util::TryStreamExt;
+use futures_util::stream;
 use futures_util::stream::Stream;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Chunk;
@@ -34,8 +36,10 @@ use crate::view::node_pick;
 pub(crate) const PAUSE_EVERY: Duration = Duration::from_secs(5);
 /// About how long it may take at most. The rest is for the next time.
 const PAUSE_LIMIT: Duration = Duration::from_secs(5);
-/// How many chunks are moved at the same time.
+/// How many chunks of a volume are moved at the same time.
 const MOVES: usize = 8;
+/// On how many shelves something is done at the same time.
+const SHELVES: usize = 32;
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Looks which nodes and shelves there are now, and frees the space of what nothing has
@@ -90,12 +94,12 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Frees what it can of the volumes that are in no group. One that fails doesn't stop
     /// the others.
     pub(crate) async fn free_all(&self) {
-        for volume in &self.old_volumes() {
-            self.step().await;
+        let free = async |volume: VolumeInfo| {
             if self.survey.borrow().is_free(volume.key) {
-                self.volume_tend(volume).await;
+                self.volume_tend(&volume).await;
             }
-        }
+        };
+        self.each_volume(self.old_volumes(), free).await;
     }
 
     /// Does the next step to free an old volume in no group, if there is one to do now.
@@ -126,28 +130,25 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
 
     /// Moves what is used out of the volumes that hold little of it, and are in no group.
     pub(crate) async fn empty_all(&self) {
-        for volume in &self.old_volumes() {
-            self.step().await;
+        let empty = async |volume: VolumeInfo| {
             if !self.survey.borrow().is_free(volume.key) || !self.can_ask(volume.key.shelf) {
-                continue;
+                return;
             }
-            let Some(Known::Used { usage, .. }) = self.known.get(volume.key) else { continue };
+            let Some(Known::Used { usage, .. }) = self.known.get(volume.key) else { return };
             if !usage.is_little(self.options.max_used) {
-                continue;
+                return;
             }
             // Its chunks would be safe, but not those of the others
             match self.volume_is_grouped(volume.key).await {
-                Ok(true) => continue,
+                Ok(true) => return,
                 Ok(false) => {}
-                Err(error) => {
-                    self.note_unknown(volume, &error);
-                    continue;
-                }
+                Err(error) => return self.note_unknown(&volume, &error),
             }
             // Writes one more copy of each used chunk, and puts it in the place of the one in
             // this volume. If that stops early, those that were moved aren't used in it any more
             let moves = self.used_chunks(volume.key).map(|used| async {
-                let UsedChunk { listed, owner, chunk } = used?;
+                let UsedChunk { listed, owner, mut chunk } = used?;
+                let _slot = self.chunk_slots.take().await;
                 let from = listed.offset;
                 let others: Vec<_> = chunk.offsets.iter().copied().filter(|offset| *offset != from).collect();
                 let nodes = (self.nodes_of(&others), self.view().shelves.get(&from.shelf).copied());
@@ -158,28 +159,53 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 let started = Stopwatch::start();
                 let written = self.copies_write((listed.owner, data), 1, nodes, others).await.pop();
                 let to = written.ok_or(Error::NoRoom)?;
-                let moved: Vec<Offset> =
-                    chunk.offsets.iter().map(|offset| if *offset == from { to } else { *offset }).collect();
-                self.check_is_new(started)?;
-                // If it isn't so, the chunk was deleted or changed: the next look finds out
-                let replace = async || {
-                    self.catalog
-                        .chunk_replace(&owner, &chunk.offsets, &moved, started, self.options.max_write_time)
-                        .await
-                };
-                if self.again.call(replace).await? {
-                    self.count(|numbers| numbers.bytes_moved += chunk.length);
+                loop {
+                    let new = |offset: &Offset| if *offset == from { to } else { *offset };
+                    let moved: Vec<_> = chunk.offsets.iter().map(new).collect();
+                    self.check_is_new(started)?;
+                    let replace = async || {
+                        self.catalog
+                            .chunk_replace(&owner, &chunk.offsets, &moved, started, self.options.max_write_time)
+                            .await
+                    };
+                    if self.again.call(replace).await? {
+                        self.count(|numbers| numbers.bytes_moved += chunk.length);
+                        return Ok::<_, Error>(());
+                    }
+                    // It was deleted, or another copy was moved at the same time, but not to
+                    // where this one is now
+                    match self.again.call(async || self.catalog.chunk_find(&owner, from).await).await? {
+                        Some(now) if now.offsets.iter().all(|offset| offset.shelf != to.shelf) => chunk = now,
+                        _ => return Ok(()),
+                    }
                 }
-                Ok::<_, Error>(())
             });
             match pin!(moves.buffer_unordered(MOVES)).try_collect::<()>().await {
                 Ok(()) => {
                     self.known.forget(volume.key);
-                    self.volume_is_over(volume).await;
+                    self.volume_is_over(&volume).await;
                 }
-                Err(error) => self.note_unknown(volume, &error),
+                Err(error) => self.note_unknown(&volume, &error),
             }
+        };
+        self.each_volume(self.old_volumes(), empty).await;
+    }
+
+    /// Does something with each of these volumes: one after the other on the same shelf, but on
+    /// many shelves at the same time. What is more urgent goes first, before each of them.
+    pub(crate) async fn each_volume(&self, volumes: Vec<VolumeInfo>, work: impl AsyncFn(VolumeInfo)) {
+        let mut by_shelf = BTreeMap::<ShelfId, Vec<VolumeInfo>>::new();
+        for volume in volumes {
+            by_shelf.entry(volume.key.shelf).or_default().push(volume);
         }
+        let work = &work;
+        let shelves = by_shelf.into_values().map(|volumes| async move {
+            for volume in volumes {
+                self.step().await;
+                work(volume).await;
+            }
+        });
+        stream::iter(shelves).buffer_unordered(SHELVES).collect::<()>().await;
     }
 
     /// Returns the old volumes that are in no group.

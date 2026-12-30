@@ -17,6 +17,7 @@ use ouroblob_meta::GROUP_PARITY;
 use ouroblob_meta::MemoryStore;
 use ouroblob_meta::Meta;
 
+use crate::group::rounds;
 use crate::node::FLUSH;
 use crate::node::Sick;
 use crate::nodes::Hook;
@@ -52,16 +53,19 @@ async fn test_the_space_of_deleted_objects_is_freed_and_nothing_else() {
     let numbers = compactor.round().await.expect("works");
     assert_eq!((numbers.volumes_read, numbers.volumes_freed), (0, 0), "{numbers}");
     sleep(61 * SECOND).await;
-    compactor.round().await.expect("works");
-    let numbers = compactor.round().await.expect("works");
-    assert_eq!((numbers.volumes_read, numbers.volumes_freed), (0, 0), "{numbers}");
-    sleep(21 * SECOND).await;
-    let numbers = compactor.round().await.expect("works");
+    // Somebody may still read what was looked up a moment ago
+    for _ in 0..3 {
+        let numbers = compactor.round().await.expect("works");
+        assert_eq!(numbers.volumes_freed, 0, "{numbers}");
+        sleep(5 * SECOND).await;
+    }
+    let numbers = rounds(&compactor, 60).await;
+    let freed: u64 = numbers.iter().map(|numbers| numbers.volumes_freed).sum();
     let used: BTreeSet<_> = scene.check(3).await.into_iter().map(VolumeKey::from).collect();
     let left = volumes(&scene).await;
-    assert_eq!(numbers.volumes_freed as usize, before.difference(&left).count(), "{numbers}");
+    assert_eq!(freed as usize, before.difference(&left).count());
     assert!(before.intersection(&left).all(|volume| used.contains(volume)), "{left:?}");
-    assert!(numbers.volumes_freed > 5, "{numbers}");
+    assert!(freed > 5, "{freed}");
 }
 
 #[compio_sim::test]
@@ -77,7 +81,9 @@ async fn test_nothing_is_freed_while_the_catalog_fails() {
     let store = scene.store.connect();
     let broken = store.clone();
     let after = Hook::new(move |call, _| {
-        broken.set_away(call == "chunk_list");
+        if call == "chunk_list" {
+            broken.set_away(true);
+        }
         Duration::ZERO
     });
     let nodes = RemoteNodes { after, ..scene.client.nodes.clone() };
@@ -87,6 +93,7 @@ async fn test_nothing_is_freed_while_the_catalog_fails() {
     let volumes = volumes(&scene).await.len() as u64;
     for round in 0..30 {
         sleep(5 * SECOND).await;
+        store.set_away(false);
         let numbers = compactor.round().await.expect("the nodes are found");
         assert_eq!((numbers.volumes_freed, numbers.bytes_moved), (0, 0), "{numbers}");
         // An error says nothing about what is used, so it looks again and again

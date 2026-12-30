@@ -1,5 +1,6 @@
 //! How damage is found in data that nobody reads.
 
+use std::collections::HashMap;
 use std::hash::DefaultHasher;
 use std::hash::Hash;
 use std::hash::Hasher;
@@ -65,16 +66,18 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
 
         // Those first that have waited for the longest time
         due.sort_by_key(|(last, ..)| *last);
-        for (_, turn, volume) in due {
-            self.step().await;
+        let turns: HashMap<_, _> = due.iter().map(|(_, turn, volume)| (volume.key, *turn)).collect();
+        let check = async |volume: VolumeInfo| {
             if start.elapsed() >= self.options.repair_interval {
                 return;
             }
             // It may be deleted by now
             if self.survey.borrow().volume(volume.key).is_none() || !self.can_ask(volume.key.shelf) {
-                continue;
+                return;
             }
             let VolumeInfo { key, length, kind, .. } = volume;
+            // The parser may keep a whole chunk
+            let _slot = self.chunk_slots.take().await;
             let read_all = async {
                 let damaged = |reason: String| Error::Damaged { volume: key, reason };
                 // That something can't be read doesn't mean that the node can't do anything
@@ -120,10 +123,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 Err(error) => {
                     self.note_problem();
                     tracing::warn!(volume = %key, %error, "can't check a volume");
-                    continue;
+                    return;
                 }
             }
-            self.checked.borrow_mut().insert(key, turn);
-        }
+            self.checked.borrow_mut().insert(key, turns[&key]);
+        };
+        self.each_volume(due.into_iter().map(|(.., volume)| volume).collect(), check).await;
     }
 }
