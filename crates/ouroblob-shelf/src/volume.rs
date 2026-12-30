@@ -1,0 +1,80 @@
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use bytes::Bytes;
+use compio::fs::OpenOptions;
+use compio::io::AsyncWriteAtExt;
+use ouroblob_types::Offset;
+use ouroblob_types::ShelfId;
+use ouroblob_types::VolumeId;
+
+use crate::error::Error;
+use crate::volume_header::VolumeHeader;
+use crate::volume_writer::Writer;
+
+/// A file of a shelf that takes new chunks at its end.
+///
+/// It stays on the thread that opened it, so writing needs no lock:
+///
+/// ```compile_fail
+/// fn needs_send<T: Send>() {}
+/// needs_send::<ouroblob_shelf::Volume>();
+/// ```
+#[derive(Debug)]
+pub struct Volume {
+    id: VolumeId,
+    writer: Rc<Writer>,
+}
+
+impl Volume {
+    /// Creates the file. Its content is durable when this returns, unlike its
+    /// name. The caller may rename it to `<id>.vol`, and syncs the directory.
+    pub(crate) async fn create(path: PathBuf, shelf: ShelfId, header: VolumeHeader) -> Result<Self, Error> {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .await
+            .map_err(Error::io(&path))?;
+        file.write_all_at(header.encode(), 0).await.0.map_err(Error::io(&path))?;
+        file.sync_all().await.map_err(Error::io(&path))?;
+        let (uuid, id) = (header.shelf, header.id);
+        // The caller may have created it with another one
+        let path = path.with_file_name(format!("{id}.vol"));
+        let writer = Writer::new(file, path, shelf, uuid, id);
+        Ok(Self { id, writer })
+    }
+
+    /// Returns its id, which is unique in the shelf.
+    pub fn id(&self) -> VolumeId {
+        self.id
+    }
+
+    /// Returns the bytes written so far, with the header of the file and the
+    /// zeros between chunks.
+    #[expect(clippy::len_without_is_empty, reason = "it is never empty")]
+    pub fn len(&self) -> u64 {
+        self.writer.len()
+    }
+
+    /// Adds a chunk of up to 8 MiB for `owner`, which has up to 4096 bytes.
+    /// `crc` is the CRC32C of `data`.
+    ///
+    /// When it returns the offset, the operating system has the chunk: it
+    /// survives a crash of the process, but not a power cut. Chunks that are
+    /// written at the same time go to the file together.
+    ///
+    /// If the future is dropped, the chunk may be written or not, and nothing
+    /// refers to it.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidArgument`] when the owner or the data is too long, or
+    ///   the data doesn't match its CRC.
+    /// - [`Error::Io`] when writing failed.
+    /// - [`Error::NotWritable`] when an earlier write failed.
+    pub async fn write(&self, owner: Bytes, data: Bytes, crc: u32) -> Result<Offset, Error> {
+        self.writer.write(owner, data, crc).await
+    }
+}
