@@ -38,6 +38,8 @@ struct StoredChunk {
     length: u64,
     #[prost(message, repeated, tag = "2")]
     offsets: Vec<StoredOffset>,
+    #[prost(fixed32, tag = "3")]
+    crc32c: u32,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -195,6 +197,7 @@ fn from_chunks(chunks: &[Chunk]) -> Vec<StoredChunk> {
     };
     let chunk = |chunk: &Chunk| StoredChunk {
         length: chunk.length,
+        crc32c: chunk.crc32c,
         offsets: chunk.offsets.iter().map(offset).collect(),
     };
     chunks.iter().map(chunk).collect()
@@ -208,6 +211,7 @@ fn to_chunks(chunks: Vec<StoredChunk>) -> Vec<Chunk> {
     };
     let chunk = |chunk: StoredChunk| Chunk {
         length: chunk.length,
+        crc32c: chunk.crc32c,
         offsets: chunk.offsets.into_iter().map(offset).collect(),
     };
     chunks.into_iter().map(chunk).collect()

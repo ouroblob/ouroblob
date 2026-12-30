@@ -104,12 +104,12 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
             self.confirm().await?;
         }
         let copies = self.copies.clone();
-        let length = data.len() as u64;
-        let request = WriteRequest { crc32c: crc32c(&data), data, owner: self.owner.clone() };
+        let (length, crc32c) = (data.len() as u64, crc32c(&data));
+        let request = WriteRequest { crc32c, data, owner: self.owner.clone() };
         // As a task, it goes on while the caller gets more data
         self.writing.push_back(spawn(async move {
             let offsets = copies.write(request).await?;
-            Ok(Chunk { length, offsets })
+            Ok(Chunk { length, crc32c, offsets })
         }));
         Ok(())
     }

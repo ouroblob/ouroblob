@@ -22,6 +22,9 @@ pub struct BucketRecord {
 pub struct Chunk {
     /// The number of bytes in it.
     pub length: u64,
+    /// The CRC32C of its data. It tells whether what is at one of the offsets is this
+    /// chunk, and not that of somebody else on a disk that was copied or put back.
+    pub crc32c: u32,
     /// Where its copies are. All of them are the same.
     pub offsets: Vec<Offset>,
 }

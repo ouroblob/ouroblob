@@ -9,7 +9,7 @@ fn headers(value: &str) -> BTreeMap<String, String> {
 
 fn chunks() -> Vec<Chunk> {
     let offset = Offset { shelf: ShelfId::new(1), volume: VolumeId::new(2), position: 4 };
-    vec![Chunk { length: 5, offsets: vec![offset] }]
+    vec![Chunk { length: 5, crc32c: 0x6463_6261, offsets: vec![offset] }]
 }
 
 fn object(contents: Contents) -> ObjectRecord {
@@ -54,17 +54,17 @@ fn test_the_bytes_of_the_records_do_not_change() {
     let [chunks, parts] = objects();
     let id = "\x0a\x100123456789abcdef";
     let maps = "\x2a\x06\x0a\x01k\x12\x01h\x32\x06\x0a\x01k\x12\x01m";
-    let chunk = "\x08\x05\x12\x06\x08\x01\x10\x02\x18\x04";
+    let chunk = "\x08\x05\x12\x06\x08\x01\x10\x02\x18\x04\x1dabcd";
     assert_eq!(encode_bucket(&bucket()), format!("{id}\x10\x06\x18\x03\x20\x01").as_bytes());
     let start = format!("{id}\x10\x06\x18\x05\x22\x01e{maps}");
-    assert_eq!(encode_object(&chunks), format!("{start}\x3a\x0a{chunk}\x52\x01c").as_bytes());
+    assert_eq!(encode_object(&chunks), format!("{start}\x3a\x0f{chunk}\x52\x01c").as_bytes());
     let part_ref = "\x42\x100123456789abcdef\x4a\x0a\x08\x03\x10\x05\x1a\x01p\x22\x01d";
     assert_eq!(encode_object(&parts), format!("{start}{part_ref}\x52\x01c").as_bytes());
     let maps = "\x12\x06\x0a\x01k\x12\x01h\x1a\x06\x0a\x01k\x12\x01m";
     let completing_bytes = format!("\x08\x06{maps}\x22\x100123456789abcdef\x28\x07");
     assert_eq!(encode_upload(&upload(completing())), completing_bytes.as_bytes());
-    let version = format!("\x08\x06\x10\x05\x1a\x01p\x22\x0a{chunk}\x28\x01\x32\x01d");
-    assert_eq!(encode_part(&part()), format!("\x0a\x01o\x12\x18{version}").as_bytes());
+    let version = format!("\x08\x06\x10\x05\x1a\x01p\x22\x0f{chunk}\x28\x01\x32\x01d");
+    assert_eq!(encode_part(&part()), format!("\x0a\x01o\x12\x1d{version}").as_bytes());
 }
 
 #[test]

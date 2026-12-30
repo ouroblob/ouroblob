@@ -89,7 +89,7 @@ impl Client {
             if offsets.len() < REPLICAS / 2 + 1 {
                 return Err(NotWritten);
             }
-            chunks.push(Chunk { length: data.len() as u64, offsets });
+            chunks.push(Chunk { length: data.len() as u64, crc32c: crc32c::crc32c(&data), offsets });
             all.extend_from_slice(&data);
             sleep(slow.mul_f64(compio_sim::rand::f64() / count as f64)).await;
         }

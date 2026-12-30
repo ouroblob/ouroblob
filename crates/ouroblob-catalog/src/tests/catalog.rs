@@ -106,7 +106,7 @@ pub(crate) async fn new_bucket(store: &impl Store, catalog: &impl Catalog) -> St
 
 pub(crate) fn chunk(number: u64) -> Chunk {
     let offset = |shelf| Offset { shelf: ShelfId::new(shelf), volume: VolumeId::new(number), position: 4 };
-    Chunk { length: 5, offsets: vec![offset(1), offset(2)] }
+    Chunk { length: 5, crc32c: 0x6463_6261, offsets: vec![offset(1), offset(2)] }
 }
 
 /// Returns an object whose etag and data have this number.
