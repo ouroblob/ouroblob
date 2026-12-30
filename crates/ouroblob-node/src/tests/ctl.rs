@@ -17,9 +17,12 @@ async fn plug(number: u32) {
     plug_as(number, number.into()).await;
 }
 
+fn shelf(number: u32) -> ShelfOptions {
+    ShelfOptions { dir: format!("/disk{number}").into(), disk: Disk::Ssd }
+}
+
 fn options(disks: &[u32]) -> NodeOptions {
-    let shelf = |number| ShelfOptions { dir: format!("/disk{number}").into(), disk: Disk::Ssd };
-    NodeOptions { id: NODE, zone: "a".into(), shelves: disks.iter().map(shelf).collect() }
+    NodeOptions { id: NODE, zone: "a".into(), shelves: disks.iter().copied().map(shelf).collect() }
 }
 
 /// Starts a process that has these disks. It ends with its session.
@@ -111,4 +114,88 @@ async fn test_a_disk_that_is_missing_doesnt_stop_the_others() {
         panic!("{problems:?}")
     };
     assert_eq!(dir, &PathBuf::from("/disk1"));
+}
+
+/// Starts and ends a process of another node that has just this disk. Returns why it can't use it.
+async fn refused(store: &MemoryStore, shelf: ShelfOptions) -> Error {
+    let options = NodeOptions { id: NodeId::new(2), zone: "a".into(), shelves: vec![shelf] };
+    let meta = store.connect();
+    let mut ctl = Ctl::start(meta.clone(), options).await.expect("starts");
+    meta.end_session();
+    ctl.slots.remove(0).shelf.expect_err("is refused")
+}
+
+#[compio_sim::test]
+async fn test_a_disk_that_another_node_has_is_refused() {
+    let store = MemoryStore::new();
+    plug(1).await;
+    let _first = start(&store, &[1]).await;
+    let error = refused(&store, shelf(1)).await;
+    let Error::Meta(ouroblob_meta::Error::ShelfClaimed { node, .. }) = error else { panic!("{error}") };
+    assert_eq!(node, NODE);
+}
+
+#[compio_sim::test]
+async fn test_only_the_first_of_two_directories_on_one_disk_is_used() {
+    let store = MemoryStore::new();
+    plug_as(1, 7).await;
+    plug_as(2, 7).await;
+    let (_, ctl) = start(&store, &[1, 2]).await;
+    assert_eq!(ids(&ctl), [1]);
+    let problems: Vec<_> = ctl.problems().collect();
+    let [(_, Error::SameDisk { dir, other })] = problems[..] else { panic!("{problems:?}") };
+    assert_eq!((dir, other), (&PathBuf::from("/disk2"), &PathBuf::from("/disk1")));
+}
+
+#[compio_sim::test]
+async fn test_an_unknown_disk_is_left_alone_if_the_cluster_says_so() {
+    let store = MemoryStore::new();
+    plug(1).await;
+    let meta = store.connect();
+    meta.set_setting(AUTO_REGISTER_SHELVES, false).await.expect("sets it");
+    let error = refused(&store, shelf(1)).await;
+    assert!(matches!(error, Error::NotRegistered { uuid, .. } if uuid == Uuid::from_u128(1)), "{error}");
+    assert_eq!(meta.find_shelf(Uuid::from_u128(1)).await.expect("reads it"), None);
+    assert!(compio::fs::metadata("/disk1").await.is_err(), "nothing is created");
+}
+
+#[compio_sim::test]
+async fn test_a_disk_of_another_kind_or_a_removed_one_is_refused() {
+    let store = MemoryStore::new();
+    plug(1).await;
+    let (meta, _) = start(&store, &[1]).await;
+    meta.end_session();
+    let error = refused(&store, ShelfOptions { disk: Disk::Hdd, ..shelf(1) }).await;
+    assert!(matches!(error, Error::WrongDisk { registered: Disk::Ssd, .. }), "{error}");
+    meta.set_shelf_state(Uuid::from_u128(1), ShelfState::Removed).await.expect("removes it");
+    let error = refused(&store, shelf(1)).await;
+    assert!(matches!(error, Error::Removed { shelf } if shelf.get() == 1), "{error}");
+}
+
+#[compio_sim::test]
+async fn test_a_disk_that_lost_its_data_is_refused() {
+    let store = MemoryStore::new();
+    plug(1).await;
+    let (meta, _) = start(&store, &[1]).await;
+    meta.end_session();
+    compio::fs::rename("/disk1", "/elsewhere").await.expect("moves it");
+    let error = refused(&store, shelf(1)).await;
+    assert!(matches!(error, Error::Shelf(ouroblob_shelf::Error::Missing { .. })), "{error}");
+}
+
+#[compio_sim::test]
+async fn test_a_disk_with_data_of_another_cluster_is_refused() {
+    let first = MemoryStore::new();
+    plug(1).await;
+    plug(2).await;
+    let (_, ctl) = start(&first, &[1, 2]).await;
+    for shelf in ctl.shelves() {
+        shelf.new_volume().await.expect("creates one");
+    }
+    drop(ctl);
+    // Each gets the id 1 now, which only the first one had before
+    let error = refused(&MemoryStore::new(), shelf(1)).await;
+    assert!(matches!(error, Error::Foreign { .. }), "{error}");
+    let error = refused(&MemoryStore::new(), shelf(2)).await;
+    assert!(matches!(error, Error::Shelf(ouroblob_shelf::Error::Mismatch { .. })), "{error}");
 }
