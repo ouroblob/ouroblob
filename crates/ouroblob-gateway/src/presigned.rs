@@ -102,3 +102,7 @@ fn amz_name(name: &str) -> Option<&str> {
     let (prefix, rest) = name.split_at_checked(PREFIX.len())?;
     prefix.eq_ignore_ascii_case(PREFIX).then_some(rest)
 }
+
+#[cfg(test)]
+#[path = "tests/presigned.rs"]
+mod tests;

@@ -18,6 +18,7 @@ use crate::ServerOptions;
 use crate::clock::iso8601;
 use crate::encoding::Query;
 use crate::encoding::decode_path;
+use crate::encoding::encode_query;
 use crate::signature::ALGORITHM;
 use crate::signature::Signer;
 use crate::signature::hash_request;
@@ -89,6 +90,42 @@ impl Client {
         );
         all.push(("authorization", &authorization));
         self.send_unsigned(method, uri, &all, body)
+    }
+
+    /// Sends a request that is signed in its URL. `headers` are signed too.
+    pub(crate) fn send_presigned(
+        &self,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> Answer {
+        let time = iso8601(SystemTime::now()).replace(['-', ':'], "");
+        let time = format!("{}Z", time.split('.').next().expect("it has milliseconds"));
+        let mut all = headers.to_vec();
+        all.push(("host", "localhost"));
+        all.sort_unstable();
+        let names: Vec<_> = all.iter().map(|(name, _)| *name).collect();
+        let (path, query) = uri.split_once('?').unwrap_or((uri, ""));
+        let query = format!(
+            "{query}&X-Amz-Algorithm={ALGORITHM}&X-Amz-Credential=key%2F{}%2Feu-west-1%2Fs3%2Faws4_request\
+             &X-Amz-Date={time}&X-Amz-Expires=60&X-Amz-SignedHeaders={}",
+            &time[..8],
+            encode_query(&names.join(";")),
+        );
+        let map = all.iter().map(|(name, value)| {
+            (HeaderName::try_from(*name).expect("a name"), value.parse().expect("a value"))
+        });
+        let hash = hash_request(
+            &Method::try_from(method).expect("a method"),
+            &decode_path(path).expect("a path"),
+            &Query::parse(&query).expect("a query"),
+            &map.collect(),
+            &names,
+            "UNSIGNED-PAYLOAD",
+        );
+        let signature = Signer::new(SECRET_KEY, &time, "eu-west-1").sign(ALGORITHM, &hash);
+        self.send_unsigned(method, &format!("{path}?{query}&X-Amz-Signature={signature}"), &all, body)
     }
 
     /// Sends a request as it is.
