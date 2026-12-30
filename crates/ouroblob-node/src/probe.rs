@@ -12,6 +12,8 @@ use ouroblob_types::Uuid;
 #[derive(Clone, Debug)]
 pub(crate) struct Found {
     pub(crate) uuid: Uuid,
+    /// Whether something is mounted exactly there, if the kernel can tell.
+    pub(crate) mount_point: Option<bool>,
     pub(crate) capacity_bytes: u64,
     /// For people, as in `NewShelf`.
     pub(crate) filesystem: String,
@@ -40,6 +42,7 @@ pub(crate) async fn probe(dir: &Path) -> Result<Found, Error> {
     let found = ouroblob_shelf::FileSystem::of(dir).await?;
     Ok(Found {
         uuid: found.uuid,
+        mount_point: found.mount_point,
         capacity_bytes: found.capacity_bytes,
         filesystem: found.kind,
         device: found.device,
@@ -54,15 +57,25 @@ pub(crate) async fn disk_kind(dir: &Path) -> Result<Disk, Error> {
 }
 
 /// A simulated file system tells nothing about itself, so the test writes it to a
-/// file next to the directory, `/disk1.uuid` for `/disk1`: see [`tell`].
+/// file next to the directory, `/disk1.uuid` for `/disk1`: the UUID, `ssd` or `hdd`,
+/// and `false` if nothing is mounted there. What is left out is as if it were an SSD
+/// that is mounted, and nobody knows what other words mean.
+///
+/// Without that file, there is no disk either.
 #[cfg(compio_sim)]
 pub(crate) async fn probe(dir: &Path) -> Result<Found, Error> {
-    let told = tell(dir).await?;
-    let uuid = told.split_whitespace().next().unwrap_or_default();
-    let uuid = Uuid::parse_str(uuid)
+    let told = match tell(dir).await {
+        Err(Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+            return Err(Error::NoUuid { dir: dir.into(), mount_point: Some(false), source });
+        }
+        told => told?,
+    };
+    let mut words = told.split_whitespace();
+    let uuid = Uuid::parse_str(words.next().unwrap_or_default())
         .map_err(|error| Error::Io { path: dir.into(), source: io::Error::other(error) })?;
     Ok(Found {
         uuid,
+        mount_point: words.nth(1).map_or(Some(true), |word| word.parse().ok()),
         capacity_bytes: 1 << 40,
         filesystem: "sim".to_owned(),
         device: String::new(),
@@ -70,18 +83,15 @@ pub(crate) async fn probe(dir: &Path) -> Result<Found, Error> {
     })
 }
 
-/// An SSD, unless the test says something else.
 #[cfg(compio_sim)]
 pub(crate) async fn disk_kind(dir: &Path) -> Result<Disk, Error> {
     match tell(dir).await?.split_whitespace().nth(1) {
-        None => Ok(Disk::Ssd),
+        None | Some("ssd") => Ok(Disk::Ssd),
         Some("hdd") => Ok(Disk::Hdd),
         Some(kind) => Err(Error::UnknownDisk { dir: dir.into(), source: io::Error::other(kind) }),
     }
 }
 
-/// Returns the UUID, and a second word if the disk isn't an SSD: `hdd`, or
-/// another one if nobody knows its kind.
 #[cfg(compio_sim)]
 async fn tell(dir: &Path) -> Result<String, Error> {
     let path = dir.with_extension("uuid");

@@ -1,4 +1,3 @@
-use std::io;
 use std::path::Path;
 
 use compio_sim::sometimes;
@@ -95,9 +94,7 @@ impl Scene {
             assert!(!disk.is_used(ctl), "{dir} belongs to another node");
             let (_, error) = problem.unwrap_or_else(|| panic!("{dir} is no problem"));
             let expected = match &*error {
-                Error::Shelf(ouroblob_shelf::Error::Io { source, .. }) => {
-                    disk.missing.get() && source.kind() == io::ErrorKind::NotFound
-                }
+                Error::NotMounted { .. } => disk.missing.get(),
                 Error::Meta(ouroblob_meta::Error::ShelfClaimed { node, .. }) => {
                     !disk.missing.get() && *node == OTHER
                 }

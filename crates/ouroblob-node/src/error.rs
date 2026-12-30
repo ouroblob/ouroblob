@@ -27,6 +27,18 @@ pub enum Error {
         /// The directory of the shelf.
         dir: PathBuf,
     },
+    /// Nothing is mounted at the directory, so it is on another disk than people think.
+    #[error("{} is not a mount point. Is its disk mounted?", dir.display())]
+    NotMounted {
+        /// The directory of the shelf.
+        dir: PathBuf,
+    },
+    /// The kernel doesn't tell what is a mount point.
+    #[error("can't tell if {} is a mount point, which takes Linux 5.8 or later", dir.display())]
+    UnknownMount {
+        /// The directory of the shelf.
+        dir: PathBuf,
+    },
     /// Two shelves of the node are on the same file system.
     #[error("{} is on the same file system as {}", dir.display(), other.display())]
     SameDisk {

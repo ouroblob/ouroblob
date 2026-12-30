@@ -15,7 +15,7 @@ use crate::process::Node;
 /// Starts a node, in the only namespace of a standalone server.
 fn start(id: u64, dir: &Path) -> Node {
     let oxia = format!("{{ address = \"{}\", namespace = \"default\" }}", address());
-    Node::start(&format!("id = {id}\noxia = {oxia}\ndir = {dir:?}\n"))
+    Node::start(&format!("id = {id}\noxia = {oxia}\ndir = {dir:?}\nallow_unmounted = true\n"))
 }
 
 /// Which of the keys are in Oxia.

@@ -12,4 +12,7 @@ pub struct NodeOptions {
     /// Where its disks are: each directory in it is a shelf, and its name is only
     /// for people.
     pub dir: PathBuf,
+    /// Whether to take a directory where nothing is mounted. Its file system must
+    /// still be that of no other shelf.
+    pub allow_unmounted: bool,
 }

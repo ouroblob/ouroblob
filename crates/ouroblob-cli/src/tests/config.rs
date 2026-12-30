@@ -21,6 +21,7 @@ fn test_a_config_with_everything() {
         id = 7
         zone = "a"
         dir = "/data"
+        allow_unmounted = true
 
         [oxia]
         address = "oxia:6648"
@@ -30,7 +31,9 @@ fn test_a_config_with_everything() {
     .expect("reads it");
     let oxia = OxiaOptions { namespace: "blobs".into(), ..OxiaOptions::new("oxia:6648") };
     assert_eq!(config.oxia(), oxia);
-    assert_eq!(config.node(), NodeOptions { id: NodeId::new(7), zone: "a".into(), dir: "/data".into() });
+    let node =
+        NodeOptions { id: NodeId::new(7), zone: "a".into(), dir: "/data".into(), allow_unmounted: true };
+    assert_eq!(config.node(), node);
 }
 
 #[test]
@@ -38,6 +41,7 @@ fn test_what_may_be_left_out() {
     let config = read(SMALLEST).expect("reads it");
     assert_eq!(config.oxia().namespace, "ouroblob");
     assert_eq!(config.node().zone, "");
+    assert!(!config.node().allow_unmounted);
 }
 
 #[test]

@@ -579,10 +579,27 @@ impl<M: Meta> Ctl<M> {
         self.open_found(dir, found).await
     }
 
+    /// Finds out what is mounted at a directory.
+    async fn look_at(&self, dir: &Path) -> Result<Found, Error> {
+        let found = probe(dir).await;
+        let mount_point = match &found {
+            Ok(found) => found.mount_point,
+            // A container may have a file system that has none
+            Err(ouroblob_shelf::Error::NoUuid { mount_point, .. }) => *mount_point,
+            Err(_) => return Ok(found?),
+        };
+        let allowed = self.options.allow_unmounted;
+        match mount_point {
+            Some(false) if !allowed => Err(Error::NotMounted { dir: dir.into() }),
+            None if !allowed => Err(Error::UnknownMount { dir: dir.into() }),
+            _ => Ok(found?),
+        }
+    }
+
     /// Finds the file system of a shelf, which no other shelf may be on.
     async fn find(&self, dir: &Path) -> Result<Found, Error> {
         let not_open = || Error::NotOpen { dir: dir.into() };
-        let found = probe(dir).await;
+        let found = self.look_at(dir).await;
         // Without an await until it is noted, as others may look at the same time
         let mut slots = self.slots.borrow_mut();
         slots.get_mut(dir).ok_or_else(not_open)?.uuid = None;
@@ -633,12 +650,18 @@ impl<M: Meta> Ctl<M> {
     async fn register(&self, dir: &Path, found: Found) -> Result<ShelfRecord, Error> {
         let disk = disk_kind(dir).await?;
         self.note_kind(dir, disk);
-        let Found { uuid, capacity_bytes, filesystem, device, serial } = found;
         if !self.meta.setting(AUTO_REGISTER_SHELVES).await? {
-            return Err(Error::NotRegistered { dir: dir.into(), uuid });
+            return Err(Error::NotRegistered { dir: dir.into(), uuid: found.uuid });
         }
-        let zone = self.options.zone.clone();
-        let shelf = NewShelf { uuid, disk, zone, capacity_bytes, filesystem, device, serial };
+        let shelf = NewShelf {
+            uuid: found.uuid,
+            disk,
+            zone: self.options.zone.clone(),
+            capacity_bytes: found.capacity_bytes,
+            filesystem: found.filesystem,
+            device: found.device,
+            serial: found.serial,
+        };
         Ok(self.meta.register_shelf(shelf).await?)
     }
 

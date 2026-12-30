@@ -19,6 +19,9 @@ pub(crate) struct Config {
     zone: String,
     oxia: Oxia,
     dir: PathBuf,
+    /// For tests, and to try it out without disks to mount.
+    #[serde(default)]
+    allow_unmounted: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -45,7 +48,12 @@ impl Config {
     }
 
     pub(crate) fn node(&self) -> NodeOptions {
-        NodeOptions { id: NodeId::new(self.id.get()), zone: self.zone.clone(), dir: self.dir.clone() }
+        NodeOptions {
+            id: NodeId::new(self.id.get()),
+            zone: self.zone.clone(),
+            dir: self.dir.clone(),
+            allow_unmounted: self.allow_unmounted,
+        }
     }
 }
 

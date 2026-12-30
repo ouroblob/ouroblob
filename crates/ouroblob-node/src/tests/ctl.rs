@@ -91,7 +91,7 @@ fn simulated_disk() -> compio_sim::fs::Disk {
 }
 
 fn options() -> NodeOptions {
-    NodeOptions { id: NODE, zone: "a".into(), dir: "/ouroblob".into() }
+    NodeOptions { id: NODE, zone: "a".into(), dir: "/ouroblob".into(), allow_unmounted: false }
 }
 
 /// Starts a process. It ends with its session.
@@ -193,7 +193,7 @@ async fn test_a_disk_that_is_missing_doesnt_stop_the_others() {
     assert_eq!(ids(&ctl), [1]);
     let (dir, error) = only_problem(&ctl);
     assert_eq!(dir, PathBuf::from("/ouroblob/disk1"));
-    assert!(matches!(*error, Error::Shelf(ouroblob_shelf::Error::Io { .. })), "{error}");
+    assert!(matches!(*error, Error::NotMounted { .. }), "{error}");
 }
 
 /// Starts and ends a process of another node on the same machine, where only the
