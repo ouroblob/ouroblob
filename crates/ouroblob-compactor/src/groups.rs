@@ -269,7 +269,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             if self.are_more_lost(shelves) {
                 return false;
             }
-            let sources = self.group_sources(&group, true);
+            let mut sources = self.group_sources(&group, true);
             // Without any, it only waits to be deleted
             if sources.is_empty() {
                 continue;
@@ -278,7 +278,60 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 self.note_problem();
                 continue;
             }
-            match self.group_rescue(&group, sources).await {
+
+            // Moves what is used in these volumes. Returns whether that was all
+            let rescue = async {
+                let mut attempt = 1;
+                loop {
+                    let moves = async {
+                        let mut left: VecDeque<_> = sources.iter().cloned().collect();
+                        let scheme = self.scheme().await?;
+                        let mut is_whole = true;
+                        while !left.is_empty() {
+                            // Volumes that are large enough for all that is left, although none can
+                            // be filled to the last byte. If it is little, they are smaller rather
+                            // than empty
+                            let writer = scheme.and_then(|scheme| {
+                                let bytes: u64 = left.iter().map(|source| source.bytes).sum();
+                                let largest = left.iter().map(|source| source.largest).max();
+                                let share = bytes.div_ceil(scheme.data() as u64);
+                                let limit = share + share / 20 + largest.unwrap_or_default();
+                                let most = self.options.group_volume;
+                                self.group_begin(scheme, limit.clamp(most / 256, 2 * most))
+                            });
+                            is_whole &= match writer {
+                                Some(writer) => self.group_make(writer, &mut left).await?,
+                                None => {
+                                    self.note_problem();
+                                    tracing::warn!(
+                                        "too few nodes for a new group, so its data is stored as copies"
+                                    );
+                                    self.sources_scatter(&mut left).await?
+                                }
+                            };
+                        }
+                        Ok::<_, Error>(is_whole)
+                    };
+                    match moves.await {
+                        // It is another node the next time
+                        Err(error) if attempt < ATTEMPTS && error.is_of_node() => {}
+                        Ok(false) if attempt < ATTEMPTS => {
+                            let was_read = |volume| {
+                                sources.iter().any(|old| old.volume == volume && old.restored.is_none())
+                            };
+                            let left = self.group_sources(&group, true);
+                            if !left.iter().any(|new| new.restored.is_some() && was_read(new.volume)) {
+                                return Ok(false);
+                            }
+                            // One that was read as usual has turned out to be damaged
+                            sources = left;
+                        }
+                        result => return result,
+                    }
+                    attempt += 1;
+                }
+            };
+            match rescue.await {
                 Ok(true) => self.troubles.forget(group.id),
                 failed => {
                     self.troubles.note(group.id, lost, self.options.repair_interval);
@@ -288,9 +341,14 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 }
             }
             self.group_tend(&group).await;
-            // Or no old group could go before all are rescued, for which there may be no room
+            // Another look at the whole catalog can tell that a damaged volume isn't used. Or no
+            // old group could go before all are rescued, for which there may be no room
+            let is_damaged = |volume: &VolumeKey| {
+                matches!(self.known.get(*volume), Some(Known::Damaged { is_unused: false, .. }))
+            };
             if !only_last
-                && self.is_list_due()
+                && self.listed.get().is_none_or(|at| at.elapsed() >= self.options.delete_delay)
+                && self.known.damaged().iter().any(is_damaged)
                 && let Err(error) = self.walk(Aim::List, shelves).await
             {
                 self.note_problem();
@@ -298,46 +356,6 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
         }
         true
-    }
-
-    /// Moves what is used in these volumes of a group. Returns whether that was all.
-    async fn group_rescue(&self, group: &GroupRecord, mut sources: Vec<Source>) -> Result<bool, Error> {
-        let mut attempt = 1;
-        loop {
-            match self.sources_move(sources.iter().cloned().collect()).await {
-                // It is another node the next time
-                Err(error) if attempt < ATTEMPTS && error.is_of_node() => {}
-                Ok(false) if attempt < ATTEMPTS => {
-                    let was_read =
-                        |volume| sources.iter().any(|old| old.volume == volume && old.restored.is_none());
-                    let left = self.group_sources(group, true);
-                    if !left.iter().any(|new| new.restored.is_some() && was_read(new.volume)) {
-                        return Ok(false);
-                    }
-                    // One that was read as usual has turned out to be damaged
-                    sources = left;
-                }
-                result => return result,
-            }
-            attempt += 1;
-        }
-    }
-
-    async fn sources_move(&self, mut sources: VecDeque<Source>) -> Result<bool, Error> {
-        let scheme = self.scheme().await?;
-        let mut is_whole = true;
-        while !sources.is_empty() {
-            let writer = scheme.and_then(|scheme| self.group_begin(scheme, self.limit_for(scheme, &sources)));
-            is_whole &= match writer {
-                Some(writer) => self.group_make(writer, &mut sources).await?,
-                None => {
-                    self.note_problem();
-                    tracing::warn!("too few nodes for a new group, so its data is stored as copies");
-                    self.sources_scatter(&mut sources).await?
-                }
-            };
-        }
-        Ok(is_whole)
     }
 
     /// Returns what the config says about groups, if there should be any.

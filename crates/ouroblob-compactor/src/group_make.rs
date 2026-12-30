@@ -115,17 +115,6 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         Some(GroupWriter::new(&self.nodes, scheme, self.pick_places(scheme, limit)?, limit))
     }
 
-    /// Returns how large the volumes of a group must be for all that these sources have. If
-    /// that is little, they are smaller rather than empty.
-    pub(crate) fn limit_for(&self, scheme: Scheme, sources: &VecDeque<Source>) -> u64 {
-        let bytes: u64 = sources.iter().map(|source| source.bytes).sum();
-        let largest = sources.iter().map(|source| source.largest).max().unwrap_or_default();
-        let share = bytes.div_ceil(scheme.data() as u64);
-        // No volume can be filled to the last byte
-        let most = self.options.group_volume;
-        (share + share / 20 + largest).clamp(most / 256, 2 * most)
-    }
-
     /// The old volumes in no group that have something that is used.
     fn old_sources(&self) -> Vec<Source> {
         let volumes = self.old_volumes().into_iter().filter(|volume| volume.kind == VolumeKind::Data);

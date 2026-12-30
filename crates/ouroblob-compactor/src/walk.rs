@@ -368,12 +368,4 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         }
         self.listed.set(Some(Instant::now()));
     }
-
-    /// Whether another look at the whole catalog can tell that a damaged volume isn't used.
-    pub(crate) fn is_list_due(&self) -> bool {
-        self.listed.get().is_none_or(|at| at.elapsed() >= self.options.delete_delay)
-            && self.known.damaged().iter().any(|volume| {
-                matches!(self.known.get(*volume), Some(Known::Damaged { is_unused: false, .. }))
-            })
-    }
 }
