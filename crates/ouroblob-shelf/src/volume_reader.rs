@@ -23,6 +23,7 @@ use crate::chunk::HEADER;
 use crate::chunk::MAX_DATA;
 use crate::chunk::MAX_HEAD;
 use crate::error::Error;
+use crate::format::NEWER;
 use crate::format::PAGE;
 use crate::volume_footer::VolumeFooter;
 use crate::volume_header::VolumeHeader;
@@ -82,6 +83,7 @@ impl Reader {
         let page = read_at(&file, Vec::new(), 0, PAGE).await.map_err(Error::io(&path))?;
         let header = match VolumeHeader::decode(&page) {
             Ok(header) => header,
+            Err(NEWER) => return Err(Error::Newer { offset: Offset { shelf, volume: id, position: 0 } }),
             Err(reason) => return Err(Error::Invalid { path, reason }),
         };
         if (header.shelf, header.id) != (uuid, id) {
@@ -182,7 +184,7 @@ impl Reader {
         if !ChunkHeader::is_at_start_of(head) {
             return Err(Error::NoChunk { offset });
         }
-        let damaged = |reason| Error::Damaged { offset, reason };
+        let damaged = |reason| Error::unreadable(offset, reason);
         let header = ChunkHeader::decode(head).map_err(damaged)?;
         if (header.shelf, header.volume, header.position) != (self.uuid, self.id, offset.position) {
             return Err(damaged("it was written to another place"));

@@ -10,6 +10,10 @@ pub(crate) fn seal(buf: &mut [u8]) {
     buf[end..].copy_from_slice(&crc.to_le_bytes());
 }
 
+/// Why something can't be read that a newer version of the program has written. It isn't damaged,
+/// and nobody may repair it.
+pub(crate) const NEWER: &str = "it was written by a newer version";
+
 /// Checks the magic at the start, the CRC of [`seal`], and the version after
 /// the magic.
 pub(crate) fn check(buf: &[u8], magic: &[u8; 8], version: u16) -> Result<(), &'static str> {
@@ -20,10 +24,11 @@ pub(crate) fn check(buf: &[u8], magic: &[u8; 8], version: u16) -> Result<(), &'s
     if u32_at(buf, end) != crc32c::crc32c(&buf[..end]) {
         return Err("wrong CRC");
     }
-    if u16_at(buf, 8) != version {
-        return Err("unknown version");
+    match u16_at(buf, 8) {
+        found if found > version => Err(NEWER),
+        found if found < version => Err("unknown version"),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 pub(crate) fn u16_at(buf: &[u8], at: usize) -> u16 {

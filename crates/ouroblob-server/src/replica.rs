@@ -190,8 +190,10 @@ impl Replica for ReplicaService {
                         // The others must be found all the same. Nobody knows what this one has,
                         // or since when, but it must not look as if it were in use
                         tracing::warn!(%error, "can't look at volume {id}");
+                        // What a newer version has written is fine, and nobody has to save it
+                        let abandoned = !matches!(error, Error::Newer { .. });
                         let unknown = replica::Volume::default();
-                        Some(Ok(replica::Volume { id: place, closed: true, abandoned: true, ..unknown }))
+                        Some(Ok(replica::Volume { id: place, closed: true, abandoned, ..unknown }))
                     }
                 }
             }
@@ -220,14 +222,16 @@ impl Replica for ReplicaService {
             let mut chunks = volume.chunks().await;
             while let Some(chunk) = chunks.next().await {
                 let found = match chunk {
-                    Ok(chunk) => Found::Chunk(ChunkInfo {
+                    Ok(chunk) => Some(Found::Chunk(ChunkInfo {
                         position: chunk.offset.position,
                         length: u32::try_from(chunk.len).expect("no chunk is so long"),
                         owner: chunk.owner,
-                    }),
-                    Err(error) => Found::Damaged(error.to_string()),
+                    })),
+                    // It is there, but nobody here can say more
+                    Err(Error::Newer { .. }) => None,
+                    Err(error) => Some(Found::Damaged(error.to_string())),
                 };
-                if sender.send(Ok(Chunk { result: Some(found) })).await.is_err() {
+                if sender.send(Ok(Chunk { result: found })).await.is_err() {
                     return;
                 }
             }
@@ -385,6 +389,8 @@ fn status(error: &Error) -> Status {
         Error::NoVolume { .. } => Status::not_found(reason),
         Error::NotClosed { .. } => Status::failed_precondition(reason),
         Error::Damaged { .. } | Error::Invalid { .. } => Status::data_loss(reason),
+        // It is no damage: whoever repairs something must leave it alone
+        Error::Newer { .. } => Status::unimplemented(reason),
         Error::InvalidArgument { .. } => Status::invalid_argument(reason),
         _ => Status::unavailable(reason),
     }

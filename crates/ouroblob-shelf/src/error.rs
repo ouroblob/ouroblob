@@ -5,6 +5,8 @@ use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use ouroblob_types::VolumeId;
 
+use crate::format::NEWER;
+
 /// Why an operation on a shelf failed.
 #[must_use]
 #[non_exhaustive]
@@ -115,6 +117,13 @@ pub enum Error {
         /// What is wrong with it.
         reason: &'static str,
     },
+    /// A newer version of the program has written it in a way that nobody knows here. That is
+    /// no damage.
+    #[error("what is at {offset} was written by a newer version")]
+    Newer {
+        /// Where it starts.
+        offset: Offset,
+    },
     /// The caller passed something wrong.
     #[error("wrong argument: {reason}")]
     InvalidArgument {
@@ -132,6 +141,11 @@ pub enum Error {
 }
 
 impl Error {
+    /// Says that something can't be read, for a reason that whoever has decoded it gives.
+    pub(crate) fn unreadable(offset: Offset, reason: &'static str) -> Self {
+        if reason == NEWER { Self::Newer { offset } } else { Self::Damaged { offset, reason } }
+    }
+
     pub(crate) fn io(path: impl Into<PathBuf>) -> impl FnOnce(io::Error) -> Self {
         move |source| Self::Io { path: path.into(), source }
     }

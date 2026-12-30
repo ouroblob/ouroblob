@@ -2,6 +2,7 @@ use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
 use ouroblob_types::crc32c;
 
+use crate::format::NEWER;
 use crate::format::seal;
 use crate::format::u16_at;
 use crate::format::u32_at;
@@ -77,7 +78,7 @@ impl ChunkHeader {
             return Err("the header has a wrong CRC");
         }
         if u16_at(buf, 4) & !FIRST_OF_BATCH != 0 {
-            return Err("it was written by a newer version");
+            return Err(NEWER);
         }
         let header = Self {
             first_of_batch: u16_at(buf, 4) & FIRST_OF_BATCH != 0,

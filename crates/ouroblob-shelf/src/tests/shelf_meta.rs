@@ -1,4 +1,5 @@
 use super::*;
+use crate::format::NEWER;
 
 const META: ShelfMeta =
     ShelfMeta { id: ShelfId::new(7), uuid: Uuid::from_u128(0x0123_4567), disk: Disk::Hdd };
@@ -23,5 +24,5 @@ fn test_meta_of_a_newer_version_is_refused() {
     let mut buf = META.encode();
     buf[8] = 2;
     seal(&mut buf);
-    assert_eq!(ShelfMeta::decode(&buf), Err("unknown version"));
+    assert_eq!(ShelfMeta::decode(&buf), Err(NEWER));
 }

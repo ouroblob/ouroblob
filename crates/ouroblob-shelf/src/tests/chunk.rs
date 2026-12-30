@@ -85,5 +85,5 @@ fn test_a_chunk_of_a_newer_version_is_refused() {
     // Its data may be something else than what it looks like
     buf[4] |= 2;
     seal(&mut buf);
-    assert_eq!(ChunkHeader::decode(&buf), Err("it was written by a newer version"));
+    assert_eq!(ChunkHeader::decode(&buf), Err(NEWER));
 }

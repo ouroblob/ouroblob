@@ -52,7 +52,7 @@ impl RawVolume {
         if footer.is_none() {
             // Whoever takes parity for the bytes of a file gets something else
             let page = read_at(cached, Vec::new(), 0, PAGE).await.map_err(Error::io(&path))?;
-            VolumeHeader::decode(&page).map_err(|reason| Error::Damaged { offset, reason })?;
+            VolumeHeader::decode(&page).map_err(|reason| Error::unreadable(offset, reason))?;
         }
         let Some(parity) = footer.and_then(|footer| footer.parity) else {
             return Ok(Self { file, path, offset, start: 0, len, crcs: None });

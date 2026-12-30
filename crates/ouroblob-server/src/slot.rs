@@ -490,6 +490,8 @@ fn read_status(error: &Error) -> Status {
             Status::not_found(reason)
         }
         Error::Damaged { .. } | Error::Invalid { .. } => Status::data_loss(reason),
+        // It is no damage: whoever repairs something must leave it alone
+        Error::Newer { .. } => Status::unimplemented(reason),
         // The offset is of this volume, so only the range can be wrong
         Error::InvalidArgument { .. } => Status::out_of_range(reason),
         _ => Status::unavailable(reason),

@@ -109,7 +109,8 @@ impl VolumeParser {
     ///
     /// # Errors
     ///
-    /// [`Error::Damaged`] when this isn't the volume, or not as it was written.
+    /// [`Error::Damaged`] when this isn't the volume, or not as it was written, and
+    /// [`Error::Newer`] when a newer version has written it.
     pub fn next_chunk(&mut self) -> Result<Option<Chunk>, Error> {
         loop {
             if self.position == 0 {
@@ -195,7 +196,7 @@ impl VolumeParser {
     }
 
     fn damaged(&self, reason: &'static str) -> Error {
-        Error::Damaged { offset: self.offset(), reason }
+        Error::unreadable(self.offset(), reason)
     }
 }
 
@@ -211,9 +212,10 @@ impl Chunk {
     ///
     /// # Errors
     ///
-    /// [`Error::Damaged`] when no chunk is there, or not as it was written.
+    /// [`Error::Damaged`] when no chunk is there, or not as it was written, and
+    /// [`Error::Newer`] when a newer version has written it.
     pub fn parse(offset: Offset, bytes: &Bytes) -> Result<Self, Error> {
-        let damaged = |reason| Error::Damaged { offset, reason };
+        let damaged = |reason| Error::unreadable(offset, reason);
         if !ChunkHeader::is_at_start_of(bytes) {
             return Err(damaged("no chunk starts there"));
         }

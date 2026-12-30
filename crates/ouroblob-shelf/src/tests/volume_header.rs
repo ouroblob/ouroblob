@@ -1,4 +1,5 @@
 use super::*;
+use crate::format::NEWER;
 
 const HEADER: VolumeHeader =
     VolumeHeader { shelf: Uuid::from_u128(7), id: VolumeId::new(3), created_ms: 0x1122 };
@@ -26,7 +27,7 @@ fn test_decode_refuses_damage_and_other_versions() {
     let mut newer = buf;
     newer[8] = 3;
     seal(&mut newer);
-    assert_eq!(VolumeHeader::decode(&newer), Err("unknown version"));
+    assert_eq!(VolumeHeader::decode(&newer), Err(NEWER));
 }
 
 #[test]
@@ -34,5 +35,5 @@ fn test_a_volume_with_parity_is_refused_by_who_wants_chunks() {
     let page = HEADER.encode_for_parity();
     assert_eq!(VolumeHeader::decode(&page), Err("it has parity, and no chunks"));
     // What does not know of parity
-    assert_eq!(check(&page, MAGIC, VERSION), Err("unknown version"));
+    assert_eq!(check(&page, MAGIC, VERSION), Err(NEWER));
 }
