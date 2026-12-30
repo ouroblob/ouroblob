@@ -1,8 +1,86 @@
+use std::fs;
+use std::io::BufRead;
+use std::io::BufReader;
+use std::process::Child;
 use std::process::Command;
+use std::process::ExitStatus;
+use std::process::Stdio;
+use std::sync::mpsc;
+use std::sync::mpsc::Receiver;
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
+
+use rustix::process::Pid;
+use rustix::process::Signal;
+use rustix::process::kill_process;
+use tempfile::TempDir;
+
+/// Enough for everything that a node does, on a slow machine too.
+const PATIENCE: Duration = Duration::from_secs(30);
 
 /// The program, without what the environment says about its logs.
 pub fn program() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ouroblob"));
     command.env_remove("RUST_LOG");
     command
+}
+
+/// A process that runs a node. It is killed when this is dropped.
+pub struct Node {
+    child: Child,
+    logs: Receiver<String>,
+    _config: TempDir,
+}
+
+impl Node {
+    /// Starts a node with that config.
+    pub fn start(config: &str) -> Self {
+        let temp = tempfile::tempdir().expect("a temporary directory");
+        let path = temp.path().join("node.toml");
+        fs::write(&path, config).expect("writes the config");
+        let mut child =
+            program().arg("node").arg(path).stderr(Stdio::piped()).spawn().expect("starts the program");
+        let stderr = BufReader::new(child.stderr.take().expect("it is piped"));
+        let (sender, logs) = mpsc::channel();
+        thread::spawn(move || stderr.lines().map_while(Result::ok).try_for_each(|line| sender.send(line)));
+        Self { child, logs, _config: temp }
+    }
+
+    /// Waits for the next line of the logs that has `text` in it.
+    pub fn wait_for(&self, text: &str) -> String {
+        let end = Instant::now() + PATIENCE;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let line = self.logs.recv_timeout(left).unwrap_or_else(|_| panic!("no {text:?} in the logs"));
+            eprintln!("{line}");
+            if line.contains(text) {
+                return line;
+            }
+        }
+    }
+
+    pub fn signal(&self, signal: Signal) {
+        kill_process(Pid::from_child(&self.child), signal).expect("the process is there");
+    }
+
+    /// Waits for the end of the process.
+    pub fn exit(&mut self) -> ExitStatus {
+        let end = Instant::now() + PATIENCE;
+        while Instant::now() < end {
+            if let Some(status) = self.child.try_wait().expect("its status") {
+                return status;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the process goes on");
+    }
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        // Whether it has ended or not
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }

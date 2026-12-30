@@ -1,0 +1,38 @@
+use std::net::TcpListener;
+
+use rustix::process::Signal;
+
+use crate::process::Node;
+
+fn config(address: &str) -> String {
+    format!("id = 1\nshelves = []\noxia.address = \"{address}\"\n")
+}
+
+#[test]
+fn test_a_wrong_config_ends_it() {
+    let mut node = Node::start("id = 1\nname = \"a\"\n");
+    node.wait_for("node.toml");
+    node.wait_for("unknown field `name`");
+    assert_eq!(node.exit().code(), Some(1));
+}
+
+#[test]
+fn test_a_signal_ends_it_while_it_waits_for_oxia() {
+    for signal in [Signal::TERM, Signal::INT] {
+        // Nobody listens there
+        let mut node = Node::start(&config("127.0.0.1:1"));
+        node.wait_for("wait for the cluster state");
+        node.signal(signal);
+        assert_eq!(node.exit().code(), Some(0));
+    }
+}
+
+#[test]
+fn test_a_signal_ends_it_while_oxia_does_not_answer() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let mut node = Node::start(&config(&listener.local_addr().expect("its address").to_string()));
+    // One to see whether somebody listens, and that of the client
+    let _connections = [(); 2].map(|()| listener.accept().expect("the node connects"));
+    node.signal(Signal::TERM);
+    assert_eq!(node.exit().code(), Some(0));
+}
