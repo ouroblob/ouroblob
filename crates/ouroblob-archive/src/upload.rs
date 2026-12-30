@@ -170,3 +170,7 @@ impl Upload {
         bucket.upload_abort(&name, &id).await
     }
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/upload.rs"]
+mod tests;
