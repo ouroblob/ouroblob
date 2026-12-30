@@ -25,7 +25,7 @@ async fn test_a_claim_without_an_answer_holds_up_no_other() {
     }
     let session = store.connect();
     let meta = RemoteMeta::new(session.clone(), Rc::default());
-    let options = node_options(NODE.get(), &dirs.map(|dir| (dir, Disk::Ssd)));
+    let options = node_options(NODE.get(), &dirs);
     let ctl = Ctl::start(meta.clone(), options).await.expect("starts");
     let run = compio::runtime::spawn(async move { ctl.run().await });
     let owners = || [1, 2, 3, 4].map(|shelf| store.shelf_owner(ShelfId::new(shelf)));

@@ -44,7 +44,7 @@ const ROUND: Duration = Duration::from_secs(39);
 const EIO: i32 = 5;
 
 fn options() -> NodeOptions {
-    node_options(1, &DISKS.map(|(dir, _)| (dir, Ssd)))
+    node_options(1, &DISKS.map(|(dir, _)| dir))
 }
 
 /// A cluster with a single node, and what must never change in it.
@@ -63,7 +63,7 @@ impl Cluster {
         }
         let mut cluster = Self { store: MemoryStore::new(), ids: BTreeMap::new(), chunks: Vec::new() };
         let meta = cluster.connect();
-        let ctl = Ctl::start(meta.clone(), node_options(1, &[(DISKS[1].0, Ssd)])).await.expect("starts");
+        let ctl = Ctl::start(meta.clone(), node_options(1, &[DISKS[1].0])).await.expect("starts");
         cluster.write(&ctl.shelves()[0]).await;
         cluster.note_ids().await;
         assert_eq!(cluster.ids.len(), 1);
@@ -209,7 +209,7 @@ async fn test_a_disk_is_known_after_a_power_cut() {
     for _ in 0..2 {
         power_loss();
         let meta = store.connect();
-        let ctl = Ctl::start(meta.clone(), node_options(1, &[("/disk1", Ssd)])).await.expect("starts");
+        let ctl = Ctl::start(meta.clone(), node_options(1, &["/disk1"])).await.expect("starts");
         assert_eq!(ctl.shelves().iter().map(|shelf| shelf.info().id.get()).collect::<Vec<_>>(), [1]);
         meta.end_session();
     }

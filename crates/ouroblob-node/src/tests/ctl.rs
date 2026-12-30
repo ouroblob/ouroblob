@@ -37,8 +37,8 @@ async fn plug(number: u32) {
     plug_as(number, number.into()).await;
 }
 
-fn shelf(number: u32) -> ShelfOptions {
-    ShelfOptions { dir: format!("/disk{number}").into(), disk: Disk::Ssd }
+fn shelf(number: u32) -> PathBuf {
+    format!("/disk{number}").into()
 }
 
 /// The one that has all directories of a test.
@@ -154,7 +154,7 @@ async fn test_a_disk_that_is_missing_doesnt_stop_the_others() {
 }
 
 /// Starts and ends a process of another node that has just this disk. Returns why it can't use it.
-async fn refused(store: &MemoryStore, shelf: ShelfOptions) -> Arc<Error> {
+async fn refused(store: &MemoryStore, shelf: PathBuf) -> Arc<Error> {
     let options = NodeOptions { id: NodeId::new(2), zone: "a".into(), shelves: vec![shelf] };
     let meta = store.connect();
     let ctl = Ctl::start(meta.clone(), options).await.expect("starts");

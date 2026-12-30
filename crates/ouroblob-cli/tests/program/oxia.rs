@@ -41,7 +41,7 @@ async fn test_a_disk_keeps_its_id_and_is_free_after_a_clean_stop() {
         Err(error) => return eprintln!("skipped: {error}"),
     };
     let client = OxiaClient::builder().service_address(address()).build().await.expect("connects");
-    let shelf = |dir: &Path| format!("{{ dir = \"{}\", disk = \"ssd\" }}", dir.display());
+    let shelf = |dir: &Path| format!("{{ dir = \"{}\" }}", dir.display());
 
     let mut last = None;
     for _ in 0..2 {

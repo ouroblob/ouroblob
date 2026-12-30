@@ -10,4 +10,3 @@ mod stats;
 pub use ctl::Ctl;
 pub use error::Error;
 pub use options::NodeOptions;
-pub use options::ShelfOptions;

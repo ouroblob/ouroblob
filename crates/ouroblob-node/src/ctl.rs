@@ -32,7 +32,6 @@ use ouroblob_types::Uuid;
 
 use crate::Error;
 use crate::NodeOptions;
-use crate::ShelfOptions;
 use crate::probe::Found;
 use crate::probe::disk_kind;
 use crate::probe::probe;
@@ -533,9 +532,9 @@ fn open_at<'a>(slots: &'a mut BTreeMap<PathBuf, Slot>, dir: &Path) -> Option<&'a
 
 /// The slots of a node before it starts, and after it has stopped.
 fn closed(options: &NodeOptions) -> BTreeMap<PathBuf, Slot> {
-    let slot = |shelf: &ShelfOptions| {
-        let error = Error::NotOpen { dir: shelf.dir.clone() };
-        (shelf.dir.clone(), Slot { disk: None, uuid: None, shelf: Err(Arc::new(error)) })
+    let slot = |dir: &PathBuf| {
+        let error = Error::NotOpen { dir: dir.clone() };
+        (dir.clone(), Slot { disk: None, uuid: None, shelf: Err(Arc::new(error)) })
     };
     options.shelves.iter().map(slot).collect()
 }

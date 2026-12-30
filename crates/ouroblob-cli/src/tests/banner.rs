@@ -1,11 +1,9 @@
-use ouroblob_types::Disk;
 use ouroblob_types::NodeId;
 
 use super::*;
 
 fn node(zone: &str, shelves: usize) -> NodeOptions {
-    let disk = |number| if number == 1 { Disk::Hdd } else { Disk::Ssd };
-    let shelf = |number| ShelfOptions { dir: format!("/disk{number}").into(), disk: disk(number) };
+    let shelf = |number| format!("/disk{number}").into();
     NodeOptions { id: NodeId::new(7), zone: zone.into(), shelves: (1..=shelves).map(shelf).collect() }
 }
 
@@ -25,8 +23,8 @@ fn test_the_facts_are_in_the_middle() {
         "   Node     7",
         "   Zone     a",
         "   Oxia     oxia:6648, namespace ouroblob",
-        "   Shelves  /disk1 (HDD)",
-        "            /disk2 (SSD)",
+        "   Shelves  /disk1",
+        "            /disk2",
         concat!("   Version  ", env!("CARGO_PKG_VERSION")),
         "",
         "",
@@ -44,9 +42,9 @@ fn test_an_empty_zone_is_left_out() {
 #[test]
 fn test_shelves_that_do_not_fit_are_counted() {
     let lines = right_of_logo(&node("a", 7));
-    assert_eq!(lines[9], "            /disk7 (SSD)");
+    assert_eq!(lines[9], "            /disk7");
     let lines = right_of_logo(&node("a", 9));
-    assert_eq!(lines[8], "            /disk6 (SSD)");
+    assert_eq!(lines[8], "            /disk6");
     assert_eq!(lines[9], "            and 3 more");
     assert!(lines[10].contains("Version"), "{lines:?}");
 }

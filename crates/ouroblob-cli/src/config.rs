@@ -5,8 +5,6 @@ use std::path::PathBuf;
 
 use ouroblob_meta::OxiaOptions;
 use ouroblob_node::NodeOptions;
-use ouroblob_node::ShelfOptions;
-use ouroblob_types::Disk;
 use ouroblob_types::NodeId;
 use serde::Deserialize;
 
@@ -34,16 +32,6 @@ struct Oxia {
 #[serde(deny_unknown_fields)]
 struct Shelf {
     dir: PathBuf,
-    #[serde(with = "DiskName")]
-    disk: Disk,
-}
-
-/// How the kinds of disks are written.
-#[derive(Deserialize)]
-#[serde(remote = "Disk", rename_all = "lowercase")]
-enum DiskName {
-    Ssd,
-    Hdd,
 }
 
 impl Config {
@@ -63,11 +51,10 @@ impl Config {
     }
 
     pub(crate) fn node(&self) -> NodeOptions {
-        let shelf = |shelf: &Shelf| ShelfOptions { dir: shelf.dir.clone(), disk: shelf.disk };
         NodeOptions {
             id: NodeId::new(self.id.get()),
             zone: self.zone.clone(),
-            shelves: self.shelves.iter().map(shelf).collect(),
+            shelves: self.shelves.iter().map(|shelf| shelf.dir.clone()).collect(),
         }
     }
 }

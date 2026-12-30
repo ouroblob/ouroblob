@@ -27,20 +27,15 @@ fn test_a_config_with_everything() {
 
         [[shelves]]
         dir = "/data/disk1"
-        disk = "ssd"
 
         [[shelves]]
         dir = "/data/disk2"
-        disk = "hdd"
         "#,
     )
     .expect("reads it");
     let oxia = OxiaOptions { namespace: "blobs".into(), ..OxiaOptions::new("oxia:6648") };
     assert_eq!(config.oxia(), oxia);
-    let shelves = vec![
-        ShelfOptions { dir: "/data/disk1".into(), disk: Disk::Ssd },
-        ShelfOptions { dir: "/data/disk2".into(), disk: Disk::Hdd },
-    ];
+    let shelves = vec!["/data/disk1".into(), "/data/disk2".into()];
     assert_eq!(config.node(), NodeOptions { id: NodeId::new(7), zone: "a".into(), shelves });
 }
 
@@ -70,9 +65,7 @@ fn test_what_a_config_must_have() {
         ("id = 1", "id = 0", "nonzero"),
         ("shelves = []", "", "missing field `shelves`"),
         ("oxia.address = \"oxia:6648\"", "", "missing field `oxia`"),
-        ("shelves = []", "shelves = [{ dir = \"/data\" }]", "missing field `disk`"),
-        ("shelves = []", "shelves = [{ dir = \"/data\", disk = \"SSD\" }]", "unknown variant `SSD`"),
-        ("shelves = []", "shelves = [{ dir = \"/data\", disk = \"ssd\", id = 1 }]", "unknown field `id`"),
+        ("shelves = []", "shelves = [{ dir = \"/data\", disk = \"ssd\" }]", "unknown field `disk`"),
     ] {
         let error = read(&SMALLEST.replace(right, wrong)).expect_err(reason);
         assert!(error.contains(reason), "{error}");

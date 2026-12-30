@@ -3,7 +3,6 @@ use std::io;
 use compio::fs::File;
 use compio::io::AsyncWriteAtExt;
 use ouroblob_node::NodeOptions;
-use ouroblob_node::ShelfOptions;
 use ouroblob_types::Disk;
 use ouroblob_types::NodeId;
 use ouroblob_types::Uuid;
@@ -34,7 +33,6 @@ pub async fn unplug(dir: &str) -> io::Result<()> {
 }
 
 /// The options of a node that has these directories as shelves.
-pub fn node_options(id: u64, shelves: &[(&str, Disk)]) -> NodeOptions {
-    let shelf = |(dir, disk): &(&str, Disk)| ShelfOptions { dir: dir.into(), disk: *disk };
-    NodeOptions { id: NodeId::new(id), zone: "a".into(), shelves: shelves.iter().map(shelf).collect() }
+pub fn node_options(id: u64, shelves: &[&str]) -> NodeOptions {
+    NodeOptions { id: NodeId::new(id), zone: "a".into(), shelves: shelves.iter().map(Into::into).collect() }
 }

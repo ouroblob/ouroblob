@@ -6,7 +6,6 @@ use std::iter;
 
 use ouroblob_meta::OxiaOptions;
 use ouroblob_node::NodeOptions;
-use ouroblob_node::ShelfOptions;
 
 const LOGO: &str = include_str!("logo.txt");
 
@@ -48,8 +47,7 @@ fn facts(oxia: &OxiaOptions, node: &NodeOptions, lines: usize) -> Vec<(&'static 
 
     // One more line is for the version
     let room = lines - facts.len() - 1;
-    let shelf = |shelf: &ShelfOptions| format!("{} ({})", shelf.dir.display(), shelf.disk);
-    let mut shelves = node.shelves.iter().map(shelf).collect::<Vec<_>>();
+    let mut shelves = node.shelves.iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>();
     if shelves.len() > room {
         let more = shelves.split_off(room - 1).len();
         shelves.push(format!("and {more} more"));
