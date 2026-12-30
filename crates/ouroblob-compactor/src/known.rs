@@ -6,6 +6,9 @@ use ouroblob_types::ShelfId;
 
 use crate::VolumeKey;
 
+/// About what the largest chunk takes that there can be.
+const MAX_CHUNK: u64 = 9 << 20;
+
 /// How much of a volume is used.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Usage {
@@ -16,14 +19,16 @@ pub(crate) struct Usage {
     /// What all of its chunks take. The rest of the volume is empty, and would be so in
     /// another one, too.
     pub(crate) all: u64,
-    /// Its part of the data if each chunk is shared by the volumes that have copies.
+    /// Its part of what is used if each chunk is shared by the volumes that have copies.
     pub(crate) unique: u64,
+    /// What the largest chunk takes that is used.
+    pub(crate) largest: u64,
 }
 
 impl Usage {
     /// What is known if nobody can tell.
     pub(crate) fn unknown(length: u64) -> Self {
-        Self { chunks: 1, bytes: length, all: length, unique: length }
+        Self { chunks: 1, bytes: length, all: length, unique: length, largest: length.min(MAX_CHUNK) }
     }
 
     /// Whether less than a part of it is used.

@@ -87,7 +87,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let scheme = self.scheme().await?;
         let mut is_whole = true;
         while !sources.is_empty() {
-            let writer = scheme.and_then(|scheme| self.group_begin(scheme, &sources));
+            let writer = scheme.and_then(|scheme| self.group_begin(scheme, self.limit_for(scheme, &sources)));
             is_whole &= match writer {
                 Some(writer) => self.group_make(writer, &mut sources).await?,
                 None => {

@@ -83,7 +83,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             if let Some(used) = used {
                 usage.chunks += 1;
                 usage.bytes += size;
-                usage.unique += used.listed.length / used.chunk.offsets.len().max(1) as u64;
+                usage.unique += size / used.chunk.offsets.len().max(1) as u64;
+                usage.largest = usage.largest.max(size);
             }
         }
         Ok(usage)

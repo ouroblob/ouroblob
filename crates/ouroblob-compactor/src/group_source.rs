@@ -26,8 +26,10 @@ const READS: usize = 8;
 #[derive(Clone, Debug)]
 pub(crate) struct Source {
     pub(crate) volume: VolumeKey,
-    /// About how much data it gives.
+    /// About how much it gives.
     pub(crate) bytes: u64,
+    /// The largest chunk of that.
+    pub(crate) largest: u64,
     /// How its bytes are found if it is lost or damaged.
     pub(crate) restored: Option<Restored>,
 }

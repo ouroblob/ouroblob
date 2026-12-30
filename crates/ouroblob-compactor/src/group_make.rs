@@ -31,6 +31,7 @@ use crate::group_source::Source;
 use crate::group_source::Taken;
 use crate::group_writer::GroupWriter;
 use crate::known::Known;
+use crate::known::Usage;
 use crate::placement::node_pick;
 use crate::watched::Watched;
 
@@ -81,7 +82,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
             let mut attempt = 1;
             loop {
-                let Some(writer) = self.group_begin(scheme, &sources) else { return Ok(()) };
+                let limit = self.options.group_volume;
+                let Some(writer) = self.group_begin(scheme, limit) else { return Ok(()) };
                 match self.group_make(writer, &mut sources).await {
                     Err(error) if attempt < ATTEMPTS && error.is_of_node() => attempt += 1,
                     result => {
@@ -93,31 +95,35 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         }
     }
 
-    /// Finds nodes for a new group with the data of these sources, if there are enough with
-    /// room.
-    pub(crate) fn group_begin(
-        &self,
-        scheme: Scheme,
-        sources: &VecDeque<Source>,
-    ) -> Option<GroupWriter<'_, Watched<N>>> {
-        let bytes: u64 = sources.iter().map(|source| source.bytes).sum();
-        let most = self.options.group_volume;
-        // Smaller volumes rather than empty ones
-        let limit = (bytes / scheme.data() as u64).clamp(most / 256, most);
+    /// Finds nodes for a new group whose volumes get about so many bytes, if there are enough
+    /// with room.
+    pub(crate) fn group_begin(&self, scheme: Scheme, limit: u64) -> Option<GroupWriter<'_, Watched<N>>> {
         Some(GroupWriter::new(&self.nodes, scheme, self.pick_places(scheme, limit)?, limit))
+    }
+
+    /// Returns how large the volumes of a group must be for all that these sources have. If
+    /// that is little, they are smaller rather than empty.
+    pub(crate) fn limit_for(&self, scheme: Scheme, sources: &VecDeque<Source>) -> u64 {
+        let bytes: u64 = sources.iter().map(|source| source.bytes).sum();
+        let largest = sources.iter().map(|source| source.largest).max().unwrap_or_default();
+        let share = bytes.div_ceil(scheme.data() as u64);
+        // No volume can be filled to the last byte
+        let most = self.options.group_volume;
+        (share + share / 20 + largest).clamp(most / 256, 2 * most)
     }
 
     /// The old volumes in no group that have something that is used.
     fn old_sources(&self) -> Vec<Source> {
         let volumes = self.old_volumes().into_iter().filter(|volume| volume.kind == VolumeKind::Data);
         let sources = volumes.filter_map(|volume| {
-            let bytes = match self.known.get(volume.key)? {
-                Known::Used { usage, .. } => usage.unique,
+            let usage = match self.known.get(volume.key)? {
+                Known::Used { usage, .. } => usage,
                 // Some of it may be readable
-                Known::Damaged { is_unused: false, .. } if !self.is_saved(volume.key) => 0,
+                Known::Damaged { is_unused: false, .. } if !self.is_saved(volume.key) => Usage::default(),
                 _ => return None,
             };
-            Some(Source { volume: volume.key, bytes, restored: None })
+            let Usage { unique: bytes, largest, .. } = usage;
+            Some(Source { volume: volume.key, bytes, largest, restored: None })
         });
         sources.collect()
     }

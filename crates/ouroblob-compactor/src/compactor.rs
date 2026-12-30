@@ -129,10 +129,11 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
         self.survey_take().await?;
         self.step().await;
         self.free_all().await;
-        let sources = self.groups_look().await;
+        let scheme = self.scheme().await?;
+        let sources = self.groups_look(scheme.is_some()).await;
         // What a group leaves that fails takes space until it is old
         let may_make = self.group_failed.get().is_none_or(|at| at.elapsed() >= self.options.repair_interval);
-        let made = match self.scheme().await? {
+        let made = match scheme {
             Some(scheme) if may_make => self.groups_make(scheme, sources).await,
             Some(_) => Ok(()),
             // There should be no groups any more

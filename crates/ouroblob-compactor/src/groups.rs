@@ -36,8 +36,8 @@ enum State {
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Deletes the groups that nothing uses, and returns the volumes of those that are hardly
-    /// used. Their chunks should go into new groups.
-    pub(crate) async fn groups_look(&self) -> VecDeque<Source> {
+    /// used, or are small if that `can_grow`. Their chunks should go into new groups.
+    pub(crate) async fn groups_look(&self, can_grow: bool) -> VecDeque<Source> {
         let mut sources = VecDeque::new();
         let groups = self.survey.borrow().all_groups();
         for group in &groups {
@@ -46,7 +46,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 continue;
             }
             if !self.group_tend(group).await && self.group_lost(group) == 0 && !self.has_damaged(group) {
-                sources.extend(self.group_sources(group, false));
+                let is_wanted = can_grow && self.is_small(group);
+                sources.extend(self.group_sources(group, is_wanted));
             }
         }
         sources
@@ -166,13 +167,13 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         Ok(())
     }
 
-    /// Returns the volumes that have something to save, if there is a reason to.
-    pub(crate) fn group_sources(&self, group: &GroupRecord, is_urgent: bool) -> Vec<Source> {
+    /// Returns the volumes that have something to save, if that is wanted, or there is little.
+    pub(crate) fn group_sources(&self, group: &GroupRecord, is_wanted: bool) -> Vec<Source> {
         let states = self.group_states(group);
         let mut sources = Vec::new();
         let mut all = Usage::default();
         // One that is away for a moment is no reason to write the others anew
-        if !is_urgent && states.iter().any(|state| matches!(state, State::Away)) {
+        if !is_wanted && states.iter().any(|state| matches!(state, State::Away)) {
             return sources;
         }
         for (number, (volume, state)) in group.data.iter().zip(states).enumerate() {
@@ -198,9 +199,31 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 _ => None,
             };
             let restored = way.map(|way| Restored { group: group.clone(), number, way });
-            sources.push(Source { volume: key, bytes: usage.unique, restored });
+            sources.push(Source { volume: key, bytes: usage.unique, largest: usage.largest, restored });
         }
-        if is_urgent || all.is_little(self.options.max_used) { sources } else { Vec::new() }
+        if is_wanted || all.is_little(self.options.max_used) { sources } else { Vec::new() }
+    }
+
+    /// Whether an old group has so little that it should be part of a larger one.
+    fn is_small(&self, group: &GroupRecord) -> bool {
+        // Those with very small chunks can't be larger
+        const MAX_CHUNKS: u64 = 10_000;
+        if self.group_states(group).iter().any(|state| !matches!(state, State::Here(_))) {
+            return false;
+        }
+        let (mut chunks, mut bytes) = (0, 0);
+        for volume in &group.data {
+            match self.known.get(key(volume)) {
+                Some(Known::Used { usage, .. }) => {
+                    chunks += usage.chunks;
+                    bytes += usage.unique;
+                }
+                Some(Known::Unused { .. }) => {}
+                _ => return false,
+            }
+        }
+        let full = self.options.group_volume * group.data.len() as u64;
+        self.is_old(group.created_ms) && bytes < full / 2 && chunks < MAX_CHUNKS
     }
 
     /// Whether all that is used in a volume that can't be read as a whole was moved a while
