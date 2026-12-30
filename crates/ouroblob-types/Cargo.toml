@@ -12,5 +12,6 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+crc-fast.workspace = true
 thiserror.workspace = true
 uuid.workspace = true

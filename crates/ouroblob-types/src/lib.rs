@@ -1,10 +1,12 @@
 //! The types that the crates of ouroblob share.
 
+mod crc;
 mod disk;
 mod id;
 mod offset;
 mod time;
 
+pub use crc::crc32c;
 pub use disk::Disk;
 pub use id::NodeId;
 pub use id::ShelfId;
