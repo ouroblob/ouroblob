@@ -1,4 +1,9 @@
+use std::future::ready;
+
+use futures_util::stream;
+use futures_util::stream::LocalBoxStream;
 use futures_util::stream::Pending;
+use futures_util::stream::StreamExt;
 use grpc_compio::Request;
 use grpc_compio::Response;
 use grpc_compio::Status;
@@ -15,13 +20,20 @@ use ouroblob_proto::replica::VolumeReadResponse;
 use ouroblob_proto::replica::VolumeWriteRequest;
 use ouroblob_proto::replica::VolumeWriteResponse;
 use ouroblob_proto::replica::replica_server::Replica;
+use ouroblob_shelf::Error;
+use ouroblob_shelf::Shelf;
+use ouroblob_shelf::VolumeKind;
+use ouroblob_types::ShelfId;
+use ouroblob_types::VolumeId;
 
 use crate::replica_slot::ReplicaSlot;
+
+/// How many volumes are looked at, at the same time.
+const VOLUMES: usize = 16;
 
 /// What a node does for the others.
 #[derive(Debug)]
 pub(crate) struct ReplicaService {
-    #[expect(dead_code, reason = "the next patch uses it")]
     slot: SlotContext<ReplicaSlot>,
 }
 
@@ -29,16 +41,25 @@ impl ReplicaService {
     pub(crate) fn new(slot: SlotContext<ReplicaSlot>) -> Self {
         Self { slot }
     }
+
+    /// Returns the shelf that has a volume.
+    fn find(&self, id: Option<replica::VolumeId>) -> Result<(Shelf, VolumeId), Status> {
+        let id = id.ok_or_else(|| Status::invalid_argument("the id is missing"))?;
+        Ok((self.slot.local().shelf(ShelfId::new(id.shelf))?, VolumeId::new(id.volume)))
+    }
 }
 
 impl Replica for ReplicaService {
-    type VolumeListStream = Pending<Result<replica::Volume, Status>>;
+    type VolumeListStream = LocalBoxStream<'static, Result<replica::Volume, Status>>;
 
     async fn volume_list(
         &self,
-        _request: Request<VolumeListRequest>,
+        request: Request<VolumeListRequest>,
     ) -> Result<Response<Self::VolumeListStream>, Status> {
-        Err(Status::unimplemented("not there yet"))
+        let shelf = self.slot.local().shelf(ShelfId::new(request.into_inner().shelf))?;
+        let ids = shelf.volume_ids().await.map_err(|error| status(&error))?;
+        let volumes = stream::iter(ids).map(move |id| look_at(shelf.clone(), id)).buffered(VOLUMES);
+        Ok(Response::new(volumes.filter_map(|volume| ready(volume.map(Ok))).boxed_local()))
     }
 
     type ChunkListStream = Pending<Result<Chunk, Status>>;
@@ -52,9 +73,13 @@ impl Replica for ReplicaService {
 
     async fn volume_delete(
         &self,
-        _request: Request<VolumeDeleteRequest>,
+        request: Request<VolumeDeleteRequest>,
     ) -> Result<Response<VolumeDeleteResponse>, Status> {
-        Err(Status::unimplemented("not there yet"))
+        let (shelf, id) = self.find(request.into_inner().id)?;
+        match shelf.volume_delete(id).await {
+            Ok(()) | Err(Error::NoVolume { .. }) => Ok(Response::new(VolumeDeleteResponse {})),
+            Err(error) => Err(status(&error)),
+        }
     }
 
     type VolumeWriteStream = Pending<Result<VolumeWriteResponse, Status>>;
@@ -73,5 +98,39 @@ impl Replica for ReplicaService {
         _request: Request<VolumeReadRequest>,
     ) -> Result<Response<Self::VolumeReadStream>, Status> {
         Err(Status::unimplemented("not there yet"))
+    }
+}
+
+/// Returns what a volume is like, or nothing if it was deleted in the meantime.
+async fn look_at(shelf: Shelf, id: VolumeId) -> Option<replica::Volume> {
+    let place = Some(replica::VolumeId { shelf: shelf.info().id.get(), volume: id.get() });
+    match shelf.volume_info(id).await {
+        Ok(info) => {
+            let kind = match info.kind {
+                VolumeKind::Data => replica::VolumeKind::Data,
+                VolumeKind::Parity => replica::VolumeKind::Parity,
+            };
+            let closed = !info.in_use;
+            let closed_ms = if closed { info.closed_ms } else { 0 };
+            Some(replica::Volume { id: place, kind: kind.into(), length: info.len, closed, closed_ms })
+        }
+        Err(Error::NoVolume { .. }) => None,
+        Err(error) => {
+            // The others must be found all the same
+            tracing::warn!(%error, "can't look at volume {id}");
+            Some(replica::Volume { id: place, ..replica::Volume::default() })
+        }
+    }
+}
+
+/// What another node is told when something fails.
+fn status(error: &Error) -> Status {
+    let reason = error.to_string();
+    match error {
+        Error::NoVolume { .. } => Status::not_found(reason),
+        Error::NotClosed { .. } => Status::failed_precondition(reason),
+        Error::Damaged { .. } | Error::Invalid { .. } => Status::data_loss(reason),
+        Error::InvalidArgument { .. } => Status::invalid_argument(reason),
+        _ => Status::unavailable(reason),
     }
 }

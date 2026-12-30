@@ -14,7 +14,6 @@ pub(crate) struct ReplicaSlot {
 }
 
 impl ReplicaSlot {
-    #[expect(dead_code, reason = "the next patch uses it")]
     /// Returns a shelf that a caller has asked for.
     pub(crate) fn shelf(&self, id: ShelfId) -> Result<Shelf, Status> {
         let shelf = self.shelves.borrow().get(&id).cloned();
