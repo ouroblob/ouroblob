@@ -72,6 +72,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         self.group_states(group).iter().filter(|state| matches!(state, State::Lost)).count()
     }
 
+    /// Returns how many volumes a group can still lose until data is lost.
+    pub(crate) fn group_spare(&self, group: &GroupRecord) -> usize {
+        group.parity.len().saturating_sub(self.group_lost(group))
+    }
+
     fn group_states(&self, group: &GroupRecord) -> Vec<State> {
         group.volumes().map(|volume| self.volume_state(volume)).collect()
     }

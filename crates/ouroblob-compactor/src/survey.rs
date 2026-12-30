@@ -70,6 +70,10 @@ impl Survey {
         self.grouped.contains_key(&volume)
     }
 
+    pub(crate) fn group_of(&self, volume: VolumeKey) -> Option<Rc<GroupRecord>> {
+        self.groups.get(self.grouped.get(&volume)?).cloned()
+    }
+
     /// Returns all groups as they are now, for those who change them on the way.
     pub(crate) fn all_groups(&self) -> Vec<Rc<GroupRecord>> {
         self.groups.values().cloned().collect()
