@@ -562,6 +562,7 @@ impl<M: Meta> Ctl<M> {
             .map(|open| &open.shelf)
             // All of this may be different from when it was measured
             .filter(|shelf| !shelf.failing() && !shelf.full())
+            .filter(|shelf| !self.failed.borrow().contains(&shelf.info().uuid))
             .filter_map(|shelf| Some((shelf, shelf.free_bytes().ok()?)))
             .filter(|(shelf, free_bytes)| has_room(*free_bytes, shelf.writing()))
             .min_by_key(|(shelf, free_bytes)| (shelf.writing(), Reverse(*free_bytes)))
