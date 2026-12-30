@@ -16,6 +16,7 @@ use crate::variables;
 
 /// Reads a config file. `${NAME}` in it is a variable of the environment. `check` says
 /// what is wrong with a config that has the right form.
+#[allow(clippy::disallowed_methods, reason = "the runtime starts after this")]
 pub(crate) fn read<T: DeserializeOwned>(
     path: &Path,
     check: impl FnOnce(&T) -> Result<(), &'static str>,

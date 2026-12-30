@@ -1,4 +1,7 @@
 //! The S3 interface of ouroblob: an HTTP server, on top of any [`Store`].
+
+#![cfg_attr(test, allow(clippy::disallowed_methods, reason = "a test may block its thread"))]
+
 mod answer;
 mod auth;
 mod buckets;

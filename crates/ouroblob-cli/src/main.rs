@@ -1,5 +1,7 @@
 //! The program `ouroblob`: see `ouroblob --help`.
 
+#![cfg_attr(test, allow(clippy::disallowed_methods, reason = "a test may block its thread"))]
+
 mod banner;
 mod command;
 mod compactor;

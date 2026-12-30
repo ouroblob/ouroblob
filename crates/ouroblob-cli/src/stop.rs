@@ -37,6 +37,10 @@ async fn hangup() -> io::Result<()> {
 }
 
 /// Whether the program was started to go on after a SIGHUP, as with `nohup`.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the kernel has this in memory, and one could come before an answer"
+)]
 fn ignores_hangup() -> bool {
     let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
     let ignored = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));

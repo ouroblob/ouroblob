@@ -1,6 +1,8 @@
 //! Measures how fast objects are written to three nodes on this machine, and read:
 //! `cargo bench -p ouroblob-cli`. It needs Docker, for an Oxia server.
 
+#![allow(clippy::disallowed_methods, reason = "a benchmark may block its thread")]
+
 #[allow(dead_code, reason = "not all of it is used here")]
 #[path = "../tests/objects/cluster.rs"]
 mod cluster;

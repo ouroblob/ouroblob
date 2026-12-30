@@ -1,5 +1,6 @@
 //! Clients that talk to the slots of a node over TCP, with shelves on a real disk.
 #![cfg(not(compio_sim))]
+#![allow(clippy::disallowed_methods, reason = "a test may block its thread")]
 
 mod node;
 mod read;

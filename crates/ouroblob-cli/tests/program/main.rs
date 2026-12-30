@@ -1,5 +1,7 @@
 //! Runs the program `ouroblob` as a process.
 
+#![allow(clippy::disallowed_methods, reason = "a test may block its thread")]
+
 mod arguments;
 mod client;
 mod compactor;

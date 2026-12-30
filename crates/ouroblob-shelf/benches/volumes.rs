@@ -2,6 +2,8 @@
 //! the system and past it: `cargo bench -p ouroblob-shelf`. It needs a file system
 //! that can do without the cache where the target directory is.
 
+#![allow(clippy::disallowed_methods, reason = "a benchmark may block its thread")]
+
 fn main() {
     #[cfg(not(compio_sim))]
     volumes::run();

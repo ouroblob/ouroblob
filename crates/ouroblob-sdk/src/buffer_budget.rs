@@ -96,6 +96,7 @@ impl Drop for Buffers {
 /// Returns how much memory this process may use: that of the machine, or less in a
 /// container with a limit.
 #[cfg(not(compio_sim))]
+#[allow(clippy::disallowed_methods, reason = "the kernel has the limit in memory")]
 fn memory() -> u64 {
     let info = rustix::system::sysinfo();
     let total = u64::from(info.mem_unit) * info.totalram as u64;

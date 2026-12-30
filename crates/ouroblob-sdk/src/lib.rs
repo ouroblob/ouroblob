@@ -1,5 +1,7 @@
 //! Stores objects in ouroblob, and reads them.
 
+#![cfg_attr(test, allow(clippy::disallowed_methods, reason = "a test may block its thread"))]
+
 mod buffer_budget;
 mod chunk_reader;
 mod chunk_restore;

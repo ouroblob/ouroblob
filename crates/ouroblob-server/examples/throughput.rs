@@ -2,6 +2,8 @@
 //! ouroblob-server --example throughput <directory> [sync]`. It leaves nothing in the directory,
 //! whose disk is the one that is measured.
 
+#![allow(clippy::disallowed_methods, reason = "it is no node")]
+
 use std::path::Path;
 use std::pin::pin;
 use std::process::exit;

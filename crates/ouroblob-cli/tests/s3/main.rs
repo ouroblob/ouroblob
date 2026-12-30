@@ -1,6 +1,8 @@
 //! What the AWS command line does with real nodes, a gateway and an Oxia server. The
 //! rest of it runs with `just aws-test`.
 
+#![allow(clippy::disallowed_methods, reason = "a test may block its thread")]
+
 mod cluster;
 #[path = "../program/process.rs"]
 #[allow(dead_code, reason = "the tests of the program use the rest")]

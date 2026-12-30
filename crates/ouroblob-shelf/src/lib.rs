@@ -4,6 +4,8 @@
 //! A [`Shelf`] is opened once and cloned to every thread that uses it. A
 //! [`Volume`] stays on the thread that opened it.
 
+#![cfg_attr(test, allow(clippy::disallowed_methods, reason = "a test may block its thread"))]
+
 mod chunk;
 mod chunk_pieces;
 mod clock;

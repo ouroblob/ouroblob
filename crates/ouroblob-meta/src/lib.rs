@@ -1,6 +1,8 @@
 //! The cluster state of ouroblob, as a node sees it: which shelves there are,
 //! and which node has each of them now.
 
+#![cfg_attr(test, allow(clippy::disallowed_methods, reason = "a test may block its thread"))]
+
 #[cfg(not(compio_sim))]
 mod cache;
 mod clock;
