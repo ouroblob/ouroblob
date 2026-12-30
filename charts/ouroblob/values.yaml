@@ -22,6 +22,23 @@ node:
   resources:
     requests: {cpu: 500m, memory: 1Gi}
 
+# The gateway, which speaks S3.
+gateway:
+  enabled: false
+  replicas: 2
+  # The keys that clients need. Without them they are random, and stay the same on an
+  # upgrade. Or the name of a secret that has them as `access-key` and `secret-key`.
+  accessKey: ""
+  secretKey: ""
+  existingSecret: ""
+  # The domain whose subdomains are the buckets, if they are not only in the path.
+  domain: ""
+  service:
+    type: ClusterIP
+    port: 9000
+  resources:
+    requests: {cpu: 500m, memory: 512Mi}
+
 # The state of the cluster.
 oxia:
   # Where an Oxia runs, such as `oxia:6648`, and the namespace to use in it. Without an

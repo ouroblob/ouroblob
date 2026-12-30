@@ -57,3 +57,32 @@ allow_unmounted = {{ .Values.node.allowUnmounted }}
 
 {{ include "ouroblob.oxiaConfig" . }}
 {{- end }}
+
+{{/* Puts the pods of a part on different machines, if there are enough. */}}
+{{- define "ouroblob.apart" -}}
+podAntiAffinity:
+  preferredDuringSchedulingIgnoredDuringExecution:
+    - weight: 100
+      podAffinityTerm:
+        topologyKey: kubernetes.io/hostname
+        labelSelector:
+          matchLabels: {{- include "ouroblob.selector" . | nindent 12 }}
+{{- end }}
+
+{{/* The name of the secret with the keys of S3. */}}
+{{- define "ouroblob.keys" -}}
+{{ .Values.gateway.existingSecret | default (include "ouroblob.name" (dict "root" . "part" "gateway")) }}
+{{- end }}
+
+{{- define "ouroblob.gatewayConfig" -}}
+listen = "0.0.0.0:9000"
+{{- with .Values.gateway.domain }}
+domain = {{ quote . }}
+{{- end }}
+
+[[keys]]
+access_key = "${ACCESS_KEY}"
+secret_key = "${SECRET_KEY}"
+
+{{ include "ouroblob.oxiaConfig" . }}
+{{- end }}
