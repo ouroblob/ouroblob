@@ -45,12 +45,14 @@ pub trait Meta {
     /// When the store fails or has a damaged record.
     async fn find_shelf(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error>;
 
-    /// Changes the state of a registered shelf, and nothing else of it.
+    /// Changes the state of a registered shelf from `from` to `to`, and nothing
+    /// else of it. If it is `to` already, that is fine, so trying again after an
+    /// error is safe.
     ///
     /// # Errors
     ///
-    /// When there is no such shelf, or the store fails.
-    async fn set_shelf_state(&self, uuid: Uuid, state: ShelfState) -> Result<(), Error>;
+    /// When there is no such shelf, it is in another state, or the store fails.
+    async fn set_shelf_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error>;
 
     /// Says that `node`, which is this process, has the shelf. Doing it again
     /// changes nothing, unless the claim was lost.

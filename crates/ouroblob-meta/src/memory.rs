@@ -175,13 +175,19 @@ impl Meta for MemoryMeta {
         state.value(&key).map(|value| encoding::decode_shelf(&key, uuid, value)).transpose()
     }
 
-    async fn set_shelf_state(&self, uuid: Uuid, state: ShelfState) -> Result<(), Error> {
+    async fn set_shelf_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error> {
         self.store.check()?;
         let mut store = self.store.lock();
         let key = key::shelf(uuid);
         let value = store.value(&key).ok_or(Error::UnknownShelf { uuid })?;
         let record = encoding::decode_shelf(&key, uuid, value)?;
-        store.put(key, encoding::encode_shelf(&ShelfRecord { state, ..record }), None);
+        if record.state == to {
+            return Ok(());
+        }
+        if record.state != from {
+            return Err(Error::UnexpectedState { uuid, found: record.state });
+        }
+        store.put(key, encoding::encode_shelf(&ShelfRecord { state: to, ..record }), None);
         Ok(())
     }
 

@@ -189,7 +189,9 @@ async fn test_a_disk_of_another_kind_or_a_removed_one_is_refused() {
     meta.end_session();
     let error = refused(&store, ShelfOptions { disk: Disk::Hdd, ..shelf(1) }).await;
     assert!(matches!(*error, Error::WrongDisk { registered: Disk::Ssd, .. }), "{error}");
-    meta.set_shelf_state(Uuid::from_u128(1), ShelfState::Removed).await.expect("removes it");
+    meta.set_shelf_state(Uuid::from_u128(1), ShelfState::Active, ShelfState::Removed)
+        .await
+        .expect("removes it");
     let error = refused(&store, shelf(1)).await;
     assert!(matches!(*error, Error::Removed { shelf } if shelf.get() == 1), "{error}");
 }
@@ -303,7 +305,9 @@ async fn test_no_volume_goes_to_a_shelf_that_is_being_emptied() {
     let store = MemoryStore::new();
     plug(1).await;
     let (meta, _) = start(&store, &[1]).await;
-    meta.set_shelf_state(Uuid::from_u128(1), ShelfState::Draining).await.expect("changes it");
+    meta.set_shelf_state(Uuid::from_u128(1), ShelfState::Active, ShelfState::Draining)
+        .await
+        .expect("changes it");
     meta.end_session();
     let (meta, ctl) = start(&store, &[1]).await;
     assert_eq!(ids(&ctl), [1]);

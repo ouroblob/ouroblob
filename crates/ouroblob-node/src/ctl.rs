@@ -405,7 +405,7 @@ impl<M: Meta> Ctl<M> {
             if !shelf.volumes().await?.is_empty() {
                 return Err(Error::Foreign { dir: options.dir.clone() });
             }
-            self.meta.set_shelf_state(uuid, ShelfState::Active).await?;
+            self.meta.set_shelf_state(uuid, ShelfState::Registered, ShelfState::Active).await?;
         }
         let stats = measure(&shelf).await?;
         self.meta.claim_shelf(id, self.options.id).await?;

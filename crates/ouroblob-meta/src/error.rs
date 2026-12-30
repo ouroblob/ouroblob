@@ -2,6 +2,8 @@ use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
+use crate::ShelfState;
+
 /// Why an operation on the cluster state failed.
 #[must_use]
 #[non_exhaustive]
@@ -32,6 +34,14 @@ pub enum Error {
     UnknownShelf {
         /// The uuid.
         uuid: Uuid,
+    },
+    /// The shelf is not in the state that it should change from.
+    #[error("shelf {uuid} is in another state: {found:?}")]
+    UnexpectedState {
+        /// The uuid of the shelf.
+        uuid: Uuid,
+        /// The state it is in.
+        found: ShelfState,
     },
     /// A record is damaged, or was written by a newer version.
     #[error("record {key}: {reason}")]

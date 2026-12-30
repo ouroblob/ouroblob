@@ -143,7 +143,7 @@ pub(crate) async fn test_the_state_changes_and_the_index_still_finds_the_shelf(c
     let meta = cluster.join().await;
     let mut shelf = meta.register_shelf(new_shelf(cluster)).await.expect("registers it");
     for state in [ShelfState::Active, ShelfState::Active, ShelfState::Draining, ShelfState::Removed] {
-        meta.set_shelf_state(shelf.shelf.uuid, state).await.expect("changes it");
+        meta.set_shelf_state(shelf.shelf.uuid, shelf.state, state).await.expect("changes it");
         shelf.state = state;
         assert_eq!(cluster.shelf(shelf.id).await.as_ref(), Some(&shelf));
     }
@@ -152,7 +152,8 @@ pub(crate) async fn test_the_state_changes_and_the_index_still_finds_the_shelf(c
 
 pub(crate) async fn test_an_unknown_shelf_has_no_state(cluster: &impl Cluster) {
     let uuid = new_shelf(cluster).uuid;
-    let result = cluster.join().await.set_shelf_state(uuid, ShelfState::Active).await;
+    let meta = cluster.join().await;
+    let result = meta.set_shelf_state(uuid, ShelfState::Registered, ShelfState::Active).await;
     assert!(matches!(result, Err(Error::UnknownShelf { uuid: unknown }) if unknown == uuid), "{result:?}");
 }
 

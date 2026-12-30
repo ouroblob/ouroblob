@@ -251,15 +251,18 @@ impl Meta for OxiaMeta {
         found.map(|found| encoding::decode_shelf(&key, uuid, value(&found))).transpose()
     }
 
-    async fn set_shelf_state(&self, uuid: Uuid, state: ShelfState) -> Result<(), Error> {
+    async fn set_shelf_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error> {
         let key = key::shelf(uuid);
         loop {
             let found = self.get(&key).await?.ok_or(Error::UnknownShelf { uuid })?;
             let record = encoding::decode_shelf(&key, uuid, value(&found))?;
-            if record.state == state {
+            if record.state == to {
                 return Ok(());
             }
-            let record = ShelfRecord { state, ..record };
+            if record.state != from {
+                return Err(Error::UnexpectedState { uuid, found: record.state });
+            }
+            let record = ShelfRecord { state: to, ..record };
             // A put replaces the index too, so it has to be there again.
             let put = self
                 .client

@@ -61,8 +61,8 @@ impl Meta for RemoteMeta {
         self.ask(self.meta.find_shelf(uuid)).await
     }
 
-    async fn set_shelf_state(&self, uuid: Uuid, state: ShelfState) -> Result<(), Error> {
-        self.ask(self.meta.set_shelf_state(uuid, state)).await
+    async fn set_shelf_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error> {
+        self.ask(self.meta.set_shelf_state(uuid, from, to)).await
     }
 
     async fn claim_shelf(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error> {

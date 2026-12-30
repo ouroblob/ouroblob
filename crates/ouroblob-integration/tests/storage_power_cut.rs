@@ -47,7 +47,7 @@ async fn start(store: &MemoryStore, dir: &str, uuid: Uuid) -> Result<Shelf, Erro
     let record = meta.register_shelf(new_shelf(uuid)).await.expect("the store works");
     let create = record.state == ShelfState::Registered;
     let shelf = Shelf::open(dir, ShelfOptions { id: record.id, uuid, disk: DISK, create }).await?;
-    meta.set_shelf_state(uuid, ShelfState::Active).await.expect("the store works");
+    meta.set_shelf_state(uuid, ShelfState::Registered, ShelfState::Active).await.expect("the store works");
     meta.claim_shelf(record.id, NodeId::new(1)).await.expect("the last process has ended");
     // The simulated process ends with its work
     meta.end_session();
