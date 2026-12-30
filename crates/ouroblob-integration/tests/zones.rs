@@ -7,6 +7,7 @@ use compio::time::sleep;
 use compio_sim::net;
 use compio_sim::net::Group;
 use compio_sim::rand::below;
+use futures_util::future::join;
 use ouroblob_catalog::MemoryCatalog;
 use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
@@ -50,4 +51,28 @@ async fn test_an_object_that_was_just_confirmed_outlives_the_zone_of_its_gateway
         net::heal_all();
         sleep(Duration::from_secs(11)).await;
     }
+}
+
+/// Either zone is lost for good, also the one of the client, which goes on.
+#[compio_sim::test]
+async fn test_nothing_is_lost_with_a_zone_while_a_client_writes() {
+    let scene = ObjectScene::start(6, 3).await;
+    let work = async {
+        for _ in 0..200 {
+            // It may fail, but then the object isn't there
+            _ = scene.write(Content::small()).await;
+            sleep(Duration::from_millis(below(200))).await;
+        }
+    };
+    let lose = async {
+        sleep(Duration::from_millis(below(20_000))).await;
+        let zone = below(2);
+        for node in scene.nodes.iter().filter(|node| node.id().get() % 2 == zone) {
+            node.cut_power();
+            net::partition(Group::outside(), node.machine());
+        }
+    };
+    join(work, lose).await;
+    assert!(scene.written.borrow().len() > 100, "the other zone is enough");
+    scene.check().await;
 }
