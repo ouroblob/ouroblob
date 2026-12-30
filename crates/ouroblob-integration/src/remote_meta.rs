@@ -90,6 +90,10 @@ impl Meta for RemoteMeta {
         self.ask(self.meta.shelf_report(shelf, stats)).await
     }
 
+    async fn shelf_release(&self, shelf: ShelfId) -> Result<(), Error> {
+        self.ask(self.meta.shelf_release(shelf)).await
+    }
+
     async fn node_claim(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error> {
         self.ask(self.meta.node_claim(node, record)).await
     }

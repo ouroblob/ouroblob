@@ -243,6 +243,7 @@ impl OxiaMeta {
         join_all(claims.iter().map(|claim| self.release(claim))).await.into_iter().collect()
     }
 
+    /// Deletes a claim of this process, and its stats.
     async fn release(&self, claim: &str) -> Result<(), Error> {
         // The stats first, so that there are none without a claim
         self.delete_ours(&key::stats(claim), claim).await?;
@@ -342,6 +343,10 @@ impl Meta for OxiaMeta {
 
     async fn shelf_report(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error> {
         self.report(key::shelf_online(shelf), encoding::encode_shelf_stats(stats)).await
+    }
+
+    async fn shelf_release(&self, shelf: ShelfId) -> Result<(), Error> {
+        self.release(&key::shelf_online(shelf)).await
     }
 
     async fn node_claim(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error> {

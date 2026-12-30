@@ -214,6 +214,18 @@ impl Meta for MemoryMeta {
         self.report(key::shelf_online(shelf), encoding::encode_shelf_stats(stats))
     }
 
+    async fn shelf_release(&self, shelf: ShelfId) -> Result<(), Error> {
+        self.store.check()?;
+        let claim = key::shelf_online(shelf);
+        let mut state = self.store.lock();
+        for key in [key::stats(&claim), claim] {
+            if state.records.get(&key).is_some_and(|record| record.session == Some(self.session)) {
+                state.records.remove(&key);
+            }
+        }
+        Ok(())
+    }
+
     async fn node_claim(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error> {
         self.store.check()?;
         self.claim(key::node_online(node), encoding::encode_node(record))

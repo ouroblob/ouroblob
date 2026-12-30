@@ -70,6 +70,18 @@ pub trait Meta {
     /// When this process doesn't have the shelf (any more), or the store fails.
     async fn shelf_report(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error>;
 
+    /// Gives up the claim of a shelf, and what was reported about it. If this
+    /// process doesn't have it (any more), nothing changes, so trying again after
+    /// an error is safe.
+    ///
+    /// Nothing else may be done with the shelf until this returns: a claim or a
+    /// report at the same time may stay or go.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails. The claim may be gone all the same.
+    async fn shelf_release(&self, shelf: ShelfId) -> Result<(), Error>;
+
     /// Says that this process is `node`. Doing it again changes nothing,
     /// unless the claim was lost.
     ///
