@@ -194,6 +194,7 @@ fn test_other_nodes_are_served_only_with_a_secret() {
     for (cluster, is_insecure) in [
         (SECRET, false),
         ("cluster.insecure_internal = true\n", true),
+        (&format!("{SECRET}cluster.old_secret = \"\"\n"), false),
         (&format!("{SECRET}cluster.old_secret = \"{}\"\n", "b".repeat(32)), false),
     ] {
         let config = read(&format!("{SMALLEST}{cluster}{server}")).expect(cluster);

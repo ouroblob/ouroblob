@@ -75,8 +75,9 @@ impl Oxia {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Cluster {
     secret: Option<String>,
-    /// Counts as well, until all parts have the new one.
-    old_secret: Option<String>,
+    /// Counts as well, until all parts have the new one. Empty is none.
+    #[serde(default)]
+    old_secret: String,
     /// Trusts everybody. Whoever reaches a node can delete data then.
     #[serde(default)]
     insecure_internal: bool,
@@ -91,10 +92,11 @@ impl fmt::Debug for Cluster {
 
 impl Cluster {
     pub(crate) fn check(&self) -> Result<(), &'static str> {
-        if self.secret.is_none() && self.old_secret.is_some() {
+        let secrets = self.secrets();
+        if secrets.secret.is_none() && secrets.old_secret.is_some() {
             return Err("`old_secret` needs a `secret`");
         }
-        if self.secret.iter().chain(&self.old_secret).any(|secret| secret.len() < MIN_SECRET) {
+        if secrets.secret.iter().chain(&secrets.old_secret).any(|secret| secret.len() < MIN_SECRET) {
             return Err(
                 "a secret of the cluster needs 32 characters or more, such as of `openssl rand -hex 32`",
             );
@@ -105,7 +107,7 @@ impl Cluster {
     pub(crate) fn secrets(&self) -> Secrets {
         Secrets {
             secret: self.secret.clone(),
-            old_secret: self.old_secret.clone(),
+            old_secret: Some(self.old_secret.clone()).filter(|secret| !secret.is_empty()),
             insecure: self.insecure_internal,
         }
     }
