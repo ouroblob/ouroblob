@@ -12,7 +12,14 @@ use std::io;
 use std::io::Write;
 use std::process::ExitCode;
 
+use tikv_jemallocator::Jemalloc;
+
 use crate::command::Command;
+
+/// Gives memory back to the system better than that of glibc when several
+/// threads use large buffers.
+#[global_allocator]
+static ALLOCATOR: Jemalloc = Jemalloc;
 
 fn main() -> ExitCode {
     let args = env::args_os().skip(1).collect::<Vec<_>>();
