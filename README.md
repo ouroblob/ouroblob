@@ -15,7 +15,7 @@ The name joins *ouroboros*, the snake that eats its own tail and an old symbol o
 
 ## Status
 
-Early development. The first version, 0.0.1, runs the part of a node that takes care of its disks: it finds and registers them, watches their space and health, and keeps its state in [Oxia](https://github.com/oxia-db/oxia). It can't store objects yet: there is no S3 or other interface.
+Early development. It runs on Linux only. The first version, 0.0.1, runs the part of a node that takes care of its disks: it finds and registers them, watches their space and health, and keeps its state in [Oxia](https://github.com/oxia-db/oxia). It can't store objects yet: there is no S3 or other interface.
 
 ## Try it
 
@@ -58,9 +58,11 @@ docker rm -f oxia
 
 ## Run it on real disks
 
-Linux only. Mount each disk, with ext4 or XFS, in a folder of its own, such as `/ouroblob/disk1` and `/ouroblob/disk2`. Set `dir = "/ouroblob"`, and leave out `allow_unmounted`. The node finds the disks by itself, also those that are mounted later. A disk is known by the UUID of its file system, so it may move to another folder. To move it to another node, stop the node that has it first.
+Mount each disk, with ext4 or XFS, in a folder of its own, such as `/ouroblob/disk1` and `/ouroblob/disk2`. Set `dir = "/ouroblob"`, and leave out `allow_unmounted`. The node finds the disks by itself, also those that are mounted later. A disk is known by the UUID of its file system, so it may move to another folder. To move it to another node, stop the node that has it first. A running node also keeps its disks busy, so `umount` works only once it has stopped.
 
 In a container, pass the folder with `-v /ouroblob:/ouroblob:rslave`, so that the node sees disks that are mounted later.
+
+Oxia knows which disk is which shelf. If its data is lost, so are the shelves: keep it on a disk of its own, not inside a container.
 
 ## Contributing
 
