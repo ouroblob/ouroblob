@@ -17,6 +17,7 @@ use ouroblob_catalog::MemoryCatalog;
 use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
+use ouroblob_integration::trust;
 use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MetaCache;
 use ouroblob_sdk::ByteRange;
@@ -170,7 +171,7 @@ async fn test_gateways_return_nothing_that_is_too_old() {
         let cache = MetaCache::new(100_000);
         let thread = || {
             let meta = scene.store.connect_with(cache.clone());
-            (Client::new(MemoryCatalog::new(meta.clone()), meta.clone(), "a"), meta)
+            (Client::new(MemoryCatalog::new(meta.clone()), meta.clone(), "a").with_trust(trust()), meta)
         };
         Gateway {
             threads: [thread(), thread()],

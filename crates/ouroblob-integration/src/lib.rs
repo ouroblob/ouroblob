@@ -72,4 +72,6 @@ pub use server_process::ServerProcess;
 #[cfg(compio_sim)]
 pub use storage_node::StorageNode;
 #[cfg(compio_sim)]
+pub use storage_node::trust;
+#[cfg(compio_sim)]
 pub use synced::Synced;

@@ -26,6 +26,7 @@ ouroblob-metrics.workspace = true
 ouroblob-node.workspace = true
 ouroblob-sdk.workspace = true
 ouroblob-server.workspace = true
+ouroblob-trust.workspace = true
 ouroblob-types.workspace = true
 rustix = { workspace = true, features = ["process", "system"] }
 serde.workspace = true

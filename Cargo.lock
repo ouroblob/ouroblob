@@ -2288,6 +2288,7 @@ dependencies = [
  "ouroblob-test-history",
  "ouroblob-test-oxia",
  "ouroblob-test-s3",
+ "ouroblob-trust",
  "ouroblob-types",
  "oxia-client",
  "rustix",
@@ -2396,6 +2397,7 @@ dependencies = [
  "ouroblob-server",
  "ouroblob-shelf",
  "ouroblob-test-history",
+ "ouroblob-trust",
  "ouroblob-types",
 ]
 
@@ -2498,6 +2500,7 @@ dependencies = [
  "ouroblob-proto",
  "ouroblob-shelf",
  "ouroblob-test-random",
+ "ouroblob-trust",
  "ouroblob-types",
  "prost 0.14.6",
  "tempfile",

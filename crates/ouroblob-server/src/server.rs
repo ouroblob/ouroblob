@@ -19,7 +19,9 @@ use ouroblob_proto::MAX_FRAME;
 use ouroblob_proto::MAX_MESSAGE;
 use ouroblob_proto::ouroblob_server::OuroblobServer;
 use ouroblob_proto::replica::replica_server::ReplicaServer;
+use ouroblob_trust::Trust;
 use ouroblob_types::Disk;
+use ouroblob_types::NodeId;
 
 use crate::replica;
 use crate::replica::PlaceRequest;
@@ -67,6 +69,9 @@ pub enum Error {
     /// The slots have ended without an error, but nobody has stopped them.
     #[error("the data slots have ended")]
     Ended,
+    /// Whoever reaches the internal service can delete data, and nothing says who may.
+    #[error("other nodes can't be served without a secret of the cluster")]
+    NoSecret,
 }
 
 /// The data slots of a node. Each is a thread that accepts connections of its own,
@@ -92,17 +97,22 @@ struct Replicas {
 }
 
 impl Server {
-    /// Starts the slots, and returns once all of them listen. They have no shelves
-    /// until [`run`](Self::run) gives them some.
+    /// Starts the slots of a node, and returns once all of them listen. They have no shelves
+    /// until [`run`](Self::run) gives them some. What it
+    /// does for other nodes, it does only for those that know a secret.
     ///
     /// # Errors
     ///
-    /// When the address can't be used, or a thread can't be started.
-    pub async fn start(options: ServerOptions) -> Result<Self, Error> {
-        let (node, requests) = mpsc::unbounded();
+    /// When the address can't be used, a thread can't be started, or others are to be served
+    /// and there is no secret to know them by.
+    pub async fn start(options: ServerOptions, node: NodeId, trust: Trust) -> Result<Self, Error> {
+        if options.internal_listen.is_some() && !trust.secrets().can_guard() {
+            return Err(Error::NoSecret);
+        }
+        let (sender, requests) = mpsc::unbounded();
         let max_waiting = options.max_waiting / options.slots.get() as u64;
         let slots = Slots::new("data", options.slots.get())
-            .mailbox(move |slot| DataSlot::new(&slot, node.clone(), options.sync, max_waiting))
+            .mailbox(move |slot| DataSlot::new(&slot, sender.clone(), options.sync, max_waiting))
             .add_server(move |slot| {
                 let service = OuroblobServer::new(Service { slot }).max_decoding_message_size(MAX_MESSAGE);
                 grpc_compio::server::Server::builder()
@@ -115,14 +125,15 @@ impl Server {
         slots.ready().await?;
         let replicas = match options.internal_listen {
             Some(listen) => {
-                let (node, requests) = mpsc::unbounded();
+                let (sender, requests) = mpsc::unbounded();
                 let slots = Slots::new("replica", 1)
-                    .mailbox(move |_| ReplicaSlot::new(node.clone()))
+                    .mailbox(move |_| ReplicaSlot::new(sender.clone()))
                     .add_server(move |slot| {
                         let service = ReplicaServer::new(ReplicaService { slot });
                         grpc_compio::server::Server::builder()
                             .listen(listen)
                             .http2_keepalive_interval(KEEPALIVE)
+                            .interceptor(trust.guard(node))
                             .add_service(service.max_decoding_message_size(MAX_MESSAGE))
                     })
                     .serve();

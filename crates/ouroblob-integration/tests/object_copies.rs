@@ -22,6 +22,7 @@ use ouroblob_compactor::GrpcNodes;
 use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
+use ouroblob_integration::trust;
 use ouroblob_sdk::BufferBudget;
 use ouroblob_sdk::Client;
 use ouroblob_sdk::Error;
@@ -126,7 +127,7 @@ async fn test_the_compactor_makes_the_copies_that_never_come() {
     let meta = scene.store.connect();
     let options = CompactorOptions { settle_time: Duration::ZERO, ..CompactorOptions::default() };
     let catalog = MemoryCatalog::new(meta.clone());
-    let compactor = Compactor::new(catalog, meta.clone(), GrpcNodes::new(meta), options);
+    let compactor = Compactor::new(catalog, meta.clone(), GrpcNodes::new(meta).with_trust(trust()), options);
     compactor.expect("the times are right").round().await.expect("works");
     assert_eq!(copies(&scene, "a0").await, [3]);
     assert!(copies(&scene, "large").await.iter().all(|copies| *copies == 3));

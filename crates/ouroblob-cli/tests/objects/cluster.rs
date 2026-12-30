@@ -12,12 +12,16 @@ use ouroblob_sdk::OxiaClient;
 use ouroblob_shelf::Directory;
 use ouroblob_shelf::FileSystem;
 use ouroblob_test_oxia::address;
+use ouroblob_trust::Secrets;
+use ouroblob_trust::Trust;
 use tempfile::TempDir;
 
 use crate::process::Node;
 
 /// The only one of a standalone Oxia.
 const NAMESPACE: &str = "default";
+/// What the nodes know, and nobody else.
+const SECRET: &str = "the secret of a cluster for tests";
 /// How long a node may take to say what room it has.
 const PATIENCE: Duration = Duration::from_secs(30);
 
@@ -65,7 +69,8 @@ impl Cluster {
         Node::start(&format!(
             "id = {id}\ndir = {dir:?}\nallow_unmounted = true\n\
              [oxia]\naddress = \"{}\"\nnamespace = \"{NAMESPACE}\"\n\
-             [server]\nlisten = \"{}\"\ninternal_listen = \"{}\"\nslots = 2\n",
+             [server]\nlisten = \"{}\"\ninternal_listen = \"{}\"\nslots = 2\n\
+             [cluster]\nsecret = \"{SECRET}\"\n",
             address(),
             self.addresses[2 * id - 2],
             self.addresses[2 * id - 1]
@@ -88,11 +93,16 @@ impl Cluster {
         }
     }
 
+    /// What the nodes trust.
+    pub fn trust(&self) -> Trust {
+        Trust::new(Secrets { secret: Some(SECRET.to_owned()), ..Secrets::default() })
+    }
+
     /// Connects a client, which only knows where Oxia is.
     pub async fn client(&self) -> OxiaClient {
         let (address, namespace) = (address().to_owned(), NAMESPACE.to_owned());
         let options = ClientOptions { address, namespace, zone: String::new() };
-        OxiaClient::connect(options).await.expect("connects")
+        OxiaClient::connect(options).await.expect("connects").with_trust(self.trust())
     }
 }
 

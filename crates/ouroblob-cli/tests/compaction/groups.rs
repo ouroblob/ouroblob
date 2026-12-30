@@ -125,7 +125,7 @@ async fn takes_less_space_and_survives_a_lost_node() {
         ..CompactorOptions::default()
     };
     compio::time::sleep(options.min_age).await;
-    let nodes = GrpcNodes::new(cluster.meta.clone());
+    let nodes = GrpcNodes::new(cluster.meta.clone()).with_trust(cluster.trust());
     let compactor =
         Compactor::new(catalog.clone(), cluster.meta.clone(), nodes, options).expect("the times are right");
     // It was 4.5 times the data. Four parts of data and two of parity take half more than the

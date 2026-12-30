@@ -10,6 +10,7 @@ use ouroblob_compactor::GrpcNodes;
 use ouroblob_meta::Meta;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
+use ouroblob_trust::Trust;
 
 use crate::compactor_config::CompactorConfig;
 use crate::error::Error;
@@ -26,16 +27,21 @@ const PATIENCE: Duration = Duration::from_secs(10);
 pub(crate) fn run(config: &CompactorConfig) -> Result<(), Error> {
     let runtime = Runtime::new().map_err(Error::Runtime)?;
     let shown = Shown::new();
-    let compactor = run_compactor(config.oxia(), config.compactor(), &shown);
+    let compactor = run_compactor(config.oxia(), config.trust(), config.compactor(), &shown);
     runtime.block_on(logs::write_while(shown.serve_while(config.metrics(), compactor)))
 }
 
-async fn run_compactor(oxia: OxiaOptions, options: CompactorOptions, shown: &Shown) -> Result<(), Error> {
+async fn run_compactor(
+    oxia: OxiaOptions,
+    trust: Trust,
+    options: CompactorOptions,
+    shown: &Shown,
+) -> Result<(), Error> {
     let mut stop = pin!(stop_signal());
     // It has no id, so it never has to wait for another process here
     let connect = until_possible(Duration::ZERO, async || Ok(OxiaMeta::connect(oxia.clone()).await?));
     let Some(meta) = unless_stopped(stop.as_mut(), connect).await? else { return Ok(()) };
-    let nodes = GrpcNodes::new(meta.clone());
+    let nodes = GrpcNodes::new(meta.clone()).with_trust(trust);
     let compactor = Compactor::new(OxiaCatalog::new(meta.clone()), meta.clone(), nodes, options)?;
     let compactor = Rc::new(compactor);
     let of_page = compactor.clone();

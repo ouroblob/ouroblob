@@ -36,6 +36,7 @@ use ouroblob_test_history::Target;
 use crate::BUCKET;
 use crate::LossyStore;
 use crate::StoreFaults;
+use crate::trust;
 
 type Gateway = Client<RecordCatalog<LossyStore>, LossyStore>;
 /// What a gateway does for a client.
@@ -69,7 +70,7 @@ impl GatewayProcess {
             *sender.borrow_mut() = Some(new);
             let store = LossyStore::new(meta, wrong.clone());
             async move {
-                let gateway = Client::new(RecordCatalog::new(store.clone()), store, "a");
+                let gateway = Client::new(RecordCatalog::new(store.clone()), store, "a").with_trust(trust());
                 while let Some(job) = jobs.next().await {
                     spawn(job(gateway.clone())).detach();
                 }

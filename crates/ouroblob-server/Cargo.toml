@@ -23,6 +23,7 @@ ouroblob-metrics.workspace = true
 ouroblob-node.workspace = true
 ouroblob-proto.workspace = true
 ouroblob-shelf.workspace = true
+ouroblob-trust.workspace = true
 ouroblob-types.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

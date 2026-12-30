@@ -14,6 +14,7 @@ use ouroblob_metrics::Page;
 use ouroblob_sdk::BufferBudget;
 use ouroblob_sdk::Client;
 use ouroblob_sdk::memory;
+use ouroblob_trust::Trust;
 
 use crate::error::Error;
 use crate::gateway_config::GatewayConfig;
@@ -37,6 +38,7 @@ pub(crate) fn run(config: &GatewayConfig) -> Result<(), Error> {
         config.oxia(),
         cache,
         config.zone().to_owned(),
+        config.trust(),
         config.buffers(),
         config.server(),
         &shown,
@@ -48,13 +50,17 @@ async fn run_gateway(
     oxia: OxiaOptions,
     cache: MetaCache,
     zone: String,
+    trust: Trust,
     buffers: BufferBudget,
     options: ServerOptions,
     shown: &Shown,
 ) -> Result<(), Error> {
     let mut stop = pin!(stop_signal());
     let shared = cache.clone();
-    let open = async move || Ok(open_store(&oxia, &cache, &zone).await?.with_buffers(buffers.clone()));
+    let open = async move || {
+        let store = open_store(&oxia, &cache, &zone).await?;
+        Ok(store.with_buffers(buffers.clone()).with_trust(trust.clone()))
+    };
     let start = async {
         until_free(options.address).await;
         Ok(Server::start(options, open).await?)

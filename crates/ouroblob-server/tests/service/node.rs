@@ -6,6 +6,7 @@ use compio::runtime::JoinHandle;
 use futures_channel::oneshot;
 use futures_util::future::select;
 use grpc_compio::client::Channel;
+use grpc_compio::client::Endpoint;
 use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MemoryStore;
 use ouroblob_node::Ctl;
@@ -15,6 +16,8 @@ use ouroblob_proto::ouroblob_client::OuroblobClient;
 use ouroblob_proto::replica::replica_client::ReplicaClient;
 use ouroblob_server::Server;
 use ouroblob_server::ServerOptions;
+use ouroblob_trust::Secrets;
+use ouroblob_trust::Trust;
 use ouroblob_types::NodeId;
 use tempfile::TempDir;
 
@@ -23,6 +26,7 @@ pub struct Node {
     pub ctl: Rc<Ctl<MemoryMeta>>,
     address: String,
     internal_address: String,
+    trust: Trust,
     stop: oneshot::Sender<()>,
     server: JoinHandle<()>,
     dir: TempDir,
@@ -53,7 +57,9 @@ impl Node {
             sync: false,
             max_waiting: 64 << 20,
         };
-        let mut server = Server::start(options).await.expect("starts");
+        let secret = Some("the secret of a cluster for tests".to_owned());
+        let trust = Trust::new(Secrets { secret, ..Secrets::default() });
+        let mut server = Server::start(options, NodeId::new(1), trust.clone()).await.expect("starts");
         let address = format!("http://{}", server.address());
         let internal_address = format!("http://{}", server.internal_address().expect("it serves them"));
         let (stop, stopped) = oneshot::channel::<()>();
@@ -62,7 +68,7 @@ impl Node {
             select(pin!(server.run(&run_on)), stopped).await;
             server.stop(&run_on).await.expect("no slot has failed");
         });
-        Some(Self { ctl, address, internal_address, stop, server, dir })
+        Some(Self { ctl, address, internal_address, trust, stop, server, dir })
     }
 
     /// Connects a client.
@@ -72,8 +78,15 @@ impl Node {
 
     /// Connects another node.
     pub async fn replica_client(&self) -> ReplicaClient<Channel> {
-        let client = ReplicaClient::connect(self.internal_address.clone()).await.expect("connects");
-        client.max_encoding_message_size(MAX_MESSAGE)
+        let endpoint = Endpoint::from_shared(self.internal_address.clone()).expect("an address");
+        let channel = endpoint.connect().await.expect("connects");
+        let channel = channel.interceptor(self.trust.caller(NodeId::new(1)));
+        ReplicaClient::new(channel).max_encoding_message_size(MAX_MESSAGE)
+    }
+
+    /// Connects somebody who doesn't know the secret.
+    pub async fn stranger(&self) -> ReplicaClient<Channel> {
+        ReplicaClient::connect(self.internal_address.clone()).await.expect("connects")
     }
 
     /// Returns the directory of the shelf.
