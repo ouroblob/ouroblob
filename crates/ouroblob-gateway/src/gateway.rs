@@ -1,9 +1,11 @@
 use std::cell::Cell;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
+use std::sync::RwLock;
 use std::time::Instant;
 use std::time::SystemTime;
 
+use futures_rustls::rustls::ServerConfig;
 use hyper::HeaderMap;
 use hyper::Method;
 use hyper::Request;
@@ -71,10 +73,13 @@ pub fn metrics(page: &mut Page) {
 }
 
 /// What all threads need to know to understand a request.
+#[derive(Debug)]
 pub(crate) struct Settings {
     pub(crate) keys: Keys,
     pub(crate) domain: Option<String>,
     pub(crate) region: Option<String>,
+    /// How connections are encrypted, if they are.
+    pub(crate) tls: Option<RwLock<Arc<ServerConfig>>>,
 }
 
 /// Answers the requests of one thread.
@@ -93,6 +98,8 @@ pub(crate) struct Call<'a> {
     /// The region that the client should hear.
     pub(crate) region: &'a str,
     pub(crate) request_id: &'a str,
+    /// `https` if the connection is encrypted, or else `http`.
+    pub(crate) scheme: &'static str,
     pub(crate) payload: Payload<'a>,
 }
 
@@ -146,6 +153,7 @@ impl<S: Store> Gateway<S> {
                 headers: &headers,
                 region,
                 request_id: &request_id,
+                scheme: if self.settings.tls.is_some() { "https" } else { "http" },
                 payload,
             };
             let not_allowed =

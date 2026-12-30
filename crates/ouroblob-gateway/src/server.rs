@@ -8,6 +8,8 @@ use std::pin::Pin;
 use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::PoisonError;
+use std::sync::RwLock;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::task::Context;
@@ -22,6 +24,12 @@ use compio::net::TcpStream;
 use compio::runtime::Runtime;
 use cyper_core::CompioTimer;
 use futures_channel::oneshot;
+use futures_rustls::TlsAcceptor;
+use futures_rustls::rustls;
+use futures_rustls::rustls::ServerConfig;
+use futures_rustls::rustls::pki_types::CertificateDer;
+use futures_rustls::rustls::pki_types::PrivateKeyDer;
+use futures_rustls::rustls::pki_types::pem::PemObject;
 use futures_util::AsyncBufRead;
 use futures_util::AsyncWrite;
 use futures_util::FutureExt;
@@ -29,6 +37,7 @@ use futures_util::StreamExt;
 use futures_util::future::Either;
 use futures_util::future::Shared;
 use futures_util::future::select;
+use futures_util::io::BufReader;
 use futures_util::stream::FuturesUnordered;
 use hyper::rt::Read;
 use hyper::rt::ReadBufCursor;
@@ -64,12 +73,22 @@ pub struct ServerOptions {
     /// How many connections it has at most, of all threads together. More are closed
     /// at once.
     pub max_connections: usize,
+    /// What it shows to clients. They connect with TLS then, and not without.
+    pub certificate: Option<ServerCertificate>,
 }
 
 impl ServerOptions {
     /// Listens at `address` for those who have one of the keys.
     pub fn new(address: SocketAddr, keys: Vec<AccessKey>) -> Self {
-        Self { address, keys, domain: None, region: None, threads: None, max_connections: 4096 }
+        Self {
+            address,
+            keys,
+            domain: None,
+            region: None,
+            threads: None,
+            max_connections: 4096,
+            certificate: None,
+        }
     }
 }
 
@@ -85,6 +104,38 @@ pub struct AccessKey {
 impl fmt::Debug for AccessKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AccessKey").field("access_key", &self.access_key).finish_non_exhaustive()
+    }
+}
+
+/// Who the server is, as in PEM files.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ServerCertificate {
+    /// The certificate, and those that lead from it to one that clients trust.
+    pub certificate: Vec<u8>,
+    /// Its private key.
+    pub key: Vec<u8>,
+}
+
+impl fmt::Debug for ServerCertificate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerCertificate").finish_non_exhaustive()
+    }
+}
+
+impl ServerCertificate {
+    fn config(&self) -> Result<Arc<ServerConfig>, Error> {
+        let chain: Result<Vec<_>, _> = CertificateDer::pem_slice_iter(&self.certificate).collect();
+        let chain = chain.map_err(|error| Error::Certificate(error.to_string()))?;
+        let key = PrivateKeyDer::from_pem_slice(&self.key)
+            .map_err(|error| Error::Certificate(error.to_string()))?;
+        #[allow(deprecated, reason = "the other one needs more to be built")]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .and_then(|config| config.with_no_client_auth().with_single_cert(chain, key));
+        let mut config = config.map_err(|error| Error::Certificate(error.to_string()))?;
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        Ok(Arc::new(config))
     }
 }
 
@@ -107,6 +158,9 @@ pub enum Error {
     /// The store can't be opened: this is what it said.
     #[error("can't open the store: {0}")]
     Store(String),
+    /// The certificate or its key can't be read, or they don't belong together.
+    #[error("wrong certificate: {0}")]
+    Certificate(String),
     /// A thread ended before it could serve requests, as after a panic.
     #[error("a thread to serve requests has ended")]
     ThreadEnded,
@@ -126,6 +180,7 @@ impl From<StoreError> for Error {
 #[derive(Debug)]
 pub struct Server {
     address: SocketAddr,
+    settings: Arc<Settings>,
     _stop: oneshot::Sender<Infallible>,
     ended: Vec<oneshot::Receiver<Infallible>>,
 }
@@ -153,12 +208,13 @@ impl Server {
             keys: Keys::new(options.keys),
             domain: options.domain,
             region: options.region,
+            tls: options.certificate.map(|certificate| certificate.config()).transpose()?.map(RwLock::new),
         });
-        let mut server = Self { address: options.address, _stop: stop_sender, ended: Vec::new() };
+        let mut server = Self { address: options.address, settings, _stop: stop_sender, ended: Vec::new() };
         for index in 0..threads.map_or(1, NonZeroUsize::get) {
             let (ready_sender, ready) = oneshot::channel();
             let (ended_sender, ended) = oneshot::channel();
-            let (address, open, settings) = (server.address, open.clone(), settings.clone());
+            let (address, open, settings) = (server.address, open.clone(), server.settings.clone());
             let (connections, stop) = (connections.clone(), stop.clone());
             let work = move || {
                 run_thread(
@@ -183,6 +239,19 @@ impl Server {
     /// Returns where it listens.
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// Shows another certificate to all who connect from now on. If it had none, it goes on
+    /// without.
+    ///
+    /// # Errors
+    ///
+    /// When it can't be read, or the key isn't that of the certificate. The last one stays then.
+    pub fn set_certificate(&self, certificate: &ServerCertificate) -> Result<(), Error> {
+        if let Some(tls) = &self.settings.tls {
+            *tls.write().unwrap_or_else(PoisonError::into_inner) = certificate.config()?;
+        }
+        Ok(())
     }
 
     /// Stops it: requests that run may end, but not if they take too long.
@@ -301,6 +370,8 @@ fn run_thread<S: Store>(
 const BACKLOG: i32 = 1024;
 /// How long a client may take for the headers of a request, and be idle before.
 const HEADERS_WITHIN: Duration = Duration::from_secs(60);
+/// How long a client may take until its connection is encrypted.
+const HANDSHAKE_WITHIN: Duration = Duration::from_secs(10);
 /// How long a client may take no data of an answer.
 const WRITE_PATIENCE: Duration = Duration::from_secs(60);
 /// The most room for the headers of a request.
@@ -327,9 +398,26 @@ impl Drop for Connection {
 }
 
 /// Answers the requests that come over a connection.
-async fn serve<S: Store>(stream: TcpStream, gateway: Rc<Gateway<S>>, stop: Stop) {
+async fn serve<S: Store>(stream: TcpStream, gateway: Rc<Gateway<S>>, mut stop: Stop) {
     let _ = stream.set_nodelay(true);
-    let stream = Stream { stream: Box::pin(AsyncStream::with_capacity(BUFFER, stream)), waiting: None };
+    let stream = AsyncStream::with_capacity(BUFFER, stream);
+    let stream: Pin<Box<dyn Duplex>> = match &gateway.settings.tls {
+        None => Box::pin(stream),
+        Some(tls) => {
+            let config = tls.read().unwrap_or_else(PoisonError::into_inner).clone();
+            let acceptor = TlsAcceptor::from(config);
+            let accepted = compio::time::timeout(HANDSHAKE_WITHIN, acceptor.accept(Box::pin(stream)));
+            match select(pin!(accepted), &mut stop).await {
+                Either::Left((Ok(Ok(stream)), _)) => Box::pin(BufReader::with_capacity(BUFFER, stream)),
+                Either::Left((Ok(Err(error)), _)) => {
+                    return tracing::debug!(%error, "a client doesn't talk TLS as it should");
+                }
+                Either::Left((Err(_), _)) => return tracing::debug!("a client takes too long to start TLS"),
+                Either::Right(_) => return,
+            }
+        }
+    };
+    let stream = Stream { stream, waiting: None };
     let service = service_fn(async |request| Ok::<_, Infallible>(gateway.answer(request).await));
     let connection = http1::Builder::new()
         .timer(CompioTimer)
@@ -355,9 +443,14 @@ async fn serve<S: Store>(stream: TcpStream, gateway: Rc<Gateway<S>>, stop: Stop)
 /// How much is read or written at once.
 const BUFFER: usize = 64 << 10;
 
+/// A connection to a client, encrypted or not.
+trait Duplex: AsyncBufRead + AsyncWrite {}
+
+impl<T: AsyncBufRead + AsyncWrite> Duplex for T {}
+
 /// A connection as hyper wants it. It fails when the client takes no data for too long.
 pub(crate) struct Stream {
-    stream: Pin<Box<AsyncStream<TcpStream>>>,
+    stream: Pin<Box<dyn Duplex>>,
     /// Runs while a write has to wait.
     waiting: Option<Pin<Box<dyn Future<Output = ()>>>>,
 }
