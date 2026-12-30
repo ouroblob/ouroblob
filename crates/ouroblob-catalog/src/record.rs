@@ -1,0 +1,135 @@
+use std::collections::BTreeMap;
+
+use ouroblob_types::Offset;
+use ouroblob_types::Uuid;
+
+/// Names and their values, such as `content-type` and `text/plain`.
+pub type Headers = BTreeMap<String, String>;
+
+/// A bucket.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BucketRecord {
+    /// Tells it from another bucket that had the same name before.
+    pub id: Uuid,
+    /// When it was created, in milliseconds since 1970.
+    pub created_ms: u64,
+    /// How many copies its chunks have.
+    pub replicas: u32,
+}
+
+/// A piece of the data of an object or a part.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chunk {
+    /// The number of bytes in it.
+    pub length: u64,
+    /// Where its copies are. All of them are the same.
+    pub offsets: Vec<Offset>,
+}
+
+/// What a client knows about an object when it commits it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewObject {
+    /// The number of bytes in it.
+    pub size: u64,
+    /// The entity tag, without quotes.
+    pub etag: String,
+    /// The content type and other headers that are returned with it.
+    pub headers: Headers,
+    /// What the user says about it.
+    pub metadata: Headers,
+    /// Its data, in order. An empty object has none.
+    pub chunks: Vec<Chunk>,
+}
+
+/// An object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectRecord {
+    /// Tells it from other objects that had or will have the same name.
+    pub id: Uuid,
+    /// When it was committed, in milliseconds since 1970.
+    pub created_ms: u64,
+    /// The number of bytes in it.
+    pub size: u64,
+    /// The entity tag, without quotes.
+    pub etag: String,
+    /// The content type and other headers that are returned with it.
+    pub headers: Headers,
+    /// What the user says about it.
+    pub metadata: Headers,
+    /// Where its data is.
+    pub contents: Contents,
+}
+
+/// Where the data of an object is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Contents {
+    /// In these chunks, in order.
+    Chunks(Vec<Chunk>),
+    /// In the parts of an upload, whose records list the chunks.
+    Parts {
+        /// The upload.
+        upload: Uuid,
+        /// The parts in order.
+        parts: Vec<PartRef>,
+    },
+}
+
+/// A part that an object refers to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartRef {
+    /// Its number in the upload.
+    pub number: u32,
+    /// The number of bytes in it.
+    pub size: u64,
+    /// The entity tag, without quotes.
+    pub etag: String,
+}
+
+/// What a client knows about an object when it starts an upload.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewUpload {
+    /// The headers that the object will get.
+    pub headers: Headers,
+    /// The metadata that the object will get.
+    pub metadata: Headers,
+}
+
+/// An upload that was started, and neither completed nor aborted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadRecord {
+    /// When it was started, in milliseconds since 1970.
+    pub created_ms: u64,
+    /// What the object will get.
+    pub upload: NewUpload,
+}
+
+/// An upload in a list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Upload {
+    /// The name that the object will have.
+    pub name: String,
+    /// Tells it from other uploads, also of the same name.
+    pub id: Uuid,
+    /// The upload itself.
+    pub record: UploadRecord,
+}
+
+/// What a client knows about a part when it commits it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewPart {
+    /// The number of bytes in it.
+    pub size: u64,
+    /// The entity tag, without quotes.
+    pub etag: String,
+    /// Its data, in order.
+    pub chunks: Vec<Chunk>,
+}
+
+/// A part of an upload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartRecord {
+    /// When it was committed, in milliseconds since 1970.
+    pub created_ms: u64,
+    /// The part itself.
+    pub part: NewPart,
+}

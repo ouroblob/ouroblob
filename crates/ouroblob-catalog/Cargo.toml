@@ -1,0 +1,15 @@
+[package]
+name = "ouroblob-catalog"
+description = "The buckets, objects and uploads of ouroblob"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ouroblob-types.workspace = true

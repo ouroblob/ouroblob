@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ouroblob-cli", "crates/ouroblob-integration", "crates/ouroblob-meta", "crates/ouroblob-node", "crates/ouroblob-proto", "crates/ouroblob-shelf", "crates/ouroblob-test-oxia", "crates/ouroblob-types"]
+members = ["crates/ouroblob-catalog", "crates/ouroblob-cli", "crates/ouroblob-integration", "crates/ouroblob-meta", "crates/ouroblob-node", "crates/ouroblob-proto", "crates/ouroblob-shelf", "crates/ouroblob-test-oxia", "crates/ouroblob-types"]
 
 [workspace.package]
 version = "0.0.1"
@@ -12,6 +12,7 @@ repository = "https://github.com/ouroblob/ouroblob"
 # Every dependency is declared here once, when a crate first uses it, and
 # members inherit it with `{ workspace = true }`.
 [workspace.dependencies]
+ouroblob-catalog = { path = "crates/ouroblob-catalog" }
 ouroblob-meta = { path = "crates/ouroblob-meta" }
 ouroblob-node = { path = "crates/ouroblob-node" }
 ouroblob-proto = { path = "crates/ouroblob-proto" }
