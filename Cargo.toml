@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ouroblob-shelf", "crates/ouroblob-types"]
+members = ["crates/ouroblob-integration", "crates/ouroblob-shelf", "crates/ouroblob-types"]
 
 [workspace.package]
 version = "0.0.1"
@@ -12,6 +12,7 @@ repository = "https://github.com/ouroblob/ouroblob"
 # Every dependency is declared here once, when a crate first uses it, and
 # members inherit it with `{ workspace = true }`.
 [workspace.dependencies]
+ouroblob-shelf = { path = "crates/ouroblob-shelf" }
 ouroblob-types = { path = "crates/ouroblob-types" }
 
 bytes = "1"
