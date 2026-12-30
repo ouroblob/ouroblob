@@ -24,6 +24,10 @@ node:
   # Where the nodes are, so that copies can be in different zones. The gateway reads from
   # nodes in the same zone if it can.
   zone: ""
+  # Lets everybody in the network reach the data port, 7000, and not only the pods of this
+  # release: for programs that use the SDK and not the gateway. Without `cluster.tlsSecret`, they
+  # can all write chunks then.
+  openDataPort: false
   # A node that stops ends its calls and closes its volumes first.
   terminationGracePeriodSeconds: 60
   # Labels of the machines that they may run on. The other parts have this, too.
