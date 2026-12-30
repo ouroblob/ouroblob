@@ -29,6 +29,8 @@ use ouroblob_types::NodeId;
 use ouroblob_types::Uuid;
 use sha2::Sha256;
 
+use crate::tls::Tls;
+
 /// The fewest bytes that a secret can have. Whoever hears a call can try short ones until
 /// one fits.
 pub const MIN_SECRET: usize = 32;
@@ -81,12 +83,13 @@ impl Secrets {
 #[derive(Clone, Debug, Default)]
 pub struct Trust {
     secrets: Arc<RwLock<Arc<Secrets>>>,
+    pub(crate) tls: Option<Tls>,
 }
 
 impl Trust {
     /// Trusts those with one of these secrets.
     pub fn new(secrets: Secrets) -> Self {
-        Self { secrets: Arc::new(RwLock::new(Arc::new(secrets))) }
+        Self { secrets: Arc::new(RwLock::new(Arc::new(secrets))), tls: None }
     }
 
     /// Changes the secrets, for all calls from now on.

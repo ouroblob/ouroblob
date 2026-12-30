@@ -2,9 +2,11 @@
 //! together.
 
 mod secret;
+mod tls;
 
 pub use secret::Caller;
 pub use secret::Guard;
 pub use secret::MIN_SECRET;
 pub use secret::Secrets;
 pub use secret::Trust;
+pub use tls::Certificates;
