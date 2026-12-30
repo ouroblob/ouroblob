@@ -12,7 +12,7 @@ use crate::s3_error::S3Error;
 use crate::xml::Xml;
 
 /// The query parameters that ask for something of a bucket that it can't have.
-const SETTINGS: [&str; 23] = [
+const SETTINGS: [&str; 22] = [
     "accelerate",
     "acl",
     "analytics",
@@ -34,7 +34,6 @@ const SETTINGS: [&str; 23] = [
     "requestPayment",
     "tagging",
     "versioning",
-    "versions",
     "website",
 ];
 

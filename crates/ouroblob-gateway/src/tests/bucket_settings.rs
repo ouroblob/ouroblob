@@ -19,7 +19,7 @@ async fn test_what_is_not_configured() {
     ] {
         assert_eq!(get(setting).error(), (404, code));
     }
-    assert_eq!(get("versions").error(), (501, "NotImplemented"));
+    assert_eq!(get("metrics").error(), (501, "NotImplemented"));
     assert_eq!(client.send("GET", "/other?versioning", &[], "").error(), (404, "NoSuchBucket"));
 }
 

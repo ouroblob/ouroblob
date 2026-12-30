@@ -76,3 +76,14 @@ async fn test_odd_lists() {
         assert_eq!(client.send("GET", &format!("/other{query}"), &[], "").error(), (404, "NoSuchBucket"));
     }
 }
+
+#[compio::test]
+async fn test_each_object_has_one_version() {
+    let client = client(&["a", "b/1"]).await;
+    let page = client.send("GET", "/bucket?versions&max-keys=1&delimiter=/", &[], "");
+    assert_eq!((page.text("Key"), page.text("VersionId")), (Some("a"), Some("null")));
+    assert_eq!((page.text("NextKeyMarker"), page.text("NextVersionIdMarker")), (Some("a"), Some("null")));
+    let page =
+        client.send("GET", "/bucket?versions&delimiter=/&key-marker=a&version-id-marker=null", &[], "");
+    assert_eq!((texts(&page, "CommonPrefixes><Prefix"), page.text("Key")), (vec!["b/".to_owned()], None));
+}

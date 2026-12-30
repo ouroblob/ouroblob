@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 
+use crate::ObjectEntry;
 use crate::ObjectList;
 use crate::Store;
 use crate::answer;
@@ -59,6 +60,19 @@ impl<'a> ListOptions<'a> {
             xml.text("EncodingType", "url");
         }
     }
+
+    fn write_object(&self, object: &ObjectEntry, xml: &mut Xml) {
+        xml.text("Key", self.encode(&object.name));
+        xml.text("LastModified", iso8601(object.modified));
+        xml.text("ETag", format_args!("\"{}\"", object.etag));
+        xml.text("Size", object.size);
+    }
+
+    fn write_prefixes(&self, list: &ObjectList, xml: &mut Xml) {
+        for prefix in &list.prefixes {
+            xml.element("CommonPrefixes", |xml| xml.text("Prefix", self.encode(prefix)));
+        }
+    }
 }
 
 /// Reads how many entries a page may have.
@@ -80,13 +94,7 @@ impl<S: Store> Gateway<S> {
             Some(token) => Some(Cow::from(decode_token(token)?)),
             None => query.get(if is_new { "start-after" } else { "marker" }).map(Cow::from),
         };
-        let list = if options.limit == 0 {
-            self.store.bucket_get(bucket).await?;
-            ObjectList::default()
-        } else {
-            let ListOptions { prefix, delimiter, limit, .. } = options;
-            self.store.object_list(bucket, prefix, delimiter, start_after.as_deref(), limit).await?
-        };
+        let list = self.list_page(bucket, &options, start_after.as_deref()).await?;
         let has_owner = !is_new || query.get("fetch-owner") == Some("true");
         Ok(answer::xml(Xml::document("ListBucketResult", |xml| {
             xml.text("Name", bucket);
@@ -111,20 +119,57 @@ impl<S: Store> Gateway<S> {
             }
             for object in &list.objects {
                 xml.element("Contents", |xml| {
-                    xml.text("Key", options.encode(&object.name));
-                    xml.text("LastModified", iso8601(object.modified));
-                    xml.text("ETag", format_args!("\"{}\"", object.etag));
-                    xml.text("Size", object.size);
+                    options.write_object(object, xml);
                     if has_owner {
                         owner(xml);
                     }
                     xml.text("StorageClass", "STANDARD");
                 });
             }
-            for prefix in &list.prefixes {
-                xml.element("CommonPrefixes", |xml| xml.text("Prefix", options.encode(prefix)));
-            }
+            options.write_prefixes(&list, xml);
         })))
+    }
+
+    /// Lists the versions of the objects of a bucket: each object has one, which is `null`.
+    pub(crate) async fn list_versions(&self, bucket: &str, query: &Query) -> Result<Answer, S3Error> {
+        let options = ListOptions::parse(query, "max-keys")?;
+        let marker = query.get("key-marker").unwrap_or_default();
+        let list = self.list_page(bucket, &options, Some(marker)).await?;
+        Ok(answer::xml(Xml::document("ListVersionsResult", |xml| {
+            xml.text("Name", bucket);
+            options.write("MaxKeys", xml);
+            xml.text("KeyMarker", options.encode(marker));
+            xml.text("VersionIdMarker", query.get("version-id-marker").unwrap_or_default());
+            xml.text("IsTruncated", list.next.is_some());
+            if let Some(next) = &list.next {
+                xml.text("NextKeyMarker", options.encode(next));
+                xml.text("NextVersionIdMarker", "null");
+            }
+            for object in &list.objects {
+                xml.element("Version", |xml| {
+                    options.write_object(object, xml);
+                    xml.text("VersionId", "null");
+                    xml.text("IsLatest", true);
+                    owner(xml);
+                    xml.text("StorageClass", "STANDARD");
+                });
+            }
+            options.write_prefixes(&list, xml);
+        })))
+    }
+
+    async fn list_page(
+        &self,
+        bucket: &str,
+        options: &ListOptions<'_>,
+        start_after: Option<&str>,
+    ) -> Result<ObjectList, S3Error> {
+        let ListOptions { prefix, delimiter, limit, .. } = *options;
+        if limit == 0 {
+            self.store.bucket_get(bucket).await?;
+            return Ok(ObjectList::default());
+        }
+        Ok(self.store.object_list(bucket, prefix, delimiter, start_after, limit).await?)
     }
 }
 
