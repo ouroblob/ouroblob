@@ -120,7 +120,7 @@ async fn next_chunk(
             Ok(ListedChunk { offset, length: chunk.length.into(), owner: chunk.owner })
         }
         Some(Found::Damaged(reason)) => damaged(reason),
-        None => damaged("the node says something unknown about a chunk".to_owned()),
+        None => Err(Error::Unknown { volume, reason: "the node says it in a new way".to_owned() }),
     };
     Some((chunk, Some(chunks)))
 }

@@ -1,0 +1,56 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+use ouroblob_catalog::Catalog;
+use ouroblob_catalog::Chunk;
+use ouroblob_meta::Cluster;
+
+use crate::Compactor;
+use crate::Nodes;
+use crate::VolumeKey;
+use crate::known::Known;
+
+/// Finds out which of some volumes no record of the catalog lists.
+///
+/// They must have been old enough before it begins that no new record can list them. A
+/// chunk that a record lists goes to no other record, but for one of an upload that is
+/// completed: so the uploads must come before the objects.
+#[derive(Debug)]
+pub(crate) struct ListedVolumes(RefCell<BTreeMap<VolumeKey, bool>>);
+
+impl ListedVolumes {
+    pub(crate) fn new(volumes: Vec<VolumeKey>) -> Self {
+        Self(RefCell::new(volumes.into_iter().map(|volume| (volume, false)).collect()))
+    }
+
+    /// Notes the chunks of a record.
+    pub(crate) fn note(&self, chunks: &[Chunk]) {
+        let mut volumes = self.0.borrow_mut();
+        if volumes.is_empty() {
+            return;
+        }
+        for offset in chunks.iter().flat_map(|chunk| &chunk.offsets) {
+            if let Some(is_listed) = volumes.get_mut(&VolumeKey::from(*offset)) {
+                *is_listed = true;
+            }
+        }
+    }
+}
+
+impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
+    /// Notes what was found out about damaged volumes once all records were seen.
+    pub(crate) fn note_listed(&self, listed: ListedVolumes) {
+        for (volume, is_listed) in listed.0.into_inner() {
+            let since = match self.known.get(volume) {
+                Some(Known::Damaged { unlisted_since: Some(since), .. }) => since,
+                _ => Instant::now(),
+            };
+            let known = Known::Damaged {
+                unlisted_since: (!is_listed).then_some(since),
+                is_unused: !is_listed && since.elapsed() >= self.options.delete_delay,
+            };
+            self.known.set(volume, known);
+        }
+    }
+}

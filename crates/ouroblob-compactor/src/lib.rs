@@ -9,6 +9,7 @@ mod fetch;
 mod free;
 mod grpc_nodes;
 mod known;
+mod listed;
 mod node_clients;
 mod nodes;
 mod numbers;

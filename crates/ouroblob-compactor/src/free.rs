@@ -46,8 +46,12 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                 continue;
             }
             if let Err(error) = self.volume_free(view, &volume).await {
-                if !error.may_pass() {
-                    self.known.set(volume.key, Known::Used { at: Instant::now() });
+                match error {
+                    Error::Damaged { .. } => {
+                        self.known.set(volume.key, Known::Damaged { unlisted_since: None, is_unused: false });
+                    }
+                    _ if error.may_pass() => {}
+                    _ => self.known.set(volume.key, Known::Used { at: Instant::now() }),
                 }
                 self.note_problem();
                 tracing::warn!(volume = %volume.key, %error, "a volume stays, as nobody can tell what is used");
@@ -69,6 +73,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         match known {
             Some(Known::Unused { since }) if since.elapsed() < self.options.delete_delay => return Ok(()),
             Some(Known::Used { at }) if at.elapsed() < self.options.look_again => return Ok(()),
+            Some(Known::Damaged { is_unused: true, .. }) => return self.volume_delete(volume).await,
+            Some(Known::Damaged { .. }) => return Ok(()),
             _ => {}
         }
         let mut usage = self.volume_look(volume).await?;

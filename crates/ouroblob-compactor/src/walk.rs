@@ -19,9 +19,20 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::cluster_view::ClusterView;
+use crate::listed::ListedVolumes;
 
 /// How many records are listed at once.
 const PAGE: usize = 1000;
+
+/// What is the same for all that is found in a bucket.
+#[derive(Clone, Copy, Debug)]
+struct Walk<'a> {
+    view: &'a ClusterView,
+    listed: &'a ListedVolumes,
+    bucket: &'a str,
+    /// How many copies its chunks should have.
+    replicas: usize,
+}
 
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Looks at the copies of all chunks if that was a while ago or more shelves are gone,
@@ -35,23 +46,25 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             return Ok(());
         }
         self.catalog.part_clean(self.options.min_age).await?;
+        let listed = ListedVolumes::new(self.known.damaged());
         for (bucket, record) in self.catalog.bucket_list().await? {
-            let replicas = record.replicas as usize;
+            let walk = Walk { view, listed: &listed, bucket: &bucket, replicas: record.replicas as usize };
             // First, as an upload can become an object in the meantime
-            self.uploads_repair(view, &bucket, replicas).await?;
-            self.objects_repair(view, &bucket, replicas).await?;
+            self.uploads_repair(walk).await?;
+            self.objects_repair(walk).await?;
         }
+        self.note_listed(listed);
         self.walked.replace(Some((now, lost)));
         Ok(())
     }
 
-    async fn uploads_repair(&self, view: &ClusterView, bucket: &str, replicas: usize) -> Result<(), Error> {
+    async fn uploads_repair(&self, walk: Walk<'_>) -> Result<(), Error> {
         let mut last: Option<Upload> = None;
         loop {
             let after = last.as_ref().map(|upload| (upload.name.as_str(), upload.id));
-            let mut page = self.catalog.upload_list(bucket, "", after, PAGE).await?;
+            let mut page = self.catalog.upload_list(walk.bucket, "", after, PAGE).await?;
             for upload in &page {
-                match self.upload_repair(view, bucket, upload, replicas).await {
+                match self.upload_repair(walk, upload).await {
                     // It was completed or aborted
                     Ok(()) | Err(Error::Catalog(CatalogError::NoSuchUpload { .. })) => {}
                     Err(error) => return Err(error),
@@ -64,19 +77,13 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         }
     }
 
-    async fn upload_repair(
-        &self,
-        view: &ClusterView,
-        bucket: &str,
-        upload: &Upload,
-        replicas: usize,
-    ) -> Result<(), Error> {
+    async fn upload_repair(&self, walk: Walk<'_>, upload: &Upload) -> Result<(), Error> {
         let mut last = 0;
         loop {
-            let page = self.catalog.part_list(bucket, &upload.name, upload.id, last, PAGE).await?;
-            for (number, record) in page.iter().filter(|(_, record)| self.is_settled(record.created_ms)) {
+            let page = self.catalog.part_list(walk.bucket, &upload.name, upload.id, last, PAGE).await?;
+            for (number, record) in &page {
                 let owner = ChunkOwner::part(upload.id, *number)?;
-                self.chunks_repair(view, &owner, &record.part.chunks, replicas).await;
+                self.chunks_repair(walk, &owner, &record.part.chunks, record.created_ms).await;
             }
             match page.last() {
                 Some((number, _)) if page.len() == PAGE => last = *number,
@@ -85,12 +92,12 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         }
     }
 
-    async fn objects_repair(&self, view: &ClusterView, bucket: &str, replicas: usize) -> Result<(), Error> {
+    async fn objects_repair(&self, walk: Walk<'_>) -> Result<(), Error> {
         let mut after = Some(String::new());
         while let Some(start) = after {
-            let page = self.catalog.object_list(bucket, "", "", &start, PAGE).await?;
+            let page = self.catalog.object_list(walk.bucket, "", "", &start, PAGE).await?;
             for (name, object) in &page.objects {
-                self.object_repair(view, &ChunkOwner::object(bucket, name)?, object, replicas).await?;
+                self.object_repair(walk, &ChunkOwner::object(walk.bucket, name)?, object).await?;
             }
             after = page.next;
         }
@@ -99,17 +106,13 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
 
     async fn object_repair(
         &self,
-        view: &ClusterView,
+        walk: Walk<'_>,
         owner: &ChunkOwner,
         object: &ObjectRecord,
-        replicas: usize,
     ) -> Result<(), Error> {
-        if !self.is_settled(object.created_ms) {
-            return Ok(());
-        }
         let (upload, parts) = match &object.contents {
             Contents::Chunks(chunks) => {
-                self.chunks_repair(view, owner, chunks, replicas).await;
+                self.chunks_repair(walk, owner, chunks, object.created_ms).await;
                 return Ok(());
             }
             Contents::Parts { upload, parts } => (*upload, parts),
@@ -118,7 +121,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             // It is gone if the object is
             if let Some(record) = self.catalog.part_get(upload, part, Read::Fresh).await? {
                 let owner = ChunkOwner::part(upload, part.number)?;
-                self.chunks_repair(view, &owner, &record.part.chunks, replicas).await;
+                self.chunks_repair(walk, &owner, &record.part.chunks, record.created_ms).await;
             }
         }
         Ok(())
@@ -132,9 +135,13 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     }
 
     /// Repairs the chunks of a record. One that fails doesn't stop the others.
-    async fn chunks_repair(&self, view: &ClusterView, owner: &ChunkOwner, chunks: &[Chunk], replicas: usize) {
+    async fn chunks_repair(&self, walk: Walk<'_>, owner: &ChunkOwner, chunks: &[Chunk], created_ms: u64) {
+        walk.listed.note(chunks);
+        if !self.is_settled(created_ms) {
+            return;
+        }
         for chunk in chunks {
-            if let Err(error) = self.chunk_repair(view, owner, chunk, replicas).await {
+            if let Err(error) = self.chunk_repair(walk.view, owner, chunk, walk.replicas).await {
                 self.note_problem();
                 tracing::warn!(%owner, %error, "can't repair a chunk");
             }

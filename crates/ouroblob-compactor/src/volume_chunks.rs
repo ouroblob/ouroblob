@@ -50,7 +50,7 @@ async fn look_up<C: Catalog>(
     listed: ListedChunk,
 ) -> Result<Option<UsedChunk>, Error> {
     let owner = str::from_utf8(&listed.owner).ok().and_then(|owner| owner.parse::<ChunkOwner>().ok());
-    let owner = owner.ok_or_else(|| Error::Damaged {
+    let owner = owner.ok_or_else(|| Error::Unknown {
         volume,
         reason: format!("nobody knows whose the chunk at {} is", listed.offset),
     })?;

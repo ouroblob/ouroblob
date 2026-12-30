@@ -27,12 +27,20 @@ pub enum Error {
     /// No node has the shelf.
     #[error("no node has the shelf of volume {0}")]
     Away(VolumeKey),
-    /// A volume has something that can't be read or understood.
+    /// A volume has something that can't be read.
     #[error("volume {volume} is damaged: {reason}")]
     Damaged {
         /// The volume.
         volume: VolumeKey,
         /// What is wrong with it.
+        reason: String,
+    },
+    /// Nobody here knows what something in a volume is. A newer version may.
+    #[error("volume {volume} has something unknown: {reason}")]
+    Unknown {
+        /// The volume.
+        volume: VolumeKey,
+        /// What it is.
         reason: String,
     },
     /// The data of a chunk isn't what the catalog says.
