@@ -62,14 +62,6 @@ pub trait Meta {
     /// When another process has claimed it, or the store fails.
     async fn shelf_claim(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error>;
 
-    /// Says that this process is `node`. Doing it again changes nothing,
-    /// unless the claim was lost.
-    ///
-    /// # Errors
-    ///
-    /// When another process has claimed the id, or the store fails.
-    async fn node_claim(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error>;
-
     /// Says how a shelf is doing that this process has claimed. It goes away
     /// with the claim.
     ///
@@ -77,6 +69,14 @@ pub trait Meta {
     ///
     /// When this process doesn't have the shelf (any more), or the store fails.
     async fn shelf_report(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error>;
+
+    /// Says that this process is `node`. Doing it again changes nothing,
+    /// unless the claim was lost.
+    ///
+    /// # Errors
+    ///
+    /// When another process has claimed the id, or the store fails.
+    async fn node_claim(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error>;
 
     /// Says how much room the node has that this process has claimed. It goes
     /// away with the claim.
