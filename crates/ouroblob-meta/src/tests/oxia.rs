@@ -436,3 +436,25 @@ async fn test_an_answer_that_a_change_has_overtaken_is_not_remembered() {
     assert_eq!(old.await.expect("no panic"), Some(ShelfState::Registered), "it was asked before the change");
     assert_eq!(state(&reader, uuid).await, Some(ShelfState::Active));
 }
+
+#[compio::test]
+async fn test_a_large_value_is_not_remembered() {
+    let meta = OxiaCluster::connect().await.join().await;
+    let key = format!("test:{}", Uuid::new_v4());
+    let mut version = None;
+    for (size, known) in [(CACHE_VALUE_LIMIT, true), (CACHE_VALUE_LIMIT + 1, false)] {
+        version = meta.record_put(&key, vec![0; size], version).await.expect("writes it");
+        remember(&meta, Uuid::new_v4()).await;
+        let read = meta.record_get_cached(&key).await.expect("reads it");
+        assert_eq!(read.map(|value| value.len()), Some(size));
+        if known {
+            soon(async || {
+                meta.record_get_cached(&key).await.expect("reads it");
+                meta.cache.borrow_mut().get(&key).is_some()
+            })
+            .await;
+        } else {
+            assert_eq!(meta.cache.borrow_mut().get(&key), None);
+        }
+    }
+}

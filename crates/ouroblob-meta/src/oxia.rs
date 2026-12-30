@@ -49,6 +49,8 @@ const REACH_TIMEOUT: Duration = Duration::from_secs(5);
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
 /// How many records to remember.
 const CACHE_LIMIT: NonZeroUsize = NonZeroUsize::new(10_000).expect("not zero");
+/// The size of the largest value to remember, so that all together stay small.
+const CACHE_VALUE_LIMIT: usize = 16 << 10;
 /// How old a remembered record can be when Oxia can't tell of its changes.
 const CACHE_MAX_AGE: Duration = Duration::from_secs(10);
 
@@ -81,7 +83,7 @@ impl OxiaOptions {
 /// claims stay until the session times out, and until then a new process with
 /// the same node id is refused.
 ///
-/// It remembers the shelves and the config that it has read until they change.
+/// It remembers the records that it has read until they change.
 /// What another process changes is seen a moment later. If the connection to Oxia
 /// is lost, what it remembers is at most 10 seconds old.
 #[derive(Clone, Debug)]
@@ -144,7 +146,9 @@ impl OxiaMeta {
         }
         let read = self.cache.borrow_mut().begin_read(key);
         let found = self.get(key).await?.map(|found| found.value.unwrap_or_default());
-        self.cache.borrow_mut().end_read(key, read, found.clone());
+        if found.as_ref().is_none_or(|value| value.len() <= CACHE_VALUE_LIMIT) {
+            self.cache.borrow_mut().end_read(key, read, found.clone());
+        }
         Ok(found)
     }
 
