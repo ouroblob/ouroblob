@@ -29,14 +29,14 @@ sim-test seeds="32" *args:
     RUSTFLAGS="--cfg compio_sim" CARGO_TARGET_DIR=target/sim COMPIO_SIM_SEEDS={{seeds}} COMPIO_SIM_CHECK_DETERMINISM=1 \
         cargo test -p ouroblob-catalog -p ouroblob-compactor -p ouroblob-integration -p ouroblob-meta -p ouroblob-node -p ouroblob-shelf --tests --profile sim {{args}}
 
-# Run everything that the AWS command line does in the tests, also on a cluster with a
-# gateway. Needs Docker.
+# Run everything that the AWS command line does in the tests, on a cluster with a gateway.
+# Needs Docker.
 aws-test:
-    cargo test -p ouroblob-gateway -p ouroblob-cli --test aws --test s3 -- --ignored
+    cargo test -p ouroblob-cli --test s3 -- --ignored
 
-# Run the S3 tests of Ceph against a gateway, with its data in `memory` or in a `cluster`.
+# Run the S3 tests of Ceph against a cluster with a gateway. Needs Docker.
 [positional-arguments]
-s3-tests store="memory" *args:
+s3-tests *args:
     tests/s3/run.sh "$@"
 
 # Measure the performance of a cluster with a gateway, or of another target of

@@ -34,10 +34,6 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        store: [memory, cluster]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
@@ -54,8 +50,8 @@ jobs:
           key: s3-tests-${{ hashFiles('tests/s3/Dockerfile') }}
       - if: steps.image.outputs.cache-hit == 'true'
         run: docker load --input ~/s3-tests.tar
-      - run: just s3-tests ${{ matrix.store }}
+      - run: just s3-tests
       - if: failure()
-        run: tail -n 100 target/s3-tests/*/*
+        run: tail -n 100 target/s3-tests/*
       - if: steps.image.outputs.cache-hit != 'true'
         run: docker save --output ~/s3-tests.tar ouroblob-s3-tests

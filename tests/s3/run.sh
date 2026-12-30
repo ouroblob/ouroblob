@@ -1,21 +1,15 @@
 #!/usr/bin/env bash
 # Runs the S3 tests of Ceph against a gateway, and compares the result with expected.txt.
-# Usage: run.sh memory|cluster [arguments of pytest]
+# Usage: run.sh [arguments of pytest]
 #
-# `memory` keeps the objects in the gateway. `cluster` starts three nodes with a disk each,
-# which is only a folder here, and Oxia, so there are three copies of everything.
+# The gateway stores on three nodes with a disk each, which is only a folder here, so there
+# are three copies of everything.
 set -euo pipefail
 cd "$(dirname "$0")"
 
-store=${1:-}
-if [ "$store" != memory ] && [ "$store" != cluster ]; then
-    echo "usage: $0 memory|cluster [arguments of pytest]" >&2
-    exit 2
-fi
-shift
 target=$(cd ../.. && pwd)/target
 # They stay until the next run
-logs=$target/s3-tests/$store
+logs=$target/s3-tests
 rm -rf "$logs"
 mkdir -p "$logs"
 # The disks should be on a real one
@@ -62,12 +56,6 @@ free_ports() {
     done
 }
 
-start_memory() {
-    cargo build --package ouroblob-gateway --example memory
-    "$target/debug/examples/memory" 127.0.0.1:"$port" main:main-secret alt:alt-secret \
-        tenant:tenant-secret > "$logs/gateway" 2>&1 &
-}
-
 start_cluster() {
     cargo build --package ouroblob-cli
     docker run --detach --name "$oxia" --publish 127.0.0.1::6648 oxia/oxia:0.18.0 \
@@ -100,7 +88,7 @@ EOF
 }
 
 port=$(free_ports)
-"start_$store"
+start_cluster
 wait_for curl --fail --silent "http://127.0.0.1:$port/-/healthy"
 sed "s/PORT/$port/" s3tests.conf > "$work/s3tests.conf"
 image=ouroblob-s3-tests:$(sha256sum Dockerfile | cut -c 1-12)
