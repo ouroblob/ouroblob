@@ -13,6 +13,8 @@ use crate::volume_source::VolumeSource;
 
 /// How long to wait for the next piece before one more volume is read, too.
 const PATIENCE: Duration = Duration::from_millis(500);
+/// How long a piece may take. A node that doesn't answer may never do so.
+const LIMIT: Duration = Duration::from_secs(10);
 
 /// Computes a range of the volume `lost` from the same range of others.
 ///
@@ -22,7 +24,7 @@ const PATIENCE: Duration = Duration::from_millis(500);
 ///
 /// # Errors
 ///
-/// - [`Error::NotEnough`] when too few other volumes can be read.
+/// - [`Error::NotEnough`] when too few other volumes can be read within some seconds.
 /// - [`Error::InvalidArgument`] when there is no such volume, or the range is wrong.
 pub async fn restore<S: VolumeSource>(
     source: &S,
@@ -45,7 +47,7 @@ pub async fn restore<S: VolumeSource>(
     while pieces.len() < needed {
         while pieces.len() + reads.len() < needed || std::mem::take(&mut is_slow) {
             let Some(volume) = others.next() else { break };
-            let read = source.read(volume, range.clone());
+            let read = timeout(LIMIT, source.read(volume, range.clone()));
             reads.push(async move { (volume, read.await) });
         }
         let next = match timeout(PATIENCE, reads.next()).await {
@@ -56,9 +58,10 @@ pub async fn restore<S: VolumeSource>(
             }
         };
         match next {
-            Some((volume, Ok(piece))) if piece.len() == len => pieces.push((volume, piece)),
-            Some((volume, Ok(_))) => reason = format!("volume {volume} gave a piece of another length"),
-            Some((volume, Err(error))) => reason = format!("volume {volume}: {error}"),
+            Some((volume, Ok(Ok(piece)))) if piece.len() == len => pieces.push((volume, piece)),
+            Some((volume, Ok(Ok(_)))) => reason = format!("volume {volume} gave a piece of another length"),
+            Some((volume, Ok(Err(error)))) => reason = format!("volume {volume}: {error}"),
+            Some((volume, Err(_))) => reason = format!("volume {volume}: no answer"),
             None => return Err(Error::NotEnough { read: pieces.len(), needed, reason }),
         }
     }
