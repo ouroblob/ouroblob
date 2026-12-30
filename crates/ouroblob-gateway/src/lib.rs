@@ -47,3 +47,6 @@ pub use store::WriterOptions;
 #[cfg(test)]
 #[path = "tests/client.rs"]
 mod client;
+#[cfg(test)]
+#[path = "tests/random.rs"]
+mod random;

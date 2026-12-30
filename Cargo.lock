@@ -2339,6 +2339,7 @@ dependencies = [
  "ouroblob-catalog",
  "ouroblob-meta",
  "ouroblob-sdk",
+ "ouroblob-test-random",
  "percent-encoding",
  "quick-xml",
  "rustix",
