@@ -22,6 +22,9 @@ pub(crate) enum Error {
     /// The certificates make no sense, or don't belong together.
     #[error("wrong certificates in the config: {0}")]
     Certificates(#[source] ouroblob_trust::TlsError),
+    /// Nodes and gateways that run can't begin or end to use TLS.
+    #[error("TLS begins or ends only with a restart")]
+    Restart,
     /// `RUST_LOG` makes no sense.
     #[error("wrong RUST_LOG: {0}")]
     LogFilter(#[source] ParseError),

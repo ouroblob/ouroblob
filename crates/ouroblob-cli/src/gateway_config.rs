@@ -5,6 +5,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 use ouroblob_gateway::AccessKey;
+use ouroblob_gateway::Server;
 use ouroblob_gateway::ServerCertificate;
 use ouroblob_gateway::ServerOptions;
 use ouroblob_meta::OxiaOptions;
@@ -19,7 +20,7 @@ use crate::error::Error;
 use crate::metrics::Metrics;
 
 /// The config file of a gateway.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GatewayConfig {
     /// It reads from nodes in the same zone if it can.
@@ -34,7 +35,7 @@ pub(crate) struct GatewayConfig {
 }
 
 /// How users reach the gateway.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Gateway {
     #[serde(deserialize_with = "config_file::listen_address")]
@@ -51,7 +52,7 @@ struct Gateway {
 }
 
 /// What is in PEM files, not where they are.
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct GatewayTls {
     #[serde(deserialize_with = "config_file::pem")]
@@ -67,7 +68,7 @@ impl std::fmt::Debug for GatewayTls {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Key {
     access_key: String,
@@ -101,6 +102,19 @@ impl GatewayConfig {
 
     pub(crate) fn metrics(&self) -> Option<Metrics> {
         self.metrics
+    }
+
+    /// Has `trust` and `server` be as this config says, from now on.
+    pub(crate) fn apply(&self, trust: &Trust, server: &Server) -> Result<(), Error> {
+        let ServerOptions { keys, certificate, .. } = self.server();
+        match &certificate {
+            Some(certificate) if server.is_encrypted() => server.set_certificate(certificate)?,
+            None if !server.is_encrypted() => {}
+            _ => return Err(Error::Restart),
+        }
+        self.cluster.apply(trust)?;
+        server.set_keys(keys);
+        Ok(())
     }
 
     /// How to reach the cluster state.

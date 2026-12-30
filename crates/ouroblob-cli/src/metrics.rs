@@ -15,7 +15,7 @@ use crate::error::Error;
 use crate::logs;
 
 /// Who can ask how the program is. Nothing in it is secret, but it says a lot about the cluster.
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Metrics {
     #[serde(deserialize_with = "config_file::listen_address")]

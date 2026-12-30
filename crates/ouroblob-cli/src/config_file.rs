@@ -54,7 +54,7 @@ pub(crate) async fn read<T: DeserializeOwned>(
 }
 
 /// How to reach the cluster state.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Oxia {
     #[serde(deserialize_with = "address")]
@@ -73,7 +73,7 @@ impl Oxia {
 }
 
 /// How the parts of a cluster know each other.
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Cluster {
     secret: Option<String>,
@@ -88,7 +88,7 @@ pub(crate) struct Cluster {
 }
 
 /// What is in PEM files, not where they are.
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct ClusterTls {
     #[serde(deserialize_with = "pem")]
@@ -127,6 +127,19 @@ impl Cluster {
             Some(certificates) => trust.with_tls(certificates).map_err(Error::Certificates),
             None => Ok(trust),
         }
+    }
+
+    /// Has `trust` be as this says, from now on.
+    pub(crate) fn apply(&self, trust: &Trust) -> Result<(), Error> {
+        let certificates = self.certificates();
+        if certificates.is_some() != trust.server_tls().is_some() {
+            return Err(Error::Restart);
+        }
+        if let Some(certificates) = certificates {
+            trust.set_certificates(certificates).map_err(Error::Certificates)?;
+        }
+        trust.set_secrets(self.secrets());
+        Ok(())
     }
 
     fn certificates(&self) -> Option<Certificates> {

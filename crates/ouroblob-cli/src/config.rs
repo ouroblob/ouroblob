@@ -20,7 +20,7 @@ use crate::error::Error;
 use crate::metrics::Metrics;
 
 /// The config file of a node.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
     id: Option<NonZeroU64>,
@@ -44,7 +44,7 @@ pub(crate) struct Config {
 }
 
 /// How users reach the node.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Listener {
     #[serde(deserialize_with = "config_file::listen_address")]
@@ -121,6 +121,11 @@ impl Config {
     /// How it knows the other parts of the cluster.
     pub(crate) fn trust(&self) -> Result<Trust, Error> {
         self.cluster.trust()
+    }
+
+    /// Has `trust` be as this config says, from now on.
+    pub(crate) fn apply(&self, trust: &Trust) -> Result<(), Error> {
+        self.cluster.apply(trust)
     }
 
     /// How to reach the cluster state.

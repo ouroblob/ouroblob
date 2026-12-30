@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
@@ -7,18 +8,16 @@ use futures_util::future::Either;
 use futures_util::future::select;
 use ouroblob_meta::Meta;
 use ouroblob_meta::OxiaMeta;
-use ouroblob_meta::OxiaOptions;
 use ouroblob_metrics::Page;
 use ouroblob_node::Ctl;
-use ouroblob_node::NodeOptions;
 use ouroblob_server::Server;
-use ouroblob_server::ServerOptions;
-use ouroblob_trust::Trust;
 
 use crate::config::Config;
 use crate::error::Error;
+use crate::follow::follow;
 use crate::logs;
 use crate::metrics::Shown;
+use crate::stop::Hangups;
 use crate::stop::stop_signal;
 use crate::wait::unless_stopped;
 use crate::wait::until_possible;
@@ -30,20 +29,17 @@ const SESSION_GRACE: Duration = Duration::from_secs(5);
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Runs a node until a signal stops it. An error is why it can't go on.
-pub(crate) fn run(runtime: &Runtime, config: &Config) -> Result<(), Error> {
-    let shown = Shown::new();
-    let node = run_node(config.oxia(), config.node(), config.trust()?, config.server(), &shown);
-    runtime.block_on(logs::write_while(shown.serve_while(config.metrics(), node)))
+/// Meanwhile, it follows the config at `path`.
+pub(crate) fn run(runtime: &Runtime, path: &Path, config: Config) -> Result<(), Error> {
+    let (shown, metrics) = (Shown::new(), config.metrics());
+    let work = run_node(path, config, &shown);
+    runtime.block_on(logs::write_while(shown.serve_while(metrics, work)))
 }
 
-async fn run_node(
-    oxia: OxiaOptions,
-    options: NodeOptions,
-    trust: Trust,
-    listener: Option<ServerOptions>,
-    shown: &Shown,
-) -> Result<(), Error> {
+async fn run_node(path: &Path, config: Config, shown: &Shown) -> Result<(), Error> {
+    let (oxia, options, trust, listener) = (config.oxia(), config.node(), config.trust()?, config.server());
     let mut stop = pin!(stop_signal());
+    let hangups = Hangups::new();
     let claimed_for = oxia.session_timeout + SESSION_GRACE;
     let connect = until_possible(claimed_for, async || Ok(OxiaMeta::connect(oxia.clone()).await?));
     let Some(meta) = unless_stopped(stop.as_mut(), connect).await? else { return Ok(()) };
@@ -64,7 +60,7 @@ async fn run_node(
                     "whoever reaches `internal_listen` can delete data, as `insecure_internal` says"
                 );
             }
-            server = Some(Server::start(listener, options.id, trust).await?);
+            server = Some(Server::start(listener, options.id, trust.clone()).await?);
             tracing::info!(address = options.data_address, slots = listener.slots, "serves its users");
         }
         let (of_page, of_ready) = (ctl.clone(), ctl.clone());
@@ -78,6 +74,13 @@ async fn run_node(
         match select(pin!(ctl.run()), pin!(server.run(&ctl))).await {
             Either::Left((error, _)) => Err(error.into()),
             Either::Right((error, _)) => Err(error.into()),
+        }
+    };
+    let follow = follow(config, hangups, async || Config::read(path).await, |config| config.apply(&trust));
+    let run = async {
+        match select(pin!(run), pin!(follow)).await {
+            Either::Left((ended, _)) => ended,
+            Either::Right((never, _)) => match never {},
         }
     };
     let result = unless_stopped(stop, run).await;
