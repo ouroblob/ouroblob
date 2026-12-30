@@ -1,7 +1,6 @@
 [package]
-name = "ouroblob-volume"
-description = "The volume file of ouroblob"
-readme = "README.md"
+name = "ouroblob-types"
+description = "The types that the crates of ouroblob share"
 publish = false
 version.workspace = true
 edition.workspace = true
@@ -13,3 +12,4 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+uuid.workspace = true
