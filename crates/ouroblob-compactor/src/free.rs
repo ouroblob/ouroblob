@@ -102,6 +102,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     async fn parity_free(&self, volume: &VolumeInfo) -> Result<(), Error> {
         match self.known.get(volume.key) {
             Some(Known::Unused { since }) if since.elapsed() >= self.options.delete_delay => {
+                // Whoever has listed the groups may have missed one
+                if self.volume_is_grouped(volume.key).await? {
+                    return Ok(());
+                }
                 self.volume_delete(volume).await
             }
             Some(Known::Unused { .. }) => Ok(()),
