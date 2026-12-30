@@ -1,5 +1,7 @@
 //! What every implementation must do. `catalog_tests!` runs all of it on one.
 
+use std::time::Instant;
+
 use ouroblob_types::ShelfId;
 use ouroblob_types::VolumeId;
 
@@ -27,6 +29,10 @@ macro_rules! catalog_tests {
             test_nothing_is_written_without_a_bucket
             test_an_object_is_there_until_it_is_replaced_or_deleted
             test_an_object_is_written_only_if_the_condition_is_met
+            test_one_of_many_that_race_to_create_an_object_does
+            test_no_change_is_lost_when_all_match_the_etag
+            test_a_fresh_read_sees_what_others_have_written_before
+            test_a_bucket_deleted_during_a_commit_takes_no_object_along
         }
     };
     (@each $module:ident, $store:expr, $attrs:tt, $($name:ident)+) => {
@@ -40,6 +46,15 @@ macro_rules! catalog_tests {
     };
 }
 pub(crate) use catalog_tests;
+
+/// Waits until something is so that another process has changed.
+pub(crate) async fn soon(mut done: impl AsyncFnMut() -> bool) {
+    let started = Instant::now();
+    while !done().await {
+        assert!(started.elapsed() < Duration::from_secs(5), "it takes too long");
+        compio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
 
 /// Creates a bucket that no other test uses.
 pub(crate) async fn new_bucket(store: &impl Store, catalog: &impl Catalog) -> String {
@@ -69,6 +84,10 @@ pub(crate) fn object(number: u64) -> NewObject {
 
 pub(crate) fn etag(object: Option<ObjectRecord>) -> Option<String> {
     object.map(|object| object.etag)
+}
+
+pub(crate) async fn etag_of(catalog: &impl Catalog, bucket: &str, name: &str, read: Read) -> Option<String> {
+    etag(catalog.object_get(bucket, name, read).await.expect("reads it"))
 }
 
 fn assert_no_bucket<T: std::fmt::Debug>(result: Result<T, Error>) {
@@ -176,4 +195,113 @@ pub(crate) async fn test_an_object_is_written_only_if_the_condition_is_met(store
     assert_eq!(commit(2, Condition::IfMatch("2")).await, Err(text("1")));
     assert_eq!(commit(2, Condition::IfMatch("1")).await, Ok(text("1")));
     assert_eq!(etag(catalog.object_get(&bucket, "a", Read::Fresh).await.expect("reads it")), text("2"));
+}
+
+/// Runs a task for each number on one of two processes, and returns what they return.
+pub(crate) async fn race<C: Catalog + Clone + 'static, T: 'static>(
+    catalogs: &[C; 2],
+    count: u64,
+    task: impl AsyncFn(C, u64) -> T + Clone + 'static,
+) -> Vec<T> {
+    let start = |number: u64| {
+        let (catalog, task) = (catalogs[usize::from(number % 2 == 1)].clone(), task.clone());
+        compio::runtime::spawn(async move { task(catalog, number).await })
+    };
+    let mut results = Vec::new();
+    for task in (1..=count).map(start).collect::<Vec<_>>() {
+        results.push(task.await.expect("no panic"));
+    }
+    results
+}
+
+pub(crate) async fn test_one_of_many_that_race_to_create_an_object_does(store: &impl Store) {
+    let catalogs = [store.join().await, store.join().await];
+    let bucket = new_bucket(store, &catalogs[0]).await;
+    for name in ["a", "b", "c"] {
+        let of = bucket.clone();
+        let created = race(&catalogs, 8, async move |catalog, number| {
+            match catalog.object_commit(&of, name, object(number), Condition::IfNotExists).await {
+                Ok(replaced) => {
+                    assert_eq!(replaced, None);
+                    Some(number.to_string())
+                }
+                Err(Error::ConditionFailed { .. } | Error::Conflict) => None,
+                Err(error) => panic!("another error: {error}"),
+            }
+        });
+        let created: Vec<_> = created.await.into_iter().flatten().collect();
+        assert_eq!(created.len(), 1);
+        let found = catalogs[0].object_get(&bucket, name, Read::Fresh).await.expect("reads it");
+        assert_eq!(etag(found), Some(created[0].clone()));
+    }
+}
+
+pub(crate) async fn test_no_change_is_lost_when_all_match_the_etag(store: &impl Store) {
+    const TASKS: u64 = 6;
+    const TIMES: u64 = 5;
+    let catalogs = [store.join().await, store.join().await];
+    let bucket = new_bucket(store, &catalogs[0]).await;
+    catalogs[0].object_commit(&bucket, "a", object(0), Condition::None).await.expect("writes it");
+    let of = bucket.clone();
+    race(&catalogs, TASKS, async move |catalog, _| {
+        let mut done = 0;
+        while done < TIMES {
+            let found = catalog.object_get(&of, "a", Read::Fresh).await.expect("reads it");
+            let last = found.expect("it is there").etag;
+            let next = object(last.parse::<u64>().expect("a number") + 1);
+            match catalog.object_commit(&of, "a", next, Condition::IfMatch(&last)).await {
+                Ok(replaced) => {
+                    assert_eq!(etag(replaced), Some(last));
+                    done += 1;
+                }
+                Err(Error::ConditionFailed { .. } | Error::Conflict) => {}
+                Err(error) => panic!("another error: {error}"),
+            }
+        }
+    })
+    .await;
+    let found = catalogs[0].object_get(&bucket, "a", Read::Fresh).await.expect("reads it");
+    assert_eq!(etag(found), Some((TASKS * TIMES).to_string()));
+}
+
+pub(crate) async fn test_a_fresh_read_sees_what_others_have_written_before(store: &impl Store) {
+    let (writer, reader) = (store.join().await, store.join().await);
+    let bucket = new_bucket(store, &writer).await;
+    for number in 0..20 {
+        let written = Some(number.to_string());
+        writer.object_commit(&bucket, "a", object(number), Condition::None).await.expect("writes it");
+        let read = async |catalog: &_, how| etag_of(catalog, &bucket, "a", how).await;
+        assert_eq!(read(&writer, Read::Cached).await, written, "it is its own");
+        assert_eq!(read(&reader, Read::Fresh).await, written);
+        soon(async || read(&reader, Read::Cached).await == written).await;
+    }
+}
+
+pub(crate) async fn test_a_bucket_deleted_during_a_commit_takes_no_object_along(store: &impl Store) {
+    let catalogs = [store.join().await, store.join().await];
+    for round in 0..20 {
+        let bucket = new_bucket(store, &catalogs[0]).await;
+        let of = bucket.clone();
+        let done = race(&catalogs, 4, async move |catalog, number| {
+            let result = if number == 4 {
+                catalog.bucket_delete(&of).await
+            } else {
+                if number > 1 && round % 2 == 0 {
+                    compio::time::sleep(Duration::from_micros(200 * number * round)).await;
+                }
+                catalog.object_commit(&of, "a", object(number), Condition::None).await.map(|_| ())
+            };
+            match result {
+                Ok(()) => true,
+                Err(Error::BucketNotEmpty { .. } | Error::NoSuchBucket { .. }) => false,
+                Err(error) => panic!("another error: {error}"),
+            }
+        });
+        let done = done.await;
+        let is_there = catalogs[0].bucket_get(&bucket, Read::Fresh).await.expect("reads it").is_some();
+        let object = catalogs[0].object_get(&bucket, "a", Read::Fresh).await.expect("reads it");
+        assert_eq!(is_there, !done[3]);
+        assert_eq!(object.is_some(), is_there, "{done:?}");
+        assert_eq!(done[..3].contains(&true), is_there, "{done:?}");
+    }
 }
