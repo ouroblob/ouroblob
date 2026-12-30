@@ -50,11 +50,7 @@ spec:
           resources: {{- toYaml $compactor.resources | nindent 12 }}
           securityContext: {{- include "ouroblob.containerSecurity" . | nindent 12 }}
           volumeMounts:
-            - {name: config, mountPath: /etc/ouroblob}
-            - {name: cluster, mountPath: /etc/ouroblob-cluster}
+            {{- include "ouroblob.volumeMounts" $part | nindent 12 }}
       volumes:
-        - name: config
-          configMap: {name: {{ $name }}}
-        - name: cluster
-          secret: {secretName: {{ include "ouroblob.clusterSecret" . }}, defaultMode: 0440}
+        {{- include "ouroblob.volumes" $part | nindent 8 }}
 {{- end }}

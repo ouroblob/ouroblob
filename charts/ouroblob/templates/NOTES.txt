@@ -1,6 +1,7 @@
 {{- $gateway := include "ouroblob.name" (dict "root" . "part" "gateway") }}
 {{- $keys := include "ouroblob.keys" . }}
 {{- $namespace := .Release.Namespace }}
+{{- $scheme := empty .Values.gateway.tlsSecret | ternary "http" "https" }}
 {{- if not .Values.oxia.address }}
 WARNING: the state of the cluster is in an Oxia of its own that keeps one copy of it.
 Set oxia.address to one that is replicated before you store what must not be lost.
@@ -19,9 +20,9 @@ Then use it with the AWS command line:
 
   export AWS_ACCESS_KEY_ID=$(kubectl -n {{ $namespace }} get secret {{ $keys }} -o jsonpath='{.data.access-key}' | base64 -d)
   export AWS_SECRET_ACCESS_KEY=$(kubectl -n {{ $namespace }} get secret {{ $keys }} -o jsonpath='{.data.secret-key}' | base64 -d)
-  export AWS_ENDPOINT_URL=http://localhost:9000 AWS_DEFAULT_REGION=us-east-1
+  export AWS_ENDPOINT_URL={{ $scheme }}://localhost:9000 AWS_DEFAULT_REGION=us-east-1
   aws s3 mb s3://photos
   aws s3 cp picture.jpg s3://photos/
 
-In the cluster it is at http://{{ $gateway }}.{{ $namespace }}:{{ .Values.gateway.service.port }}.
+In the cluster it is at {{ $scheme }}://{{ $gateway }}.{{ $namespace }}:{{ .Values.gateway.service.port }}.
 {{- end }}

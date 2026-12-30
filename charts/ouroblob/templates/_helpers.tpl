@@ -85,6 +85,13 @@ listen = "0.0.0.0:7002"
 secret = "${file:/etc/ouroblob-cluster/secret}"
 old_secret = "${file:/etc/ouroblob-cluster/old-secret}"
 insecure_internal = {{ .Values.cluster.insecureInternal }}
+{{- if .Values.cluster.tlsSecret }}
+
+[cluster.tls]
+ca = "${file:/etc/ouroblob-tls/ca.crt}"
+certificate = "${file:/etc/ouroblob-tls/tls.crt}"
+key = "${file:/etc/ouroblob-tls/tls.key}"
+{{- end }}
 {{- end }}
 
 {{- define "ouroblob.nodeConfig" -}}
@@ -105,6 +112,26 @@ sync = {{ .Values.node.sync }}
 {{ include "ouroblob.metricsConfig" . }}
 
 {{ include "ouroblob.clusterConfig" . }}
+{{- end }}
+
+{{/* The files that all parts have, and where they are. They change while the pods run. */}}
+{{- define "ouroblob.volumes" -}}
+- name: config
+  configMap: {name: {{ include "ouroblob.name" . }}}
+- name: cluster
+  secret: {secretName: {{ include "ouroblob.clusterSecret" .root }}, defaultMode: 0440}
+{{- with .root.Values.cluster.tlsSecret }}
+- name: tls
+  secret: {secretName: {{ . }}, defaultMode: 0440}
+{{- end }}
+{{- end }}
+
+{{- define "ouroblob.volumeMounts" -}}
+- {name: config, mountPath: /etc/ouroblob}
+- {name: cluster, mountPath: /etc/ouroblob-cluster}
+{{- if .root.Values.cluster.tlsSecret }}
+- {name: tls, mountPath: /etc/ouroblob-tls}
+{{- end }}
 {{- end }}
 
 {{/* On which machines the pods of a part run: where the values say, and otherwise on
@@ -158,9 +185,26 @@ max_connections = {{ int . }}
 buffer_mib = {{ int . }}
 {{- end }}
 
+{{- if .Values.gateway.tlsSecret }}
+
+[gateway.tls]
+certificate = "${file:/etc/ouroblob-gateway-tls/tls.crt}"
+key = "${file:/etc/ouroblob-gateway-tls/tls.key}"
+{{- end }}
+
 [[gateway.keys]]
-access_key = "${ACCESS_KEY}"
-secret_key = "${SECRET_KEY}"
+access_key = "${file:/etc/ouroblob-keys/access-key}"
+secret_key = "${file:/etc/ouroblob-keys/secret-key}"
+{{- range $index, $key := .Values.gateway.moreKeys }}
+
+[[gateway.keys]]
+access_key = "${file:/etc/ouroblob-keys-{{ $index }}/access-key}"
+secret_key = "${file:/etc/ouroblob-keys-{{ $index }}/secret-key}"
+read_only = {{ $key.readOnly | default false }}
+{{- if hasKey $key "buckets" }}
+buckets = {{ toJson $key.buckets }}
+{{- end }}
+{{- end }}
 {{- end }}
 
 {{- define "ouroblob.compactorConfig" -}}
