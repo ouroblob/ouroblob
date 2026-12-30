@@ -2,12 +2,15 @@
 //! depend on it.
 
 mod aws;
+mod clients;
 mod more_scenarios;
 mod scenarios;
 
 pub use aws::ACCESS_KEY;
 pub use aws::Aws;
 pub use aws::SECRET_KEY;
+pub use clients::Response;
+pub use clients::S3Clients;
 pub use more_scenarios::checksums;
 pub use more_scenarios::many_files;
 pub use more_scenarios::uploads;

@@ -3,7 +3,6 @@
 //! must be true. `just consistency` runs it for as long as one wants.
 #![allow(clippy::disallowed_methods, reason = "a test may block its thread")]
 
-mod clients;
 #[path = "../program/process.rs"]
 #[allow(dead_code, reason = "the tests of the program use the rest")]
 mod process;
@@ -25,11 +24,11 @@ use ouroblob_test_history::Round;
 use ouroblob_test_history::Target;
 use ouroblob_test_history::Workload;
 use ouroblob_test_history::check;
+use ouroblob_test_s3::ACCESS_KEY;
+use ouroblob_test_s3::S3Clients;
+use ouroblob_test_s3::SECRET_KEY;
 use rustix::process::Signal;
 
-use crate::clients::ACCESS_KEY;
-use crate::clients::S3Clients;
-use crate::clients::SECRET_KEY;
 use crate::process::Node;
 use crate::proxy::Network;
 use crate::proxy::Proxy;
@@ -138,9 +137,16 @@ async fn test_all_answers_can_be_true() {
     };
     let gateways: Vec<_> = addresses.iter().map(start_gateway).collect();
 
-    let random = RefCell::new(fastrand::Rng::with_seed(seed));
-    let clients = S3Clients { gateways: addresses, random, versions: RefCell::default() };
-    let workload = Workload::new(clients);
+    let gateway_address = |address: &String| Some(address.parse().expect("an address"));
+    let clients = S3Clients {
+        gateways: RefCell::new(addresses.iter().map(gateway_address).collect()),
+        bucket: "consistency".to_owned(),
+        access_key: ACCESS_KEY.to_owned(),
+        secret_key: SECRET_KEY.to_owned(),
+        random: RefCell::new(fastrand::Rng::with_seed(seed)),
+        versions: RefCell::default(),
+    };
+    let workload = Workload::new(clients, "");
     let clients = workload.target();
     let end = Instant::now() + Duration::from_secs(60);
     while clients.send(0, "PUT", "", &[], &[], Vec::new()).await.is_none_or(|made| made.status != 200) {
@@ -156,6 +162,7 @@ async fn test_all_answers_can_be_true() {
         objects: 6,
         is_mixed,
         pause: Duration::from_millis(400),
+        patience: Duration::from_secs(120),
     };
     let (mut rounds, mut requests, mut answered) = (0, 0, 0);
     while Instant::now() < end {

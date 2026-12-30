@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::net::SocketAddr;
 use std::ops::Range;
 use std::time::Duration;
 
@@ -22,18 +23,23 @@ use ouroblob_test_history::Target;
 use sha2::Sha256;
 use time::OffsetDateTime;
 
-pub const BUCKET: &str = "consistency";
-pub const ACCESS_KEY: &str = "key";
-pub const SECRET_KEY: &str = "secret";
 /// The least bytes of each part of an upload but the last one.
 const LEAST_PART: u64 = 5 << 20;
 /// How long a client waits for an answer.
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Clients that speak S3 with some gateways, over a new connection for each request.
+#[derive(Debug)]
 pub struct S3Clients {
-    /// Where the gateways listen.
-    pub gateways: Vec<String>,
+    /// Where each gateway listens now. One that is started again can have another address.
+    pub gateways: RefCell<Vec<Option<SocketAddr>>>,
+    /// The bucket, which must be there.
+    pub bucket: String,
+    /// The public name of the key.
+    pub access_key: String,
+    /// The secret of the key.
+    pub secret_key: String,
+    /// Makes all choices.
     pub random: RefCell<fastrand::Rng>,
     /// Which version has an etag, of all that were ever sent.
     pub versions: RefCell<HashMap<String, u64>>,
@@ -42,6 +48,7 @@ pub struct S3Clients {
 /// An answer that has come to its end.
 #[derive(Debug)]
 pub struct Response {
+    /// The status of HTTP.
     pub status: u16,
     /// In lower case.
     head: String,
@@ -104,8 +111,9 @@ impl S3Clients {
         headers: &[(&str, String)],
         body: Vec<u8>,
     ) -> Option<Response> {
-        let host = &self.gateways[gateway];
-        let path = encode(&format!("/{BUCKET}/{name}"), "-_.~/");
+        let address = self.gateways.borrow().get(gateway).copied().flatten()?;
+        let host = address.to_string();
+        let path = encode(&format!("/{}/{name}", self.bucket), "-_.~/");
         let mut query: Vec<_> =
             query.iter().map(|(name, value)| format!("{name}={}", encode(value, "-_.~"))).collect();
         query.sort();
@@ -124,7 +132,7 @@ impl S3Clients {
         );
         let scope = format!("{date}/any/s3/aws4_request");
         let text = format!("AWS4-HMAC-SHA256\n{time}\n{scope}\n{}", hex(Sha256::digest(signed)));
-        let mut key = format!("AWS4{SECRET_KEY}").into_bytes();
+        let mut key = format!("AWS4{}", self.secret_key).into_bytes();
         for part in [date.as_str(), "any", "s3", "aws4_request", &text] {
             let mac = Hmac::<Sha256>::new_from_slice(&key).expect("any length is fine");
             key = mac.chain_update(part).finalize().into_bytes().to_vec();
@@ -134,8 +142,9 @@ impl S3Clients {
         let mut request = format!(
             "{method} {path}?{query} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\ncontent-length: {}\r\n\
              x-amz-date: {time}\r\nx-amz-content-sha256: {content}\r\nauthorization: AWS4-HMAC-SHA256 \
-             Credential={ACCESS_KEY}/{scope},SignedHeaders={names},Signature={signature}\r\n",
-            body.len()
+             Credential={}/{scope},SignedHeaders={names},Signature={signature}\r\n",
+            body.len(),
+            self.access_key
         );
         for (name, value) in headers {
             request += &format!("{name}: {value}\r\n");
@@ -143,7 +152,7 @@ impl S3Clients {
         let request = [format!("{request}\r\n").into_bytes(), body].concat();
 
         let exchange = async {
-            let mut stream = TcpStream::connect(host.as_str()).await.ok()?;
+            let mut stream = TcpStream::connect(address).await.ok()?;
             stream.write_all(Bytes::from(request)).await.0.ok()?;
             let (mut answer, mut buffer) = (Vec::new(), Vec::with_capacity(256 << 10));
             loop {
@@ -231,7 +240,7 @@ impl Target for S3Clients {
                 self.send(gateway, "PUT", name, &query, &[], b"something else".to_vec()).await;
             }
             // Through any gateway
-            let any = self.below(self.gateways.len() as u64) as usize;
+            let any = self.below(self.gateways.borrow().len() as u64) as usize;
             let response = self.send(any, "PUT", name, &query, &[], data).await?;
             if response.status != 200 {
                 return None;
@@ -249,7 +258,7 @@ impl Target for S3Clients {
         let mut answer = Answer::Unknown;
         for attempt in 0..4 {
             let gateway =
-                if attempt == 0 { gateway } else { self.below(self.gateways.len() as u64) as usize };
+                if attempt == 0 { gateway } else { self.below(self.gateways.borrow().len() as u64) as usize };
             let response = self.send(gateway, "POST", name, &upload, &condition, body.clone()).await;
             match response.map_or(Answer::Unknown, |response| response.answer()) {
                 Answer::Unknown => sleep(Duration::from_millis(self.below(1000))).await,
