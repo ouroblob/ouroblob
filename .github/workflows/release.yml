@@ -18,7 +18,8 @@ defaults:
     shell: bash
 
 env:
-  IMAGE: ghcr.io/${{ github.repository }}
+  # The account of Docker Hub is not that of GitHub
+  IMAGE: docker.io/ouroblob/ouroblob
   CHARTS: ghcr.io/${{ github.repository_owner }}/charts
 
 jobs:
@@ -27,6 +28,18 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
+      - name: Check that the secrets are there
+        env:
+          HAS_USERNAME: ${{ secrets.DOCKERHUB_USERNAME != '' }}
+          HAS_TOKEN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
+        run: |
+          missing=
+          if [ "$HAS_USERNAME" != true ]; then missing="$missing DOCKERHUB_USERNAME"; fi
+          if [ "$HAS_TOKEN" != true ]; then missing="$missing DOCKERHUB_TOKEN"; fi
+          if [ -n "$missing" ]; then
+            echo "::error::Nothing is published: the repository has no secret$missing. See skills/releasing/SKILL.md"
+            exit 1
+          fi
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@v2
         with:
@@ -48,7 +61,6 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-      packages: write
     env:
       ARCH: ${{ matrix.arch }}
       VERSION: ${{ needs.check.outputs.version }}
@@ -71,8 +83,9 @@ jobs:
           tar --create --gzip --owner 0 --group 0 --directory dist --file "dist/ouroblob-linux-$ARCH.tar.gz" "ouroblob-linux-$ARCH"
       - name: Log in
         env:
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+          USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: docker login docker.io --username "$USERNAME" --password-stdin <<< "$TOKEN"
       - name: Push the image without a tag
         run: |
           docker buildx build --metadata-file metadata.json \
@@ -92,8 +105,7 @@ jobs:
   image:
     needs: [check, build]
     runs-on: ubuntu-latest
-    permissions:
-      packages: write
+    permissions: {}
     env:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
@@ -103,8 +115,9 @@ jobs:
           merge-multiple: true
       - name: Log in
         env:
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+          USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: docker login docker.io --username "$USERNAME" --password-stdin <<< "$TOKEN"
       - name: Tag the image of both platforms
         run: |
           docker buildx imagetools create --tag "$IMAGE:$VERSION" \
