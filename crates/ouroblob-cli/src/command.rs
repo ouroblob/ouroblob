@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use crate::banner;
 use crate::config::Config;
 use crate::error::Error;
+use crate::files;
 use crate::logs;
 use crate::node;
 
@@ -44,6 +45,7 @@ impl Command {
             Self::Node { config } => {
                 let config = Config::read(&config)?;
                 logs::init()?;
+                files::raise_limit();
                 banner::show(&config.oxia(), &config.node());
                 node::run(&config)
             }

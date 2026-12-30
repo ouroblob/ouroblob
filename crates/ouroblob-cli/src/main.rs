@@ -4,6 +4,7 @@ mod banner;
 mod command;
 mod config;
 mod error;
+mod files;
 mod logs;
 mod node;
 mod stop;

@@ -69,6 +69,14 @@ impl Node {
         kill_process(Pid::from_child(&self.child), signal).expect("the process is there");
     }
 
+    /// Whether the process has asked for as many open files as it may have.
+    pub fn may_open_all_files(&self) -> bool {
+        let limits = fs::read_to_string(format!("/proc/{}/limits", self.child.id())).expect("it runs");
+        let files = limits.lines().find_map(|line| line.strip_prefix("Max open files")).expect("the limit");
+        let mut values = files.split_whitespace();
+        values.next() == values.next()
+    }
+
     /// Whether the process goes on.
     pub fn runs(&mut self) -> bool {
         self.child.try_wait().expect("its status").is_none()
