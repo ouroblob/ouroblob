@@ -67,3 +67,7 @@ fn is_bucket_name(name: &str) -> bool {
         && !name.contains("..")
         && name.parse::<Ipv4Addr>().is_err()
 }
+
+#[cfg(test)]
+#[path = "tests/address.rs"]
+mod tests;
