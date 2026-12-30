@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use compio::time::sleep;
+use compio_sim::rand::below;
 use ouroblob_integration::RemoteMeta;
 use ouroblob_integration::node_options;
 use ouroblob_integration::plug;
@@ -136,4 +137,30 @@ async fn test_a_disk_that_was_wiped_is_not_new_because_a_record_is_old() {
     assert!(problems.len() == 1 && ctl.shelves().is_empty(), "{problems:?}");
     let error = problems[0].1.to_string();
     assert!(error.contains("shelf 1 is missing"), "{error}");
+}
+
+/// Clients find a node as soon as it is claimed.
+#[compio_sim::test]
+async fn test_a_node_that_was_away_knows_its_shelves_before_it_is_found_again() {
+    let store = MemoryStore::new();
+    plug("/ouroblob/disk1", 1, Disk::Ssd).await.expect("the disk works");
+    let session = store.connect();
+    let meta = RemoteMeta::new(session.clone(), Rc::default());
+    let ctl = Rc::new(Ctl::start(meta, node_options(NODE.get())).await.expect("starts"));
+    let running = ctl.clone();
+    let run = compio::runtime::spawn(async move { running.run().await });
+    let uuid = Uuid::from_u128(1);
+    for (from, to) in [(ShelfState::Active, ShelfState::Draining), (ShelfState::Draining, ShelfState::Active)]
+    {
+        session.set_away(true);
+        session.end_session();
+        sleep(Duration::from_millis(below(100_000))).await;
+        store.connect().shelf_set_state(uuid, from, to).await.expect("changes it");
+        session.set_away(false);
+        while store.node(NODE).is_none() {
+            sleep(Duration::from_micros(100)).await;
+        }
+        assert_eq!(ctl.shelves_closed().contains(&uuid), to == ShelfState::Draining);
+    }
+    drop(run);
 }

@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use std::time::Instant;
 
+use bytes::Bytes;
 use compio::runtime::JoinHandle;
 use compio::runtime::spawn;
 use compio::time::sleep;
@@ -17,9 +18,12 @@ use compio_sim::rand::below;
 use compio_sim::rand::chance;
 use futures_util::future::join;
 use futures_util::future::join_all;
+use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
 use ouroblob_integration::StorageNode;
+use ouroblob_sdk::Error;
+use ouroblob_sdk::WriterOptions;
 
 const EIO: i32 = 5;
 
@@ -144,4 +148,27 @@ async fn test_machines_can_lose_their_power_one_after_the_other_without_syncs() 
         scene.check().await;
     }
     assert!(!scene.written.borrow().is_empty());
+}
+
+/// Others may think by then that a node is gone for good.
+#[compio_sim::test]
+async fn test_nothing_is_written_to_nodes_that_nobody_has_heard_of_for_a_minute() {
+    let scene = ObjectScene::start(3, 3).await;
+    scene.write(Content::small()).await.expect("works");
+    let options = WriterOptions::default();
+    let mut writer = scene.client.object_writer(BUCKET, "long", options).await.expect("works");
+    let piece = || Bytes::from(vec![7; 10 << 20]);
+    writer.write(piece()).await.expect("works");
+    scene.store.set_away(true);
+    sleep(Duration::from_secs(90)).await;
+    let mut result = Ok(());
+    for _ in 0..3 {
+        result = result.and(writer.write(piece()).await);
+    }
+    result = result.and(writer.close("etag", None).await.map(drop));
+    assert!(matches!(result, Err(Error::Cluster(_))), "{result:?}");
+    scene.store.set_away(false);
+    scene.until_ready().await;
+    scene.write(Content::small()).await.expect("works again");
+    scene.check().await;
 }
