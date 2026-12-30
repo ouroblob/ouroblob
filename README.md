@@ -141,6 +141,8 @@ You need [Rust](https://rustup.rs), [`just`](https://github.com/casey/just), and
 just check
 ```
 
+`just s3-tests` runs the [S3 tests of Ceph](https://github.com/ceph/s3-tests) against a gateway in memory, and `just s3-tests cluster` against one with three nodes. [tests/s3/expected.txt](tests/s3/expected.txt) says which of them don't pass, and why.
+
 The development rules are in [AGENTS.md](AGENTS.md).
 
 ## License
