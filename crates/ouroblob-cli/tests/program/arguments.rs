@@ -28,7 +28,15 @@ fn test_wrong_arguments_are_an_error() {
         &["forget", "a"],
         &["forget", "a", "1", "--now"],
     ];
-    let all = [&[][..], &["node"], &["node", "a", "b"], &["finish-upgrade"], &["nod", "a"], &["--help", "a"]];
+    let all = [
+        &[][..],
+        &["node"],
+        &["node", "a", "b"],
+        &["check"],
+        &["finish-upgrade"],
+        &["nod", "a"],
+        &["--help", "a"],
+    ];
     for args in all.into_iter().chain(shelves) {
         let (success, output, error) = run(args);
         assert!(!success, "{args:?}");
