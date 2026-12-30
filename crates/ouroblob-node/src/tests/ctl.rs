@@ -301,6 +301,38 @@ async fn test_a_volume_needs_the_right_kind_of_disk() {
 }
 
 #[compio_sim::test]
+async fn test_a_disk_keeps_the_kind_it_was_registered_with() {
+    let store = MemoryStore::new();
+    plug(1).await;
+    // The last one says nothing that makes sense
+    for kind in ["", "hdd", "tape"] {
+        plug_kind(1, kind).await;
+        let (meta, ctl) = start(&store, &[1]).await;
+        assert_eq!(reserve(&ctl, &mut Vec::new(), 1), [1], "{kind:?}");
+        assert_no_shelf(&ctl, Disk::Hdd);
+        meta.end_session();
+    }
+}
+
+#[compio_sim::test]
+async fn test_a_new_disk_is_refused_while_nobody_knows_its_kind() {
+    let store = MemoryStore::new();
+    plug_kind(1, "tape").await;
+    let process = run_as_it_is(&store, &[1]).await;
+    let (_, error) = only_problem(&process.ctl);
+    assert!(matches!(*error, Error::Shelf(ouroblob_shelf::Error::UnknownDisk { .. })), "{error}");
+    sleep(SOON).await;
+    assert_eq!(process.meta.find_shelf(Uuid::from_u128(1)).await.expect("reads it"), None);
+    assert!(compio::fs::metadata("/disk1").await.is_err(), "nothing is created");
+    assert_eq!(store.node_stats(NODE), Some(NodeStats::default()));
+
+    plug_kind(1, "hdd").await;
+    sleep(SOON * 2).await;
+    assert_eq!(ids(&process.ctl), [1]);
+    assert_eq!(store.node_stats(NODE).expect("was reported").hdd.writable, 1);
+}
+
+#[compio_sim::test]
 async fn test_no_volume_goes_to_a_disk_that_fails() {
     let ctl = start_with_disks(&[1, 2]).await;
     let mut reserved = Vec::new();
