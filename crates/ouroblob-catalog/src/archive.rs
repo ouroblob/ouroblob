@@ -63,6 +63,9 @@ struct StoredArchive {
 pub trait Archives {
     /// Returns the archive at a place. A new one is registered first.
     ///
+    /// Only once every program of the cluster knows archives: an older one takes this shelf for
+    /// a disk that is lost.
+    ///
     /// # Errors
     ///
     /// When the store fails.
