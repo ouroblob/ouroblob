@@ -239,7 +239,11 @@ impl<M: Meta> Ctl<M> {
     /// whether that is so for all shelves, and logs only this then.
     fn let_go_of_gone(&self, listed: &BTreeSet<PathBuf>) -> bool {
         let mut slots = self.slots.borrow_mut();
-        slots.iter_mut().for_each(|(dir, slot)| slot.listed = listed.contains(dir));
+        for (dir, slot) in &mut *slots {
+            slot.listed = listed.contains(dir);
+            // Its disk may be at another directory now
+            slot.uuid = slot.uuid.filter(|_| slot.listed);
+        }
         let gone = slots.iter().filter(|(_, slot)| !slot.listed && slot.shelf.is_ok());
         let gone: Vec<_> = gone.map(|(dir, _)| dir.clone()).collect();
         let all = !gone.is_empty() && slots.values().all(|slot| !slot.listed);
@@ -633,8 +637,7 @@ impl<M: Meta> Ctl<M> {
         let mut slots = self.slots.borrow_mut();
         slots.get_mut(dir).ok_or_else(not_open)?.uuid = None;
         let found = found?;
-        if let Some((other, _)) = slots.iter().find(|(_, slot)| slot.listed && slot.uuid == Some(found.uuid))
-        {
+        if let Some((other, _)) = slots.iter().find(|(_, slot)| slot.uuid == Some(found.uuid)) {
             return Err(Error::SameDisk { dir: dir.into(), other: other.clone() });
         }
         slots.get_mut(dir).ok_or_else(not_open)?.uuid = Some(found.uuid);
