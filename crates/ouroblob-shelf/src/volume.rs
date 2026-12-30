@@ -173,3 +173,7 @@ impl Volume {
         })
     }
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/volume.rs"]
+mod tests;
