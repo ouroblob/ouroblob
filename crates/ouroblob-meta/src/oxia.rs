@@ -5,6 +5,7 @@ use ::oxia::Bytes;
 use ::oxia::GetResult;
 use ::oxia::OxiaClient;
 use ::oxia::OxiaError;
+use compio::net::TcpStream;
 use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
@@ -27,11 +28,13 @@ use crate::key;
 
 /// The secondary index that finds a shelf by its id, with 20 digits.
 const SHELF_ID_INDEX: &str = "shelf-id";
+/// How long to wait for the service to take a connection.
+const REACH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How to reach the cluster state in Oxia.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OxiaOptions {
-    /// The address of the Oxia service, such as `localhost:6648`.
+    /// The address of the Oxia service, a host and a port such as `localhost:6648`.
     pub address: String,
     /// The Oxia namespace that holds the cluster state.
     pub namespace: String,
@@ -72,6 +75,7 @@ impl OxiaMeta {
     ///
     /// When Oxia can't be reached or doesn't have the namespace.
     pub async fn connect(options: OxiaOptions) -> Result<Self, Error> {
+        reach(&options.address).await?;
         let identity = Uuid::new_v4().to_string();
         let client = OxiaClient::builder()
             .service_address(options.address)
@@ -271,6 +275,17 @@ impl Meta for OxiaMeta {
 
 fn value(record: &GetResult) -> &[u8] {
     record.value.as_deref().unwrap_or_default()
+}
+
+/// Fails if nobody listens at the address. The client itself would go on for half
+/// a minute, and then not tell why it gave up.
+async fn reach(address: &str) -> Result<(), Error> {
+    let unreachable = |reason: String| Error::Unreachable(format!("{address}: {reason}").into());
+    match compio::time::timeout(REACH_TIMEOUT, TcpStream::connect(address)).await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(error)) => Err(unreachable(error.to_string())),
+        Err(_) => Err(unreachable("no answer".to_owned())),
+    }
 }
 
 fn store(error: OxiaError) -> Error {
