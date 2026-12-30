@@ -98,9 +98,17 @@ impl MemoryBucket {
     }
 
     /// Makes an object of the data, or replaces it.
-    fn put(&mut self, name: &str, options: WriterOptions, data: Vec<Bytes>, etag: String) -> Object {
+    fn put(
+        &mut self,
+        name: &str,
+        options: WriterOptions,
+        data: Vec<Bytes>,
+        etag: String,
+        checksum: Option<String>,
+    ) -> Object {
         let WriterOptions { headers, metadata, condition: _ } = options;
-        let object = Object { size: length(&data), etag, modified: SystemTime::now(), headers, metadata };
+        let object =
+            Object { size: length(&data), etag, checksum, modified: SystemTime::now(), headers, metadata };
         self.objects.insert(name.to_owned(), MemoryObject { object: object.clone(), data });
         object
     }
@@ -244,6 +252,7 @@ impl Store for MemoryStore {
         upload: &Upload,
         parts: &[PartId],
         etag: String,
+        checksum: Option<String>,
         condition: Option<Condition>,
     ) -> Result<Object, StoreError> {
         let mut state = self.lock();
@@ -259,7 +268,7 @@ impl Store for MemoryStore {
         let bucket = state.bucket(&upload.bucket)?;
         bucket.check(&upload.name, condition.as_ref())?;
         bucket.uploads.remove(&(upload.name.clone(), upload.id.clone()));
-        Ok(bucket.put(&upload.name, options, data, etag))
+        Ok(bucket.put(&upload.name, options, data, etag, checksum))
     }
 
     async fn upload_abort(&self, upload: &Upload) -> Result<(), StoreError> {
@@ -318,11 +327,11 @@ impl Writer for MemoryObjectWriter {
         Ok(())
     }
 
-    async fn close(self, etag: String) -> Result<Object, StoreError> {
+    async fn close(self, etag: String, checksum: Option<String>) -> Result<Object, StoreError> {
         let mut state = self.store.lock();
         let bucket = state.bucket(&self.bucket)?;
         bucket.check(&self.name, self.options.condition.as_ref())?;
-        Ok(bucket.put(&self.name, self.options, self.data, etag))
+        Ok(bucket.put(&self.name, self.options, self.data, etag, checksum))
     }
 }
 
@@ -343,9 +352,15 @@ impl Writer for MemoryPartWriter {
         Ok(())
     }
 
-    async fn close(self, etag: String) -> Result<Part, StoreError> {
+    async fn close(self, etag: String, checksum: Option<String>) -> Result<Part, StoreError> {
         let mut state = self.store.lock();
-        let part = Part { number: self.number, size: length(&self.data), etag, modified: SystemTime::now() };
+        let part = Part {
+            number: self.number,
+            size: length(&self.data),
+            etag,
+            checksum,
+            modified: SystemTime::now(),
+        };
         state.upload(&self.upload)?.parts.insert(self.number, (part.clone(), self.data));
         Ok(part)
     }

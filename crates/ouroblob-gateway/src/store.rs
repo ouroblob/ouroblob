@@ -118,6 +118,7 @@ pub trait Store: 'static {
         upload: &Upload,
         parts: &[PartId],
         etag: String,
+        checksum: Option<String>,
         condition: Option<Condition>,
     ) -> Result<Object, StoreError>;
     /// Forgets an upload and its parts.
@@ -145,7 +146,7 @@ pub trait Writer: 'static {
     /// Adds data to the end.
     async fn write(&mut self, data: Bytes) -> Result<(), StoreError>;
     /// Makes it exist, if the condition is true.
-    async fn close(self, etag: String) -> Result<Self::Written, StoreError>;
+    async fn close(self, etag: String, checksum: Option<String>) -> Result<Self::Written, StoreError>;
 }
 
 /// Reads an object, or a range of it.

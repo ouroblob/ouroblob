@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use hyper::header::HeaderName;
@@ -11,7 +10,8 @@ const AFTER: &str = "Fri, 24 May 2013 00:00:02 GMT";
 
 fn object() -> Object {
     let modified = UNIX_EPOCH + Duration::from_millis(1_369_353_601_500);
-    Object { size: 1, etag: "a-1".into(), modified, headers: BTreeMap::new(), metadata: BTreeMap::new() }
+    let (headers, metadata) = Default::default();
+    Object { size: 1, etag: "a-1".into(), checksum: None, modified, headers, metadata }
 }
 
 fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {

@@ -98,7 +98,8 @@ pub(crate) async fn receive<W: Writer>(
         writer.write(data).await?;
     }
     let digests = payload.finish()?;
-    Ok((writer.close(hex(digests.md5)).await?, digests))
+    let checksum = digests.checksum.as_ref().map(ToString::to_string);
+    Ok((writer.close(hex(digests.md5), checksum).await?, digests))
 }
 
 /// Sends the checksum back that the client has sent.

@@ -17,6 +17,8 @@ pub struct Object {
     pub size: u64,
     /// The etag that its writer gave, without quotes.
     pub etag: String,
+    /// The checksum that its writer gave: a text that only the gateway understands.
+    pub checksum: Option<String>,
     /// When it was written.
     pub modified: SystemTime,
     /// The HTTP headers that were stored with it. The names are in lower case.
@@ -133,6 +135,8 @@ pub struct Part {
     pub size: u64,
     /// Its etag.
     pub etag: String,
+    /// The checksum that its writer gave: a text that only the gateway understands.
+    pub checksum: Option<String>,
     /// When it was written.
     pub modified: SystemTime,
 }

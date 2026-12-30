@@ -17,7 +17,7 @@ async fn write(
     for piece in pieces {
         writer.write(Bytes::from_static(piece.as_bytes())).await?;
     }
-    writer.close(pieces.concat()).await
+    writer.close(pieces.concat(), None).await
 }
 
 async fn read(store: &MemoryStore, name: &str, range: Option<Range>) -> Result<String, StoreError> {
@@ -108,14 +108,14 @@ async fn test_an_upload_becomes_an_object_once() {
     for (number, data) in [(2, "old"), (2, "two"), (1, "one")] {
         let mut writer = store.upload_writer(&upload, number).await.expect("opens");
         writer.write(Bytes::from_static(data.as_bytes())).await.expect("writes");
-        writer.close(data.to_owned()).await.expect("closes");
+        writer.close(data.to_owned(), Some(data.to_owned())).await.expect("closes");
     }
     assert!(matches!(store.bucket_delete("bucket").await, Err(StoreError::BucketNotEmpty)));
     let part = |number, etag: &str| PartId { number, etag: etag.to_owned() };
-    let wrong = store.upload_complete(&upload, &[part(2, "old")], "e".into(), None).await;
+    let wrong = store.upload_complete(&upload, &[part(2, "old")], "e".into(), None, None).await;
     assert!(matches!(wrong, Err(StoreError::NoPart)));
     let parts = [part(1, "one"), part(2, "two")];
-    store.upload_complete(&upload, &parts, "e".into(), None).await.expect("completes");
+    store.upload_complete(&upload, &parts, "e".into(), None, None).await.expect("completes");
     assert_eq!(read(&store, "a", None).await.expect("reads"), "onetwo");
     assert!(matches!(store.upload_abort(&upload).await, Err(StoreError::NoUpload)));
 }

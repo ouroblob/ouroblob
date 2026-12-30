@@ -113,7 +113,7 @@ impl<S: Store> Gateway<S> {
             ));
         }
         let etag = etag_of_parts(&parts).ok_or(StoreError::NoPart)?;
-        let object = self.store.upload_complete(upload, &parts, etag, condition).await?;
+        let object = self.store.upload_complete(upload, &parts, etag, None, condition).await?;
         let host = call.headers.get(HOST).and_then(|host| host.to_str().ok()).unwrap_or_default();
         Ok(answer::xml(Xml::document("CompleteMultipartUploadResult", |xml| {
             xml.text("Location", format_args!("http://{host}{}", call.path));

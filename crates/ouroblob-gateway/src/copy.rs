@@ -130,7 +130,7 @@ async fn copy<W: Writer>(mut reader: impl ObjectReader, mut writer: W) -> Result
         hash.update(&data);
         writer.write(data).await?;
     }
-    Ok(writer.close(hex(hash.finalize())).await?)
+    Ok(writer.close(hex(hash.finalize()), None).await?)
 }
 
 /// Returns the bucket and the name of the object to copy.
