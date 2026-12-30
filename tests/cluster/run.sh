@@ -11,6 +11,8 @@
 # The pods of an indexed job share the work: each takes the seeds after those of the one
 # before it. TESTS is the folder of the programs.
 set -u
+# A container often has 1024, and the simulator needs some for each process of a test
+ulimit -n "$(ulimit -Hn)"
 tests=${TESTS:-/tests}
 index=${JOB_COMPLETION_INDEX:-0}
 what=${1:?sim, random or consistency}
