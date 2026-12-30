@@ -102,10 +102,6 @@ impl Meta for RemoteMeta {
         self.ask(self.meta.config(key)).await
     }
 
-    async fn init(&self) -> Result<(), Error> {
-        self.ask(self.meta.init()).await
-    }
-
     async fn set_config<T: ConfigValue>(&self, key: ConfigKey<T>, value: T) -> Result<(), Error> {
         self.ask(self.meta.set_config(key, value)).await
     }

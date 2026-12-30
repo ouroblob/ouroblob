@@ -131,10 +131,6 @@ impl Meta for FaultyMeta {
         self.run(self.meta.config(key)).await
     }
 
-    async fn init(&self) -> Result<(), Error> {
-        self.run(self.meta.init()).await
-    }
-
     async fn set_config<T: ConfigValue>(&self, key: ConfigKey<T>, value: T) -> Result<(), Error> {
         self.run(self.meta.set_config(key, value)).await
     }

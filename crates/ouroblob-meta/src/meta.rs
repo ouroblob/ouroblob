@@ -93,14 +93,6 @@ pub trait Meta {
     /// When the store fails, or the value has the wrong form.
     async fn config<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error>;
 
-    /// Writes the default of every config that nobody has set, so that people
-    /// can see and change it. Doing it again changes nothing.
-    ///
-    /// # Errors
-    ///
-    /// When the store fails.
-    async fn init(&self) -> Result<(), Error>;
-
     /// Changes a config for the whole cluster.
     ///
     /// # Errors

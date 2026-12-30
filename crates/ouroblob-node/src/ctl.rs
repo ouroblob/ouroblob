@@ -121,8 +121,7 @@ struct Open {
 }
 
 impl<M: Meta> Ctl<M> {
-    /// Claims the node, and opens and claims its shelves. The first node of a
-    /// cluster also writes its config.
+    /// Claims the node, and opens and claims its shelves.
     ///
     /// A shelf that can't be used doesn't stop the others: see
     /// [`problems`](Self::problems).
@@ -138,7 +137,6 @@ impl<M: Meta> Ctl<M> {
         let (reported, found_nothing, away) = (Cell::default(), RefCell::default(), Cell::default());
         let ctl = Self { meta, options, started_ms, slots, given_up, failed, reported, found_nothing, away };
         ctl.meta.claim_node(ctl.options.id, ctl.record()).await?;
-        ctl.meta.init().await?;
         for dir in ctl.search().await {
             ctl.open_in_time(&dir).await;
         }

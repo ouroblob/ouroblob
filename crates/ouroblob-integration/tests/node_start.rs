@@ -185,8 +185,8 @@ async fn check_a_failure_in_the_start(fail: impl Fn(&FaultyMeta)) {
     fail(&meta);
     let ctl = match Ctl::start(meta.clone(), options()).await {
         Ok(ctl) => ctl,
-        // Only the claim of the node and the config are needed for all shelves
-        Err(Error::Meta(_)) if meta.ops() <= 2 => {
+        // Only the claim of the node is needed for all shelves
+        Err(Error::Meta(_)) if meta.ops() == 1 => {
             Ctl::start(meta.clone(), options()).await.expect("fails only once")
         }
         Err(error) => panic!("one shelf stopped the others: {error}"),
@@ -227,8 +227,8 @@ async fn test_a_disk_is_known_after_a_power_cut() {
 async fn test_a_process_dies_at_any_operation_on_the_cluster_state() {
     let meta = Cluster::new().await.connect();
     Ctl::start(meta.clone(), options()).await.expect("starts");
-    // The node, the config, and five for each new disk and two for the known one
-    assert_eq!(meta.ops(), 14);
+    // The node, and five for each new disk and two for the known one
+    assert_eq!(meta.ops(), 13);
     for (n, point) in steps(meta.ops()) {
         let mut cluster = Cluster::new().await;
         let meta = cluster.connect();

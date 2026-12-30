@@ -75,7 +75,8 @@ pub struct OxiaMeta {
 }
 
 impl OxiaMeta {
-    /// Connects to Oxia.
+    /// Connects to Oxia, and writes the default of every config that nobody has
+    /// set, so that people can see and change it.
     ///
     /// # Errors
     ///
@@ -91,6 +92,12 @@ impl OxiaMeta {
             .build()
             .await
             .map_err(store)?;
+        let key = AUTO_REGISTER_SHELVES;
+        match client.put(key.key(), key.encode_default()).expected_record_not_exists().await {
+            // Somebody has set it already
+            Ok(_) | Err(OxiaError::UnexpectedVersionId) => {}
+            Err(error) => return Err(store(error)),
+        }
         let claims = Rc::default();
         Ok(Self { client, identity, session_timeout: options.session_timeout, claims })
     }
@@ -304,16 +311,6 @@ impl Meta for OxiaMeta {
     async fn config<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error> {
         let found = self.get(&key.key()).await?;
         key.decode(found.as_ref().map(value))
-    }
-
-    async fn init(&self) -> Result<(), Error> {
-        let key = AUTO_REGISTER_SHELVES;
-        let put = self.client.put(key.key(), key.encode_default()).expected_record_not_exists();
-        match put.await {
-            // Somebody has set it already
-            Ok(_) | Err(OxiaError::UnexpectedVersionId) => Ok(()),
-            Err(error) => Err(store(error)),
-        }
     }
 
     async fn set_config<T: ConfigValue>(&self, key: ConfigKey<T>, value: T) -> Result<(), Error> {

@@ -320,11 +320,10 @@ pub(crate) async fn test_a_shelf_is_found_once_it_is_registered(cluster: &impl C
 pub(crate) async fn test_a_config_is_the_same_for_all(cluster: &impl Cluster) {
     let (first, second) = (cluster.join().await, cluster.join().await);
     assert!(second.config(AUTO_REGISTER_SHELVES).await.expect("has a default"));
-    first.init().await.expect("writes the default");
-    assert!(second.config(AUTO_REGISTER_SHELVES).await.expect("reads it"));
     for value in [false, true] {
         first.set_config(AUTO_REGISTER_SHELVES, value).await.expect("sets it");
-        second.init().await.expect("leaves it as it is");
+        // Whoever joins leaves it as it is
+        cluster.join().await;
         assert_eq!(second.config(AUTO_REGISTER_SHELVES).await.expect("reads it"), value);
     }
 }

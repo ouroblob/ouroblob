@@ -50,11 +50,17 @@ impl MemoryStore {
         Self::default()
     }
 
-    /// Connects a process to the store, with a session of its own.
+    /// Connects a process to the store, with a session of its own. Writes the
+    /// default of every config that nobody has set, even while the store is away.
     pub fn connect(&self) -> MemoryMeta {
         let mut state = self.lock();
         state.sessions += 1;
-        MemoryMeta { store: self.clone(), session: state.sessions }
+        let session = state.sessions;
+        let key = AUTO_REGISTER_SHELVES;
+        if state.value(&key.key()).is_none() {
+            state.put(key.key(), key.encode_default().into_bytes(), None);
+        }
+        MemoryMeta { store: self.clone(), session }
     }
 
     /// Makes every operation fail, or work again, as when the store can't be
@@ -222,16 +228,6 @@ impl Meta for MemoryMeta {
     async fn config<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error> {
         self.store.check()?;
         key.decode(self.store.lock().value(&key.key()))
-    }
-
-    async fn init(&self) -> Result<(), Error> {
-        self.store.check()?;
-        let mut state = self.store.lock();
-        let key = AUTO_REGISTER_SHELVES;
-        if state.value(&key.key()).is_none() {
-            state.put(key.key(), key.encode_default().into_bytes(), None);
-        }
-        Ok(())
     }
 
     async fn set_config<T: ConfigValue>(&self, key: ConfigKey<T>, value: T) -> Result<(), Error> {
