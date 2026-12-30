@@ -1,5 +1,8 @@
 use hyper::HeaderMap;
+use hyper::StatusCode;
 
+use crate::answer;
+use crate::answer::Answer;
 use crate::encoding::Query;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
@@ -26,8 +29,7 @@ pub(crate) fn check_headers(headers: &HeaderMap) -> Result<(), S3Error> {
             _ => name.starts_with("x-amz-grant-"),
         };
         if has_acl {
-            let message = "Access control lists are not supported.";
-            return Err(S3Error::new(Code::AccessControlListNotSupported, message));
+            return Err(no_access_control());
         }
         if name == "x-amz-storage-class" && value != "STANDARD" {
             return Err(S3Error::new(Code::InvalidStorageClass, "The only storage class is STANDARD."));
@@ -40,6 +42,20 @@ pub(crate) fn check_headers(headers: &HeaderMap) -> Result<(), S3Error> {
         }
     }
     Ok(())
+}
+
+/// Answers a request that sets the access control list of a bucket or an object: one
+/// that says what is true anyway is fine.
+pub(crate) fn put_access_control(headers: &HeaderMap) -> Result<Answer, S3Error> {
+    check_headers(headers)?;
+    if !headers.contains_key("x-amz-acl") {
+        return Err(no_access_control());
+    }
+    Ok(answer::empty(StatusCode::OK))
+}
+
+fn no_access_control() -> S3Error {
+    S3Error::new(Code::AccessControlListNotSupported, "Access control lists are not supported.")
 }
 
 /// Refuses a request if its query asks for something that isn't known: it may be about

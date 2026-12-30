@@ -47,6 +47,11 @@ impl<S: Store> Gateway<S> {
         if [Method::GET, Method::HEAD].contains(call.method) {
             return self.get_object(bucket, name, &call).await;
         }
+        if *call.method == Method::PUT && call.query.has("acl") {
+            unsupported::check_version(call.query)?;
+            self.store.object_head(bucket, name).await?;
+            return unsupported::put_access_control(call.headers);
+        }
         unsupported::check_query(call.query)?;
         match *call.method {
             Method::PUT if call.headers.contains_key(COPY_SOURCE) => {

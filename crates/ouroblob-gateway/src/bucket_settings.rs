@@ -9,6 +9,7 @@ use crate::encoding::Query;
 use crate::gateway::Call;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
+use crate::unsupported;
 use crate::xml::Xml;
 
 /// The query parameters that ask for something of a bucket that it can't have.
@@ -47,6 +48,7 @@ pub(crate) fn find(query: &Query) -> Option<&'static str> {
 pub(crate) fn answer(setting: &str, call: &Call<'_>) -> Result<Answer, S3Error> {
     match *call.method {
         Method::GET => get(setting, call.region),
+        Method::PUT if setting == "acl" => unsupported::put_access_control(call.headers),
         // It has none
         Method::DELETE if get(setting, "").is_err_and(|error| error.code != Code::NotImplemented) => {
             Ok(answer::empty(StatusCode::NO_CONTENT))
