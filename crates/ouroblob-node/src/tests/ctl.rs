@@ -649,6 +649,86 @@ async fn test_a_running_node_lets_go_of_a_shelf_that_was_removed() {
     }
 }
 
+/// Lets another node take the shelf 1 from the process.
+async fn take(store: &MemoryStore, process: &Process) -> MemoryMeta {
+    process.meta.end_session();
+    let other = store.connect();
+    other.claim_shelf(ShelfId::new(1), NodeId::new(2)).await.expect("is free");
+    sleep(SOON).await;
+    assert_eq!(ids(&process.ctl), [2]);
+    other
+}
+
+/// Checks that the shelf 1 is in use, but gets no volumes.
+async fn assert_failing(store: &MemoryStore, process: &Process) {
+    assert_eq!(ids(&process.ctl), [1, 2]);
+    assert_eq!(reserve(&process.ctl, &mut Vec::new(), 3), [2, 2, 2]);
+    // Another measurement doesn't change that
+    for _ in 0..2 {
+        assert_eq!(measured(process, 0).status, ShelfStatus::Failing);
+        assert_reported(store, 1, ShelfStatus::Failing, 1 << 40);
+        sleep(MEASURED).await;
+    }
+}
+
+#[compio_sim::test]
+async fn test_a_disk_that_failed_gets_no_volumes_when_its_shelf_comes_back() {
+    for only_measured in [false, true] {
+        let store = MemoryStore::new();
+        let process = run(&store, &[1, 2]).await;
+        simulated_disk().fail_at(1, EIO, OpFilter::any().under("/disk1"));
+        if only_measured {
+            sleep(MEASURED).await;
+        } else {
+            assert!(process.ctl.shelves()[0].new_volume().await.is_err(), "the disk fails");
+        }
+        let other = take(&store, &process).await;
+        other.end_session();
+        sleep(MEASURED).await;
+        assert_failing(&store, &process).await;
+
+        // Another disk in its place is fine
+        let _other = take(&store, &process).await;
+        compio::fs::rename("/disk1", format!("/old{only_measured}")).await.expect("moves it");
+        plug_as(1, 9).await;
+        sleep(MEASURED).await;
+        assert_eq!(ids(&process.ctl), [3, 2]);
+        assert_eq!(reserve(&process.ctl, &mut Vec::new(), 1), [3]);
+        process.task.cancel().await;
+        for dir in ["/disk1", "/disk2"] {
+            compio::fs::rename(dir, format!("{dir}{only_measured}")).await.expect("moves it");
+        }
+    }
+}
+
+#[compio_sim::test]
+async fn test_a_disk_that_fails_after_its_shelf_was_taken_gets_no_volumes_later() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1, 2]).await;
+    let volume = process.ctl.shelves()[0].new_volume().await.expect("creates it");
+    let other = take(&store, &process).await;
+    other.end_session();
+    sleep(MEASURED).await;
+    // Not while somebody writes to it
+    assert_eq!(ids(&process.ctl), [2]);
+    let error = only_problem(&process.ctl).1;
+    assert!(matches!(*error, Error::Shelf(ouroblob_shelf::Error::Locked { .. })), "{error}");
+    simulated_disk().fail_at(1, EIO, OpFilter::any().under("/disk1"));
+    assert!(volume.close().await.is_err(), "the disk fails");
+    sleep(SOON).await;
+    assert_failing(&store, &process).await;
+}
+
+#[compio_sim::test]
+async fn test_a_disk_that_fails_while_its_shelf_is_opened_gets_no_volumes() {
+    let store = MemoryStore::new();
+    simulated_disk().fail_at(1, EIO, OpFilter::any().under("/disk1/probe"));
+    let process = run(&store, &[1, 2]).await;
+    assert_eq!(ids(&process.ctl).len(), 1);
+    sleep(SOON).await;
+    assert_failing(&store, &process).await;
+}
+
 #[compio_sim::test]
 async fn test_a_disk_that_hangs_at_the_start_doesnt_hold_up_the_others() {
     let store = MemoryStore::new();
