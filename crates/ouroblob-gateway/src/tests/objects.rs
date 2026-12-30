@@ -11,7 +11,7 @@ async fn test_an_object_comes_back_with_its_headers() {
     let client = client().await;
     let headers = [
         ("content-type", "text/plain"),
-        ("content-encoding", "aws-chunked,gzip"),
+        ("content-encoding", "aws-chunked, deflate, gzip"),
         ("cache-control", "no-cache"),
         ("x-amz-meta-name", "é"),
         ("x-amz-checksum-crc32", "y/Q5Jg=="),
@@ -26,7 +26,7 @@ async fn test_an_object_comes_back_with_its_headers() {
         assert_eq!(answer.body, if method == "GET" { "123456789" } else { "" });
         assert_eq!(answer.header("etag"), put.header("etag"));
         assert_eq!(answer.header("content-type"), Some("text/plain"));
-        assert_eq!(answer.header("content-encoding"), Some("gzip"));
+        assert_eq!(answer.header("content-encoding"), Some("deflate, gzip"));
         assert_eq!(answer.header("cache-control"), Some("no-cache"));
         assert_eq!(answer.header("x-amz-meta-name"), Some("é"));
         assert!(answer.header("last-modified").is_some());

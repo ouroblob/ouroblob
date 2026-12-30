@@ -41,8 +41,8 @@ pub(crate) fn writer_options(headers: &HeaderMap) -> Result<WriterOptions, S3Err
     }
     // This says how the request is sent, and nothing about the object
     if let Some(encoding) = kept.remove("content-encoding") {
-        let encodings = encoding.split(',').map(str::trim).filter(|encoding| *encoding != "aws-chunked");
-        let encoding = encodings.collect::<Vec<_>>().join(",");
+        let encodings = encoding.split(',').filter(|encoding| encoding.trim() != "aws-chunked");
+        let encoding = encodings.collect::<Vec<_>>().join(",").trim().to_owned();
         if !encoding.is_empty() {
             kept.insert("content-encoding".to_owned(), encoding);
         }
