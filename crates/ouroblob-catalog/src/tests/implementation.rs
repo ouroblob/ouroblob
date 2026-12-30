@@ -92,3 +92,7 @@ mod faults;
 /// With uploads in memory.
 #[path = "interrupted.rs"]
 mod interrupted;
+
+/// With buckets in memory.
+#[path = "buckets.rs"]
+mod buckets;
