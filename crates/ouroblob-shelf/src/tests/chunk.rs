@@ -66,3 +66,15 @@ fn test_check_blocks() {
         assert!(check_blocks(&data, &crcs[..missing]).is_err(), "{missing} bytes of CRCs");
     }
 }
+
+#[test]
+fn test_append_crc_is_the_crc_of_both() {
+    let data: Vec<u8> = (0..3 * BLOCK as u32 + 5).map(|i| (i.wrapping_mul(i) >> 7) as u8).collect();
+    for before in [0, 1, BLOCK, BLOCK + 77, 2 * BLOCK] {
+        for len in [1, 100, BLOCK - 1, BLOCK] {
+            let (all, block) = data[..before + len].split_at(before);
+            let crc = append_crc(crc32c::crc32c(all), crc32c::crc32c(block), len);
+            assert_eq!(crc, crc32c::crc32c(&data[..before + len]), "{len} bytes after {before}");
+        }
+    }
+}
