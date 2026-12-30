@@ -9,6 +9,9 @@ pub enum Error {
     /// There is no such object, also after asking again.
     #[error("the archive has no {0}")]
     NotFound(String),
+    /// What is in the archive is not what was written there.
+    #[error("the archive is damaged at {0}")]
+    Damaged(String),
     /// The server doesn't want to do that, and wouldn't if it were asked again.
     #[error("the archive refuses it with {status} {code}: {message}")]
     Refused {
