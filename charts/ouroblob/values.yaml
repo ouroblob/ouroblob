@@ -16,7 +16,7 @@ node:
   # Takes volumes that are directories of a larger disk, as in kind. Only to try it out.
   allowUnmounted: false
   # Whether each chunk is on disk before it is confirmed. If not, a machine that loses its
-  # power can lose the last seconds, of which other nodes have copies.
+  # power can lose the last 5 seconds or a little more, of which other nodes have copies.
   sync: false
   # Where the nodes are, so that copies can be in different zones. The gateway reads from
   # nodes in the same zone if it can.

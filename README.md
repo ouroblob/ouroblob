@@ -74,7 +74,7 @@ internal_advertise = "node-1:7001"    # what they connect to: the name of the ma
 sync = false                          # whether each chunk is on disk before it is confirmed
 ```
 
-Without `sync`, a node confirms a chunk once the system has it, which writes it to the disk a little later. A node that crashes loses nothing then, but a machine that loses its power can lose what it has confirmed in the last seconds, about half a minute. The other copies still have that, so it is only lost if their machines lose power at the same time, too.
+Without `sync`, a node confirms a chunk once the system has it, and puts all of them on the disk every 5 seconds. A node that crashes loses nothing then, but a machine that loses its power can lose what it has confirmed in the last seconds: about 5, and the time that the disk takes for it. The other copies still have that, so it is only lost if their machines lose power at the same time, too.
 
 In a container, pass the folder with `-v /ouroblob:/ouroblob:rslave`, so that the node sees disks that are mounted later.
 
