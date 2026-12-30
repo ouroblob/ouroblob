@@ -201,7 +201,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         let nodes: Vec<_> = self.view().nodes.iter().filter(is_fit).cloned().collect();
         let mut places = Vec::new();
         while places.len() < scheme.volumes() {
-            places.push(node_pick(&nodes, &places, None)?);
+            places.push(node_pick(&nodes, &places, None, self.options.group_volume)?);
         }
         Some(places)
     }

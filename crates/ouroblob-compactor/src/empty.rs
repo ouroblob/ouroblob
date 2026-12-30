@@ -39,7 +39,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         let used: Vec<_> =
             others.iter().filter_map(|offset| view.shelves.get(&offset.shelf).copied()).collect();
         let here = view.shelves.get(&from.shelf).copied();
-        let node = node_pick(&view.nodes, &used, here).ok_or(Error::NoRoom)?;
+        let node = node_pick(&view.nodes, &used, here, chunk.length).ok_or(Error::NoRoom)?;
 
         let data = self.chunk_fetch(&chunk).await?;
         let started = Stopwatch::start();

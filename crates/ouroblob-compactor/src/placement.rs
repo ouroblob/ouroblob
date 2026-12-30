@@ -13,14 +13,19 @@ pub(crate) fn free_bytes(node: &Node) -> u64 {
     writable.map(|disks| disks.free_bytes).sum()
 }
 
-/// Picks a node for one more copy of what has copies on `used`, or nothing if none has
+/// Picks a node for `bytes` more, of what has copies on `used`, or nothing if none has
 /// room. It takes `preferred` if it can, and then a node in a zone with as few copies as
 /// possible, and there the one with the most room.
-pub(crate) fn node_pick(nodes: &[Node], used: &[NodeId], preferred: Option<NodeId>) -> Option<NodeId> {
+pub(crate) fn node_pick(
+    nodes: &[Node],
+    used: &[NodeId],
+    preferred: Option<NodeId>,
+    bytes: u64,
+) -> Option<NodeId> {
     let in_zone =
         |zone: &str| nodes.iter().filter(|node| used.contains(&node.id) && node.record.zone == zone).count();
     let usable = nodes.iter().filter(|node| {
-        !used.contains(&node.id) && !node.record.data_address.is_empty() && free_bytes(node) > RESERVE
+        !used.contains(&node.id) && !node.record.data_address.is_empty() && free_bytes(node) > RESERVE + bytes
     });
     let rank = |node: &&Node| {
         (Some(node.id) != preferred, in_zone(&node.record.zone), Reverse(free_bytes(node)), node.id)

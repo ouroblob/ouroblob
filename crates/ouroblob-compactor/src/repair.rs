@@ -61,7 +61,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             kept.iter().filter_map(|offset| view.shelves.get(&offset.shelf).copied()).collect();
         let (mut added, mut data) = (Vec::new(), None);
         while kept.len() + added.len() < replicas {
-            let Some(node) = node_pick(&view.nodes, &used, None) else { break };
+            let Some(node) = node_pick(&view.nodes, &used, None, chunk.length) else { break };
             let data = match &data {
                 Some(data) => Bytes::clone(data),
                 None => data.insert(self.chunk_fetch(chunk).await?).clone(),

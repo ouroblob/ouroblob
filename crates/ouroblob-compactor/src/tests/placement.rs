@@ -14,7 +14,7 @@ fn node(id: u64, zone: &str, free_gib: u64) -> Node {
 
 fn pick(nodes: &[Node], used: &[u64], preferred: Option<u64>) -> Option<u64> {
     let used: Vec<_> = used.iter().copied().map(NodeId::new).collect();
-    node_pick(nodes, &used, preferred.map(NodeId::new)).map(NodeId::get)
+    node_pick(nodes, &used, preferred.map(NodeId::new), 0).map(NodeId::get)
 }
 
 #[test]
