@@ -1,15 +1,19 @@
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use futures_channel::mpsc::UnboundedSender;
 use futures_channel::oneshot;
 use futures_util::future::FutureExt;
 use futures_util::future::Shared;
+use grpc_compio::Code;
 use grpc_compio::Status;
 use ouroblob_proto::WriteRequest;
 use ouroblob_shelf::Error;
 use ouroblob_shelf::Reservation;
+use ouroblob_shelf::Shelf;
 use ouroblob_types::Offset;
+use ouroblob_types::ShelfId;
 
 use crate::closer::Closer;
 use crate::open_volume::OpenVolume;
@@ -17,8 +21,7 @@ use crate::open_volume::OpenVolume;
 /// Asks the node for a volume, and is where the answer goes.
 pub(crate) type VolumeRequest = oneshot::Sender<Result<Reservation, ouroblob_node::Error>>;
 
-/// How many volumes may fail before a client is told. The node picks another disk for the
-/// next one, if there is one that works.
+/// How many volumes may fail a chunk before its client is told.
 const ATTEMPTS: u32 = 2;
 
 /// Writes the chunks of all streams of a slot to one volume, and gets the next one
@@ -30,6 +33,10 @@ pub(crate) struct SlotWriter {
     volume: RefCell<Option<Rc<OpenVolume>>>,
     /// Tells when the next volume is there, while it is being opened.
     opening: RefCell<Option<Opening>>,
+    /// The shelves that the node has.
+    shelves: RefCell<HashSet<ShelfId>>,
+    /// Those that it had, and has let go of.
+    gone: RefCell<HashSet<ShelfId>>,
     /// None once the slot stops.
     closer: RefCell<Option<Closer>>,
 }
@@ -38,8 +45,23 @@ type Opening = Shared<oneshot::Receiver<Result<(), Status>>>;
 
 impl SlotWriter {
     pub(crate) fn new(node: UnboundedSender<VolumeRequest>) -> Rc<Self> {
-        let closer = RefCell::new(Some(Closer::new()));
-        Rc::new(Self { node, volume: RefCell::default(), opening: RefCell::default(), closer })
+        Rc::new(Self {
+            node,
+            volume: RefCell::default(),
+            opening: RefCell::default(),
+            shelves: RefCell::default(),
+            gone: RefCell::default(),
+            closer: RefCell::new(Some(Closer::new())),
+        })
+    }
+
+    /// Writes nothing more to the shelves that the node had, unless they are among these.
+    pub(crate) fn set_shelves(&self, shelves: &[Shelf]) {
+        let shelves: HashSet<_> = shelves.iter().map(|shelf| shelf.info().id).collect();
+        let mut gone = self.gone.borrow_mut();
+        gone.extend(self.shelves.replace(shelves.clone()));
+        gone.retain(|shelf| !shelves.contains(shelf));
+        self.volume.borrow_mut().take_if(|volume| gone.contains(&volume.shelf()));
     }
 
     /// Closes all volumes, once nobody writes any more.
@@ -116,25 +138,29 @@ impl SlotWriter {
     }
 
     async fn open(&self) -> Result<OpenVolume, Status> {
-        let mut failures = 0;
-        let volume = loop {
-            let (request, answer) = oneshot::channel();
-            self.node.unbounded_send(request).map_err(|_| stopping())?;
-            let reservation = answer.await.map_err(|_| stopping())?;
-            let reservation = reservation.map_err(|error| Status::resource_exhausted(error.to_string()))?;
-            match reservation.volume_create().await {
-                Ok(volume) => break volume,
-                Err(error) => {
-                    tracing::error!(%error, "can't create a volume");
-                    failures += 1;
-                    if failures == ATTEMPTS {
-                        return Err(Status::unavailable(error.to_string()));
-                    }
-                }
-            }
-        };
+        let opened = self.open_once().await;
+        match &opened {
+            // The disk failed, so the node picks another one now if it has one
+            Err(status) if status.code() == Code::Unavailable => self.open_once().await,
+            _ => opened,
+        }
+    }
+
+    async fn open_once(&self) -> Result<OpenVolume, Status> {
+        let (request, answer) = oneshot::channel();
+        self.node.unbounded_send(request).map_err(|_| stopping())?;
+        let reservation = answer.await.map_err(|_| stopping())?;
+        let reservation = reservation.map_err(|error| Status::resource_exhausted(error.to_string()))?;
+        let shelf = reservation.shelf().info().id;
+        let volume = reservation.volume_create().await.map_err(|error| {
+            tracing::error!(%error, "can\x27t create a volume");
+            Status::unavailable(error.to_string())
+        })?;
+        if self.gone.borrow().contains(&shelf) {
+            return Err(Status::unavailable(format!("shelf {shelf} went away")));
+        }
         let volumes = self.closer.borrow().as_ref().map(Closer::volumes);
-        Ok(OpenVolume::new(volume, volumes.ok_or_else(stopping)?))
+        Ok(OpenVolume::new(shelf, volume, volumes.ok_or_else(stopping)?))
     }
 }
 

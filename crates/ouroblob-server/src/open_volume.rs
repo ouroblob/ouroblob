@@ -5,6 +5,7 @@ use ouroblob_proto::WriteRequest;
 use ouroblob_shelf::Error;
 use ouroblob_shelf::Volume;
 use ouroblob_types::Offset;
+use ouroblob_types::ShelfId;
 
 /// About the most that a volume gets.
 const FULL: u64 = 256 << 20;
@@ -14,6 +15,7 @@ const NEARLY_FULL: u64 = 192 << 20;
 /// A volume that takes the chunks of a slot. It is closed once nobody uses it any more.
 #[derive(Debug)]
 pub(crate) struct OpenVolume {
+    shelf: ShelfId,
     /// It is there until this is dropped.
     volume: Option<Volume>,
     /// Where it goes then.
@@ -23,8 +25,13 @@ pub(crate) struct OpenVolume {
 }
 
 impl OpenVolume {
-    pub(crate) fn new(volume: Volume, closer: UnboundedSender<Volume>) -> Self {
-        Self { volume: Some(volume), closer, waiting: Cell::default() }
+    pub(crate) fn new(shelf: ShelfId, volume: Volume, closer: UnboundedSender<Volume>) -> Self {
+        Self { shelf, volume: Some(volume), closer, waiting: Cell::default() }
+    }
+
+    /// Returns the shelf that has it.
+    pub(crate) fn shelf(&self) -> ShelfId {
+        self.shelf
     }
 
     fn volume(&self) -> &Volume {
