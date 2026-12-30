@@ -69,7 +69,7 @@ async fn test_no_record_stops_who_reads_it() {
             let _ = encoding::decode_shelf_online(key, value);
             let _ = encoding::read::node(key, value);
             let _ = encoding::read::node_stats(key, value);
-            let _ = encoding::read::shelf_stats(key, value);
+            let _ = encoding::decode_shelf_stats(key, value);
             let _ = BUCKET_REPLICAS.decode(Some(value));
             let _ = AUTO_REGISTER_SHELVES.decode(Some(value));
             let _ = encoding::decode_nodes(value);

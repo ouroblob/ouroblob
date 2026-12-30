@@ -8,6 +8,7 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 use prost::Message;
 
+use crate::CompactorStats;
 use crate::DiskStats;
 use crate::Error;
 use crate::NewShelf;
@@ -101,6 +102,18 @@ struct ShelfOnlineStats {
     free_bytes: u64,
     #[prost(uint64, tag = "4")]
     volumes: u64,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct Compaction {
+    #[prost(uint64, tag = "1")]
+    checked_ms: u64,
+    #[prost(uint64, tag = "2")]
+    chunks_short: u64,
+    #[prost(uint64, tag = "3")]
+    chunks_failed: u64,
+    #[prost(uint64, tag = "4")]
+    records_unread: u64,
 }
 
 /// Declares the stored numbers of an enum. 0 means that it is not set.
@@ -248,6 +261,35 @@ pub(crate) fn encode_shelf_stats(stats: ShelfStats) -> Vec<u8> {
     .encode_to_vec()
 }
 
+pub(crate) fn encode_compactor_stats(stats: CompactorStats) -> Vec<u8> {
+    let CompactorStats { checked_ms, chunks_short, chunks_failed, records_unread } = stats;
+    Compaction { checked_ms, chunks_short, chunks_failed, records_unread }.encode_to_vec()
+}
+
+pub(crate) fn decode_compactor_stats(key: &str, value: &[u8]) -> Result<CompactorStats, Error> {
+    let Compaction { checked_ms, chunks_short, chunks_failed, records_unread } = read_record(key, value)?;
+    Ok(CompactorStats { checked_ms, chunks_short, chunks_failed, records_unread })
+}
+
+pub(crate) fn decode_shelf_stats(key: &str, value: &[u8]) -> Result<ShelfStats, Error> {
+    let stats: ShelfOnlineStats = read_record(key, value)?;
+    Ok(ShelfStats {
+        status: StatusValue::read(key, stats.status)?,
+        total_bytes: stats.total_bytes,
+        free_bytes: stats.free_bytes,
+        volumes: stats.volumes,
+    })
+}
+
+/// Reads how each shelf is that a node has.
+pub(crate) fn decode_shelves_stats(records: &[StoredRecord]) -> Result<Vec<(ShelfId, ShelfStats)>, Error> {
+    let stats = records.iter().filter_map(|record| {
+        let shelf = record.key.strip_suffix(":stats").and_then(key::online_shelf)?;
+        Some((shelf, record))
+    });
+    stats.map(|(shelf, record)| Ok((shelf, decode_shelf_stats(&record.key, &record.value)?))).collect()
+}
+
 /// Some records as they are, to remember them as one. This is never stored.
 #[derive(Clone, PartialEq, Message)]
 struct RecordList {
@@ -312,16 +354,6 @@ pub(crate) mod read {
             }
         };
         Ok(NodeStats { ssd: room(stats.ssd), hdd: room(stats.hdd) })
-    }
-
-    pub(crate) fn shelf_stats(key: &str, value: &[u8]) -> Result<ShelfStats, Error> {
-        let stats: ShelfOnlineStats = read_record(key, value)?;
-        Ok(ShelfStats {
-            status: StatusValue::read(key, stats.status)?,
-            total_bytes: stats.total_bytes,
-            free_bytes: stats.free_bytes,
-            volumes: stats.volumes,
-        })
     }
 }
 

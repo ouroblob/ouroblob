@@ -74,7 +74,7 @@ impl Cluster for OxiaCluster {
         let (of_node, of_shelf) = (self.stats_of(&node).await, self.stats_of(&shelf).await);
         (
             of_node.map(|found| encoding::read::node_stats(&node, value(&found)).expect("stats")),
-            of_shelf.map(|found| encoding::read::shelf_stats(&shelf, value(&found)).expect("stats")),
+            of_shelf.map(|found| encoding::decode_shelf_stats(&shelf, value(&found)).expect("stats")),
         )
     }
 

@@ -62,6 +62,9 @@ fn test_the_bytes_of_the_records_do_not_change() {
         encode_node_stats(node_stats()),
         b"\x0a\x08\x08\x03\x10\x01\x18\x09\x20\x08\x12\x08\x08\x02\x10\x01\x18\x09\x20\x08"
     );
+    let stats = CompactorStats { checked_ms: 1, chunks_short: 2, chunks_failed: 3, records_unread: 4 };
+    assert_eq!(encode_compactor_stats(stats), b"\x08\x01\x10\x02\x18\x03\x20\x04");
+    assert_eq!(decode_compactor_stats(KEY, &encode_compactor_stats(stats)).expect("reads it"), stats);
     assert_eq!(encode_shelf_stats(shelf_stats(ShelfStatus::Full)), b"\x08\x02\x10\x09\x18\x08\x20\x07");
 }
 
@@ -82,7 +85,7 @@ fn test_records_are_read_as_they_were_written() {
     assert_eq!(read::node_stats(KEY, &stats).expect("stats"), node_stats());
     for status in [ShelfStatus::Online, ShelfStatus::Full, ShelfStatus::Failing] {
         let stats = shelf_stats(status);
-        assert_eq!(read::shelf_stats(KEY, &encode_shelf_stats(stats)).expect("stats"), stats);
+        assert_eq!(decode_shelf_stats(KEY, &encode_shelf_stats(stats)).expect("stats"), stats);
     }
     let online = encode_shelf_online(NodeId::new(3));
     assert_eq!(decode_shelf_online(KEY, &online).expect("a node id"), NodeId::new(3));
@@ -102,7 +105,7 @@ fn test_enum_values_that_are_unknown_or_not_set_are_refused() {
 
     let refused = |status| {
         let stats = ShelfOnlineStats { status, ..ShelfOnlineStats::default() };
-        reason(read::shelf_stats(KEY, &stats.encode_to_vec()).expect_err("a bad one"))
+        reason(decode_shelf_stats(KEY, &stats.encode_to_vec()).expect_err("a bad one"))
     };
     assert_eq!(refused(0), "shelf status is not set");
     assert_eq!(refused(4), "unknown shelf status 4");

@@ -86,6 +86,19 @@ pub struct DiskStats {
     pub free_bytes: u64,
 }
 
+/// What the compactor has found out about the copies of all data.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CompactorStats {
+    /// When it last looked at all of them, in milliseconds since 1970.
+    pub checked_ms: u64,
+    /// How many chunks have fewer copies than they should, as there are too few nodes with room.
+    pub chunks_short: u64,
+    /// How many chunks could not be repaired, such as those that nobody can read.
+    pub chunks_failed: u64,
+    /// How many records could not be read, so that nobody looks after their data.
+    pub records_unread: u64,
+}
+
 /// How a shelf is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShelfStats {

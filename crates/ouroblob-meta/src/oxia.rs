@@ -21,6 +21,7 @@ use ouroblob_types::Uuid;
 use crate::CLUSTER_FORMAT;
 use crate::Claim;
 use crate::Cluster;
+use crate::CompactorStats;
 use crate::ConfigKey;
 use crate::ConfigValue;
 use crate::Error;
@@ -442,6 +443,12 @@ impl Meta for OxiaMeta {
         self.claim(key::COMPACTOR, Vec::new()).await?.map_err(|_| Error::CompactorClaimed)
     }
 
+    async fn compactor_report(&self, stats: CompactorStats) -> Result<(), Error> {
+        let value = encoding::encode_compactor_stats(stats);
+        self.client.put(key::COMPACTOR_STATS, value).await.map_err(store)?;
+        Ok(())
+    }
+
     async fn config_get<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error> {
         let found = self.get_cached(&key.key()).await?;
         key.decode(found.as_deref())
@@ -487,6 +494,17 @@ impl Cluster for OxiaMeta {
     async fn shelf_list(&self) -> Result<Vec<(ShelfId, NodeId)>, Error> {
         let records = self.record_scan(key::SHELVES_ONLINE, key::SHELVES_ONLINE_END, usize::MAX).await?;
         encoding::decode_shelves_online(&records)
+    }
+
+    async fn shelf_stats_list(&self) -> Result<Vec<(ShelfId, ShelfStats)>, Error> {
+        let records = self.record_scan(key::SHELVES_ONLINE, key::SHELVES_ONLINE_END, usize::MAX).await?;
+        encoding::decode_shelves_stats(&records)
+    }
+
+    async fn compactor_stats(&self) -> Result<Option<CompactorStats>, Error> {
+        let key = key::COMPACTOR_STATS;
+        let found = self.record_get(key).await?;
+        found.map(|found| encoding::decode_compactor_stats(key, &found.value)).transpose()
     }
 }
 

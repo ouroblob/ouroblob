@@ -8,6 +8,7 @@ use compio::time::sleep;
 use compio_sim::rand::below;
 use compio_sim::rand::chance;
 use ouroblob_meta::Claim;
+use ouroblob_meta::CompactorStats;
 use ouroblob_meta::ConfigKey;
 use ouroblob_meta::ConfigValue;
 use ouroblob_meta::Error;
@@ -175,6 +176,10 @@ impl Meta for RemoteMeta {
 
     async fn compactor_claim(&self) -> Result<Claim, Error> {
         self.ask(self.meta.compactor_claim()).await
+    }
+
+    async fn compactor_report(&self, stats: CompactorStats) -> Result<(), Error> {
+        self.ask(self.meta.compactor_report(stats)).await
     }
 
     async fn config_get<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error> {

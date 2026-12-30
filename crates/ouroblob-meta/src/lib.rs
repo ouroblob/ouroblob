@@ -41,6 +41,7 @@ pub use meta_cache::MetaCache;
 pub use oxia::OxiaMeta;
 #[cfg(not(compio_sim))]
 pub use oxia::OxiaOptions;
+pub use record::CompactorStats;
 pub use record::DiskStats;
 pub use record::NewShelf;
 pub use record::NodeRecord;
