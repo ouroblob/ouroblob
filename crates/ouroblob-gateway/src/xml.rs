@@ -14,6 +14,11 @@ impl Xml {
         xml.0
     }
 
+    /// Writes a document with only text.
+    pub(crate) fn text_document(root: &str, text: &str) -> String {
+        Self::document(root, |xml| xml.escape(text))
+    }
+
     /// Writes a document without a namespace, as errors are.
     pub(crate) fn plain_document(root: &str, fill: impl FnOnce(&mut Self)) -> String {
         let mut xml = Self::start();
@@ -38,7 +43,16 @@ impl Xml {
 
     /// Writes an element with text in it.
     pub(crate) fn text(&mut self, name: &str, text: impl Display) {
-        self.element(name, |xml| write!(Escaped(&mut xml.0), "{text}").expect("a string takes everything"));
+        self.element(name, |xml| xml.escape(text));
+    }
+
+    /// Writes an element with others in it, and with attributes in its start.
+    pub(crate) fn element_with(&mut self, name: &str, attributes: &str, fill: impl FnOnce(&mut Self)) {
+        self.nest(&format!("{name} {attributes}"), name, fill);
+    }
+
+    fn escape(&mut self, text: impl Display) {
+        write!(Escaped(&mut self.0), "{text}").expect("a string takes everything");
     }
 }
 

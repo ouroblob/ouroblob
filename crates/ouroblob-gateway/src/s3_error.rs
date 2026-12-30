@@ -40,7 +40,6 @@ pub(crate) enum Code {
     NoSuchCORSConfiguration,
     NoSuchKey,
     NoSuchLifecycleConfiguration,
-    NoSuchObjectLockConfiguration,
     NoSuchPublicAccessBlockConfiguration,
     NoSuchTagSet,
     NoSuchUpload,
@@ -70,7 +69,6 @@ impl Code {
             | Self::NoSuchCORSConfiguration
             | Self::NoSuchKey
             | Self::NoSuchLifecycleConfiguration
-            | Self::NoSuchObjectLockConfiguration
             | Self::NoSuchPublicAccessBlockConfiguration
             | Self::NoSuchTagSet
             | Self::NoSuchUpload

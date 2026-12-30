@@ -1,9 +1,9 @@
 //! The S3 interface of ouroblob: an HTTP server, on top of any [`Store`].
-
 mod address;
 mod answer;
 mod auth;
 mod body;
+mod bucket_settings;
 mod buckets;
 mod checksum;
 mod chunks;

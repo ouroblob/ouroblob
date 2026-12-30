@@ -6,6 +6,7 @@ use hyper::header::LOCATION;
 use crate::Store;
 use crate::answer;
 use crate::answer::Answer;
+use crate::bucket_settings;
 use crate::clock::iso8601;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
@@ -17,7 +18,7 @@ use crate::xml_request;
 use crate::xml_request::CreateBucketConfiguration;
 
 /// Who owns everything, as there is nobody else.
-const OWNER: &str = "ouroblob";
+pub(crate) const OWNER: &str = "ouroblob";
 
 /// Writes who owns something.
 pub(crate) fn owner(xml: &mut Xml) {
@@ -62,6 +63,10 @@ impl<S: Store> Gateway<S> {
 
     /// Answers a request that is about a bucket.
     pub(crate) async fn bucket_call(&self, bucket: &str, call: Call<'_>) -> Result<Answer, S3Error> {
+        if let Some(setting) = bucket_settings::find(call.query) {
+            self.store.bucket_get(bucket).await?;
+            return bucket_settings::answer(setting, &call);
+        }
         match *call.method {
             Method::PUT => self.create_bucket(bucket, call).await,
             Method::HEAD => {
