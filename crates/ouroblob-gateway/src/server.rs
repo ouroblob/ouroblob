@@ -1,25 +1,127 @@
 use std::convert::Infallible;
+use std::fmt;
+use std::future::pending;
+use std::io;
 use std::net::SocketAddr;
-use std::net::TcpListener;
 use std::num::NonZeroUsize;
+use std::pin::Pin;
+use std::pin::pin;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+use std::task::Context;
+use std::task::Poll;
+use std::task::ready;
 use std::thread;
+use std::time::Duration;
 
+use compio::io::compat::AsyncStream;
+use compio::net::TcpListener;
+use compio::net::TcpSocket;
+use compio::net::TcpStream;
+use compio::runtime::JoinHandle;
 use compio::runtime::Runtime;
+use cyper_core::CompioTimer;
 use futures_channel::oneshot;
+use futures_util::AsyncBufRead;
+use futures_util::AsyncWrite;
 use futures_util::FutureExt;
+use futures_util::StreamExt;
+use futures_util::future::Either;
+use futures_util::future::Shared;
+use futures_util::future::select;
+use futures_util::stream::FuturesUnordered;
+use hyper::rt::Read;
+use hyper::rt::ReadBufCursor;
+use hyper::rt::Write;
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use rustix::net::Shutdown;
+use rustix::net::shutdown;
 
-use crate::Error;
-use crate::ServerOptions;
 use crate::Store;
 use crate::StoreError;
 use crate::background::Background;
+use crate::background::Running;
 use crate::gateway::Gateway;
 use crate::gateway::Settings;
 use crate::steady_store::SteadyStore;
-use crate::worker;
-use crate::worker::Connections;
-use crate::worker::Stop;
+
+/// How the server runs.
+#[derive(Clone, Debug)]
+pub struct ServerOptions {
+    /// Where it listens. Port 0 is any that is free.
+    pub address: SocketAddr,
+    /// Who may use it. All of them have full rights.
+    pub keys: Vec<AccessKey>,
+    /// The domain whose subdomains are the buckets, such as `s3.example.com` for
+    /// `bucket.s3.example.com`. The path can have the bucket all the same.
+    pub domain: Option<String>,
+    /// The region that clients are told. If not given, each hears the one that it signs
+    /// its requests for. Any is fine there.
+    pub region: Option<String>,
+    /// How many threads serve requests. If not given, one for each core.
+    pub threads: Option<NonZeroUsize>,
+    /// How many connections it has at most, of all threads together. More are closed
+    /// at once.
+    pub max_connections: usize,
+}
+
+impl ServerOptions {
+    /// Listens at `address` for those who have one of the keys.
+    pub fn new(address: SocketAddr, keys: Vec<AccessKey>) -> Self {
+        Self { address, keys, domain: None, region: None, threads: None, max_connections: 4096 }
+    }
+}
+
+/// What a client signs its requests with.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AccessKey {
+    /// Its public name.
+    pub access_key: String,
+    /// The secret that only the client and the server know.
+    pub secret_key: String,
+}
+
+impl fmt::Debug for AccessKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccessKey").field("access_key", &self.access_key).finish_non_exhaustive()
+    }
+}
+
+/// Why the server can't start.
+#[must_use]
+#[non_exhaustive]
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// It can't listen at the address.
+    #[error("can't listen at {address}")]
+    Listen {
+        /// The address.
+        address: SocketAddr,
+        /// Why not.
+        source: io::Error,
+    },
+    /// A thread to serve requests can't be made.
+    #[error("can't start a thread to serve requests")]
+    Thread(#[source] io::Error),
+    /// The store can't be opened: this is what it said.
+    #[error("can't open the store: {0}")]
+    Store(String),
+    /// A thread ended before it could serve requests, as after a panic.
+    #[error("a thread to serve requests has ended")]
+    ThreadEnded,
+}
+
+impl From<StoreError> for Error {
+    fn from(error: StoreError) -> Self {
+        Self::Store(match std::error::Error::source(&error) {
+            Some(source) => format!("{error}: {source}"),
+            None => error.to_string(),
+        })
+    }
+}
 
 /// The HTTP server. It runs on threads of its own. If it is dropped, it stops as with
 /// [`stop`](Self::stop), but nobody hears when it is done.
@@ -42,7 +144,7 @@ impl Server {
         open: impl AsyncFn() -> Result<S, StoreError> + Send + Sync + 'static,
     ) -> Result<Self, Error> {
         // Otherwise the port would be shared with another server that runs already
-        TcpListener::bind(options.address)
+        std::net::TcpListener::bind(options.address)
             .map_err(|source| Error::Listen { address: options.address, source })?;
         let threads = options.threads.or_else(|| thread::available_parallelism().ok());
         let connections = Connections::new(options.max_connections);
@@ -99,9 +201,9 @@ fn run_thread<S: Store>(
     runtime.block_on(async {
         let start = async {
             let store = open().await?;
-            let listen = |source| Error::Listen { address, source };
-            let listener = worker::listen(address).await.map_err(listen)?;
-            let address = listener.local_addr().map_err(listen)?;
+            let failed = |source| Error::Listen { address, source };
+            let listener = listen(address).await.map_err(failed)?;
+            let address = listener.local_addr().map_err(failed)?;
             Ok((listener, address, store))
         };
         match start.await {
@@ -109,12 +211,212 @@ fn run_thread<S: Store>(
                 if ready.send(Ok(address)).is_ok() {
                     let (background, running) = Background::new();
                     let gateway = Gateway::new(SteadyStore::new(store, background), settings);
-                    worker::run(listener, gateway, connections, stop, running).await;
+                    run(listener, gateway, connections, stop, running).await;
                 }
             }
             Err(error) => drop(ready.send(Err(error))),
         }
     });
+}
+
+/// How many connections the kernel keeps until they are accepted.
+const BACKLOG: i32 = 1024;
+/// How long a client may take for the headers of a request, and be idle before.
+const HEADERS_WITHIN: Duration = Duration::from_secs(60);
+/// How long a client may take no data of an answer.
+const WRITE_PATIENCE: Duration = Duration::from_secs(60);
+/// The most room for the headers of a request.
+const MAX_HEADERS: usize = 64 << 10;
+/// How long requests may still take once the server stops.
+const GRACE: Duration = Duration::from_secs(10);
+/// How long the changes may still take after that whose clients have gone.
+const GRACE_OF_CHANGES: Duration = Duration::from_secs(5);
+/// How long to wait when no connection can be accepted, as without free files.
+const ACCEPT_AGAIN: Duration = Duration::from_millis(100);
+
+/// Is done once the server stops.
+pub(crate) type Stop = Shared<oneshot::Receiver<Infallible>>;
+
+/// Counts the connections of all threads.
+#[derive(Clone, Debug)]
+pub(crate) struct Connections {
+    open: Arc<AtomicUsize>,
+    max: usize,
+}
+
+impl Connections {
+    pub(crate) fn new(max: usize) -> Self {
+        Self { open: Arc::default(), max }
+    }
+
+    /// Counts one more until the result is dropped, unless there are too many.
+    fn add(&self) -> Option<Connection> {
+        let connection = Connection(self.open.clone());
+        (self.open.fetch_add(1, Ordering::Relaxed) < self.max).then_some(connection)
+    }
+}
+
+struct Connection(Arc<AtomicUsize>);
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Listens at an address where other threads of the process may listen too.
+pub(crate) async fn listen(address: SocketAddr) -> io::Result<TcpListener> {
+    let socket = if address.is_ipv4() { TcpSocket::new_v4().await? } else { TcpSocket::new_v6().await? };
+    socket.set_reuseaddr(true)?;
+    socket.set_reuseport(true)?;
+    socket.bind(address).await?;
+    socket.listen(BACKLOG).await
+}
+
+/// Serves connections until the server stops, and those that are left a bit longer.
+pub(crate) async fn run<S: Store>(
+    listener: TcpListener,
+    gateway: Gateway<S>,
+    connections: Connections,
+    mut stop: Stop,
+    mut running: Running,
+) {
+    let gateway = Rc::new(gateway);
+    let mut tasks = FuturesUnordered::new();
+    loop {
+        let accepted = async {
+            match select(pin!(listener.accept()), pin!(watch(&mut tasks))).await {
+                Either::Left((accepted, _)) => accepted,
+                Either::Right((never, _)) => match never {},
+            }
+        };
+        let stream = match select(&mut stop, pin!(accepted)).await {
+            Either::Left(_) => break,
+            Either::Right((Ok((stream, _)), _)) => stream,
+            Either::Right((Err(error), _)) => {
+                tracing::warn!(%error, "can't accept a connection");
+                compio::time::sleep(ACCEPT_AGAIN).await;
+                continue;
+            }
+        };
+        match connections.add() {
+            Some(connection) => {
+                let served = serve(stream, gateway.clone(), stop.clone()).map(|()| drop(connection));
+                tasks.push(compio::runtime::spawn(served));
+            }
+            None => tracing::warn!("too many connections: one is closed"),
+        }
+    }
+    // Closing it isn't enough: the kernel keeps it for a moment, for the last accept
+    if let Err(error) = shutdown(&listener, Shutdown::Both) {
+        tracing::warn!(%error, "can't stop to listen");
+    }
+    while let Some(ended) = tasks.next().await {
+        log_panic(&ended);
+    }
+    // No request can start another change now
+    drop(gateway);
+    if compio::time::timeout(GRACE_OF_CHANGES, running.next()).await.is_err() {
+        tracing::warn!("a change didn't end in time, and is cut off");
+    }
+}
+
+/// Takes the results of the tasks that end, and goes on forever.
+async fn watch(tasks: &mut FuturesUnordered<JoinHandle<()>>) -> Infallible {
+    while let Some(ended) = tasks.next().await {
+        log_panic(&ended);
+    }
+    pending().await
+}
+
+fn log_panic<E>(ended: &Result<(), E>) {
+    if ended.is_err() {
+        tracing::error!("a panic ended a connection");
+    }
+}
+
+async fn serve<S: Store>(stream: TcpStream, gateway: Rc<Gateway<S>>, stop: Stop) {
+    let _ = stream.set_nodelay(true);
+    let service = service_fn(async |request| Ok::<_, Infallible>(gateway.answer(request).await));
+    let connection = http1::Builder::new()
+        .timer(CompioTimer)
+        .header_read_timeout(HEADERS_WITHIN)
+        .max_buf_size(MAX_HEADERS)
+        .serve_connection(Stream::new(stream, WRITE_PATIENCE), service);
+    let mut connection = pin!(connection);
+    let result = match select(connection.as_mut(), stop).await {
+        Either::Left((result, _)) => result,
+        Either::Right(_) => {
+            connection.as_mut().graceful_shutdown();
+            match compio::time::timeout(GRACE, connection).await {
+                Ok(result) => result,
+                Err(_) => return tracing::warn!("a request didn't end in time, and is cut off"),
+            }
+        }
+    };
+    if let Err(error) = result {
+        tracing::debug!(%error, "a connection failed");
+    }
+}
+
+/// How much is read or written at once.
+const BUFFER: usize = 64 << 10;
+
+/// A connection as hyper wants it. It fails when the client takes no data for too long.
+pub(crate) struct Stream {
+    stream: Pin<Box<AsyncStream<TcpStream>>>,
+    patience: Duration,
+    /// Runs while a write has to wait.
+    waiting: Option<Pin<Box<dyn Future<Output = ()>>>>,
+}
+
+impl Stream {
+    pub(crate) fn new(stream: TcpStream, patience: Duration) -> Self {
+        Self { stream: Box::pin(AsyncStream::with_capacity(BUFFER, stream)), patience, waiting: None }
+    }
+
+    /// Passes on what a write says, unless it has waited for too long.
+    fn unless_stuck<T>(&mut self, cx: &mut Context<'_>, written: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
+        if written.is_ready() {
+            self.waiting = None;
+            return written;
+        }
+        let patience = self.patience;
+        let waiting = self.waiting.get_or_insert_with(|| Box::pin(compio::time::sleep(patience)));
+        ready!(waiting.as_mut().poll(cx));
+        Poll::Ready(Err(io::ErrorKind::TimedOut.into()))
+    }
+}
+
+impl Read for Stream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        mut buffer: ReadBufCursor<'_>,
+    ) -> Poll<io::Result<()>> {
+        let data = ready!(self.stream.as_mut().poll_fill_buf(cx))?;
+        let length = data.len().min(buffer.remaining());
+        buffer.put_slice(&data[..length]);
+        self.stream.as_mut().consume(length);
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl Write for Stream {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
+        let written = self.stream.as_mut().poll_write(cx, data);
+        self.unless_stuck(cx, written)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let written = self.stream.as_mut().poll_flush(cx);
+        self.unless_stuck(cx, written)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let written = self.stream.as_mut().poll_close(cx);
+        self.unless_stuck(cx, written)
+    }
 }
 
 #[cfg(test)]
