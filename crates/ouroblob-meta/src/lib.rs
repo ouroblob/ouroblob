@@ -18,6 +18,7 @@ mod oxia;
 mod record;
 mod records;
 
+pub use clock::now_ms;
 pub use cluster::Cluster;
 pub use cluster::Node;
 pub use config::AUTO_REGISTER_SHELVES;
