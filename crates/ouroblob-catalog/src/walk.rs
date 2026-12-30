@@ -63,3 +63,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         Ok(parts)
     }
 }
+
+#[cfg(test)]
+#[path = "tests/walk.rs"]
+mod tests;

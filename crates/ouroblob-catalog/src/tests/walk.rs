@@ -1,0 +1,77 @@
+use ouroblob_meta::MemoryStore;
+
+use super::*;
+use crate::Condition;
+use crate::MemoryCatalog;
+use crate::NewPart;
+use crate::NewUpload;
+use crate::Read;
+use crate::catalog::tests::chunk;
+
+const BUCKET: &str = "photos";
+const NAME: &str = "cat.jpg";
+
+/// Makes a bucket with an object of two parts, and returns its upload.
+async fn object_of_parts(catalog: &MemoryCatalog) -> Uuid {
+    catalog.bucket_create(BUCKET).await.expect("creates it");
+    let upload = catalog.upload_create(BUCKET, NAME, NewUpload::default()).await.expect("starts it");
+    let mut parts = Vec::new();
+    for number in [1, 7] {
+        let part =
+            NewPart { etag: number.to_string(), chunks: vec![chunk(number.into())], ..NewPart::default() };
+        parts.push((number, part.etag.clone()));
+        catalog.part_commit(BUCKET, NAME, upload, number, part).await.expect("writes it");
+    }
+    let etag = "all".to_owned();
+    let made = catalog.upload_complete(BUCKET, NAME, upload, &parts, etag, None, Condition::None).await;
+    made.expect("completes it");
+    upload
+}
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_an_object_is_dropped_only_if_all_its_parts_are_gone() {
+    let catalog = MemoryCatalog::new(MemoryStore::new().connect());
+    let upload = object_of_parts(&catalog).await;
+    let is_there = async || catalog.object_get(BUCKET, NAME, Read::Fresh).await.expect("works").is_some();
+    let drop = async |min_age| catalog.object_drop_empty(BUCKET, NAME, min_age).await.expect("works");
+    assert!(!drop(Duration::ZERO).await, "it has its parts");
+    for number in [1, 7] {
+        assert!(!drop(Duration::ZERO).await && is_there().await, "it has some of its parts");
+        catalog.record_remove(&key::part(upload, number).expect("is fine")).await.expect("works");
+    }
+    assert!(!drop(Duration::from_secs(60)).await && is_there().await, "it is too young");
+    assert!(drop(Duration::ZERO).await && !is_there().await);
+    assert!(!drop(Duration::ZERO).await, "it is gone");
+}
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_all_parts_are_found_also_those_that_were_replaced() {
+    let catalog = MemoryCatalog::new(MemoryStore::new().connect());
+    assert_eq!(catalog.part_chunks(None, 10).await.expect("works"), []);
+    let done = object_of_parts(&catalog).await;
+    let open = catalog.upload_create(BUCKET, NAME, NewUpload::default()).await.expect("starts it");
+    let commit = async |etag: &str, chunks| {
+        let part = NewPart { etag: etag.into(), chunks, ..NewPart::default() };
+        catalog.part_commit(BUCKET, NAME, open, 3, part).await.expect("writes it");
+    };
+    commit("a", vec![chunk(3)]).await;
+    // Whoever has begun to complete it may go on, whatever is written later
+    catalog.part_seal(open, 3, "a").await.expect("it is there");
+    commit("b", vec![chunk(4), chunk(5)]).await;
+
+    let mut expected = vec![
+        (done, 1, vec![chunk(1)]),
+        (done, 7, vec![chunk(7)]),
+        (open, 3, vec![chunk(3), chunk(4), chunk(5)]),
+    ];
+    expected.sort_by_key(|(upload, number, _)| (*upload, *number));
+    assert_eq!(catalog.part_chunks(None, 10).await.expect("works"), expected);
+    let mut found: Vec<(Uuid, u32, Vec<Chunk>)> = Vec::new();
+    for _ in 0..3 {
+        let last = found.last().map(|(upload, number, _)| (*upload, *number));
+        found.extend(catalog.part_chunks(last, 1).await.expect("works"));
+    }
+    assert_eq!(found, expected);
+}
