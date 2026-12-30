@@ -41,7 +41,8 @@ const CLAIM_EVERY: Duration = Duration::from_secs(10);
 const RETRY_EVERY: Duration = Duration::from_secs(10);
 /// How often to measure a shelf.
 const MEASURE_EVERY: Duration = Duration::from_secs(30);
-/// How long that may take before the disk counts as failing.
+/// How long to wait for a disk that is measured, and for the cluster state when
+/// the node stops.
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Controls the shelves of a node: opens them, decides where new volumes go, and
@@ -97,11 +98,7 @@ impl<M: Meta> Ctl<M> {
     pub async fn start(meta: M, options: NodeOptions) -> Result<Self, Error> {
         let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let started_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
-        let slot = |shelf: &ShelfOptions| {
-            let error = Error::NotOpenYet { dir: shelf.dir.clone() };
-            Slot { uuid: None, shelf: Err(Arc::new(error)) }
-        };
-        let slots = RefCell::new(options.shelves.iter().map(slot).collect());
+        let slots = RefCell::new(closed(&options));
         let (reported, away) = (Cell::default(), Cell::default());
         let ctl = Self { meta, options, started_ms, slots, reported, away };
         ctl.meta.claim_node(ctl.options.id, ctl.record()).await?;
@@ -124,6 +121,23 @@ impl<M: Meta> Ctl<M> {
             Either::Left((error, _)) => error,
             // There are no shelves
             Either::Right((_, claims)) => claims.await,
+        }
+    }
+
+    /// Lets go of the shelves, and gives up all claims, so that the next process
+    /// can start at once. It is the last thing to do, when [`run`](Self::run) has
+    /// ended or was dropped, and nobody else has a clone of a shelf any more.
+    ///
+    /// # Errors
+    ///
+    /// When the cluster state can't be reached. The claims then go away as after a
+    /// crash.
+    pub async fn stop(&self) -> Result<(), Error> {
+        // The disks first, since others may take them as soon as the claims are gone
+        self.slots.replace(closed(&self.options));
+        match compio::time::timeout(PATIENCE, self.meta.close()).await {
+            Ok(closed) => Ok(closed?),
+            Err(_) => Err(Error::ClaimsStay),
         }
     }
 
@@ -390,6 +404,15 @@ impl<M: Meta> Ctl<M> {
             ..NodeRecord::default()
         }
     }
+}
+
+/// The slots of a node before it starts, and after it has stopped.
+fn closed(options: &NodeOptions) -> Vec<Slot> {
+    let slot = |shelf: &ShelfOptions| {
+        let error = Error::NotOpen { dir: shelf.dir.clone() };
+        Slot { uuid: None, shelf: Err(Arc::new(error)) }
+    };
+    options.shelves.iter().map(slot).collect()
 }
 
 #[cfg(all(test, compio_sim))]

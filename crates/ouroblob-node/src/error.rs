@@ -15,9 +15,9 @@ pub enum Error {
     /// The shelf can't be opened.
     #[error(transparent)]
     Shelf(#[from] ouroblob_shelf::Error),
-    /// The node hasn't tried it yet.
-    #[error("{} is not open yet", dir.display())]
-    NotOpenYet {
+    /// The node hasn't opened it yet, or has stopped.
+    #[error("{} is not open", dir.display())]
+    NotOpen {
         /// The directory of the shelf.
         dir: PathBuf,
     },
@@ -54,6 +54,9 @@ pub enum Error {
         /// The shelf.
         shelf: ShelfId,
     },
+    /// The cluster state didn't answer when the node stopped.
+    #[error("the cluster state doesn't answer, and keeps the claims until they time out")]
+    ClaimsStay,
     /// The disk of the shelf hangs, or is very slow.
     #[error("the disk of shelf {shelf} doesn't answer")]
     NoAnswer {
