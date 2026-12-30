@@ -34,6 +34,8 @@ use crate::known::Known;
 use crate::placement::node_pick;
 use crate::watched::Watched;
 
+/// How often to try with other nodes if one fails, or damages the new group.
+pub(crate) const ATTEMPTS: u32 = 3;
 /// How long a node gets no volumes of groups after it has damaged one.
 const DISTRUST: Duration = Duration::from_secs(24 * 60 * 60);
 /// How many records are changed at the same time.
@@ -77,8 +79,17 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             if sources.iter().map(|source| source.bytes).sum::<u64>() < full {
                 return Ok(());
             }
-            let Some(writer) = self.group_begin(scheme, &sources) else { return Ok(()) };
-            self.group_make(writer, &mut sources).await?;
+            let mut attempt = 1;
+            loop {
+                let Some(writer) = self.group_begin(scheme, &sources) else { return Ok(()) };
+                match self.group_make(writer, &mut sources).await {
+                    Err(error) if attempt < ATTEMPTS && error.is_of_node() => attempt += 1,
+                    result => {
+                        result?;
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -112,13 +123,18 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     }
 
     /// Makes one group of what the first sources have, and removes those that are done.
-    /// Returns whether all that they have was moved.
+    /// Returns whether all that they have was moved. After an error, all sources are still
+    /// there, and nodes that have failed are not taken again for a while.
     pub(crate) async fn group_make(
         &self,
         writer: GroupWriter<'_, Watched<N>>,
         sources: &mut VecDeque<Source>,
     ) -> Result<bool, Error> {
-        let result = self.group_write(writer, sources).await;
+        let mut done = Vec::new();
+        let result = self.group_write(writer, sources, &mut done).await;
+        if result.is_err() {
+            done.into_iter().rev().for_each(|(source, _)| sources.push_front(source));
+        }
         // Only what was just written is checked like that
         if let Err(Error::Damaged { volume, .. }) = &result
             && let Some(node) = self.view().shelves.get(&volume.shelf)
@@ -132,15 +148,15 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         &self,
         mut writer: GroupWriter<'_, Watched<N>>,
         sources: &mut VecDeque<Source>,
+        done: &mut Vec<(Source, Moves)>,
     ) -> Result<bool, Error> {
         let started = Stopwatch::start();
-        let (taken, mut moved, mut done) = (Taken::default(), Vec::new(), Vec::new());
+        let (taken, mut moved) = (Taken::default(), Vec::new());
         while let Some(source) = sources.front() {
             let Some(moves) = self.source_write(source, &taken, &mut writer, &mut moved).await? else {
                 break;
             };
-            done.push((source.volume, moves));
-            sources.pop_front();
+            done.extend(sources.pop_front().map(|source| (source, moves)));
         }
         if !moved.is_empty() {
             let group = writer.finish(&self.rate).await?;
@@ -159,8 +175,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             pin!(changes.buffer_unordered(CHANGES)).try_collect::<()>().await?;
         }
         let is_whole = done.iter().all(|(_, moves)| moves.is_whole);
-        for (volume, moves) in done {
-            self.source_done(volume, moves).await;
+        for (source, moves) in done {
+            self.source_done(source.volume, *moves).await;
         }
         Ok(is_whole)
     }
@@ -240,7 +256,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         // A node that others can't reach takes no whole volumes
         let is_fit =
             |node: &&Node| !node.record.replica_address.is_empty() && !distrusted.contains_key(&node.id);
-        let nodes: Vec<_> = self.view().nodes.iter().filter(is_fit).cloned().collect();
+        let nodes: Vec<_> = self.good_nodes().iter().filter(is_fit).cloned().collect();
         let mut places = Vec::new();
         while places.len() < scheme.volumes() {
             places.push(node_pick(&nodes, &places, None, volume)?);

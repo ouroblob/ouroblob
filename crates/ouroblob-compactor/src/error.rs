@@ -76,6 +76,11 @@ pub enum Error {
 }
 
 impl Error {
+    /// Whether another node may do it better.
+    pub(crate) fn is_of_node(&self) -> bool {
+        matches!(self, Self::Damaged { .. } | Self::Node(_))
+    }
+
     /// Whether it may work already in the next round.
     pub(crate) fn may_pass(&self) -> bool {
         matches!(self, Self::Catalog(_) | Self::Cluster(_) | Self::Node(_) | Self::Away(_) | Self::Group(_))

@@ -15,11 +15,9 @@ use ouroblob_types::ShelfId;
 use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
+use crate::group_make::ATTEMPTS;
 use crate::group_source::Source;
 use crate::walk::Aim;
-
-/// How often to try with other nodes if one damages the new group.
-const ATTEMPTS: u32 = 3;
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Writes anew what is used of the groups that have lost or damaged volumes, first of
@@ -78,7 +76,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         loop {
             match self.sources_move(sources.iter().cloned().collect()).await {
                 // It is another node the next time
-                Err(Error::Damaged { .. }) if attempt < ATTEMPTS => attempt += 1,
+                Err(error) if attempt < ATTEMPTS && error.is_of_node() => attempt += 1,
                 result => return result,
             }
         }
