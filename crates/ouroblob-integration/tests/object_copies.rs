@@ -24,6 +24,7 @@ use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
 use ouroblob_sdk::BufferBudget;
 use ouroblob_sdk::Client;
+use ouroblob_sdk::Error;
 use ouroblob_sdk::ReaderOptions;
 use ouroblob_sdk::WriterOptions;
 
@@ -152,4 +153,20 @@ async fn test_all_wait_for_their_turn_when_the_disks_are_slow() {
     for number in 0..16 {
         assert_eq!(copies(&scene, &format!("a{number}")).await, [3]);
     }
+}
+
+#[compio_sim::test]
+async fn test_a_write_fails_soon_when_two_nodes_hang() {
+    let scene = ObjectScene::start(3, 3).await;
+    write(&scene.client, "first", 1000).await;
+    for node in &scene.nodes[..2] {
+        net::partition(Group::outside(), node.machine());
+    }
+    let start = Instant::now();
+    let writer = scene.client.object_writer(BUCKET, "a", WriterOptions::default()).await;
+    let mut writer = writer.expect("the store works");
+    writer.write(Bytes::from_static(b"a")).await.expect("it is not stored yet");
+    let error = writer.close("etag", None).await.expect_err("one node is not enough");
+    assert!(matches!(error, Error::NotStored { .. }), "{error}");
+    assert!(start.elapsed() < Duration::from_secs(12), "it took {:?}", start.elapsed());
 }
