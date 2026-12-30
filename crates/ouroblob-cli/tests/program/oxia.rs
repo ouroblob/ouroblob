@@ -1,6 +1,8 @@
 //! They need Docker, for an Oxia server.
 
+use std::fs::File;
 use std::net::TcpListener;
+use std::os::fd::OwnedFd;
 use std::path::Path;
 
 use ::oxia::OxiaClient;
@@ -10,6 +12,11 @@ use ouroblob_shelf::FileSystem;
 use ouroblob_shelf::Shelf;
 use ouroblob_test_oxia::address;
 use rustix::process::Signal;
+use rustix::pty::OpenptFlags;
+use rustix::pty::grantpt;
+use rustix::pty::openpt;
+use rustix::pty::ptsname;
+use rustix::pty::unlockpt;
 
 use crate::client::Client;
 use crate::client::assert_stopped;
@@ -24,8 +31,12 @@ fn start(id: u64, dir: &Path) -> Node {
 
 /// Starts a node, in the only namespace of a standalone server.
 fn start_with(id: u64, dir: &Path, more: &str) -> Node {
+    Node::start(&config(id, dir, more))
+}
+
+fn config(id: u64, dir: &Path, more: &str) -> String {
     let oxia = format!("{{ address = \"{}\", namespace = \"default\" }}", address());
-    Node::start(&format!("id = {id}\noxia = {oxia}\ndir = {dir:?}\n{more}\n"))
+    format!("id = {id}\noxia = {oxia}\ndir = {dir:?}\n{more}\n")
 }
 
 /// Which of the keys are in Oxia.
@@ -184,13 +195,39 @@ fn test_two_nodes_with_the_same_id() {
     assert_eq!(second.exit().code(), Some(1));
 }
 
+/// A terminal that closes when this is dropped.
+struct Terminal(OwnedFd);
+
+impl Terminal {
+    fn open() -> Self {
+        let terminal =
+            openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC).expect("opens it");
+        grantpt(&terminal).expect("may use it");
+        unlockpt(&terminal).expect("may use it");
+        Self(terminal)
+    }
+
+    /// What a program in it has.
+    fn inside(&self) -> File {
+        let name = ptsname(&self.0, Vec::new()).expect("it has a name").into_string().expect("text");
+        File::open(name).expect("opens it")
+    }
+}
+
 #[compio::test]
 async fn test_a_closed_terminal_leaves_no_claim() {
     let client = OxiaClient::builder().service_address(address()).build().await.expect("connects");
-    let mut node = start(5, Path::new("/missing"));
+    let terminal = Terminal::open();
+    let mut program = program();
+    program.stdin(terminal.inside());
+    let mut node = Node::start_as(program, &config(5, Path::new("/missing"), "allow_unmounted = true"));
     node.wait_for("the node runs");
     let keys = ["node:online:00000000000000000005"];
     assert_eq!(present(&client, keys).await, [true]);
+    // Somebody has changed the config
+    node.signal(Signal::HUP);
+    node.wait_for("has the keys, secrets and certificates");
+    drop(terminal);
     node.signal(Signal::HUP);
     node.wait_for("stop, as a signal says");
     // Both the shell and the kernel can send one
