@@ -57,3 +57,16 @@ meta_tests! {
     #[cfg_attr(compio_sim, compio_sim::test)]
     #[cfg_attr(not(compio_sim), compio::test)]
 }
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_a_process_that_lost_its_session_must_claim_again() {
+    let owner = MemoryStore::new().connect();
+    let node = NodeId::new(1);
+    owner.claim_node(node, NodeRecord::default()).await.expect("claims it");
+    owner.end_session();
+    let result = owner.report_node(node, NodeStats::default()).await;
+    assert!(matches!(result, Err(Error::NotClaimed { .. })), "{result:?}");
+    owner.claim_node(node, NodeRecord::default()).await.expect("claims it again");
+    owner.report_node(node, NodeStats::default()).await.expect("has it again");
+}

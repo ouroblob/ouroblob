@@ -9,6 +9,9 @@ use super::*;
 use crate::meta::tests::Cluster;
 use crate::meta::tests::meta_tests;
 
+/// The shortest one that Oxia takes is 2 seconds.
+const SHORT_SESSION: Duration = Duration::from_secs(2);
+
 fn options() -> OxiaOptions {
     let address = env::var("OUROBLOB_TEST_OXIA").expect("OUROBLOB_TEST_OXIA is the address of a server");
     // The only namespace of a standalone server.
@@ -79,6 +82,58 @@ meta_tests! {
     OxiaCluster::connect().await,
     #[compio::test]
     #[ignore = "needs an Oxia server"]
+}
+
+async fn connect_with_short_session() -> OxiaMeta {
+    let options = OxiaOptions { session_timeout: SHORT_SESSION, ..options() };
+    OxiaMeta::connect(options).await.expect("connects")
+}
+
+/// Stops everything on this thread, and so the heartbeats, until the server
+/// has ended the sessions of all clients on it that have a short one.
+async fn outlive_short_sessions(cluster: &OxiaCluster, node: NodeId) {
+    let started = Instant::now();
+    while cluster.node(node).await.is_some() {
+        assert!(started.elapsed() < Duration::from_secs(60), "the session didn't end");
+        std::thread::sleep(SHORT_SESSION * 2);
+    }
+}
+
+#[compio::test]
+#[ignore = "needs an Oxia server"]
+async fn test_a_process_whose_session_expired_must_claim_again() {
+    let cluster = OxiaCluster::connect().await;
+    let owner = connect_with_short_session().await;
+    let node = NodeId::new(cluster.unique());
+    let shelf = ShelfId::new(cluster.unique());
+    owner.claim_node(node, NodeRecord::default()).await.expect("claims it");
+    owner.claim_shelf(shelf, node).await.expect("claims it");
+    outlive_short_sessions(&cluster, node).await;
+
+    let result = owner.report_node(node, NodeStats::default()).await;
+    assert!(matches!(result, Err(Error::NotClaimed { .. })), "{result:?}");
+    assert_eq!(cluster.node(node).await, None);
+    owner.claim_node(node, NodeRecord::default()).await.expect("claims it again");
+    owner.claim_shelf(shelf, node).await.expect("claims it again");
+    owner.report_node(node, NodeStats::default()).await.expect("has it again");
+}
+
+#[compio::test]
+#[ignore = "needs an Oxia server"]
+async fn test_a_process_whose_session_expired_leaves_the_new_owner_alone() {
+    let cluster = OxiaCluster::connect().await;
+    let (old, new) = (connect_with_short_session().await, cluster.join().await);
+    let node = NodeId::new(cluster.unique());
+    old.claim_node(node, NodeRecord::default()).await.expect("claims it");
+    outlive_short_sessions(&cluster, node).await;
+
+    let record = NodeRecord { version: "new".into(), ..NodeRecord::default() };
+    new.claim_node(node, record.clone()).await.expect("the node is free");
+    let result = old.report_node(node, NodeStats::default()).await;
+    assert!(matches!(result, Err(Error::NotClaimed { .. })), "{result:?}");
+    let result = old.claim_node(node, NodeRecord::default()).await;
+    assert!(matches!(result, Err(Error::NodeClaimed { .. })), "{result:?}");
+    assert_eq!(cluster.node(node).await, Some(record));
 }
 
 #[compio::test]
