@@ -21,6 +21,16 @@ pub async fn plug(dir: &str, uuid: u128) -> io::Result<()> {
     File::open("/").await?.sync_all().await
 }
 
+/// Takes the disk at `dir` away, until it is plugged in again.
+///
+/// # Errors
+///
+/// When the simulated disk fails.
+pub async fn unplug(dir: &str) -> io::Result<()> {
+    compio::fs::remove_file(format!("{dir}.uuid")).await?;
+    File::open("/").await?.sync_all().await
+}
+
 /// The options of a node that has these directories as shelves.
 pub fn node_options(id: u64, shelves: &[(&str, Disk)]) -> NodeOptions {
     let shelf = |(dir, disk): &(&str, Disk)| ShelfOptions { dir: dir.into(), disk: *disk };
