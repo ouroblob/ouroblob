@@ -140,22 +140,23 @@ impl<K: Cluster> Nodes<K> {
         Ok(())
     }
 
-    /// Picks a node for one more copy of a chunk that has copies on `used`.
+    /// Picks a node for one more copy of a chunk that has copies on some nodes, or will have.
+    /// It is none of those, and none that was `tried`.
     ///
     /// It takes one with the best health, and then one in a zone with as few copies as
     /// possible. Of those, one with more free space is more likely.
-    pub(crate) fn pick(&self, used: &[NodeId]) -> Option<NodeClient> {
+    pub(crate) fn pick(&self, copies: &[NodeId], tried: &[NodeId]) -> Option<NodeClient> {
         let list = self.list.borrow();
         let free_mib = |node: &Node| {
             let disks = node.stats.map(|stats| [stats.ssd, stats.hdd]);
             let writable = disks.into_iter().flatten().filter(|disks| disks.writable > 0);
             writable.map(|disks| disks.free_bytes >> 20).sum::<u64>()
         };
-        let mut used = used.to_vec();
+        let mut used = [copies, tried].concat();
         loop {
             let rank = |node: &Node| {
-                let copies = list.iter().filter(|other| used.contains(&other.id));
-                let in_zone = copies.filter(|other| other.record.zone == node.record.zone).count();
+                let others = list.iter().filter(|other| copies.contains(&other.id));
+                let in_zone = others.filter(|other| other.record.zone == node.record.zone).count();
                 (self.health(node.id), in_zone)
             };
             let usable = list.iter().filter(|node| {

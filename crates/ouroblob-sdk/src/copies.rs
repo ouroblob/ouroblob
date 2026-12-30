@@ -70,8 +70,8 @@ impl<K: Cluster> Copies<K> {
         }
         let needed = self.count / 2 + 1;
         let confirmed = || offsets.borrow().len();
-        // The nodes that were tried, and the streams that haven't answered yet
-        let (mut used, mut waiting) = (Vec::new(), Vec::new());
+        // The nodes that were tried, those that have it, and the streams that haven't answered yet
+        let (mut used, mut stored_on, mut waiting) = (Vec::new(), Vec::new(), Vec::<(u64, NodeId)>::new());
         let mut writes = FuturesUnordered::new();
         let mut reason = None;
         let mut stored = Some(stored);
@@ -95,7 +95,8 @@ impl<K: Cluster> Copies<K> {
                 let index = match open {
                     Some(index) => index,
                     None => {
-                        let Some(node) = self.nodes.pick(&used) else { break };
+                        let copies = stored_on.iter().copied().chain(waiting.iter().map(|(_, node)| *node));
+                        let Some(node) = self.nodes.pick(&copies.collect::<Vec<_>>(), &used) else { break };
                         // Unless it is needed, one that is expected not to answer is no help
                         let is_needed = confirmed() + waiting.len() < needed;
                         if !is_needed && self.nodes.health(node.id) == Health::Silent {
@@ -108,7 +109,7 @@ impl<K: Cluster> Copies<K> {
                 };
                 let (number, stream) = &streams[index];
                 used.push(stream.node);
-                waiting.push(*number);
+                waiting.push((*number, stream.node));
                 let (number, state) = (*number, stream.state.clone());
                 let (sender, receiver) = oneshot::channel();
                 if state.waiting.borrow().is_empty() {
@@ -130,24 +131,26 @@ impl<K: Cluster> Copies<K> {
                     Ok(next) => next,
                     Err(_) => {
                         let mut streams = self.streams.borrow_mut();
-                        for (_, stream) in streams.iter().filter(|(number, _)| waiting.contains(number)) {
-                            self.nodes.note_late(stream.node);
-                        }
+                        waiting.iter().for_each(|(_, node)| self.nodes.note_late(*node));
                         // It may still answer, if no other one can take its place
-                        let other = self.nodes.pick(&used);
+                        let other = self.nodes.pick(&stored_on, &used);
                         has_spare = other.is_some_and(|node| self.nodes.health(node.id) == Health::Good);
                         if has_spare {
                             // Its write fails now
-                            streams.retain(|(number, _)| !waiting.contains(number));
+                            streams.retain(|(number, _)| waiting.iter().all(|(other, _)| other != number));
                         }
                         continue;
                     }
                 }
             };
             let Some((number, result)) = next else { break };
-            waiting.retain(|other| *other != number);
+            let index = waiting.iter().position(|(other, _)| *other == number);
+            let (_, node) = waiting.remove(index.expect("each answers once"));
             match result {
-                Ok(offset) => offsets.borrow_mut().push(offset),
+                Ok(offset) => {
+                    offsets.borrow_mut().push(offset);
+                    stored_on.push(node);
+                }
                 Err(status) => reason = Some(status),
             }
             if confirmed() >= needed
