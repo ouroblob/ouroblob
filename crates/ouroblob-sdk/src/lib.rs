@@ -1,11 +1,12 @@
 //! Stores objects in ouroblob, and reads them.
-#![allow(dead_code, reason = "what uses it is still to come")]
 
 mod chunk_reader;
 mod chunk_source;
 mod chunk_writer;
 mod client;
 mod commit;
+#[cfg(not(compio_sim))]
+mod connect;
 mod copies;
 mod copy_reader;
 mod error;
@@ -23,6 +24,10 @@ mod uploads;
 
 pub use chunk_writer::MAX_WRITE_TIME;
 pub use client::Client;
+#[cfg(not(compio_sim))]
+pub use connect::ClientOptions;
+#[cfg(not(compio_sim))]
+pub use connect::OxiaClient;
 pub use error::Error;
 pub use object::Bucket;
 pub use object::Object;
