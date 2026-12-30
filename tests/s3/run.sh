@@ -49,11 +49,17 @@ wait_for() {
     fail "it took too long: $*"
 }
 
-# Finds a port that nobody uses. It isn't one of those that the system gives to clients
-free_port() {
-    local port
-    while port=$((20000 + RANDOM % 10000)) && (: < "/dev/tcp/127.0.0.1/$port") 2> /dev/null; do :; done
-    echo "$port"
+# Finds a port so that nobody listens there and at the next three. The system gives higher
+# ones to clients, so nobody takes them meanwhile
+free_ports() {
+    local port next
+    while port=$((10000 + RANDOM % 4990)); do
+        for next in 0 1 2 3; do
+            ! (: < "/dev/tcp/127.0.0.1/$((port + next))") 2> /dev/null || continue 2
+        done
+        echo "$port"
+        return
+    done
 }
 
 start_memory() {
@@ -75,7 +81,7 @@ id = $id
 oxia = { address = "$address", namespace = "default" }
 dir = "$work/node$id"
 allow_unmounted = true
-server = { listen = "127.0.0.1:$(free_port)", slots = 2 }
+server = { listen = "127.0.0.1:$((port + id))", slots = 2 }
 EOF
         "$target/debug/ouroblob" node "$work/node$id.toml" > "$logs/node$id" 2>&1 &
     done
@@ -93,7 +99,7 @@ EOF
     "$target/debug/ouroblob" gateway "$work/gateway.toml" > "$logs/gateway" 2>&1 &
 }
 
-port=$(free_port)
+port=$(free_ports)
 "start_$store"
 wait_for curl --fail --silent "http://127.0.0.1:$port/-/healthy"
 sed "s/PORT/$port/" s3tests.conf > "$work/s3tests.conf"
