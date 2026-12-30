@@ -128,7 +128,11 @@ impl<S: Store> Gateway<S> {
         if call.payload.size() > 0 {
             xml_request::read::<CreateBucketConfiguration>(call.payload).await?;
         }
-        self.store.bucket_create(bucket).await?;
+        match self.store.bucket_create(bucket).await {
+            // Only there, S3 takes this for a success
+            Err(StoreError::BucketExists) if call.region == "us-east-1" => {}
+            created => created?,
+        }
         let mut answer = answer::empty(StatusCode::OK);
         let location =
             HeaderValue::try_from(format!("/{bucket}")).expect("the name has only plain characters");
