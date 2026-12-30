@@ -104,3 +104,49 @@ async fn test_a_single_chunk_is_found_in_its_bytes() {
         }
     }
 }
+
+#[compio::test]
+async fn test_it_goes_on_with_the_batch_after_a_damaged_one() {
+    let (mut bytes, expected) = volume(&SIZES).await;
+    let starts: Vec<_> = (0..bytes.len() / 4096)
+        .map(|page| page * 4096)
+        .filter(|at| {
+            let parser = VolumeParser::new(SHELF, VolumeId::new(1), bytes.len() as u64);
+            parser.is_batch(*at as u64, &bytes[*at..at + 4096])
+        })
+        .collect();
+    // Each write that is waited for is one
+    assert_eq!(starts.len(), SIZES.len());
+    let damaged = expected[2].offset.position as usize;
+    bytes[damaged] ^= 1;
+    let mut parser = VolumeParser::new(SHELF, VolumeId::new(1), bytes.len() as u64);
+    parser.push(&bytes);
+    let mut found = Vec::new();
+    let error = loop {
+        match parser.next_chunk() {
+            Ok(chunk) => found.extend(chunk),
+            Err(error) => break error,
+        }
+    };
+    assert!(matches!(error, Error::Damaged { offset, .. } if offset == expected[2].offset), "{error}");
+    assert_eq!(parser.after(), None, "its header is damaged");
+    let next = *starts.iter().find(|start| **start > damaged).expect("there is one");
+    assert_eq!(parser.position(), damaged as u64);
+    parser.resume_at(next as u64);
+    parser.push(&bytes[next..]);
+    while let Some(chunk) = parser.next_chunk().expect("the rest is fine") {
+        found.push(chunk);
+    }
+    assert!(parser.is_done());
+    // If only its data is damaged, it is known where the next one starts
+    bytes[damaged] ^= 1;
+    bytes[damaged + 100] ^= 1;
+    parser.resume_at(damaged as u64);
+    parser.push(&bytes[damaged..]);
+    assert!(parser.next_chunk().is_err());
+    assert!(parser.after().is_some_and(|after| after.next_multiple_of(4096) == next as u64));
+
+    let left =
+        expected.into_iter().filter(|chunk| !(damaged..next).contains(&(chunk.offset.position as usize)));
+    assert_eq!(found, left.collect::<Vec<_>>());
+}
