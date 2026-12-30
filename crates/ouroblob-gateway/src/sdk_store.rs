@@ -4,7 +4,6 @@ use ouroblob_meta::Cluster;
 use ouroblob_sdk::Client;
 use ouroblob_sdk::ReaderOptions;
 use ouroblob_sdk::UploadOptions;
-use ouroblob_sdk::Uuid;
 
 use crate::Bucket;
 use crate::Condition;
@@ -130,9 +129,8 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
         after: Option<(&str, Option<&str>)>,
         limit: usize,
     ) -> Result<UploadList, StoreError> {
-        // Without an id, or a wrong one, all uploads of that name count as listed
-        let last = |id: Option<&str>| id.and_then(|id| id.parse().ok()).unwrap_or(Uuid::max());
-        let after = after.map(|(name, id)| (name, last(id)));
+        // With a wrong id, all uploads of that name count as listed
+        let after = after.map(|(name, id)| (name, id.and_then(|id| id.parse().ok())));
         let mut uploads = self.upload_list(bucket, prefix, after, limit.saturating_add(1)).await?;
         let more = uploads.len() > limit;
         uploads.truncate(limit);

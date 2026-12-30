@@ -174,8 +174,9 @@ pub trait Catalog: Groups {
     -> Result<Option<UploadRecord>, Error>;
 
     /// Returns up to `limit` uploads of the names that start with `prefix`, after
-    /// the upload `start_after`. The order is always the same, but where one name
-    /// starts with another, it isn't that of the names.
+    /// the upload `start_after`: a name and an id, or only a name to leave out all
+    /// uploads of it. The order is always the same, but where one name starts with
+    /// another, it isn't that of the names.
     ///
     /// # Errors
     ///
@@ -184,7 +185,7 @@ pub trait Catalog: Groups {
         &self,
         bucket: &str,
         prefix: &str,
-        start_after: Option<(&str, Uuid)>,
+        start_after: Option<(&str, Option<Uuid>)>,
         limit: usize,
     ) -> Result<Vec<Upload>, Error>;
 

@@ -65,7 +65,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     async fn uploads_repair(&self, walk: Walk<'_>) -> Result<(), Error> {
         let mut last: Option<Upload> = None;
         loop {
-            let after = last.as_ref().map(|upload| (upload.name.as_str(), upload.id));
+            let after = last.as_ref().map(|upload| (upload.name.as_str(), Some(upload.id)));
             let mut page = self.catalog.upload_list(walk.bucket, "", after, PAGE).await?;
             for upload in &page {
                 match self.upload_repair(walk, upload).await {

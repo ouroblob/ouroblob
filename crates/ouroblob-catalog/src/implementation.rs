@@ -102,7 +102,7 @@ impl<S: Meta + Records> Catalog for RecordCatalog<S> {
         &self,
         bucket: &str,
         prefix: &str,
-        start_after: Option<(&str, Uuid)>,
+        start_after: Option<(&str, Option<Uuid>)>,
         limit: usize,
     ) -> Result<Vec<Upload>, Error> {
         self.upload_list(bucket, prefix, start_after, limit).await

@@ -68,12 +68,21 @@ impl<S: Meta + Records> RecordCatalog<S> {
         &self,
         bucket: &str,
         prefix: &str,
-        start_after: Option<(&str, Uuid)>,
+        start_after: Option<(&str, Option<Uuid>)>,
         limit: usize,
     ) -> Result<Vec<Upload>, Error> {
         let mut pages = self.pages(&(key::uploads(bucket)? + &key::encode_name(prefix)));
+        let mut left_out = None;
         if let Some((name, id)) = start_after {
-            pages.skip_to(key::upload(&key::object(bucket, name)?, id) + "\0");
+            let object = key::object(bucket, name)?;
+            pages.skip_to(match id {
+                Some(id) => key::upload(&object, id) + "\0",
+                // Longer names come before its own uploads if they go on with less than a `:`
+                None => {
+                    left_out = Some(name);
+                    key::uploads(bucket)? + &key::encode_name(name)
+                }
+            });
         }
         let mut uploads = Vec::new();
         while uploads.len() < limit
@@ -84,6 +93,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 if let Some((name, id)) = key::parse_upload(bucket, key)
                     // The prefix may also match the `:` and the id
                     && name.starts_with(prefix)
+                    && Some(name.as_str()) != left_out
                     && found.completing.is_none()
                 {
                     uploads.push(Upload { name, id, record: found.record });

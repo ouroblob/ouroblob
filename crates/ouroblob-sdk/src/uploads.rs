@@ -79,8 +79,9 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
     }
 
     /// Lists up to `limit` uploads of the names that start with `prefix`, after the one
-    /// with the name and the id `start_after`. The order is always the same, but where
-    /// one name starts with another, it isn't that of the names.
+    /// with the name and the id `start_after`, or without an id after all of that name. The
+    /// order is always the same, but where one name starts with another, it isn't that of
+    /// the names.
     ///
     /// # Errors
     ///
@@ -89,7 +90,7 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
         &self,
         bucket: &str,
         prefix: &str,
-        start_after: Option<(&str, Uuid)>,
+        start_after: Option<(&str, Option<Uuid>)>,
         limit: usize,
     ) -> Result<Vec<UploadEntry>, Error> {
         let uploads = self.catalog.upload_list(bucket, prefix, start_after, limit).await?;

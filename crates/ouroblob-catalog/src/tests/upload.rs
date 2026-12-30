@@ -199,7 +199,7 @@ pub(crate) async fn test_uploads_are_listed_until_they_end(store: &impl Store) {
         started.push((name.to_owned(), start(&catalog, &bucket, name, &[(1, 1)]).await));
     }
     let list = async |prefix: &str, after: Option<&(String, Uuid)>, limit| {
-        let after = after.map(|(name, id)| (name.as_str(), *id));
+        let after = after.map(|(name, id)| (name.as_str(), Some(*id)));
         let uploads = catalog.upload_list(&bucket, prefix, after, limit).await.expect("lists them");
         uploads.into_iter().map(|upload| (upload.name, upload.id)).collect::<Vec<_>>()
     };
