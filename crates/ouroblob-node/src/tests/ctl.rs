@@ -1,4 +1,6 @@
+use std::io::Write;
 use std::rc::Rc;
+use std::sync::Mutex;
 
 use compio::runtime::JoinHandle;
 use compio::time::sleep;
@@ -678,6 +680,91 @@ async fn test_a_shelf_is_not_blamed_for_a_directory_that_is_gone() {
     cover(false).await;
     sleep(MEASURED + SOON).await;
     assert_eq!((ids(&process.ctl), writable(&store)), (vec![1, 2], 2));
+}
+
+/// What this thread logs, until it is dropped.
+struct Logs {
+    lines: Arc<Mutex<Vec<u8>>>,
+    _guard: tracing::subscriber::DefaultGuard,
+}
+
+struct Writer(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Writer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().expect("nobody panics").write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Logs {
+    /// Starts to note the warnings and errors.
+    fn new() -> Self {
+        let lines = Arc::<Mutex<Vec<u8>>>::default();
+        let writer = lines.clone();
+        let logs = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .without_time()
+            .with_writer(move || Writer(writer.clone()));
+        Self { lines, _guard: tracing::subscriber::set_default(logs.finish()) }
+    }
+
+    /// Returns the lines since the last time.
+    fn take(&self) -> Vec<String> {
+        let lines = std::mem::take(&mut *self.lines.lock().expect("nobody panics"));
+        String::from_utf8(lines).expect("text").lines().map(str::to_owned).collect()
+    }
+}
+
+fn assert_only_line(logs: &Logs, level: &str, text: &str) {
+    let lines = logs.take();
+    let [line] = &lines[..] else { panic!("{lines:?}") };
+    assert!(line.contains(level) && line.contains(text), "{line}");
+}
+
+#[compio_sim::test]
+async fn test_one_error_tells_that_something_is_mounted_over_all_shelves() {
+    let process = run(&MemoryStore::new(), &[1, 2, 3]).await;
+    let logs = Logs::new();
+    for seconds in [3, 25] {
+        sleep(Duration::from_secs(seconds)).await;
+        cover(true).await;
+        sleep(Duration::from_secs(100)).await;
+        assert_only_line(&logs, "ERROR", "all shelves are gone. Is something mounted over them?");
+        cover(false).await;
+        sleep(SOON * 2).await;
+        assert_eq!((ids(&process.ctl), logs.take().len()), (vec![1, 2, 3], 0));
+    }
+    // Just one of them is told by its name
+    unplug(1).await;
+    sleep(Duration::from_secs(100)).await;
+    assert_only_line(&logs, "ERROR", "/ouroblob/disk1 is gone");
+}
+
+#[compio_sim::test]
+async fn test_a_node_waits_for_its_first_disk() {
+    let logs = Logs::new();
+    let process = run_as_it_is(&MemoryStore::new()).await;
+    sleep(Duration::from_secs(100)).await;
+    assert_only_line(&logs, "WARN", "No such file or directory");
+    compio::fs::create_dir("/ouroblob").await.expect("creates it");
+    sleep(Duration::from_secs(100)).await;
+    assert_only_line(&logs, "WARN", "it is empty");
+    let list = OpFilter::any().under("/ouroblob").kinds([DiskOp::ReadDir]);
+    for nth in 1..=5 {
+        simulated_disk().fail_at(nth, EIO, list.clone());
+    }
+    sleep(SOON * 4).await;
+    assert_only_line(&logs, "WARN", "can't find any disks");
+    sleep(SOON * 2).await;
+    logs.take();
+    plug(1).await;
+    sleep(SOON).await;
+    assert_eq!((ids(&process.ctl), logs.take().len()), (vec![1], 0));
 }
 
 #[compio_sim::test]

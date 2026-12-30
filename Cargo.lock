@@ -2085,6 +2085,7 @@ dependencies = [
  "ouroblob-types",
  "thiserror 2.0.27",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
