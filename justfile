@@ -66,5 +66,19 @@ chart:
         helm template ouroblob charts/ouroblob --set "$values" > /dev/null
     done
 
+# Check that a tag such as v0.1.0 is the version of the program and of the chart.
+[positional-arguments]
+release-check tag:
+    #!/bin/sh
+    set -eu
+    program=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+    chart=$(sed -n 's/^version: //p' charts/ouroblob/Chart.yaml)
+    app=$(sed -n 's/^appVersion: //p' charts/ouroblob/Chart.yaml)
+    echo "tag $1, Cargo.toml $program, chart $chart with appVersion $app"
+    if [ "$1" != "v$program" ] || [ "$program" != "$chart" ] || [ "$program" != "$app" ]; then
+        echo "these are not the same version" >&2
+        exit 1
+    fi
+
 # Everything a change must pass before it lands. CI tries more seeds.
 check seeds="8": fmt-check lint chart test doc (sim-test seeds)
