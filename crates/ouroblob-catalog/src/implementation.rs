@@ -157,3 +157,7 @@ impl<S: Meta + Records> Catalog for RecordCatalog<S> {
         self.chunk_replace(owner, old, new).await
     }
 }
+
+#[cfg(test)]
+#[path = "tests/implementation.rs"]
+mod tests;

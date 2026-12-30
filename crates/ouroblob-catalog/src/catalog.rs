@@ -282,3 +282,7 @@ pub trait Catalog {
     /// When the store fails. It may be changed all the same.
     async fn chunk_replace(&self, owner: &ChunkOwner, old: &[Offset], new: &[Offset]) -> Result<bool, Error>;
 }
+
+#[cfg(test)]
+#[path = "tests/catalog.rs"]
+pub(crate) mod tests;
