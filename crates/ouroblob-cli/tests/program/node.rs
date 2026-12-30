@@ -29,7 +29,7 @@ fn test_without_a_terminal_there_is_no_logo() {
 
 #[test]
 fn test_a_signal_ends_it_while_it_waits_for_oxia() {
-    for signal in [Signal::TERM, Signal::INT, Signal::HUP] {
+    for signal in [Signal::TERM, Signal::INT] {
         // Nobody listens there
         let mut node = Node::start(&config("127.0.0.1:1"));
         node.wait_for("wait for the cluster state");

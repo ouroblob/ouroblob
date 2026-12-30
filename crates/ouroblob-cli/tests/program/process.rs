@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use std::fs;
 use std::io::BufRead;
 use std::io::BufReader;
+use std::path::PathBuf;
 use std::process::Child;
 use std::process::Command;
 use std::process::ExitStatus;
@@ -33,7 +34,8 @@ pub struct Node {
     child: Child,
     logs: Receiver<String>,
     lines: RefCell<Vec<String>>,
-    _config: TempDir,
+    /// It is in a directory that goes away with this.
+    config: (TempDir, PathBuf),
 }
 
 impl Node {
@@ -62,11 +64,16 @@ impl Node {
         let path = temp.path().join(format!("{what}.toml"));
         fs::write(&path, config).expect("writes the config");
         let mut child =
-            program.arg(what).arg(path).stderr(Stdio::piped()).spawn().expect("starts the program");
+            program.arg(what).arg(&path).stderr(Stdio::piped()).spawn().expect("starts the program");
         let stderr = BufReader::new(child.stderr.take().expect("it is piped"));
         let (sender, logs) = mpsc::channel();
         thread::spawn(move || stderr.lines().map_while(Result::ok).try_for_each(|line| sender.send(line)));
-        Self { child, logs, lines: RefCell::default(), _config: temp }
+        Self { child, logs, lines: RefCell::default(), config: (temp, path) }
+    }
+
+    /// Writes another config for the process that runs.
+    pub fn rewrite(&self, config: &str) {
+        fs::write(&self.config.1, config).expect("writes the config");
     }
 
     /// Waits for the next line of the logs that has `text` in it.

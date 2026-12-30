@@ -269,3 +269,26 @@ fn test_a_file_with_a_secret() {
     let secrets = read(&text).expect("reads it").trust().expect("it is right").secrets();
     assert_eq!(secrets.secret, Some("s".repeat(32)));
 }
+
+#[test]
+fn test_what_a_new_config_changes() {
+    let trust = read(&format!("{SMALLEST}{SECRET}")).expect("reads it").trust().expect("it is right");
+    let new = read(&format!("{SMALLEST}cluster.secret = \"{}\"\n", "n".repeat(32))).expect("reads it");
+    new.apply(&trust).expect("it can change");
+    assert_eq!(trust.secrets().secret, Some("n".repeat(32)));
+
+    let CertifiedKey { cert, signing_key } =
+        generate_simple_self_signed(["node-1".to_owned()]).expect("makes it");
+    let (cert, key) = (cert.pem(), signing_key.serialize_pem());
+    let tls = read(&format!(
+        "{SMALLEST}[cluster.tls]\nca = '''{cert}'''\ncertificate = '''{cert}'''\nkey = '''{key}'''"
+    ));
+    let tls = tls.expect("reads it");
+    let encrypted = tls.trust().expect("it is right");
+    tls.apply(&encrypted).expect("it stays encrypted");
+    for (config, trust) in [(&tls, &trust), (&new, &encrypted)] {
+        let error = config.apply(trust).expect_err("they would talk past each other").to_string();
+        assert_eq!(error, "TLS begins or ends only with a restart");
+    }
+    assert_eq!(trust.secrets().secret, Some("n".repeat(32)));
+}
