@@ -13,6 +13,7 @@ use super::*;
 use crate::ChunkOwner;
 use crate::Condition;
 use crate::Contents;
+use crate::Headers;
 use crate::NewObject;
 use crate::NewUpload;
 use crate::ObjectRecord;
@@ -303,4 +304,87 @@ pub(crate) async fn test_a_part_is_found_also_if_it_is_remembered_from_before_th
     let Contents::Parts { parts, .. } = made.contents else { panic!("it is from an upload") };
     let found = catalog.part_get(upload, &parts[0], Read::Cached).await.expect("reads it");
     assert_eq!(found.map(|found| found.part), Some(part(10)));
+}
+
+pub(crate) async fn test_tags_change_without_the_object_and_never_come_back(store: &impl Store) {
+    let tags = |value: &str| Headers::from([("key".to_owned(), value.to_owned())]);
+    for lost in LOST {
+        for case in ["alone", "tagged", "replaced", "deleted", "moved"] {
+            let (lossy, other) = (Lossy::new(store.records().await), store.join().await);
+            let catalog = RecordCatalog::new(lossy.clone());
+            let bucket = new_bucket(store, &other).await;
+            let missing = catalog.object_tag(&bucket, "a", tags("none")).await;
+            assert!(!missing.expect("the store works"));
+            other.object_commit(&bucket, "a", object(1), Condition::None).await.expect("writes it");
+            let get = async || other.object_get(&bucket, "a", Read::Fresh).await.expect("reads it");
+            let before = get().await.expect("it is there");
+
+            let (process, of) = (other.clone(), bucket.clone());
+            let id = other.bucket_known(&bucket).await.expect("it is there").id;
+            lossy.lose("object:", lost, async move {
+                match case {
+                    "tagged" => {
+                        let tagged = process.object_tag(&of, "a", tags("other")).await;
+                        assert!(tagged.expect("the store works"));
+                    }
+                    "replaced" => {
+                        let new = process.object_commit(&of, "a", object(2), Condition::None).await;
+                        assert_eq!(etag(new.expect("writes it")), text("1"));
+                    }
+                    "deleted" => {
+                        process.object_delete(&of, "a", None).await.expect("deletes it").expect("was there");
+                    }
+                    "moved" => {
+                        let owner = ChunkOwner::object(id, "a").expect("a good name");
+                        let (old, new) = (chunk(1).offsets, chunk(3).offsets);
+                        assert!(process.chunk_replace(&owner, &old, &new).await.expect("the store works"));
+                    }
+                    _ => {}
+                }
+            });
+            let tagged = catalog.object_tag(&bucket, "a", tags("own")).await;
+            match case {
+                "deleted" => assert!(matches!(tagged, Err(Error::Busy)), "{lost:?}: {tagged:?}"),
+                _ => assert!(tagged.expect("the store works")),
+            }
+            assert!(!lossy.is_waiting());
+            let after = get().await;
+            let Some(after) = after else {
+                assert_eq!(case, "deleted");
+                continue;
+            };
+            let expected = match case {
+                "tagged" => tags("other"),
+                "replaced" => object(2).tags,
+                _ => tags("own"),
+            };
+            assert_eq!(after.tags, expected, "{lost:?} {case}");
+            let untagged = ObjectRecord { tags: before.tags.clone(), tagged: None, ..after };
+            if ["alone", "tagged"].contains(&case) {
+                assert_eq!(untagged, before, "nothing else has changed");
+            }
+        }
+    }
+}
+
+pub(crate) async fn test_a_write_sees_an_object_whose_tags_change_as_the_same(store: &impl Store) {
+    let (writer, other) = (store.join().await, store.join().await);
+    let bucket = new_bucket(store, &writer).await;
+    writer.object_commit(&bucket, "a", object(0), Condition::None).await.expect("writes it");
+    let (tagger, of) = (other.clone(), bucket.clone());
+    let tagging = compio::runtime::spawn(async move {
+        for number in 0..100_u32 {
+            let tags = Headers::from([("number".to_owned(), number.to_string())]);
+            assert!(tagger.object_tag(&of, "a", tags).await.expect("the store works"));
+        }
+    });
+    let mut last = 0;
+    while !tagging.is_finished() || last < 20 {
+        let condition = last.to_string();
+        let commit = writer.object_commit(&bucket, "a", object(last + 1), Condition::IfMatch(&condition));
+        let replaced = commit.await.expect("nobody else writes the object");
+        assert_eq!(etag(replaced), Some(condition));
+        last += 1;
+    }
+    tagging.await.expect("no panic");
 }
