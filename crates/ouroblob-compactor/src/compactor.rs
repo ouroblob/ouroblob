@@ -16,6 +16,7 @@ use ouroblob_meta::Cluster;
 use ouroblob_meta::GROUP_DATA;
 use ouroblob_meta::GROUP_PARITY;
 use ouroblob_meta::Meta;
+use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 
 use crate::CompactorOptions;
@@ -49,6 +50,8 @@ pub struct Compactor<C, M, N> {
     pub(crate) saved: RefCell<HashMap<VolumeKey, Instant>>,
     /// When a group could not be made.
     group_failed: Cell<Option<Instant>>,
+    /// The nodes that have damaged a new volume of a group, and when.
+    pub(crate) distrusted: RefCell<HashMap<NodeId, Instant>>,
     pub(crate) shelves: Shelves,
     /// When the copies of all chunks were last looked at, and which shelves were gone.
     pub(crate) walked: RefCell<Option<(Instant, BTreeSet<ShelfId>)>>,
@@ -77,6 +80,7 @@ impl<C, M, N> Compactor<C, M, N> {
             known: KnownVolumes::default(),
             saved: RefCell::default(),
             group_failed: Cell::default(),
+            distrusted: RefCell::default(),
             shelves: Shelves::new(options.repair_after),
             walked: RefCell::default(),
             numbers: Cell::default(),
