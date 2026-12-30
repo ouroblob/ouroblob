@@ -397,3 +397,32 @@ async fn test_nothing_more_is_confirmed_on_a_shelf_that_the_store_has_forgotten(
         }
     }
 }
+
+#[compio_sim::test]
+async fn test_a_node_syncs_only_what_it_should() {
+    for (of_node, of_chunk) in [(false, false), (false, true), (true, false)] {
+        let node = ServerProcess::spawn_with(MemoryStore::new(), 1, of_node);
+        let client = node.client().await;
+        let count = || {
+            let volumes = OpFilter::any().under("/ouroblob/disk1/volumes");
+            Disk::from_machine(node.machine()).ops(&volumes.kinds([DiskOp::DataSync]))
+        };
+        let before = count();
+        let chunk = WriteRequest { sync: of_chunk, ..chunk() };
+        let mut acks = client.write(stream::iter([chunk])).await.expect("starts it").into_inner();
+        acks.message().await.expect("writes it").expect("an ack");
+        assert_eq!(count() > before, of_node || of_chunk);
+        machine::kill(node.machine());
+    }
+}
+
+#[compio_sim::test]
+async fn test_a_process_that_crashes_loses_nothing_without_a_sync() {
+    let node = ServerProcess::spawn_with(MemoryStore::new(), 2, false);
+    let acked = Acked::default();
+    for _ in 0..3 {
+        acked.write(&node.client().await, 20).await.expect("nothing fails");
+        node.kill();
+        acked.check(&node.client().await).await;
+    }
+}

@@ -41,8 +41,13 @@ struct State {
 }
 
 impl ServerProcess {
-    /// Starts it with solid state disks at `/ouroblob/disk1` and so on.
+    /// Starts it with solid state disks at `/ouroblob/disk1` and so on. It syncs each chunk.
     pub fn spawn(store: MemoryStore, disks: u32) -> Self {
+        Self::spawn_with(store, disks, true)
+    }
+
+    /// Like [`spawn`](Self::spawn), but says whether it syncs each chunk.
+    pub fn spawn_with(store: MemoryStore, disks: u32, sync: bool) -> Self {
         let state = Rc::<RefCell<State>>::default();
         let shared = state.clone();
         let main = move || {
@@ -50,7 +55,7 @@ impl ServerProcess {
             if let Some(session) = shared.take().session {
                 session.end_session();
             }
-            run(store.connect(), disks, shared.clone())
+            run(store.connect(), disks, sync, shared.clone())
         };
         Self { process: Builder::new("node").cores(SLOTS).spawn(main), state }
     }
@@ -97,6 +102,11 @@ impl ServerProcess {
         result.await.expect("the machine runs")
     }
 
+    /// Ends the process, as a crash does, and starts it again.
+    pub fn kill(&self) {
+        compio_sim::process::restart(self.process);
+    }
+
     /// Cuts the power of the machine, and starts it again.
     pub fn cut_power(&self) {
         machine::reboot(self.machine());
@@ -115,16 +125,15 @@ impl ServerProcess {
     }
 }
 
-async fn run(meta: MemoryMeta, disks: u32, state: Rc<RefCell<State>>) {
+async fn run(meta: MemoryMeta, disks: u32, sync: bool, state: Rc<RefCell<State>>) {
     for number in 1..=disks {
         plug(&format!("/ouroblob/disk{number}"), number.into(), Disk::Ssd).await.expect("the disk works");
     }
     let ctl = Rc::new(Ctl::start(meta.clone(), node_options(1)).await.expect("starts"));
     let listen = ([0, 0, 0, 0], PORT).into();
     let slots = SLOTS.try_into().expect("isn't zero");
-    let mut server = Server::start(ServerOptions { listen, slots, internal_listen: None, sync: true })
-        .await
-        .expect("starts");
+    let mut server =
+        Server::start(ServerOptions { listen, slots, internal_listen: None, sync }).await.expect("starts");
     let (stop, stopped) = oneshot::channel();
     *state.borrow_mut() = State { session: Some(meta), ctl: Some(ctl.clone()), stop: Some(stop) };
     select(select(pin!(ctl.run()), pin!(server.run(&ctl))), stopped).await;
