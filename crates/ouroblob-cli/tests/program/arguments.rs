@@ -14,6 +14,7 @@ fn test_help_and_version() {
     assert!(help.contains("ouroblob node <config file>"), "{help}");
     assert!(help.contains("ouroblob compactor <config file>"), "{help}");
     assert!(help.contains("ouroblob gateway <config file>"), "{help}");
+    assert!(help.contains("ouroblob finish-upgrade <config file>"), "{help}");
     let version = format!("ouroblob {}\n", env!("CARGO_PKG_VERSION"));
     assert_eq!(run(&["--version"]), (true, version, String::new()));
 }
@@ -27,7 +28,7 @@ fn test_wrong_arguments_are_an_error() {
         &["forget", "a"],
         &["forget", "a", "1", "--now"],
     ];
-    let all = [&[][..], &["node"], &["node", "a", "b"], &["nod", "a"], &["--help", "a"]];
+    let all = [&[][..], &["node"], &["node", "a", "b"], &["finish-upgrade"], &["nod", "a"], &["--help", "a"]];
     for args in all.into_iter().chain(shelves) {
         let (success, output, error) = run(args);
         assert!(!success, "{args:?}");

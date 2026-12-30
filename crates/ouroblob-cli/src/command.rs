@@ -21,6 +21,7 @@ use crate::shelves;
 use crate::shelves::Task;
 use crate::shelves::Which;
 use crate::status;
+use crate::upgrade;
 
 const HELP: &str = "\
 Usage:
@@ -31,6 +32,9 @@ Usage:
   ouroblob status <config file> [--json]
                                       Show the nodes, the disks, and whether data has
                                       too few copies. It takes the config of any program
+  ouroblob finish-upgrade <config file>
+                                      Allow what older versions don't know, once none
+                                      runs any more. There is no way back
   ouroblob --help                     Print this help
   ouroblob --version                  Print the version
 
@@ -54,6 +58,7 @@ pub(crate) enum Command {
     Compactor { config: PathBuf },
     Shelves { config: PathBuf, task: Task },
     Status { config: PathBuf, is_json: bool },
+    FinishUpgrade { config: PathBuf },
 }
 
 impl Command {
@@ -65,6 +70,9 @@ impl Command {
             [node, config] if node == "node" => Ok(Self::Node { config: config.into() }),
             [gateway, config] if gateway == "gateway" => Ok(Self::Gateway { config: config.into() }),
             [compactor, config] if compactor == "compactor" => Ok(Self::Compactor { config: config.into() }),
+            [finish, config] if finish == "finish-upgrade" => {
+                Ok(Self::FinishUpgrade { config: config.into() })
+            }
             [status, config] if status == "status" => {
                 Ok(Self::Status { config: config.into(), is_json: false })
             }
@@ -127,6 +135,10 @@ impl Command {
             Self::Shelves { config, task } => {
                 logs::init()?;
                 print(&shelves::run(&runtime()?, &config, task)?)
+            }
+            Self::FinishUpgrade { config } => {
+                logs::init()?;
+                print(&upgrade::finish(&runtime()?, &config)?)
             }
         }
     }
