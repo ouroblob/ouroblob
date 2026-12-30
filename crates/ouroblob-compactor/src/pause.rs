@@ -12,7 +12,7 @@ use ouroblob_types::ShelfId;
 use crate::Compactor;
 use crate::Nodes;
 use crate::VolumeKey;
-use crate::known::Known;
+use crate::survey::Known;
 use crate::view::Presence;
 
 /// How often to look which nodes there are, and what can be deleted.

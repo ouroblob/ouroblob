@@ -13,7 +13,7 @@ use crate::Nodes;
 use crate::VolumeInfo;
 use crate::VolumeKey;
 use crate::VolumeKind;
-use crate::known::Known;
+use crate::survey::Known;
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Frees what it can of the volumes that are in no group. One that fails doesn't stop

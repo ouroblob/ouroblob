@@ -30,8 +30,8 @@ use crate::VolumeKind;
 use crate::group_source::Source;
 use crate::group_source::Taken;
 use crate::group_writer::GroupWriter;
-use crate::known::Known;
-use crate::known::Usage;
+use crate::survey::Known;
+use crate::survey::Usage;
 use crate::view::node_pick;
 use crate::watched::Watched;
 

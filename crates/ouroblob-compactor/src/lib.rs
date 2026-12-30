@@ -12,7 +12,6 @@ mod group_source;
 mod group_writer;
 mod groups;
 mod grpc_nodes;
-mod known;
 mod listed;
 mod look;
 mod mend;

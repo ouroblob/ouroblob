@@ -14,7 +14,7 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
-use crate::known::Known;
+use crate::survey::Known;
 use crate::view::Presence;
 use crate::view::node_pick;
 use crate::watched::Purpose;

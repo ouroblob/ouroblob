@@ -9,7 +9,7 @@ use ouroblob_meta::Cluster;
 use crate::Compactor;
 use crate::Nodes;
 use crate::VolumeKey;
-use crate::known::Known;
+use crate::survey::Known;
 
 /// Finds out which of some volumes no record of the catalog lists.
 ///

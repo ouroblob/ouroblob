@@ -17,9 +17,9 @@ use crate::VolumeInfo;
 use crate::VolumeKey;
 use crate::group_source::Restored;
 use crate::group_source::Source;
-use crate::known::Known;
-use crate::known::Usage;
 use crate::restored::Way;
+use crate::survey::Known;
+use crate::survey::Usage;
 use crate::view::Presence;
 
 /// The length of a volume without chunks.

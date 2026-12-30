@@ -13,8 +13,8 @@ use crate::Error;
 use crate::Nodes;
 use crate::VolumeInfo;
 use crate::VolumeKey;
-use crate::known::Known;
-use crate::known::Usage;
+use crate::survey::Known;
+use crate::survey::Usage;
 
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Whether something is so old that everybody who wrote to it has told the catalog, or

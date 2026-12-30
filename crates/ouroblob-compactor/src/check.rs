@@ -21,8 +21,8 @@ use crate::Nodes;
 use crate::VolumeInfo;
 use crate::VolumeKey;
 use crate::VolumeKind;
-use crate::known::Known;
 use crate::restored::PIECE;
+use crate::survey::Known;
 
 /// How often a node may fail to read the same bytes.
 const ATTEMPTS: u32 = 3;
