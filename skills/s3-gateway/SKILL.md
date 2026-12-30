@@ -50,6 +50,9 @@ Clients need its address and a key, and nothing else. There can be many gateways
 
 What isn't there is refused, mostly with `NotImplemented`: also a write with a query parameter that isn't known, or with one of the headers above that don't work.
 
+## Known limits of 0.1.0
+
+In rare cases, a deleted object can come back. This needs three things within about half a minute: an object is written under a name that had none, the connection between the gateway and Oxia breaks at that very moment, and the object is deleted before the gateway has its answer. Then the object is there again, although both the write and the delete were confirmed. A second delete removes it for good. Objects that were written longer ago, and those that replace another one, are not affected. For the same reason, several clients that create the same new object at the same moment can get a 503 `SlowDown`, all but one of them. That is no loss: the clients try it again by themselves.
 
 ## Tried with
 
