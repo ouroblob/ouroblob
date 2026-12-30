@@ -1316,3 +1316,39 @@ async fn test_a_shelf_that_moves_to_another_directory_stays_claimed() {
     }
     assert_eq!(ids(&process.ctl), [2, 1]);
 }
+
+#[compio_sim::test]
+async fn test_no_two_shelves_have_the_same_id_when_the_store_has_lost_its_data() {
+    for written in [false, true] {
+        let store = MemoryStore::new();
+        let process = run(&store, &[1]).await;
+        let volume = process.ctl.shelves()[0].new_volume().await.expect("creates it");
+        let volume = Some(volume).filter(|_| written);
+        store.lose_data();
+        plug(2).await;
+        sleep(SOON).await;
+        assert_eq!(ids(&process.ctl), [1]);
+        let (place, error) = only_problem(&process.ctl);
+        assert!(place == dir(2) && matches!(*error, Error::SameShelf { .. }), "{error}");
+        assert!(is_empty(2).await, "it was used");
+
+        sleep(MEASURED).await;
+        if written {
+            // Also as long as somebody writes to the first one
+            assert_eq!(ids(&process.ctl), [0; 0]);
+            drop(volume);
+            sleep(MEASURED).await;
+        }
+        let shelves = process.ctl.shelves();
+        assert_eq!((shelves.len(), shelves[0].info().uuid), (1, Uuid::from_u128(2)));
+        let (place, error) = only_problem(&process.ctl);
+        assert!(place == dir(1) && matches!(*error, Error::UnknownShelf { .. }), "{error}");
+        assert_eq!(process.meta.shelf_find(Uuid::from_u128(1)).await.expect("looks"), None);
+        assert_claimed(&store, &[1]);
+        stop(process).await.expect("stops");
+        for number in [1, 2] {
+            wipe(number).await;
+        }
+        unplug(2).await;
+    }
+}

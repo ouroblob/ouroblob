@@ -69,6 +69,11 @@ impl MemoryStore {
         self.lock().away = away;
     }
 
+    /// Forgets everything, as a store that has lost its data.
+    pub fn lose_data(&self) {
+        self.lock().records.clear();
+    }
+
     /// Returns the record of a node that some process has claimed.
     pub fn node(&self, node: NodeId) -> Option<NodeRecord> {
         self.read(&key::node_online(node), encoding::read::node)
