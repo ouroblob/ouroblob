@@ -28,7 +28,6 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
-use crate::crashes::CrashLook;
 use crate::listed::ListedVolumes;
 use crate::pause::PAUSE_EVERY;
 
@@ -40,7 +39,7 @@ const OBJECTS: usize = 8;
 /// What to do with the chunks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Aim {
-    /// Look what crashes have taken, and repair what has only one copy left.
+    /// Repair those with only one copy left.
     LastCopies,
     /// Repair nothing, and only find out what the damaged volumes have.
     List,
@@ -55,7 +54,6 @@ struct Walk<'a> {
     /// The shelves that were lost when it began.
     lost: &'a BTreeSet<ShelfId>,
     listed: &'a ListedVolumes,
-    crashes: &'a CrashLook,
     /// Whether all records could be read so far.
     is_complete: &'a Cell<bool>,
     /// How many chunks have too few copies, as there are no nodes for more.
@@ -79,16 +77,13 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 ListedVolumes::new(self.known.damaged())
             }
         };
-        let crashes = if aim == Aim::LastCopies { self.crashes_look() } else { CrashLook::default() };
-        self.crashes_note_seen(&crashes);
-        let is_complete = Cell::new(self.parts_note(&listed, &crashes).await?);
+        let is_complete = Cell::new(self.parts_note(&listed).await?);
         let short = Cell::new(0);
         for (bucket, record) in self.again.call(async || self.catalog.bucket_list().await).await? {
             let walk = Walk {
                 aim,
                 lost,
                 listed: &listed,
-                crashes: &crashes,
                 is_complete: &is_complete,
                 short: &short,
                 bucket: &bucket,
@@ -106,12 +101,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             tracing::warn!(chunks, "there are too few nodes with room for all copies of some chunks");
         }
         // One that can't be read may list anything
-        if !is_complete.get() {
-            return Ok(true);
-        }
-        match aim {
-            Aim::LastCopies => self.crashes_note(crashes),
-            Aim::List | Aim::All => self.note_listed(listed),
+        if aim != Aim::LastCopies && is_complete.get() {
+            self.note_listed(listed);
         }
         Ok(true)
     }
@@ -163,9 +154,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
 
     /// Notes the chunks of all parts. A list of uploads leaves out those that somebody has
     /// begun to complete, and may go on with. Returns whether all could be read.
-    async fn parts_note(&self, listed: &ListedVolumes, crashes: &CrashLook) -> Result<bool, Error> {
+    async fn parts_note(&self, listed: &ListedVolumes) -> Result<bool, Error> {
         let mut last = None;
-        while !listed.is_empty() || !crashes.is_empty() {
+        while !listed.is_empty() {
             self.pause().await;
             let page = match self.again.call(async || self.catalog.part_chunks(last, PAGE).await).await {
                 Ok(page) => page,
@@ -177,9 +168,6 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 Err(error) => return Err(error.into()),
             };
             page.iter().for_each(|(.., chunks)| listed.note(chunks));
-            let checks = page.iter().flat_map(|(.., chunks)| chunks);
-            let checks = checks.map(|chunk| self.copies_check(crashes, chunk));
-            pin!(stream::iter(checks).buffer_unordered(OBJECTS)).collect::<()>().await;
             match page.last() {
                 Some((upload, number, _)) if page.len() == PAGE => last = Some((*upload, *number)),
                 _ => break,
@@ -292,16 +280,13 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Repairs the chunks of a record. One that fails doesn't stop the others.
     async fn chunks_repair(&self, walk: Walk<'_>, owner: &ChunkOwner, chunks: &[Chunk], created_ms: u64) {
         walk.listed.note(chunks);
-        for chunk in chunks {
-            self.copies_check(walk.crashes, chunk).await;
-        }
         if walk.aim == Aim::List {
             return;
         }
         if !self.is_settled(created_ms) {
             let mut offsets = chunks.iter().flat_map(|chunk| &chunk.offsets);
-            if offsets.any(|offset| self.crashes.is_missing(offset)) {
-                self.crashes.is_waiting.set(true);
+            if offsets.any(|offset| self.survey.borrow().is_abandoned(VolumeKey::from(*offset))) {
+                self.has_young.set(true);
             }
             return;
         }

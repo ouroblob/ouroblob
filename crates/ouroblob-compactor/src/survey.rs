@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -22,6 +23,8 @@ use crate::VolumeKind;
 pub(crate) struct Survey {
     /// When it was begun, in milliseconds since 1970.
     began_ms: u64,
+    /// Those that nobody has ended properly.
+    pub(crate) abandoned: BTreeSet<VolumeKey>,
     /// Those that got copies since, and may not be in the lists.
     written: HashSet<VolumeKey>,
     /// Those of the shelves that could be asked.
@@ -73,6 +76,12 @@ impl Survey {
         self.volumes.get(&volume.shelf)?.get(&volume).copied()
     }
 
+    /// Whether nobody has ended a volume properly. A node confirms chunks before they are on
+    /// disk, so any of them can be missing in it, and nothing in it may tell.
+    pub(crate) fn is_abandoned(&self, volume: VolumeKey) -> bool {
+        self.abandoned.contains(&volume)
+    }
+
     /// Notes that a volume has got a copy, so that it is there.
     pub(crate) fn note_written(&mut self, volume: VolumeKey) {
         self.written.insert(volume);
@@ -113,6 +122,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         for shelf in self.view().shelves.keys().copied() {
             match self.nodes.volume_list(shelf).await {
                 Ok(volumes) => {
+                    let abandoned = volumes.iter().filter(|volume| volume.is_abandoned);
+                    survey.abandoned.extend(abandoned.map(|volume| volume.key));
                     let volumes = volumes.into_iter().map(|volume| (volume.key, volume)).collect();
                     survey.volumes.insert(shelf, volumes);
                 }
@@ -131,7 +142,6 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             let is_there = |key: &VolumeKey| volumes.contains_key(key) || survey.is_grouped(*key);
             self.known.retain(*shelf, is_there);
         }
-        self.crashes.retain(&survey);
         self.survey.replace(survey);
         Ok(())
     }

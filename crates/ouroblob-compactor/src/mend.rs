@@ -11,16 +11,31 @@ use ouroblob_types::ShelfId;
 use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
+use crate::VolumeKey;
 use crate::walk::Aim;
+
+/// What has lost copies, or may have.
+#[derive(Clone, Debug, Default)]
+struct Losses {
+    shelves: BTreeSet<ShelfId>,
+    /// The volumes that a crash has left.
+    abandoned: BTreeSet<VolumeKey>,
+}
+
+impl Losses {
+    fn are_in(&self, others: &Self) -> bool {
+        self.shelves.is_subset(&others.shelves) && self.abandoned.is_subset(&others.abandoned)
+    }
+}
 
 /// When everything was looked at the last time.
 #[derive(Debug)]
 pub(crate) struct Mended {
     at: Instant,
-    /// The shelves that were lost then.
-    lost: BTreeSet<ShelfId>,
-    /// Those of which all was saved that one more loss could have destroyed.
-    saved: BTreeSet<ShelfId>,
+    /// What was lost then.
+    losses: Losses,
+    /// Those after which all was saved that one more could have destroyed.
+    saved: Losses,
     is_done: bool,
 }
 
@@ -45,7 +60,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let mended = self.mended.borrow();
         mended.as_ref().is_none_or(|last| {
             let wait = if last.is_done { self.options.repair_interval } else { self.options.interval };
-            last.at.elapsed() >= wait || self.are_more_lost(&last.lost) || self.has_new_crashes()
+            last.at.elapsed() >= wait
+                || self.are_more_lost(&last.losses.shelves)
+                || !self.survey.borrow().abandoned.is_subset(&last.losses.abandoned)
         })
     }
 
@@ -58,10 +75,15 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// get lost, as other data may be in danger then.
     async fn mend(&self) {
         loop {
-            let lost = self.shelves.lost();
+            self.has_young.set(false);
             let mut saved = self.mended.borrow().as_ref().map(|last| last.saved.clone()).unwrap_or_default();
-            self.crashes.is_waiting.set(false);
-            let result = self.mend_with(&lost, &mut saved).await;
+            let surveyed = self.survey_take().await;
+            let abandoned = self.survey.borrow().abandoned.clone();
+            let losses = Losses { shelves: self.shelves.lost(), abandoned };
+            let result = match surveyed {
+                Ok(()) => self.mend_with(&losses, &mut saved).await,
+                Err(error) => Err(error),
+            };
             if matches!(result, Ok(false)) {
                 continue;
             }
@@ -70,29 +92,25 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 tracing::warn!(%error, "can't look at all copies");
             }
             // From now on, so that there is time for other work, however long it took
-            let is_done = result.is_ok() && !self.crashes.is_waiting.get();
-            self.mended.replace(Some(Mended { at: Instant::now(), lost, saved, is_done }));
+            let is_done = result.is_ok() && !self.has_young.get();
+            self.mended.replace(Some(Mended { at: Instant::now(), losses, saved, is_done }));
             return;
         }
     }
 
     /// Returns whether it got to the end before more shelves were lost.
-    async fn mend_with(
-        &self,
-        lost: &BTreeSet<ShelfId>,
-        saved: &mut BTreeSet<ShelfId>,
-    ) -> Result<bool, Error> {
-        self.survey_take().await?;
+    async fn mend_with(&self, losses: &Losses, saved: &mut Losses) -> Result<bool, Error> {
+        let lost = &losses.shelves;
         // What the next loss could destroy goes first. Copies take far less time than to
         // restore as much from a group, but what keeps them from it doesn't stop the groups
         let mut urgent = Ok(true);
-        if !lost.is_subset(saved) || self.has_crashes() {
+        if !losses.are_in(saved) {
             urgent = self.walk(Aim::LastCopies, lost).await;
             if matches!(urgent, Ok(false)) || !self.groups_rescue(lost, true).await {
                 return Ok(false);
             }
             if urgent.is_ok() {
-                saved.clone_from(lost);
+                saved.clone_from(losses);
             }
         }
         let walked = self.walk(Aim::All, lost).await;

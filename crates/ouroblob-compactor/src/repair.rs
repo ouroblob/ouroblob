@@ -21,7 +21,7 @@ use crate::presence::Presence;
 
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Makes the copies that a chunk should have and hasn't, and forgets those that are lost
-    /// or in damaged volumes once there are enough others. `written_ms` is the time of the
+    /// or in volumes that are damaged or abandoned once there are enough others. `written_ms` is the time of the
     /// record. Returns whether there are enough now.
     pub(crate) async fn chunk_repair(
         &self,
@@ -41,19 +41,17 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         kept.extend(&added);
         let is_enough = kept.len() >= replicas;
         if !is_enough {
-            let is_missing = |lost: &&Offset| self.crashes.is_missing(lost);
-            if kept.is_empty() || added.is_empty() && !lost.iter().any(|lost| is_missing(&lost)) {
+            if added.is_empty() {
                 return Ok(false);
             }
-            // They may come back, after all, but not those that a crash has taken
+            // They may come back, after all
             let is_new_shelf = |lost: &&Offset| added.iter().all(|new| new.shelf != lost.shelf);
-            kept.extend(lost.iter().filter(|lost| is_new_shelf(lost) && !is_missing(lost)));
+            kept.extend(lost.iter().filter(is_new_shelf));
         }
         self.check_is_new(started)?;
         // If it isn't so, the chunk was deleted or changed
         if self.again.call(async || self.catalog.chunk_replace(owner, &chunk.offsets, &kept).await).await? {
             self.count(|numbers| numbers.copies_made += added.len() as u64);
-            self.crashes.forget(&lost);
         }
         Ok(is_enough)
     }
@@ -63,18 +61,19 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         chunk.offsets.iter().filter(|offset| self.is_good(offset, written_ms)).count()
     }
 
-    /// Whether a copy is on a shelf that isn't lost, and in a volume that isn't damaged.
+    /// Whether a copy is on a shelf that isn't lost, and in a volume that isn't broken.
     fn is_good(&self, offset: &Offset, written_ms: u64) -> bool {
         self.shelves.presence(offset.shelf) != Presence::Lost && !self.is_broken(offset, written_ms)
     }
 
-    /// Whether a copy isn't there, or is in a volume that is gone or has some damage. The copy
-    /// itself may be fine then.
+    /// Whether a copy is in a volume that is gone, has some damage, or was left by a crash.
+    /// The copy itself may be fine then.
     fn is_broken(&self, offset: &Offset, written_ms: u64) -> bool {
         let volume = VolumeKey::from(*offset);
-        self.crashes.is_missing(offset)
-            || matches!(self.known.get(volume), Some(Known::Damaged { .. }))
-            || self.survey.borrow().is_gone(volume, written_ms)
+        let survey = self.survey.borrow();
+        matches!(self.known.get(volume), Some(Known::Damaged { .. }))
+            || survey.is_abandoned(volume)
+            || survey.is_gone(volume, written_ms)
     }
 
     /// Writes more copies of a chunk next to those that are `kept`, as far as there are
