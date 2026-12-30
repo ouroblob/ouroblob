@@ -96,6 +96,11 @@ oxia:
   resources:
     requests: {cpu: 100m, memory: 256Mi}
 
+# Labels of everything that the chart makes, and annotations of all pods. Those of volumes
+# can not be changed later.
+commonLabels: {}
+podAnnotations: {}
+
 # For all pods, instead of the rule that those of a part run on different machines if there
 # are enough.
 affinity: {}

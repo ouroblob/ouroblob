@@ -49,9 +49,12 @@ spec:
     matchLabels: {{- include "ouroblob.selector" $part | nindent 6 }}
   template:
     metadata:
-      labels: {{- include "ouroblob.selector" $part | nindent 8 }}
+      labels: {{- include "ouroblob.podLabels" $part | nindent 8 }}
       annotations:
         ouroblob/config: {{ sha256sum $config }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -92,6 +95,9 @@ spec:
     {{- range $disk := until (int $node.disks) }}
     - metadata:
         name: disk{{ $disk }}
+        {{- with $.Values.commonLabels }}
+        labels: {{- toYaml . | nindent 10 }}
+        {{- end }}
       spec:
         accessModes: [ReadWriteOnce]
         {{- with $node.storageClass }}

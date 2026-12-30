@@ -23,9 +23,12 @@ spec:
   template:
     metadata:
       # The nodes let it in by these labels
-      labels: {{- include "ouroblob.selector" $part | nindent 8 }}
+      labels: {{- include "ouroblob.podLabels" $part | nindent 8 }}
       annotations:
         ouroblob/config: {{ sha256sum $config }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
