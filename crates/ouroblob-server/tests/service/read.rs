@@ -88,6 +88,9 @@ async fn test_why_a_read_can_fail() {
         (request(other_volume, &data(100), 0, 0), Code::NotFound),
         (request(between, &data(100), 0, 0), Code::NotFound),
         (request(after, &data(100), 0, 0), Code::NotFound),
+        // One that is good, but not this one
+        (request(offset, &data(101), 0, 0), Code::NotFound),
+        (request(offset, &data(101), 90, 10), Code::NotFound),
         (request(damaged, &data(100), 0, 0), Code::DataLoss),
         (request(offset, &data(100), 101, 0), Code::OutOfRange),
         (request(offset, &data(100), 90, 11), Code::OutOfRange),
