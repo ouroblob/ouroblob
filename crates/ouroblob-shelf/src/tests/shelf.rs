@@ -1,6 +1,7 @@
 use std::fs;
 
 use bytes::Bytes;
+use futures_util::FutureExt;
 
 use super::*;
 
@@ -422,4 +423,51 @@ fn test_a_reserved_volume_counts_as_written_and_any_thread_may_create_it() {
     });
     thread.join().expect("the thread ends");
     assert_eq!(shelf.writing(), 0);
+}
+
+/// Whether another process could open the shelf in `dir` right now.
+fn is_locked(dir: &Path) -> bool {
+    let file = fs::File::open(dir.join(LOCK)).expect("opens it");
+    matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock))
+}
+
+#[compio::test]
+async fn test_a_shelf_is_locked_while_a_volume_is_written_to() {
+    let temp = temp_dir();
+    let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
+    let reservation = shelf.reserve();
+    drop(shelf);
+    assert!(is_locked(temp.path()), "a volume is reserved");
+    let volume = reservation.new_volume().await.expect("creates it");
+    let error = Shelf::open(temp.path(), OPTIONS).await.expect_err("still written to");
+    assert!(matches!(error, Error::Locked { .. }), "{error}");
+    volume.close().await.expect("closes it");
+    assert!(!is_locked(temp.path()));
+}
+
+#[compio::test]
+async fn test_a_shelf_is_locked_until_a_cancelled_close_is_done() {
+    let temp = temp_dir();
+    let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
+    let volume = shelf.new_volume().await.expect("creates one");
+    drop(shelf);
+    assert!(volume.close().now_or_never().is_none(), "it is not done yet");
+    assert!(is_locked(temp.path()), "its task still writes");
+    let shelf = loop {
+        match Shelf::open(temp.path(), OPTIONS).await {
+            Err(Error::Locked { .. }) => {}
+            result => break result.expect("opens it"),
+        }
+    };
+    assert!(shelf.volumes().await.expect("lists them")[0].closed);
+}
+
+#[compio::test]
+async fn test_a_volume_that_is_only_read_leaves_the_shelf_unlocked() {
+    let temp = temp_dir();
+    let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
+    let id = closed_volume(&shelf).await;
+    let _reader = shelf.open_volume(id).await.expect("opens it");
+    drop(shelf);
+    assert!(!is_locked(temp.path()));
 }
