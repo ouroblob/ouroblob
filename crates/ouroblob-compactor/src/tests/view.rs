@@ -68,3 +68,23 @@ fn test_a_node_without_room_or_service_is_never_taken() {
     full.stats.as_mut().expect("it has some").ssd.writable = 0;
     assert_eq!(pick(&[away, unknown, full, node(4, "a", 1)], &[], None), None);
 }
+
+#[test]
+fn test_a_copy_that_is_away_still_counts_for_its_zone() {
+    let nodes = [node(1, "a", 50), node(2, "b", 50), node(3, "b", 50)];
+    let mut others = others(&nodes, &[1]);
+    others.zones.push("b".into());
+    others.zones.push("a".into());
+    let picks = |others: &Others| node_pick(&nodes, others, 0, &Rates::new(1, 1));
+    assert_ne!(picks(&others), None);
+    others.most = Some(0);
+    assert_eq!(picks(&others), None, "each zone has one");
+}
+
+#[test]
+fn test_the_zone_goes_before_the_preferred_node() {
+    let nodes = [node(1, "a", 90), node(2, "a", 80), node(3, "b", 10)];
+    assert_eq!(pick(&nodes, &[1], Some(2)), Some(3));
+    let none = Others { most: Some(0), ..others(&nodes, &[1, 3]) };
+    assert_eq!(node_pick(&nodes, &none, 0, &Rates::new(1, 1)), None, "it would be worse than before");
+}
