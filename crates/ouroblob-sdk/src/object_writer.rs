@@ -4,6 +4,7 @@ use bytes::Bytes;
 use ouroblob_catalog::BucketRecord;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::ChunkOwner;
+use ouroblob_catalog::Error as CatalogError;
 use ouroblob_catalog::NewObject;
 use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
@@ -81,15 +82,25 @@ impl<C: Catalog, K: Cluster + 'static> ObjectWriter<C, K> {
     /// When too few nodes can store the data, the condition isn't met, the bucket is
     /// gone, or the catalog fails. If the store of the catalog fails, it is not known
     /// whether the object exists.
+    /// [`Error::BucketReplaced`] when the bucket was deleted and created again.
     pub async fn close(self, etag: impl Into<String>, checksum: Option<String>) -> Result<Object, Error> {
         let Self { client, bucket, name, options, chunks, owner } = self;
         let (size, chunks) = chunks.finish().await?;
         let WriterOptions { headers, metadata, condition } = options;
-        let object =
-            NewObject { size, etag: etag.into(), checksum, headers, metadata, chunks, owner: Some(owner) };
+        // Without chunks, it doesn't matter for which bucket they were written
+        let owner = (!chunks.is_empty()).then_some(owner);
+        let object = NewObject { size, etag: etag.into(), checksum, headers, metadata, chunks, owner };
         let created = SystemTime::now();
         let condition = Condition::of(condition.as_ref());
-        client.catalog.object_commit(&bucket, &name, object.clone(), condition).await?;
+        match client.catalog.object_commit(&bucket, &name, object.clone(), condition).await {
+            // This process may have remembered the old bucket when it began
+            Err(CatalogError::NoSuchBucket { .. })
+                if client.catalog.bucket_get(&bucket, Read::Fresh).await?.is_some() =>
+            {
+                return Err(Error::BucketReplaced { bucket });
+            }
+            result => result?,
+        };
         let NewObject { size, etag, checksum, headers, metadata, .. } = object;
         Ok(Object { size, etag, checksum, created, headers, metadata, parts: Vec::new() })
     }

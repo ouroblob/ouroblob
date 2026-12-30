@@ -26,6 +26,13 @@ pub enum Error {
         /// How many bytes the object has.
         size: u64,
     },
+    /// The bucket is a new one: the one that the data was written for was deleted. Writing
+    /// the object again from the start works.
+    #[error("bucket {bucket} was deleted and created again")]
+    BucketReplaced {
+        /// The bucket.
+        bucket: String,
+    },
     /// Too few nodes have confirmed a chunk.
     #[error("only {confirmed} nodes have stored a chunk, but {needed} must")]
     NotStored {

@@ -104,9 +104,10 @@ impl From<Error> for StoreError {
                 CatalogError::Meta(MetaError::Unreachable(_)) => Self::Unavailable(error.into()),
                 _ => Self::Other(error.into()),
             },
-            Error::Cluster(_) | Error::NotStored { .. } | Error::Unreadable { .. } => {
-                Self::Unavailable(error.into())
-            }
+            Error::Cluster(_)
+            | Error::NotStored { .. }
+            | Error::Unreadable { .. }
+            | Error::BucketReplaced { .. } => Self::Unavailable(error.into()),
             _ => Self::Other(error.into()),
         }
     }
