@@ -80,7 +80,7 @@ You need Helm, and Kubernetes 1.30 or later. There is no published image yet, so
 ```sh
 just image ouroblob:0.0.1
 kind load docker-image ouroblob:0.0.1
-helm install ouroblob charts/ouroblob --set node.replicas=1,node.allowUnmounted=true
+helm install ouroblob charts/ouroblob --set node.allowUnmounted=true
 ```
 
 On a real cluster, each volume is a disk with a file system of its own, and nodes run on different machines if there are enough. `image.repository` says where the image is, and `node.disks`, `node.diskSize` and `node.storageClass` what volumes each node gets. The chart starts a small Oxia of its own, which is only good to try it out: `oxia.address` and `oxia.namespace` name another one. All values are in [values.yaml](charts/ouroblob/values.yaml).
