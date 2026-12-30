@@ -12,6 +12,7 @@ mod logs;
 mod node;
 mod stop;
 mod variables;
+mod wait;
 
 use std::env;
 use std::io;
