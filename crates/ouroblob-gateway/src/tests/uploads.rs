@@ -50,7 +50,10 @@ async fn test_parts_become_an_object() {
     assert_eq!(object.body, first + "end");
     assert!(object.header("etag").is_some_and(|etag| etag.ends_with("-2\"")));
     assert_eq!(object.header("x-amz-meta-a"), Some("1"));
-    assert_eq!(client.send("POST", &upload, &[], &parts).error(), (404, "NoSuchUpload"));
+    let again = client.send("POST", &upload, &[], &parts);
+    assert_eq!((again.status, again.text("ETag")), (200, answer.text("ETag")));
+    let others = document(&[(7, &last)]);
+    assert_eq!(client.send("POST", &upload, &[], &others).error(), (404, "NoSuchUpload"));
 }
 
 #[compio::test]

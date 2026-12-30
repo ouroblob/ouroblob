@@ -1,3 +1,4 @@
+use hyper::HeaderMap;
 use hyper::Method;
 use hyper::StatusCode;
 use hyper::header::HOST;
@@ -5,6 +6,7 @@ use hyper::header::HeaderValue;
 use md5::Digest;
 use md5::Md5;
 
+use crate::Object;
 use crate::Part;
 use crate::PartId;
 use crate::Store;
@@ -25,6 +27,7 @@ use crate::objects::receive;
 use crate::objects::write_checksum;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
+use crate::sum::Sum;
 use crate::unsupported;
 use crate::upload_sum;
 use crate::xml::Xml;
@@ -99,7 +102,6 @@ impl<S: Store> Gateway<S> {
     }
 
     async fn complete_upload(&self, upload: &Upload, call: Call<'_>) -> Result<Answer, S3Error> {
-        let condition = object_headers::write_condition(call.headers)?;
         // The checksum in the headers is that of the object
         let CompleteMultipartUpload { parts: completed } =
             xml_request::read(call.payload.without_checksum()).await?;
@@ -117,14 +119,48 @@ impl<S: Store> Gateway<S> {
                 "The parts must be in the order of their numbers.",
             ));
         }
-        let found = self.find_parts(upload, &parts).await?;
+        let object = match self.make_object(upload, &completed, &parts, call.headers).await {
+            Err(error) if error.code == Code::NoSuchUpload => {
+                self.object_of_parts(upload, &parts).await.ok_or(error)?
+            }
+            made => made?,
+        };
+        let host = call.headers.get(HOST).and_then(|host| host.to_str().ok()).unwrap_or_default();
+        Ok(answer::xml(Xml::document("CompleteMultipartUploadResult", |xml| {
+            xml.text("Location", format_args!("http://{host}{}", call.path));
+            xml.text("Bucket", &upload.bucket);
+            xml.text("Key", &upload.name);
+            xml.text("ETag", format_args!("\"{}\"", object.etag));
+            if let Some(sum) = object.checksum.as_deref().and_then(Sum::parse) {
+                sum.write_xml(xml);
+            }
+        })))
+    }
+
+    /// Returns the object if it is there already and made of the same parts: the client may
+    /// not have heard that, and asks again.
+    async fn object_of_parts(&self, upload: &Upload, parts: &[PartId]) -> Option<Object> {
+        let object = self.store.object_head(&upload.bucket, &upload.name).await.ok()?;
+        (Some(&object.etag) == etag_of_parts(parts).as_ref()).then_some(object)
+    }
+
+    /// Makes the object from the parts, if everything that the client says is true.
+    async fn make_object(
+        &self,
+        upload: &Upload,
+        completed: &[CompletedPart],
+        parts: &[PartId],
+        headers: &HeaderMap,
+    ) -> Result<Object, S3Error> {
+        let condition = object_headers::write_condition(headers)?;
+        let found = self.find_parts(upload, parts).await?;
         completed
             .iter()
             .zip(&found)
             .try_for_each(|(completed, part)| upload_sum::check_part(completed, part))?;
-        let sum = upload_sum::of_object(call.headers, &found)?;
+        let checksum = upload_sum::of_object(headers, &found)?.as_ref().map(ToString::to_string);
         let size: u64 = found.iter().map(|part| part.size).sum();
-        if let Some(expected) = call.headers.get("x-amz-mp-object-size")
+        if let Some(expected) = headers.get("x-amz-mp-object-size")
             && expected.as_bytes() != size.to_string().as_bytes()
         {
             return Err(S3Error::new(
@@ -132,21 +168,8 @@ impl<S: Store> Gateway<S> {
                 "The parts have another size than the request says.",
             ));
         }
-        let etag = etag_of_parts(&parts).ok_or(StoreError::NoPart)?;
-        let object = self
-            .store
-            .upload_complete(upload, &parts, etag, sum.as_ref().map(ToString::to_string), condition)
-            .await?;
-        let host = call.headers.get(HOST).and_then(|host| host.to_str().ok()).unwrap_or_default();
-        Ok(answer::xml(Xml::document("CompleteMultipartUploadResult", |xml| {
-            xml.text("Location", format_args!("http://{host}{}", call.path));
-            xml.text("Bucket", &upload.bucket);
-            xml.text("Key", &upload.name);
-            xml.text("ETag", format_args!("\"{}\"", object.etag));
-            if let Some(sum) = &sum {
-                sum.write_xml(xml);
-            }
-        })))
+        let etag = etag_of_parts(parts).ok_or(StoreError::NoPart)?;
+        Ok(self.store.upload_complete(upload, parts, etag, checksum, condition).await?)
     }
 
     /// Returns the parts, which must all be there and be large enough.
