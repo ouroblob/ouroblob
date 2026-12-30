@@ -31,6 +31,11 @@ impl ChunkOwner {
         key::part(upload, number).map(Self)
     }
 
+    /// Returns the id of the bucket, if this is an object. A part doesn't tell.
+    pub fn bucket(&self) -> Option<Uuid> {
+        key::parse_object(&self.0).map(|(bucket, _)| bucket)
+    }
+
     /// Returns it as text, with at most 4096 bytes.
     pub fn as_str(&self) -> &str {
         &self.0
