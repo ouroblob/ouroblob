@@ -63,7 +63,7 @@ start_cluster() {
     local address
     address=$(docker port "$oxia" 6648)
     for id in 1 2 3; do
-        mkdir -p "$work/node$id/disk"
+        mkdir -p "$work/node$id/disk1"
         cat > "$work/node$id.toml" << EOF
 id = $id
 oxia = { address = "$address", namespace = "default" }
