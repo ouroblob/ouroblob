@@ -12,15 +12,22 @@ fn node(id: u64, zone: &str, free_gib: u64) -> Node {
     Node { id: NodeId::new(id), record, stats: Some(NodeStats { ssd, ..NodeStats::default() }) }
 }
 
+/// Returns where the others are if these nodes have them.
+fn others(nodes: &[Node], used: &[u64]) -> Others {
+    let mut others = Others::default();
+    used.iter().for_each(|id| others.add(nodes, NodeId::new(*id)));
+    others
+}
+
 fn pick(nodes: &[Node], used: &[u64], preferred: Option<u64>) -> Option<u64> {
-    let used: Vec<_> = used.iter().copied().map(NodeId::new).collect();
-    node_pick(nodes, &used, preferred.map(NodeId::new), 0, &Rates::new(1, 1)).map(NodeId::get)
+    let others = Others { preferred: preferred.map(NodeId::new), ..others(nodes, used) };
+    node_pick(nodes, &others, 0, &Rates::new(1, 1)).map(NodeId::get)
 }
 
 /// Returns how many of 1000 copies go to a node.
 fn part(nodes: &[Node], used: &[u64], id: u64, rates: &Rates) -> usize {
-    let used: Vec<_> = used.iter().copied().map(NodeId::new).collect();
-    let picks = (0..1000).map(|_| node_pick(nodes, &used, None, 0, rates));
+    let others = others(nodes, used);
+    let picks = (0..1000).map(|_| node_pick(nodes, &others, 0, rates));
     picks.filter(|picked| *picked == Some(NodeId::new(id))).count()
 }
 

@@ -39,6 +39,7 @@ use crate::group_make::Taken;
 use crate::restore::Way;
 use crate::survey::Known;
 use crate::survey::Usage;
+use crate::view::Others;
 use crate::view::Presence;
 use crate::view::node_pick;
 use crate::walk::Aim;
@@ -427,18 +428,18 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 // More than the volumes that the group can lose now
                 let is_enough =
                     |copies: usize| copies > group.parity.len().saturating_sub(self.group_lost(&group));
-                let (good, mut nodes) = (self.good_nodes(), Vec::new());
-                while nodes.len() < wanted
-                    && let Some(node) = node_pick(&good, &nodes, None, chunk.length, &self.nodes.rates)
+                let (good, mut places) = (self.good_nodes(), Others::default());
+                while places.nodes.len() < wanted
+                    && let Some(node) = node_pick(&good, &places, chunk.length, &self.nodes.rates)
                 {
-                    nodes.push(node);
+                    places.add(&good, node);
                 }
-                if !is_enough(nodes.len()) {
+                if !is_enough(places.nodes.len()) {
                     return Err(Error::NoRoom);
                 }
 
                 let started = Stopwatch::start();
-                let nowhere = (Vec::new(), None);
+                let nowhere = Others::default();
                 let offsets = self.copies_write((listed.owner, data), wanted, nowhere, Vec::new()).await;
                 self.check_is_new(started)?;
                 // A node may have failed, or a volume that was away may be back
