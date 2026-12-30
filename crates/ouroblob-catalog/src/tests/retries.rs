@@ -134,15 +134,18 @@ pub(crate) async fn test_an_object_from_an_upload_never_comes_back_either(store:
             };
             let mut result = complete().await;
             assert!(!lossy.is_waiting());
-            if matches!(result, Err(Error::Meta(_))) {
+            let has_given_up = matches!(result, Err(Error::Meta(_)));
+            if has_given_up {
                 result = complete().await;
             }
             match condition {
-                Condition::None => assert!(result.is_ok(), "{lost:?}: {result:?}"),
+                Condition::None if !has_given_up => assert!(result.is_ok(), "{lost:?}: {result:?}"),
                 _ => assert!(matches!(result, Err(Error::Conflict)), "{lost:?} {condition:?}: {result:?}"),
             }
             assert_eq!(read(&other, &bucket, "a").await, Some(vec![chunk(2)]), "{lost:?} {condition:?}");
-            assert_eq!(other.upload_get(&bucket, "a", upload).await.expect("reads it"), None);
+            // The second call can't know what has become of the first one
+            let found = other.upload_get(&bucket, "a", upload).await.expect("reads it");
+            assert_eq!(found.is_some(), has_given_up);
         }
     }
 }

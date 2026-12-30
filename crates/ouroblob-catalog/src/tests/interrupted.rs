@@ -214,3 +214,35 @@ fn test_an_upload_is_never_completed_with_other_parts_than_those_asked_for() {
     }
     assert!(made > 0);
 }
+
+#[test]
+fn test_an_upload_is_not_thrown_away_if_the_object_has_changed_since_it_stopped() {
+    let mut conflicts = 0;
+    for (count, is_deleted) in (0..40).flat_map(|count| [(count, false), (count, true)]) {
+        let (catalog, upload) = upload();
+        let commit = |number| all(catalog.object_commit(BUCKET, "a", object(number), Condition::None));
+        commit(1).expect("writes it");
+        if !stop_after(&catalog, upload, count) {
+            continue;
+        }
+        if is_deleted {
+            all(catalog.object_delete(BUCKET, "a", None)).expect("deletes it");
+        } else {
+            commit(2).expect("writes it");
+        }
+        let mut result = all(complete(&catalog, BUCKET, "a", upload, &PARTS));
+        if matches!(result, Err(Error::Conflict)) {
+            conflicts += 1;
+            assert!(is_listed(&catalog), "{count}");
+            let found = all(read(&catalog, BUCKET, "a")).map_or(0, |chunks| chunks.len());
+            assert_eq!(found, usize::from(!is_deleted), "{count}");
+            result = all(complete(&catalog, BUCKET, "a", upload, &PARTS));
+        }
+        match result {
+            Ok(_) => assert!(is_there(&catalog) && !is_listed(&catalog), "{count}"),
+            // The first one had made the object, and that was replaced
+            Err(error) => assert!(matches!(error, Error::NoSuchUpload { .. }), "{count}: {error:?}"),
+        }
+    }
+    assert!(conflicts > 0);
+}

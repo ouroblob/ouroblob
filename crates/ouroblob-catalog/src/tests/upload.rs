@@ -252,7 +252,9 @@ pub(crate) async fn test_an_object_has_all_its_parts_whatever_happens_at_once(st
         for result in &done {
             let known =
                 matches!(result, Ok(()) | Err(Error::NoSuchUpload { .. } | Error::InvalidPart { number: 2 }));
-            assert!(known, "{result:?}");
+            // It can't know what has become of the other one if the object has changed
+            let is_conflict = round % 4 > 1 && matches!(result, Err(Error::Conflict));
+            assert!(known || is_conflict, "{result:?}");
         }
         let found = read(&catalogs[1], &bucket, "a").await;
         let made = vec![chunk(10), chunk(20)];

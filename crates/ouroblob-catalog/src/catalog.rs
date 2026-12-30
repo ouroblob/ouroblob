@@ -270,7 +270,8 @@ pub trait Catalog: Groups {
     /// When there is no such upload, a part isn't there or has another etag, they
     /// aren't in order, the condition isn't met, or the store fails. The upload
     /// stays as it is then, and can be completed again or aborted. [`Error::Conflict`] when the object has changed since the condition was
-    /// met, and then the upload is gone.
+    /// met, and then the upload is gone. Also when it has changed since an earlier try that
+    /// was interrupted: then the upload stays, and can be completed again.
     #[allow(clippy::too_many_arguments, reason = "each of them is something else")]
     async fn upload_complete(
         &self,

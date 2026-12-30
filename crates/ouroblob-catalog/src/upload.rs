@@ -338,7 +338,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
 
     /// Says that an object is being made from an upload, if the condition is met by what
     /// is there. If somebody has said that before, only the time changes, so that nobody
-    /// cleans the upload up now.
+    /// cleans the upload up now. But it is a conflict if the object has changed since then.
     async fn upload_mark(
         &self,
         object: &str,
@@ -346,22 +346,35 @@ impl<S: Meta + Records> RecordCatalog<S> {
         condition: Condition<'_>,
     ) -> Result<(NewUpload, Completing), Error> {
         let since_ms = now_ms();
+        let (mut is_marked, mut has_changed) = (false, false);
         loop {
             let found = self.upload_find(object, upload).await?;
             let found = found.filter(|(found, _)| found.aborted_ms.is_none());
             let (mut found, stored) = found.ok_or(Error::NoSuchUpload { upload })?;
             let over = match found.completing {
                 // It was our own write and its reply was lost, or somebody was faster
-                Some(completing) if completing.since_ms >= since_ms => {
+                Some(completing) if is_marked && completing.since_ms >= since_ms => {
+                    if has_changed {
+                        return Err(Error::Conflict);
+                    }
                     return Ok((found.record.upload, completing));
                 }
-                Some(completing) => completing.over,
+                Some(completing) => {
+                    let current = self.object_find(object).await?.map(|current| current.object);
+                    let is_made = current.as_ref().is_some_and(|current| current.upload() == Some(upload));
+                    let current = current.map(|current| current.id);
+                    // Nobody can tell whether an object from the last try was there. The next
+                    // try begins with what is there now
+                    has_changed = !is_made && current != completing.over;
+                    if has_changed { current } else { completing.over }
+                }
                 None => {
                     let current = self.object_find(object).await?;
                     condition.check(current.as_ref())?;
                     current.map(|current| current.object.id)
                 }
             };
+            is_marked = true;
             found.completing = Some(Completing { over, since_ms });
             self.store.record_put(&stored.key, encode_upload(&found), Some(stored.version)).await?;
         }
