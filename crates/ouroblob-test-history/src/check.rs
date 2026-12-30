@@ -193,3 +193,7 @@ fn next(event: &Event, version: Option<u64>) -> Option<Option<u64>> {
         Answer::Found(_) | Answer::Damaged(_) => None,
     }
 }
+
+#[cfg(test)]
+#[path = "tests/check.rs"]
+mod tests;
