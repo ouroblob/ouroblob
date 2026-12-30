@@ -12,9 +12,12 @@ use ouroblob_types::Stopwatch;
 use ouroblob_types::Uuid;
 
 use super::*;
+use crate::BucketChange;
+use crate::BucketRecord;
 use crate::ChunkOwner;
 use crate::Condition;
 use crate::Contents;
+use crate::CorsRule;
 use crate::Headers;
 use crate::NewObject;
 use crate::NewUpload;
@@ -431,4 +434,62 @@ pub(crate) async fn test_a_write_sees_an_object_whose_tags_change_as_the_same(st
         last += 1;
     }
     tagging.await.expect("no panic");
+}
+
+fn cors(name: &str) -> Vec<CorsRule> {
+    vec![CorsRule { id: Some(name.to_owned()), ..CorsRule::default() }]
+}
+
+pub(crate) async fn test_a_bucket_is_configured_and_never_as_before(store: &impl Store) {
+    for lost in LOST {
+        for case in ["alone", "configured", "written", "deleted", "created"] {
+            let (lossy, other) = (Lossy::new(store.records().await), store.join().await);
+            let catalog = RecordCatalog::new(lossy.clone());
+            let bucket = new_bucket(store, &other).await;
+            let get = async || other.bucket_get(&bucket, Read::Fresh).await.expect("reads it");
+            let before = get().await.expect("it is there");
+            let (process, of) = (other.clone(), bucket.clone());
+            lossy.lose("bucket:", lost, async move {
+                match case {
+                    "configured" => {
+                        let change = BucketChange::Cors(cors("other"));
+                        process.bucket_configure(&of, change).await.expect("configures it");
+                    }
+                    // It says that it is about to be deleted, and then that it is not
+                    "written" => {
+                        process.object_commit(&of, "a", object(1), Condition::None).await.expect("writes it");
+                        let deleted = process.bucket_delete(&of).await;
+                        assert!(matches!(deleted, Err(Error::BucketNotEmpty { .. })), "{deleted:?}");
+                    }
+                    "deleted" | "created" => {
+                        process.bucket_delete(&of).await.expect("it is empty");
+                        if case == "created" {
+                            process.bucket_create(&of).await.expect("creates it");
+                        }
+                    }
+                    _ => {}
+                }
+            });
+            let change = BucketChange::Cors(cors("own"));
+            catalog.bucket_configure(&bucket, change.clone()).await.expect("configures it");
+            assert!(!lossy.is_waiting());
+            let expected = match case {
+                "configured" => cors("other"),
+                "created" => Vec::new(),
+                _ => cors("own"),
+            };
+            let Some(after) = get().await else {
+                assert_eq!(case, "deleted");
+                let result = catalog.bucket_configure(&bucket, change).await;
+                assert!(matches!(result, Err(Error::NoSuchBucket { .. })), "{result:?}");
+                continue;
+            };
+            assert_eq!(after.cors, expected, "{lost:?} {case}");
+            if case != "created" {
+                assert_eq!(BucketRecord { cors: Vec::new(), ..after }, before, "nothing else has changed");
+            }
+            let known = catalog.bucket_get(&bucket, Read::Cached).await.expect("reads it");
+            assert_eq!(known.map(|known| known.cors), Some(expected), "{lost:?} {case}");
+        }
+    }
 }
