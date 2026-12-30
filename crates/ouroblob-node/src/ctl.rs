@@ -292,12 +292,12 @@ impl<M: Meta> Ctl<M> {
     /// Measures a shelf, and reads its state again. A disk that hangs counts as
     /// failing until it answers.
     async fn measure(&self, dir: &Path, shelf: &Shelf) {
-        let mut measured = pin!(self.stats(shelf));
+        let mut measured = pin!(self.stats(dir, shelf));
         let result = loop {
             let measured = compio::time::timeout(PATIENCE, measured.as_mut());
             // The state may change while the disk hangs, too
             match join(measured, self.read_state(dir, shelf)).await.0 {
-                Ok(result) => break result.map_err(Error::from),
+                Ok(result) => break result,
                 Err(_) => {
                     self.note_stats(dir, Err(Error::NoAnswer { shelf: shelf.info().id }));
                     // Again and again, as the claim may get lost, and the report with it
@@ -305,12 +305,21 @@ impl<M: Meta> Ctl<M> {
                 }
             }
         };
-        self.note_stats(dir, result);
+        match result {
+            // Others may have let go of it in the meantime
+            Err(Error::OtherDisk { .. } | Error::NotMounted { .. }) if self.shelf(dir).is_none() => {}
+            Err(error @ (Error::OtherDisk { .. } | Error::NotMounted { .. })) => self.note(dir, Err(error)),
+            // The next search lets go of it
+            Err(Error::Gone { .. }) => {}
+            result => self.note_stats(dir, result),
+        }
     }
 
-    /// Returns how a shelf is. It counts as failing once its disk had an error, until
-    /// the process ends.
-    async fn stats(&self, shelf: &Shelf) -> Result<ShelfStats, ouroblob_shelf::Error> {
+    /// Returns how a shelf is, if its disk is still there. It counts as failing once its
+    /// disk had an error, until the process ends.
+    async fn stats(&self, dir: &Path, shelf: &Shelf) -> Result<ShelfStats, Error> {
+        // First, as measuring it writes to whatever is there
+        self.check_disk(dir, shelf).await?;
         let measured = measure(shelf).await;
         self.remember_failure(shelf);
         let mut stats = measured?;
@@ -318,6 +327,25 @@ impl<M: Meta> Ctl<M> {
             stats.status = ShelfStatus::Failing;
         }
         Ok(stats)
+    }
+
+    /// Checks that the disk of a shelf is still at its directory. If nobody can tell just
+    /// now, it is as before.
+    async fn check_disk(&self, dir: &Path, shelf: &Shelf) -> Result<(), Error> {
+        match self.look_at(dir).await {
+            Ok(found) if found.uuid == shelf.info().uuid => Ok(()),
+            Ok(_) => Err(Error::OtherDisk { shelf: shelf.info().id, dir: dir.into() }),
+            Err(error @ Error::NotMounted { .. }) => Err(error),
+            Err(Error::Shelf(ouroblob_shelf::Error::Io { path, source }))
+                if path == dir && source.kind() == io::ErrorKind::NotFound =>
+            {
+                Err(Error::Gone { dir: path })
+            }
+            Err(error) => {
+                tracing::debug!(dir = %dir.display(), %error, "can't tell which disk it is");
+                Ok(())
+            }
+        }
     }
 
     fn remember_failure(&self, shelf: &Shelf) {
@@ -634,6 +662,7 @@ impl<M: Meta> Ctl<M> {
         let new = record.state == ShelfState::Registered;
         let opened = ouroblob_shelf::ShelfOptions { id, uuid, disk, create: new };
         let shelf = Shelf::open(dir, opened).await?;
+        let stats = self.stats(dir, &shelf).await?;
         if new {
             // Nobody writes before it is active, so these came with the disk
             if !shelf.volumes().await?.is_empty() {
@@ -641,7 +670,6 @@ impl<M: Meta> Ctl<M> {
             }
             self.meta.set_shelf_state(uuid, ShelfState::Registered, ShelfState::Active).await?;
         }
-        let stats = self.stats(&shelf).await?;
         self.meta.claim_shelf(id, self.options.id).await?;
         Ok(Open { shelf, active: record.state != ShelfState::Draining, stats, reported: None })
     }

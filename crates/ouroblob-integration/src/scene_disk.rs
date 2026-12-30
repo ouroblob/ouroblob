@@ -90,6 +90,7 @@ impl SceneDisk {
         let done = if missing { unplug(self.dir).await } else { plugged().await };
         done.expect("the disk works");
         self.missing.set(missing);
+        self.taken.set(self.taken.get() || missing);
         self.disturb(Duration::ZERO);
     }
 

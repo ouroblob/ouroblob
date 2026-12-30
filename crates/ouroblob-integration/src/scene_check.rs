@@ -63,7 +63,7 @@ impl Scene {
     }
 
     /// Notes which shelves the node uses, and that it gives up only those that
-    /// another one has taken.
+    /// another one has taken, or whose disk is missing.
     pub(crate) fn check_used(&self, node: &NodeProcess) {
         let Some(ctl) = node.ctl() else { return };
         for disk in &self.disks {
@@ -76,7 +76,7 @@ impl Scene {
                 }
                 (Some(_), 0) => {
                     assert!(disk.taken.get(), "{} was given up", disk.dir);
-                    disk.taken.set(disk.other.borrow().is_some());
+                    disk.taken.set(disk.other.borrow().is_some() || disk.missing.get());
                     disk.used_since.set(None);
                 }
                 (_, count) => panic!("{} is used {count} times", disk.dir),
@@ -90,8 +90,8 @@ impl Scene {
         let problem = ctl.problems().into_iter().find(|(problem, _)| problem == dir.as_ref() as &Path);
         let taken = disk.other.borrow().is_some();
         disk.known.set(disk.known.get() || !disk.missing.get());
-        if taken || (disk.missing.get() && !disk.is_used(ctl)) {
-            assert!(!disk.is_used(ctl), "{dir} belongs to another node");
+        if taken || disk.missing.get() {
+            assert!(!disk.is_used(ctl), "{dir} is used: missing {}, taken {taken}", disk.missing.get());
             let (_, error) = problem.unwrap_or_else(|| panic!("{dir} is no problem"));
             let expected = match &*error {
                 Error::NotMounted { .. } => disk.missing.get(),
@@ -104,6 +104,7 @@ impl Scene {
             return;
         }
         assert!(problem.is_none(), "{dir}: {problem:?}");
+        disk.taken.set(false);
         assert_eq!(self.store.shelf_owner(id), Some(NODE), "{dir} is not claimed");
         let stats = self.store.shelf_stats(id).unwrap_or_else(|| panic!("{dir} was not reported"));
         let (status, free_bytes) = expected(disk, ctl).expect("is in use");

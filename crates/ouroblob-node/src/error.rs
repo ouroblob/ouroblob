@@ -33,6 +33,15 @@ pub enum Error {
         /// The directory of the shelf.
         dir: PathBuf,
     },
+    /// The disk of a shelf that was in use is not at its directory any more, but
+    /// another one, which nothing may be written to.
+    #[error("the disk of shelf {shelf} is not at {} any more, but another one", dir.display())]
+    OtherDisk {
+        /// The shelf.
+        shelf: ShelfId,
+        /// Its directory.
+        dir: PathBuf,
+    },
     /// The kernel doesn't tell what is a mount point.
     #[error("can't tell if {} is a mount point, which takes Linux 5.8 or later", dir.display())]
     UnknownMount {

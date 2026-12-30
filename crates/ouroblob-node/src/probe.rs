@@ -64,6 +64,7 @@ pub(crate) async fn disk_kind(dir: &Path) -> Result<Disk, Error> {
 /// Without that file, there is no disk either.
 #[cfg(compio_sim)]
 pub(crate) async fn probe(dir: &Path) -> Result<Found, Error> {
+    compio::fs::metadata(dir).await.map_err(|source| Error::Io { path: dir.into(), source })?;
     let told = match tell(dir).await {
         Err(Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
             return Err(Error::NoUuid { dir: dir.into(), mount_point: Some(false), source });

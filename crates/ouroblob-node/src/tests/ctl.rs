@@ -931,10 +931,11 @@ async fn test_a_disk_that_failed_gets_no_volumes_when_its_shelf_comes_back() {
     for only_measured in [false, true] {
         let store = MemoryStore::new();
         let process = run(&store, &[1, 2]).await;
-        simulated_disk().fail_at(1, EIO, OpFilter::any().under("/ouroblob/disk1"));
         if only_measured {
+            simulated_disk().fail_at(1, EIO, OpFilter::any().under("/ouroblob/disk1/probe"));
             sleep(MEASURED).await;
         } else {
+            simulated_disk().fail_at(1, EIO, OpFilter::any().under("/ouroblob/disk1"));
             assert!(process.ctl.shelves()[0].new_volume().await.is_err(), "the disk fails");
         }
         let other = take(&store, &process).await;

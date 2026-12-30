@@ -147,7 +147,7 @@ impl Scene {
             disk.bad.set(false);
             disk.process_since.set(elapsed());
             disk.used_since.set(None);
-            disk.taken.set(disk.other.borrow().is_some());
+            disk.taken.set(disk.other.borrow().is_some() || disk.missing.get());
         }
         node.restart();
         self.disturb();
