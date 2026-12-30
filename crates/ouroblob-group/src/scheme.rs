@@ -1,4 +1,5 @@
 use crate::error::Error;
+use crate::field::divide;
 
 /// The most volumes that a group can have.
 const MAX_VOLUMES: usize = 32;
@@ -43,5 +44,25 @@ impl Scheme {
     /// Returns the number of all volumes.
     pub fn volumes(self) -> usize {
         self.data + self.parity
+    }
+
+    /// By what the bytes of each volume with data are multiplied, before they are added
+    /// up to those of `volume`.
+    ///
+    /// **This is what stored parity means, so it must never change.** With k volumes with
+    /// data, a volume with parity has the number v from k on. There, the factor of the
+    /// data volume j is (k + j) / (v + j) in GF(2^8), where + is XOR of the numbers. That
+    /// is a Cauchy matrix whose columns are scaled so that its first row has only ones:
+    /// the first volume with parity is the XOR of the data.
+    pub(crate) fn factors(self, volume: usize) -> Vec<u8> {
+        let number = |index: usize| u8::try_from(index).expect("a group has at most 32 volumes");
+        let (first_parity, volume) = (number(self.data), number(volume));
+        let factor = |data| {
+            if volume < first_parity {
+                return u8::from(data == volume);
+            }
+            divide(first_parity ^ data, volume ^ data)
+        };
+        (0..first_parity).map(factor).collect()
     }
 }

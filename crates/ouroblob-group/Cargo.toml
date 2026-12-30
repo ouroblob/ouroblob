@@ -12,4 +12,5 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+rusty_erasure.workspace = true
 thiserror.workspace = true

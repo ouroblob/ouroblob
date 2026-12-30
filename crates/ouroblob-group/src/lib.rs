@@ -4,8 +4,12 @@
 //! The parity is computed position by position, so any range of a volume can be
 //! restored from the same range of others.
 
+mod encoder;
 mod error;
+mod field;
+mod mixer;
 mod scheme;
 
+pub use encoder::Encoder;
 pub use error::Error;
 pub use scheme::Scheme;

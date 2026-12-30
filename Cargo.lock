@@ -2284,6 +2284,7 @@ dependencies = [
 name = "ouroblob-group"
 version = "0.0.1"
 dependencies = [
+ "rusty_erasure",
  "thiserror 2.0.27",
 ]
 
@@ -3072,6 +3073,31 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "rusty_erasure"
+version = "0.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c8aa8dc8c8a2a01c683e8ee7399b6640e169ee694bce0d186916273a9ee62165"
+dependencies = [
+ "rusty_erasure-accel",
+ "rusty_erasure-core",
+]
+
+[[package]]
+name = "rusty_erasure-accel"
+version = "0.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "23c4dde2a3f41b0249399707bad9000cc83f2e8f35967d6e4e0c553e6d609454"
+dependencies = [
+ "rusty_erasure-core",
+]
+
+[[package]]
+name = "rusty_erasure-core"
+version = "0.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3aadd7ecd86aa69b7b5a2899797495a951c1a69335871d200aa1c7954d7c8a1"
 
 [[package]]
 name = "ryu"
