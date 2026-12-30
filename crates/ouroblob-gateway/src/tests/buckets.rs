@@ -75,3 +75,12 @@ async fn test_uploads_go_away_with_their_bucket_but_objects_do_not() {
     client.send("PUT", "/bucket", &[], "");
     assert_eq!(uploads(), 0);
 }
+
+#[compio::test]
+async fn test_making_a_bucket_again_is_fine_in_us_east_1() {
+    let client = Client::start_with(|options| options.region = Some("us-east-1".to_owned())).await;
+    client.send("PUT", "/bucket", &[], "");
+    client.send("PUT", "/bucket/a", &[], "data");
+    assert_eq!(client.send("PUT", "/bucket", &[], "").status, 200);
+    assert_eq!(client.send("GET", "/bucket/a", &[], "").body, "data");
+}
