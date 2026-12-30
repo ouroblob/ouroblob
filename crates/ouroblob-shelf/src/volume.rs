@@ -1,5 +1,6 @@
 use std::marker::PhantomData;
 use std::ops::Range;
+use std::path::Path;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -13,6 +14,7 @@ use ouroblob_types::VolumeId;
 
 use crate::error::Error;
 use crate::volume_header::VolumeHeader;
+use crate::volume_reader;
 use crate::volume_reader::Reader;
 use crate::volume_writer::Writer;
 
@@ -64,6 +66,12 @@ impl Volume {
     pub(crate) async fn open(path: PathBuf, shelf: ShelfId, uuid: Uuid, id: VolumeId) -> Result<Self, Error> {
         let (reader, opened_len) = Reader::open(path.clone(), shelf, uuid, id).await?;
         Ok(Self { id, path, reader, opened_len, writer: None, _one_thread: PhantomData })
+    }
+
+    /// Returns the length of a file, and whether it is closed: all that was
+    /// written to it is there, and nothing will follow.
+    pub(crate) async fn inspect(path: &Path, uuid: Uuid, id: VolumeId) -> Result<(u64, bool), Error> {
+        volume_reader::inspect(path, uuid, id).await
     }
 
     /// Returns its id, which is unique in the shelf.
@@ -140,6 +148,22 @@ impl Volume {
     ///   volume is open only for reading.
     pub async fn sync(&self) -> Result<(), Error> {
         self.writer()?.sync().await
+    }
+
+    /// Ends the volume: puts everything written on disk, and then a footer that
+    /// says that nothing is missing.
+    ///
+    /// Once polled, it goes on even if the future is dropped. If the volume is
+    /// open only for reading, nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`sync`](Self::sync). The volume may then be closed or not.
+    pub async fn close(self) -> Result<(), Error> {
+        match &self.writer {
+            Some(writer) => writer.close().await,
+            None => Ok(()),
+        }
     }
 
     fn writer(&self) -> Result<&Rc<Writer>, Error> {

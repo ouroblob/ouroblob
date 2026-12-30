@@ -1,5 +1,6 @@
 use std::io;
 use std::ops::Range;
+use std::path::Path;
 use std::path::PathBuf;
 
 use bytes::Bytes;
@@ -24,6 +25,7 @@ use crate::chunk::MAX_DATA;
 use crate::chunk::MAX_HEAD;
 use crate::error::Error;
 use crate::format::PAGE;
+use crate::volume_footer::VolumeFooter;
 use crate::volume_header::VolumeHeader;
 
 /// How much of a chunk is read before its length is known. Enough for all of a
@@ -214,6 +216,23 @@ fn blocks_of(range: &Range<usize>) -> Range<usize> {
         return range.start..range.start;
     }
     range.start / BLOCK * BLOCK..range.end.next_multiple_of(BLOCK)
+}
+
+/// Returns the length of a volume file, and whether it is closed.
+pub(crate) async fn inspect(path: &Path, uuid: Uuid, id: VolumeId) -> Result<(u64, bool), Error> {
+    let file = File::open(path).await.map_err(Error::io(path))?;
+    let len = file.metadata().await.map_err(Error::io(path))?.len();
+    let page = PAGE as u64;
+    // The header and the footer are there, and only whole pages
+    if len < 2 * page || !len.is_multiple_of(page) {
+        return Ok((len, false));
+    }
+    let last = read_at(&file, Vec::new(), len - page, PAGE).await.map_err(Error::io(path))?;
+    let closed = VolumeFooter::decode(&last).is_ok_and(|footer| {
+        (footer.shelf, footer.id) == (uuid, id)
+            && footer.end.checked_next_multiple_of(page) == Some(len - page)
+    });
+    Ok((len, closed))
 }
 
 /// Appends up to `len` bytes from `position` on to `buf`: fewer only if the

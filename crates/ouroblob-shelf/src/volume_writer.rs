@@ -21,6 +21,7 @@ use crate::chunk::chunk_size;
 use crate::clock::now_ms;
 use crate::error::Error;
 use crate::format::PAGE;
+use crate::volume_footer::VolumeFooter;
 
 /// A batch takes no more chunks once it has this many bytes.
 const BATCH: usize = 16 * 1024 * 1024;
@@ -49,12 +50,16 @@ pub(crate) struct Writer {
 struct State {
     writes: VecDeque<Write>,
     syncs: Vec<Answer<()>>,
+    close: Option<Answer<()>>,
     /// Whether the task runs.
     running: bool,
     /// Why nothing may be written any more.
     stopped: Option<&'static str>,
     /// The page where the next batch starts. The system has all before it.
     end: u64,
+    /// Where the last chunk ends.
+    chunks_end: u64,
+    chunks: u64,
 }
 
 #[derive(Debug)]
@@ -70,6 +75,7 @@ struct Write {
 struct Batch {
     start: u64,
     buf: Vec<u8>,
+    chunks_end: u64,
     answers: Vec<(Answer<Offset>, Offset)>,
 }
 
@@ -79,9 +85,12 @@ impl Writer {
         let state = State {
             writes: VecDeque::new(),
             syncs: Vec::new(),
+            close: None,
             running: false,
             stopped: None,
             end: PAGE as u64,
+            chunks_end: PAGE as u64,
+            chunks: 0,
         };
         Rc::new(Self { file, path, shelf, uuid, id, state: RefCell::new(state) })
     }
@@ -115,6 +124,10 @@ impl Writer {
 
     pub(crate) async fn sync(self: &Rc<Self>) -> Result<(), Error> {
         self.ask(|state, answer| state.syncs.push(answer)).await
+    }
+
+    pub(crate) async fn close(self: &Rc<Self>) -> Result<(), Error> {
+        self.ask(|state, answer| state.close = Some(answer)).await
     }
 
     /// Queues a request for the task, and waits for the answer.
@@ -178,15 +191,21 @@ impl Writer {
             buf.resize(chunk_end, 0);
             answers.push((write.answer, Offset { shelf: self.shelf, volume: self.id, position }));
         }
+        let chunks_end = start + buf.len() as u64;
         buf.resize(buf.len().next_multiple_of(PAGE), 0);
-        Some(Batch { start, buf, answers })
+        Some(Batch { start, buf, chunks_end, answers })
     }
 
     async fn write_batch(&self, batch: Batch) {
         let end = batch.start + batch.buf.len() as u64;
         match self.write_at(batch.buf, batch.start).await {
             Ok(()) => {
-                self.state.borrow_mut().end = end;
+                {
+                    let mut state = self.state.borrow_mut();
+                    state.end = end;
+                    state.chunks_end = batch.chunks_end;
+                    state.chunks += batch.answers.len() as u64;
+                }
                 for (answer, offset) in batch.answers {
                     // Whoever asked may be gone
                     let _ = answer.send(Ok(offset));
@@ -212,21 +231,39 @@ impl Writer {
         }
     }
 
+    /// Writes the footer, once all before it is on disk.
+    async fn finish(&self) -> Result<(), Error> {
+        let (footer, end) = {
+            let state = self.state.borrow();
+            let footer = VolumeFooter {
+                shelf: self.uuid,
+                id: self.id,
+                closed_ms: now_ms(),
+                chunks: state.chunks,
+                end: state.chunks_end,
+            };
+            (footer, state.end)
+        };
+        self.file.sync_data().await.map_err(|error| self.io(&error))?;
+        self.write_at(footer.encode(), end).await.map_err(|error| self.io(&error))?;
+        self.file.sync_data().await.map_err(|error| self.io(&error))
+    }
+
     async fn write_at(&self, buf: Vec<u8>, position: u64) -> io::Result<()> {
         (&self.file).write_all_at(buf, position).await.0
     }
 
     /// Refuses everything that waits, and all that comes later.
     fn stop(&self, reason: &'static str) {
-        let (writes, syncs) = {
+        let (writes, syncs, close) = {
             let mut state = self.state.borrow_mut();
             state.stopped = Some(reason);
-            (std::mem::take(&mut state.writes), std::mem::take(&mut state.syncs))
+            (std::mem::take(&mut state.writes), std::mem::take(&mut state.syncs), state.close.take())
         };
         for write in writes {
             let _ = write.answer.send(Err(self.not_writable(reason)));
         }
-        for answer in syncs {
+        for answer in syncs.into_iter().chain(close) {
             let _ = answer.send(Err(self.not_writable(reason)));
         }
     }
@@ -260,11 +297,18 @@ impl Task {
             if !syncs.is_empty() {
                 writer.sync_for(syncs).await;
             }
-            let mut state = writer.state.borrow_mut();
-            if state.writes.is_empty() && state.syncs.is_empty() {
-                state.running = false;
-                return;
-            }
+            let close = {
+                let mut state = writer.state.borrow_mut();
+                if !state.writes.is_empty() || !state.syncs.is_empty() {
+                    continue;
+                }
+                state.running = state.close.is_some();
+                state.close.take()
+            };
+            let Some(answer) = close else { return };
+            let result = writer.finish().await;
+            writer.stop("it is closed");
+            let _ = answer.send(result);
         }
     }
 }
