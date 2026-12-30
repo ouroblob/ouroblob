@@ -23,6 +23,10 @@ pub struct CompactorOptions {
     pub max_rate: u64,
     /// How long it goes by what it knows about a volume, before it looks again.
     pub look_again: Duration,
+    /// How often it looks at the copies of all chunks.
+    pub repair_interval: Duration,
+    /// How long a shelf must be away until what it has is copied from others.
+    pub repair_after: Duration,
 }
 
 impl Default for CompactorOptions {
@@ -36,6 +40,8 @@ impl Default for CompactorOptions {
             max_used: 0.5,
             max_rate: 100 << 20,
             look_again: 6 * HOUR,
+            repair_interval: HOUR,
+            repair_after: HOUR,
         }
     }
 }

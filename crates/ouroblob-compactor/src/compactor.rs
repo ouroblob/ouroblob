@@ -16,6 +16,7 @@ use crate::Nodes;
 use crate::Numbers;
 use crate::cluster_view::ClusterView;
 use crate::known::KnownVolumes;
+use crate::presence::Shelves;
 use crate::rate::Rate;
 
 /// How often to look whether this process is still the compactor.
@@ -23,7 +24,7 @@ const CLAIM_EVERY: Duration = Duration::from_secs(5);
 /// How long the store may take to say so.
 const CLAIM_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Frees the space of deleted objects.
+/// Frees the space of deleted objects, and repairs what has lost copies.
 ///
 /// It can stop at any point: what it hasn't finished is found again, by this process or
 /// by another one.
@@ -35,6 +36,7 @@ pub struct Compactor<C, M, N> {
     pub(crate) options: CompactorOptions,
     pub(crate) rate: Rate,
     pub(crate) known: KnownVolumes,
+    pub(crate) shelves: Shelves,
     /// What was done in this round.
     numbers: Cell<Numbers>,
 }
@@ -58,6 +60,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             options,
             rate,
             known: KnownVolumes::default(),
+            shelves: Shelves::new(options.repair_after),
             numbers: Cell::default(),
         })
     }
@@ -70,6 +73,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     pub async fn round(&self) -> Result<Numbers, ouroblob_meta::Error> {
         self.numbers.take();
         let view = ClusterView::read(&self.cluster).await?;
+        self.shelves.update(&view);
         self.free_all(&view).await;
         Ok(self.numbers.get())
     }

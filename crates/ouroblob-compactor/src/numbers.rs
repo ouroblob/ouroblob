@@ -12,6 +12,8 @@ pub struct Numbers {
     pub bytes_freed: u64,
     /// How many bytes of data were moved out of volumes with little use.
     pub bytes_moved: u64,
+    /// How many copies of chunks were made because some were missing.
+    pub copies_made: u64,
     /// How many volumes must stay although nobody knows what is in them, and other
     /// things that couldn't be done.
     pub problems: u64,
@@ -21,8 +23,13 @@ impl fmt::Display for Numbers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "read {} volumes, freed {} with {} bytes, moved {} bytes, {} problems",
-            self.volumes_read, self.volumes_freed, self.bytes_freed, self.bytes_moved, self.problems
+            "read {} volumes, freed {} with {} bytes, moved {} bytes, made {} copies, {} problems",
+            self.volumes_read,
+            self.volumes_freed,
+            self.bytes_freed,
+            self.bytes_moved,
+            self.copies_made,
+            self.problems
         )
     }
 }
