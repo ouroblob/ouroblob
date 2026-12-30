@@ -47,6 +47,15 @@ sizes_of() {
     esac
 }
 
+# Whether so many objects of a size fit into the memory of a small machine. A store in
+# memory keeps all that it gets.
+fits() {
+    case $1-$2 in
+        memory-16MiB | memory-128MiB) false ;;
+        *-128MiB) [ "$3" -le 16 ] ;;
+    esac
+}
+
 if [ "$target" = endpoint ]; then check_endpoint; else build_server "$target"; fi
 for round in $(seq "${PERF_ROUNDS:-3}"); do
     for workload in "${workloads[@]}"; do
