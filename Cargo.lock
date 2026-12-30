@@ -2312,6 +2312,8 @@ dependencies = [
  "httpdate",
  "hyper",
  "md-5",
+ "ouroblob-catalog",
+ "ouroblob-meta",
  "ouroblob-sdk",
  "ouroblob-test-s3",
  "percent-encoding",

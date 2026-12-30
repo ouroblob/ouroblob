@@ -27,8 +27,8 @@ mod options;
 mod payload;
 mod request_body;
 mod s3_error;
-#[allow(dead_code, reason = "what uses it is still to come")]
 mod sdk_object;
+mod sdk_store;
 mod server;
 mod signature;
 mod store;
@@ -62,6 +62,7 @@ pub use object::UploadList;
 pub use object::WriterOptions;
 pub use options::AccessKey;
 pub use options::ServerOptions;
+pub use sdk_store::SdkObjectReader;
 pub use server::Server;
 pub use store::ObjectReader;
 pub use store::Store;
