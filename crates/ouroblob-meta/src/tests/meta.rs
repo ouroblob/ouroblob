@@ -9,12 +9,13 @@ use ouroblob_types::Disk;
 use super::*;
 use crate::AUTO_REGISTER_SHELVES;
 use crate::DiskStats;
+use crate::Records;
 use crate::ShelfStats;
 use crate::ShelfStatus;
 
 /// A store of the cluster state that processes can join.
 pub(crate) trait Cluster {
-    type Meta: Meta + Clone + 'static;
+    type Meta: Meta + Records + Clone + 'static;
 
     /// Starts a process.
     async fn join(&self) -> Self::Meta;
@@ -70,7 +71,7 @@ pub(crate) async fn soon(mut done: impl AsyncFnMut() -> bool) {
 
 macro_rules! meta_tests {
     ($cluster:expr, $(#[$attr:meta])+) => {
-        crate::meta::tests::meta_tests! { @each $cluster, { $(#[$attr])+ },
+        crate::meta::tests::meta_tests! { @each meta, $cluster, { $(#[$attr])+ },
             test_a_shelf_keeps_its_id_and_what_was_registered
             test_clients_that_register_at_once_never_share_an_id
             test_a_shelf_registered_by_two_at_once_gets_one_id
@@ -89,14 +90,19 @@ macro_rules! meta_tests {
             test_a_shelf_is_found_once_it_is_registered
             test_a_config_is_the_same_for_all
         }
+        crate::meta::tests::meta_tests! { @each records, $cluster, { $(#[$attr])+ },
+            test_a_record_changes_only_from_the_expected_version
+            test_records_are_listed_in_the_order_of_the_bytes
+            test_own_writes_are_remembered_and_others_heard_of
+        }
     };
-    (@each $cluster:expr, $attrs:tt, $($name:ident)+) => {
-        $(crate::meta::tests::meta_tests! { @one $cluster, $attrs, $name })+
+    (@each $module:ident, $cluster:expr, $attrs:tt, $($name:ident)+) => {
+        $(crate::meta::tests::meta_tests! { @one $module, $cluster, $attrs, $name })+
     };
-    (@one $cluster:expr, { $(#[$attr:meta])+ }, $name:ident) => {
+    (@one $module:ident, $cluster:expr, { $(#[$attr:meta])+ }, $name:ident) => {
         $(#[$attr])+
         async fn $name() {
-            crate::meta::tests::$name(&$cluster).await;
+            crate::$module::tests::$name(&$cluster).await;
         }
     };
 }

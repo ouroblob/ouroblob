@@ -69,3 +69,7 @@ pub trait Records {
     /// When the store fails.
     async fn record_scan(&self, start: &str, end: &str, limit: usize) -> Result<Vec<StoredRecord>, Error>;
 }
+
+#[cfg(test)]
+#[path = "tests/records.rs"]
+pub(crate) mod tests;
