@@ -17,6 +17,7 @@ use crate::Chunk;
 use crate::ChunkOwner;
 use crate::Condition;
 use crate::Error;
+use crate::Headers;
 use crate::NewObject;
 use crate::NewPart;
 use crate::NewUpload;
@@ -82,6 +83,10 @@ impl<S: Meta + Records> Catalog for RecordCatalog<S> {
         etag: Option<&str>,
     ) -> Result<Option<ObjectRecord>, Error> {
         self.object_delete(bucket, name, etag).await
+    }
+
+    async fn object_tag(&self, bucket: &str, name: &str, tags: Headers) -> Result<bool, Error> {
+        self.object_tag(bucket, name, tags).await
     }
 
     async fn object_list(

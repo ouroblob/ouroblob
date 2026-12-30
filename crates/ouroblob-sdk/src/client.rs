@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use ouroblob_catalog::BucketRecord;
 use ouroblob_catalog::Catalog;
+use ouroblob_catalog::Headers;
 use ouroblob_catalog::NewUpload;
 use ouroblob_catalog::ObjectRecord;
 use ouroblob_catalog::Read;
@@ -168,6 +169,19 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
         }
         deleted?;
         Ok(())
+    }
+
+    /// Replaces the tags of an object, and nothing else of it.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such bucket or object, or the catalog fails.
+    pub async fn object_tag(&self, bucket: &str, name: &str, tags: Headers) -> Result<(), Error> {
+        if self.catalog.object_tag(bucket, name, tags).await? {
+            return Ok(());
+        }
+        self.bucket_find(bucket, Read::Fresh).await?;
+        Err(Error::NoSuchObject { bucket: bucket.to_owned(), name: name.to_owned() })
     }
 
     pub(crate) async fn bucket_find(&self, bucket: &str, read: Read) -> Result<BucketRecord, Error> {
