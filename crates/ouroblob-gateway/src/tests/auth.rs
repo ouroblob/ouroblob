@@ -91,6 +91,8 @@ fn test_wrong_headers() {
 fn test_what_is_not_signed_is_refused() {
     assert_eq!(check("", &headers(None), 0).err(), Some(Code::AccessDenied));
     assert_eq!(check(QUERY, &headers(Some(HEADER)), 0).err(), Some(Code::InvalidArgument));
+    let version_2 = "AWSAccessKeyId=key&Signature=a&Expires=1";
+    assert_eq!(check(version_2, &headers(None), 0).err(), Some(Code::InvalidRequest));
     let mut added = headers(Some(HEADER));
     added.insert("x-amz-meta-a", HeaderValue::from_static("1"));
     assert_eq!(check("", &added, 0).err(), Some(Code::AccessDenied));

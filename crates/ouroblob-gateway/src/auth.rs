@@ -87,6 +87,8 @@ impl<'a> Claim<'a> {
             }
             Some(header) => Self::from_header(header.to_str().unwrap_or_default(), headers),
             None if in_query => Self::from_query(query),
+            // So clients sign with version 2
+            None if query.has("AWSAccessKeyId") => Err(other_algorithm()),
             None => Err(S3Error::new(Code::AccessDenied, "Access denied: the request is not signed.")),
         }
     }
