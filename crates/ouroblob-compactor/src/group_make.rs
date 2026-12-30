@@ -157,18 +157,24 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             pin!(changes.buffer_unordered(CHANGES)).try_collect::<()>().await?;
         }
         let is_whole = done.iter().all(|(_, moves)| moves.is_whole);
-        done.into_iter().for_each(|(volume, moves)| self.source_done(volume, moves));
+        for (volume, moves) in done {
+            self.source_done(volume, moves).await;
+        }
         Ok(is_whole)
     }
 
-    /// Notes that all that can be moved out of a volume was moved.
-    pub(crate) fn source_done(&self, volume: VolumeKey, moves: Moves) {
-        // The next look finds that nothing in it is used
+    /// Notes that all that can be moved out of a volume was moved, and looks whether nothing
+    /// in it is used any more, so that its space is free soon.
+    pub(crate) async fn source_done(&self, volume: VolumeKey, moves: Moves) {
+        if !moves.may_pass {
+            self.note_saved(volume);
+        }
         if matches!(self.known.get(volume), Some(Known::Used { .. })) {
             self.known.forget(volume);
         }
-        if !moves.may_pass {
-            self.note_saved(volume);
+        let info = self.survey.borrow().volume(volume);
+        if let Some(info) = info.filter(|info| info.closed_ms.is_some_and(|at| self.is_old(at))) {
+            self.volume_is_over(&info).await;
         }
     }
 

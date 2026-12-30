@@ -57,10 +57,13 @@ impl Survey {
         }
     }
 
+    pub(crate) fn volume(&self, volume: VolumeKey) -> Option<VolumeInfo> {
+        self.volumes.get(&volume.shelf)?.get(&volume).copied()
+    }
+
     /// Whether a volume is still there, and in no group.
     pub(crate) fn is_free(&self, volume: VolumeKey) -> bool {
-        let volumes = self.volumes.get(&volume.shelf);
-        volumes.is_some_and(|volumes| volumes.contains_key(&volume)) && !self.is_grouped(volume)
+        self.volume(volume).is_some() && !self.is_grouped(volume)
     }
 
     pub(crate) fn is_grouped(&self, volume: VolumeKey) -> bool {
