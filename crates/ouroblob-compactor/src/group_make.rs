@@ -182,19 +182,26 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         }
         let is_whole = done.iter().all(|(_, moves)| moves.is_whole);
         for (source, moves) in done {
-            self.source_done(source.volume, *moves).await;
+            self.source_done(source, *moves).await;
         }
         Ok(is_whole)
     }
 
     /// Notes that all that can be moved out of a volume was moved, and looks whether nothing
     /// in it is used any more, so that its space is free soon.
-    pub(crate) async fn source_done(&self, volume: VolumeKey, moves: Moves) {
-        if !moves.may_pass {
-            self.note_saved(volume);
-        }
+    pub(crate) async fn source_done(&self, source: &Source, moves: Moves) {
+        let volume = source.volume;
         if matches!(self.known.get(volume), Some(Known::Used { .. })) {
             self.known.forget(volume);
+        }
+        let is_damaged = !moves.is_whole && !moves.may_pass;
+        if is_damaged && source.restored.is_none() && self.survey.borrow().is_grouped(volume) {
+            // The others of the group may restore what can't be read in it
+            self.known.set(volume, Known::damaged());
+            return;
+        }
+        if !moves.may_pass {
+            self.note_saved(volume);
         }
         let info = self.survey.borrow().volume(volume);
         if let Some(info) = info.filter(|info| info.closed_ms.is_some_and(|at| self.is_old(at))) {

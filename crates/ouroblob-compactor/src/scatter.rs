@@ -59,7 +59,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     self.note_unmoved(source.volume, &error, &mut moves);
                 }
             }
-            self.source_done(source.volume, moves).await;
+            self.source_done(&source, moves).await;
             are_whole &= moves.is_whole;
         }
         Ok(are_whole)

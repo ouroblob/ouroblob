@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::collections::VecDeque;
 
 use ouroblob_catalog::Catalog;
+use ouroblob_catalog::GroupRecord;
 use ouroblob_group::Scheme;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::GROUP_DATA;
@@ -49,7 +50,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 self.note_problem();
                 continue;
             }
-            match self.group_rescue(&sources).await {
+            match self.group_rescue(&group, sources).await {
                 Ok(true) => self.troubles.forget(group.id),
                 failed => {
                     self.troubles.note(group.id, lost, self.options.repair_interval);
@@ -72,14 +73,25 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     }
 
     /// Moves what is used in these volumes of a group. Returns whether that was all.
-    async fn group_rescue(&self, sources: &[Source]) -> Result<bool, Error> {
+    async fn group_rescue(&self, group: &GroupRecord, mut sources: Vec<Source>) -> Result<bool, Error> {
         let mut attempt = 1;
         loop {
             match self.sources_move(sources.iter().cloned().collect()).await {
                 // It is another node the next time
-                Err(error) if attempt < ATTEMPTS && error.is_of_node() => attempt += 1,
+                Err(error) if attempt < ATTEMPTS && error.is_of_node() => {}
+                Ok(false) if attempt < ATTEMPTS => {
+                    let was_read =
+                        |volume| sources.iter().any(|old| old.volume == volume && old.restored.is_none());
+                    let left = self.group_sources(group, true);
+                    if !left.iter().any(|new| new.restored.is_some() && was_read(new.volume)) {
+                        return Ok(false);
+                    }
+                    // One that was read as usual has turned out to be damaged
+                    sources = left;
+                }
                 result => return result,
             }
+            attempt += 1;
         }
     }
 
