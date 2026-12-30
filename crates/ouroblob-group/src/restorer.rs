@@ -58,3 +58,7 @@ impl Restorer {
         Ok(self.mixer.mix(others, len).swap_remove(0))
     }
 }
+
+#[cfg(test)]
+#[path = "tests/restorer.rs"]
+mod tests;
