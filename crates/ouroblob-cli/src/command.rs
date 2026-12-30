@@ -100,29 +100,29 @@ impl Command {
             Self::Help => print(HELP),
             Self::Version => print(VERSION),
             Self::Status { config, is_json } => print(&status::run(&runtime()?, &config, is_json)?),
-            Self::Node { config } => {
+            Self::Node { config: path } => {
                 let runtime = runtime()?;
-                let config = runtime.block_on(Config::read(&config))?;
+                let config = runtime.block_on(Config::read(&path))?;
                 logs::init()?;
                 files::raise_limit();
                 banner::show(&banner::node_facts(&config.oxia(), &config.node()));
-                node::run(&runtime, &config)
+                node::run(&runtime, &path, config)
             }
-            Self::Gateway { config } => {
+            Self::Gateway { config: path } => {
                 let runtime = runtime()?;
-                let config = runtime.block_on(GatewayConfig::read(&config))?;
+                let config = runtime.block_on(GatewayConfig::read(&path))?;
                 logs::init()?;
                 files::raise_limit();
                 banner::show(&banner::gateway_facts(&config.oxia(), config.zone(), &config.server()));
-                gateway::run(&runtime, &config)
+                gateway::run(&runtime, &path, config)
             }
-            Self::Compactor { config } => {
+            Self::Compactor { config: path } => {
                 let runtime = runtime()?;
-                let config = runtime.block_on(CompactorConfig::read(&config))?;
+                let config = runtime.block_on(CompactorConfig::read(&path))?;
                 logs::init()?;
                 files::raise_limit();
                 banner::show(&banner::compactor_facts(&config.oxia()));
-                compactor::run(&runtime, &config)
+                compactor::run(&runtime, &path, config)
             }
             Self::Shelves { config, task } => {
                 logs::init()?;

@@ -1,25 +1,24 @@
+use std::path::Path;
 use std::pin::pin;
 use std::time::Duration;
 
 use compio::runtime::Runtime;
-use futures_util::future::pending;
 use ouroblob_catalog::OxiaCatalog;
 use ouroblob_gateway::Server;
-use ouroblob_gateway::ServerOptions;
 use ouroblob_gateway::StoreError;
 use ouroblob_meta::MetaCache;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
 use ouroblob_metrics::Page;
-use ouroblob_sdk::BufferBudget;
 use ouroblob_sdk::Client;
 use ouroblob_sdk::memory;
-use ouroblob_trust::Trust;
 
 use crate::error::Error;
+use crate::follow::follow;
 use crate::gateway_config::GatewayConfig;
 use crate::logs;
 use crate::metrics::Shown;
+use crate::stop::Hangups;
 use crate::stop::stop_signal;
 use crate::wait::unless_stopped;
 use crate::wait::until_free;
@@ -30,35 +29,23 @@ use crate::wait::until_possible;
 const MAX_CACHE: u64 = 1 << 30;
 
 /// Runs a gateway until a signal stops it. An error is why it can't start.
-pub(crate) fn run(runtime: &Runtime, config: &GatewayConfig) -> Result<(), Error> {
-    let cache = MetaCache::new((memory() / 20).min(MAX_CACHE));
-    let shown = Shown::new();
-    let gateway = run_gateway(
-        config.oxia(),
-        cache,
-        config.zone().to_owned(),
-        config.trust()?,
-        config.buffers(),
-        config.server(),
-        &shown,
-    );
-    runtime.block_on(logs::write_while(shown.serve_while(config.metrics(), gateway)))
+/// Meanwhile, it follows the config at `path`.
+pub(crate) fn run(runtime: &Runtime, path: &Path, config: GatewayConfig) -> Result<(), Error> {
+    let (shown, metrics) = (Shown::new(), config.metrics());
+    let work = run_gateway(path, config, &shown);
+    runtime.block_on(logs::write_while(shown.serve_while(metrics, work)))
 }
 
-async fn run_gateway(
-    oxia: OxiaOptions,
-    cache: MetaCache,
-    zone: String,
-    trust: Trust,
-    buffers: BufferBudget,
-    options: ServerOptions,
-    shown: &Shown,
-) -> Result<(), Error> {
+async fn run_gateway(path: &Path, config: GatewayConfig, shown: &Shown) -> Result<(), Error> {
+    let cache = MetaCache::new((memory() / 20).min(MAX_CACHE));
+    let (oxia, zone, trust) = (config.oxia(), config.zone().to_owned(), config.trust()?);
+    let (buffers, options, trusted) = (config.buffers(), config.server(), trust.clone());
     let mut stop = pin!(stop_signal());
+    let hangups = Hangups::new();
     let shared = cache.clone();
     let open = async move || {
         let store = open_store(&oxia, &cache, &zone).await?;
-        Ok(store.with_buffers(buffers.clone()).with_trust(trust.clone()))
+        Ok(store.with_buffers(buffers.clone()).with_trust(trusted.clone()))
     };
     let start = async {
         until_free(options.address).await;
@@ -71,10 +58,12 @@ async fn run_gateway(
     };
     shown.set(write, || Ok(()));
     tracing::info!(address = %server.address(), "the gateway runs");
-    let result = unless_stopped(stop, pending::<Result<(), _>>()).await;
+    let read = async || GatewayConfig::read(path).await;
+    let follow = follow(config, hangups, read, |config| config.apply(&trust, &server));
+    let result = unless_stopped(stop, async { match follow.await {} }).await;
     shown.stop();
     server.stop().await;
-    result.map(drop)
+    result.map(|_: Option<()>| ())
 }
 
 /// Connects to the cluster, and waits for it if it is away.

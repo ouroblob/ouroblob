@@ -82,7 +82,8 @@ async fn test_what_a_node_loses_with_its_power_is_copied_again() {
 
     let options = CompactorOptions { settle_time: Duration::ZERO, ..CompactorOptions::default() };
     let catalog = MemoryCatalog::new(meta.clone());
-    let compactor = Compactor::new(catalog, meta.clone(), GrpcNodes::new(meta.clone()).with_trust(trust()), options);
+    let compactor =
+        Compactor::new(catalog, meta.clone(), GrpcNodes::new(meta.clone()).with_trust(trust()), options);
     let compactor = compactor.expect("the times are right");
     let numbers = compactor.round().await.expect("works");
     assert!(numbers.copies_made > 0, "{numbers}");

@@ -28,7 +28,7 @@ ouroblob-sdk.workspace = true
 ouroblob-server.workspace = true
 ouroblob-trust.workspace = true
 ouroblob-types.workspace = true
-rustix = { workspace = true, features = ["process", "system"] }
+rustix = { workspace = true, features = ["process", "stdio", "system", "termios"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -52,6 +52,7 @@ ouroblob-test-oxia.workspace = true
 ouroblob-test-s3.workspace = true
 oxia-client.workspace = true
 rcgen.workspace = true
+rustix = { workspace = true, features = ["pty"] }
 tempfile.workspace = true
 
 [[bench]]

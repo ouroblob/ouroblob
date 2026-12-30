@@ -272,8 +272,12 @@ impl Server {
         *self.settings.keys.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(Keys::new(keys));
     }
 
-    /// Shows another certificate to all who connect from now on. If it had none, it goes on
-    /// without.
+    /// Tells whether clients connect with TLS. That never changes.
+    pub fn is_encrypted(&self) -> bool {
+        self.settings.tls.is_some()
+    }
+
+    /// Shows another certificate to all who connect from now on. Without TLS, it does nothing.
     ///
     /// # Errors
     ///

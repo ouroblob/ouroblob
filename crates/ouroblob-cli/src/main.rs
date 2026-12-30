@@ -11,6 +11,7 @@ mod config_file;
 mod duration;
 mod error;
 mod files;
+mod follow;
 mod gateway;
 mod gateway_config;
 mod logs;
