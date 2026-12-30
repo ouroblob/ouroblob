@@ -73,6 +73,7 @@ spec:
             - name: POD_INDEX
               valueFrom:
                 fieldRef: {fieldPath: "metadata.labels['apps.kubernetes.io/pod-index']"}
+            {{- include "ouroblob.zoneVariable" . | nindent 12 }}
           ports:
             - {name: data, containerPort: 7000}
             - {name: internal, containerPort: 7001}

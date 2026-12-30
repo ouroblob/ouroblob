@@ -96,7 +96,7 @@ key = "${file:/etc/ouroblob-tls/tls.key}"
 
 {{- define "ouroblob.nodeConfig" -}}
 index = ${POD_INDEX}
-zone = {{ .Values.node.zone | quote }}
+zone = "${ZONE:-{{ .Values.node.zone }}}"
 allow_unmounted = {{ .Values.node.allowUnmounted }}
 
 {{- $host := printf "${POD_NAME}.%s.%s.svc" (include "ouroblob.name" (dict "root" . "part" "node")) .Release.Namespace }}
@@ -134,6 +134,14 @@ sync = {{ .Values.node.sync }}
 {{- end }}
 {{- end }}
 
+{{/* The zone of the machine that a pod runs on, which Kubernetes tells the pod as a label from
+1.35 on. Before, or if the machine has none, it is empty. */}}
+{{- define "ouroblob.zoneVariable" -}}
+- name: ZONE
+  valueFrom:
+    fieldRef: {fieldPath: "metadata.labels['topology.kubernetes.io/zone']"}
+{{- end }}
+
 {{/* On which machines the pods of a part run: where the values say, and otherwise on
 different ones, if there are enough. */}}
 {{- define "ouroblob.place" -}}
@@ -160,7 +168,7 @@ affinity:
 {{- end }}
 
 {{- define "ouroblob.gatewayConfig" -}}
-zone = {{ .Values.node.zone | quote }}
+zone = "${ZONE:-{{ .Values.node.zone }}}"
 
 {{ include "ouroblob.oxiaConfig" . }}
 {{ include "ouroblob.metricsConfig" . }}

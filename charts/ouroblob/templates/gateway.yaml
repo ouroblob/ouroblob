@@ -49,6 +49,8 @@ spec:
           image: {{ include "ouroblob.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: [gateway, /etc/ouroblob/gateway.toml]
+          env:
+            {{- include "ouroblob.zoneVariable" . | nindent 12 }}
           ports:
             - {name: s3, containerPort: 9000}
             {{- if .Values.metrics.enabled }}
