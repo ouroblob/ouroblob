@@ -205,6 +205,17 @@ impl Volume {
         self.writer()?.sync().await
     }
 
+    /// Like [`sync`](Self::sync), but no write waits for it, and it does nothing if nothing
+    /// was written since the last one. If it fails, the volume takes no more writes, and
+    /// chunks may be lost that were written before.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`sync`](Self::sync).
+    pub async fn flush(&self) -> Result<(), Error> {
+        self.writer()?.flush().await
+    }
+
     /// Ends the volume: puts everything written on disk, and then a footer that
     /// says that nothing is missing.
     ///

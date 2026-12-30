@@ -57,6 +57,14 @@ struct State {
     close: Option<Answer<()>>,
     /// Whether the task runs.
     running: bool,
+    /// Up to where all is on disk.
+    synced: u64,
+    /// Whether a sync runs that no write waits for.
+    flushing: bool,
+    /// Who waits for its end.
+    flushed: Option<oneshot::Sender<()>>,
+    /// Whether the task syncs, or is about to.
+    syncing: bool,
     /// Why nothing may be written any more.
     stopped: Option<&'static str>,
     /// The page where the next batch starts. The system has all before it.
@@ -105,6 +113,10 @@ impl Writer {
             syncs: Vec::new(),
             close: None,
             running: false,
+            synced: PAGE as u64,
+            flushing: false,
+            flushed: None,
+            syncing: false,
             stopped: None,
             end: PAGE as u64,
             chunks_end: PAGE as u64,
@@ -137,6 +149,44 @@ impl Writer {
 
     pub(crate) async fn sync(self: &Rc<Self>) -> Result<(), Error> {
         self.ask(|state, answer| state.syncs.push(answer)).await
+    }
+
+    /// Syncs what was written since the last sync, next to the task, so that no write waits
+    /// for it. Does nothing if another sync runs. If it fails, nothing more is written.
+    pub(crate) async fn flush(self: &Rc<Self>) -> Result<(), Error> {
+        let end = {
+            let mut state = self.state.borrow_mut();
+            if let Some(reason) = state.stopped {
+                return Err(self.not_writable(reason));
+            }
+            if state.flushing || state.syncing || state.synced == state.end {
+                return Ok(());
+            }
+            state.flushing = true;
+            state.end
+        };
+        let (answer, answered) = oneshot::channel();
+        let writer = self.clone();
+        // Nobody can cancel it, as its error is told only once
+        let flush = async move {
+            let result = writer.file.sync_data().await;
+            if let Err(error) = &result {
+                writer.health.note(error);
+                writer.stop("a sync failed");
+            }
+            {
+                let mut state = writer.state.borrow_mut();
+                state.flushing = false;
+                if result.is_ok() {
+                    state.synced = end;
+                }
+                // Dropping it is enough
+                state.flushed = None;
+            }
+            let _ = answer.send(result.map_err(|error| writer.io(&error)));
+        };
+        compio::runtime::spawn(flush).detach();
+        answered.await.unwrap_or_else(|_| Err(self.not_writable("its writer ended")))
     }
 
     pub(crate) async fn close(self: &Rc<Self>) -> Result<(), Error> {
@@ -208,11 +258,19 @@ impl Writer {
         let end = batch.start + batch.buf.len() as u64;
         match self.write_at(batch.buf, batch.start).await {
             Ok(()) => {
-                {
+                let stopped = {
                     let mut state = self.state.borrow_mut();
                     state.end = end;
                     state.chunks_end = batch.chunks_end;
                     state.chunks += batch.chunks.len() as u64;
+                    state.stopped
+                };
+                if let Some(reason) = stopped {
+                    // A sync has failed in the meantime
+                    for chunk in batch.chunks {
+                        let _ = chunk.answer.send(Err(self.not_writable(reason)));
+                    }
+                    return Vec::new();
                 }
                 let (synced, written): (Vec<_>, _) = batch.chunks.into_iter().partition(|chunk| chunk.synced);
                 for chunk in written {
@@ -234,12 +292,12 @@ impl Writer {
     }
 
     async fn sync_for(&self, answers: Vec<Answer<()>>, chunks: Vec<Written>) {
-        let result = self.file.sync_data().await;
-        if let Err(error) = &result {
-            self.health.note(error);
-            self.stop("an earlier sync failed");
-        }
-        let result = || result.as_ref().map_err(|error| self.io(error)).copied();
+        let result = self.sync_file().await;
+        let result = || match &result {
+            Ok(()) => Ok(()),
+            Err(Error::Io { source, .. }) => Err(self.io(source)),
+            Err(_) => Err(self.not_writable("an earlier sync failed")),
+        };
         for answer in answers {
             let _ = answer.send(result());
         }
@@ -248,8 +306,43 @@ impl Writer {
         }
     }
 
+    /// Syncs all that was written. If it fails, nothing more is written.
+    async fn sync_file(&self) -> Result<(), Error> {
+        let flushed = {
+            let mut state = self.state.borrow_mut();
+            state.syncing = true;
+            state.flushing.then(|| {
+                let (sender, flushed) = oneshot::channel();
+                state.flushed = Some(sender);
+                flushed
+            })
+        };
+        // The system tells an error only once, and that must not be the other sync
+        if let Some(flushed) = flushed {
+            let _ = flushed.await;
+        }
+        let (stopped, end) = {
+            let state = self.state.borrow();
+            (state.stopped, state.end)
+        };
+        let result = match stopped {
+            Some(reason) => Err(self.not_writable(reason)),
+            None => self.file.sync_data().await.map_err(|error| {
+                self.health.note(&error);
+                self.stop("an earlier sync failed");
+                self.io(&error)
+            }),
+        };
+        let mut state = self.state.borrow_mut();
+        state.syncing = false;
+        if result.is_ok() {
+            state.synced = end;
+        }
+        result
+    }
+
     /// Writes the footer, once all before it is on disk.
-    async fn finish(&self) -> io::Result<()> {
+    async fn finish(&self) -> Result<(), Error> {
         let (footer, end) = {
             let state = self.state.borrow();
             let footer = VolumeFooter {
@@ -262,9 +355,12 @@ impl Writer {
             };
             (footer, state.end)
         };
-        self.file.sync_data().await?;
-        self.write_at(footer.encode(), end).await?;
-        self.file.sync_data().await
+        self.sync_file().await?;
+        self.write_at(footer.encode(), end).await.map_err(|error| {
+            self.health.note(&error);
+            self.io(&error)
+        })?;
+        self.sync_file().await
     }
 
     async fn write_at(&self, buf: Vec<u8>, position: u64) -> io::Result<()> {
@@ -325,9 +421,9 @@ impl Task {
                 state.close.take()
             };
             let Some(answer) = close else { return };
-            let result = writer.finish().await.inspect_err(|error| writer.health.note(error));
+            let result = writer.finish().await;
             writer.stop("it is closed");
-            let _ = answer.send(result.map_err(|error| writer.io(&error)));
+            let _ = answer.send(result);
         }
     }
 }
