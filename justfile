@@ -27,7 +27,7 @@ doc:
 # Run the simulated tests over many seeds, each twice to check that it replays.
 sim-test seeds="32" *args:
     RUSTFLAGS="--cfg compio_sim" CARGO_TARGET_DIR=target/sim COMPIO_SIM_SEEDS={{seeds}} COMPIO_SIM_CHECK_DETERMINISM=1 \
-        cargo test -p ouroblob-integration -p ouroblob-meta -p ouroblob-node -p ouroblob-shelf --tests --profile sim {{args}}
+        cargo test -p ouroblob-compactor -p ouroblob-integration -p ouroblob-meta -p ouroblob-node -p ouroblob-shelf --tests --profile sim {{args}}
 
 # Build the container image.
 image tag="ouroblob:dev" *args:

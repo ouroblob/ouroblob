@@ -25,3 +25,7 @@ impl Rate {
         }
     }
 }
+
+#[cfg(all(test, compio_sim))]
+#[path = "tests/rate.rs"]
+mod tests;

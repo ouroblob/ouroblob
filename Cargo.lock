@@ -2294,6 +2294,7 @@ dependencies = [
  "bytes",
  "compio",
  "compio-dst",
+ "compio-sim",
  "futures-util",
  "ouroblob-catalog",
  "ouroblob-types",
