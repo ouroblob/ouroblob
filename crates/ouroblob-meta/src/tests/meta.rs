@@ -83,6 +83,8 @@ macro_rules! meta_tests {
             test_one_of_two_that_race_for_a_claim_wins
             test_claims_go_away_when_their_owner_gives_them_up
             test_closing_leaves_the_claims_of_others_alone
+            test_a_single_shelf_is_given_up
+            test_only_the_owner_of_a_shelf_can_give_it_up
             test_stats_are_reported_by_the_owner_only
             test_a_shelf_is_found_once_it_is_registered
             test_a_config_is_the_same_for_all
@@ -287,6 +289,43 @@ pub(crate) async fn test_closing_leaves_the_claims_of_others_alone(cluster: &imp
     assert_eq!(cluster.node(node).await, Some(record("1")));
     assert_eq!(cluster.stats(node, shelf).await, (Some(node_stats(1)), Some(shelf_stats(1))));
     assert_eq!(owner.shelf_claim(shelf, node).await.expect("has it still"), Claim::Kept);
+}
+
+pub(crate) async fn test_a_single_shelf_is_given_up(cluster: &impl Cluster) {
+    let (owner, other) = (cluster.join().await, cluster.join().await);
+    let (node, other_node) = (new_node(cluster), new_node(cluster));
+    let mut shelves = Vec::new();
+    owner.node_claim(node, record("1")).await.expect("claims it");
+    owner.node_report(node, node_stats(1)).await.expect("has it");
+    for _ in 0..2 {
+        let shelf = owner.shelf_register(new_shelf(cluster)).await.expect("registers it").id;
+        owner.shelf_claim(shelf, node).await.expect("claims it");
+        owner.shelf_report(shelf, shelf_stats(1)).await.expect("has it");
+        shelves.push(shelf);
+    }
+    for _ in 0..2 {
+        owner.shelf_release(shelves[0]).await.expect("gives it up, also when it has done so already");
+    }
+
+    assert_eq!(cluster.stats(node, shelves[0]).await, (Some(node_stats(1)), None));
+    assert_eq!(cluster.stats(node, shelves[1]).await.1, Some(shelf_stats(1)));
+    assert_eq!(other.shelf_claim(shelves[0], other_node).await.expect("is free"), Claim::New);
+    assert_shelf_claimed(other.shelf_claim(shelves[1], other_node).await, node);
+    assert_shelf_claimed(owner.shelf_claim(shelves[0], node).await, other_node);
+}
+
+pub(crate) async fn test_only_the_owner_of_a_shelf_can_give_it_up(cluster: &impl Cluster) {
+    let (owner, other) = (cluster.join().await, cluster.join().await);
+    let node = new_node(cluster);
+    let shelf = owner.shelf_register(new_shelf(cluster)).await.expect("registers it").id;
+    owner.shelf_claim(shelf, node).await.expect("claims it");
+    owner.shelf_report(shelf, shelf_stats(1)).await.expect("has it");
+    other.shelf_release(shelf).await.expect("has nothing to give up");
+    assert_eq!(cluster.stats(node, shelf).await.1, Some(shelf_stats(1)));
+    assert_eq!(owner.shelf_claim(shelf, node).await.expect("has it still"), Claim::Kept);
+
+    owner.shelf_release(shelf).await.expect("gives it up");
+    assert_eq!(owner.shelf_claim(shelf, node).await.expect("is free"), Claim::New);
 }
 
 fn node_stats(shelves: u32) -> NodeStats {
