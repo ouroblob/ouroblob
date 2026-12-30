@@ -128,3 +128,7 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
         Ok(true)
     }
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/chunk_writer.rs"]
+mod tests;
