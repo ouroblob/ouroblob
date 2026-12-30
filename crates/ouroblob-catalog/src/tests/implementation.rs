@@ -84,3 +84,7 @@ mod oxia {
         #[compio::test]
     }
 }
+
+/// With faults of the store in memory.
+#[path = "faults.rs"]
+mod faults;
