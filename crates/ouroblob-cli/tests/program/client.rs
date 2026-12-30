@@ -1,3 +1,6 @@
+use std::hash::BuildHasher;
+use std::hash::RandomState;
+use std::net::Ipv4Addr;
 use std::net::TcpListener;
 
 use bytes::Bytes;
@@ -14,10 +17,11 @@ use ouroblob_proto::ouroblob_client::OuroblobClient;
 
 const DATA: Bytes = Bytes::from_static(b"a chunk");
 
-/// Returns an address that nobody listens on. No connection of another test
-/// can take it before it is used, as those come from 127.0.0.1.
+/// Returns an address that nobody listens on. Nobody can take it before it is used either:
+/// each call has another IP address of this machine.
 pub fn free_address() -> String {
-    let listener = TcpListener::bind("127.0.0.2:0").expect("a free port");
+    let [a, b, c, ..] = RandomState::new().hash_one(0).to_ne_bytes();
+    let listener = TcpListener::bind((Ipv4Addr::new(127, a, b, c.clamp(1, 254)), 0)).expect("a free port");
     listener.local_addr().expect("its address").to_string()
 }
 
