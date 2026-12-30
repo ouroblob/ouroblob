@@ -71,3 +71,7 @@ impl Config {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/config.rs"]
+mod tests;

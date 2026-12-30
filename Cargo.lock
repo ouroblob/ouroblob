@@ -973,6 +973,7 @@ dependencies = [
  "ouroblob-node",
  "ouroblob-types",
  "serde",
+ "tempfile",
  "thiserror 2.0.27",
  "toml",
 ]
