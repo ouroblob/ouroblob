@@ -168,3 +168,7 @@ fn check_rules(rules: &[CorsRule]) -> Result<(), S3Error> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "tests/cors.rs"]
+mod tests;
