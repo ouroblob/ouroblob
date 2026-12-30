@@ -113,7 +113,9 @@ async fn trouble(scene: &Scene) {
 async fn test_nothing_is_lost_whatever_happens() {
     // Few enough that there can't always be groups
     let scene = Scene::new(5 + below(4)).await;
-    let compactors = scene.spawn_compactors(options(), 0.02);
+    // Small ones, so that many are made
+    let options = CompactorOptions { group_volume: (8 << 10) << below(4), ..options() };
+    let compactors = scene.spawn_compactors(options, 0.02);
     let names: Vec<_> = (0..6).map(|index| format!("object{index}")).collect();
     let readers: Vec<_> = names
         .iter()
@@ -136,11 +138,21 @@ async fn test_nothing_is_lost_whatever_happens() {
     }
 
     scene.abort_uploads().await;
-    let (_, compactor) = scene.compactor(options(), 0.0);
-    for _ in 0..60 {
+    let (_, compactor) = scene.compactor(options, 0.0);
+    // In the end, there is nothing left to do
+    let mut quiet = 0;
+    for _ in 0..500 {
         sleep(5 * SECOND).await;
-        compactor.round().await.expect("works");
+        let numbers = compactor.round().await.expect("works");
+        quiet += 1;
+        if (numbers.bytes_moved, numbers.volumes_freed, numbers.copies_made) != (0, 0, 0) {
+            quiet = 0;
+        }
+        if quiet == 30 {
+            break;
+        }
     }
+    assert_eq!(quiet, 30, "it goes on forever");
     let mut used: BTreeSet<_> = scene.check(3).await.into_iter().map(VolumeKey::from).collect();
     for group in scene.client.catalog.group_list().await.expect("the store works") {
         let keys = group.volumes().map(|volume| VolumeKey { shelf: volume.shelf, volume: volume.volume });
