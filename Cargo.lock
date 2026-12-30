@@ -2414,6 +2414,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ouroblob-metrics"
+version = "0.1.0"
+dependencies = [
+ "compio",
+ "futures-util",
+ "tracing",
+]
+
+[[package]]
 name = "ouroblob-node"
 version = "0.1.0"
 dependencies = [

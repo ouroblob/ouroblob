@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ouroblob-catalog", "crates/ouroblob-cli", "crates/ouroblob-compactor", "crates/ouroblob-gateway", "crates/ouroblob-group", "crates/ouroblob-integration", "crates/ouroblob-meta", "crates/ouroblob-node", "crates/ouroblob-proto", "crates/ouroblob-sdk", "crates/ouroblob-server", "crates/ouroblob-shelf", "crates/ouroblob-test-history", "crates/ouroblob-test-oxia", "crates/ouroblob-test-random", "crates/ouroblob-test-s3", "crates/ouroblob-types"]
+members = ["crates/ouroblob-catalog", "crates/ouroblob-cli", "crates/ouroblob-compactor", "crates/ouroblob-gateway", "crates/ouroblob-group", "crates/ouroblob-integration", "crates/ouroblob-meta", "crates/ouroblob-metrics", "crates/ouroblob-node", "crates/ouroblob-proto", "crates/ouroblob-sdk", "crates/ouroblob-server", "crates/ouroblob-shelf", "crates/ouroblob-test-history", "crates/ouroblob-test-oxia", "crates/ouroblob-test-random", "crates/ouroblob-test-s3", "crates/ouroblob-types"]
 
 [workspace.package]
 version = "0.1.0"
@@ -17,6 +17,7 @@ ouroblob-compactor = { path = "crates/ouroblob-compactor" }
 ouroblob-gateway = { path = "crates/ouroblob-gateway" }
 ouroblob-group = { path = "crates/ouroblob-group" }
 ouroblob-meta = { path = "crates/ouroblob-meta" }
+ouroblob-metrics = { path = "crates/ouroblob-metrics" }
 ouroblob-node = { path = "crates/ouroblob-node" }
 ouroblob-proto = { path = "crates/ouroblob-proto" }
 ouroblob-sdk = { path = "crates/ouroblob-sdk" }
