@@ -20,6 +20,16 @@ fn shelf() -> ShelfRecord {
     }
 }
 
+fn node() -> NodeRecord {
+    NodeRecord {
+        data_address: "d:1".into(),
+        replica_address: "r:2".into(),
+        zone: "a".into(),
+        version: "v".into(),
+        started_ms: 6,
+    }
+}
+
 fn reason(error: Error) -> String {
     match error {
         Error::Invalid { key, reason } => {
@@ -37,6 +47,8 @@ fn test_the_bytes_of_the_records_do_not_change() {
         encode_shelf(&shelf()),
         b"\x08\x05\x10\x02\x18\x02\x22\x01a\x28\xac\x02\x30\x06\x3a\x03xfs\x42\x04vda2\x4a\x02s1"
     );
+    assert_eq!(encode_shelf_online(NodeId::new(3)), b"\x08\x03");
+    assert_eq!(encode_node(node()), b"\x0a\x03d:1\x12\x03r:2\x1a\x01a\x22\x01v\x28\x06");
 }
 
 #[test]
@@ -45,6 +57,9 @@ fn test_records_are_read_as_they_were_written() {
         let shelf = ShelfRecord { state, ..shelf() };
         assert_eq!(decode_shelf(KEY, UUID, &encode_shelf(&shelf)).expect("a shelf"), shelf);
     }
+    assert_eq!(read::node(KEY, &encode_node(node())).expect("a node"), node());
+    let online = encode_shelf_online(NodeId::new(3));
+    assert_eq!(decode_shelf_online(KEY, &online).expect("a node id"), NodeId::new(3));
 }
 
 #[test]
@@ -64,6 +79,7 @@ fn test_enum_values_that_are_unknown_or_not_set_are_refused() {
 fn test_damaged_records_are_refused() {
     let shelf = encode_shelf(&shelf());
     reason(decode_shelf(KEY, UUID, &shelf[..shelf.len() - 1]).expect_err("cut off"));
+    reason(decode_shelf_online(KEY, b"").expect_err("empty"));
     reason(next_shelf_id(KEY, Some(b"")).expect_err("empty"));
 }
 

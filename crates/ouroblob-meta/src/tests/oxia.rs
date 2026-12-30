@@ -47,6 +47,12 @@ impl Cluster for OxiaCluster {
         Some(encoding::decode_shelf(&found.key, uuid, value(&found)).expect("a shelf"))
     }
 
+    async fn node(&self, id: NodeId) -> Option<NodeRecord> {
+        let key = key::node_online(id);
+        let found = self.reader.get(&key).await.expect("reads it")?;
+        Some(encoding::read::node(&key, value(&found)).expect("a node"))
+    }
+
     fn unique(&self) -> u64 {
         // A random start, so that a server can be used for more than one run.
         static NEXT: OnceLock<AtomicU64> = OnceLock::new();

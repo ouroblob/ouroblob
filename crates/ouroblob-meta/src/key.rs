@@ -27,3 +27,7 @@ pub(crate) fn node_online(node: NodeId) -> String {
 pub(crate) fn digits(id: u64) -> String {
     format!("{id:020}")
 }
+
+#[cfg(test)]
+#[path = "tests/key.rs"]
+mod tests;

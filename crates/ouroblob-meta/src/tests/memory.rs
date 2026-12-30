@@ -1,7 +1,5 @@
 use std::cell::Cell;
 
-use ouroblob_types::ShelfId;
-
 use super::*;
 use crate::meta::tests::Cluster;
 use crate::meta::tests::meta_tests;
@@ -30,6 +28,12 @@ impl Cluster for MemoryCluster {
             let shelf = encoding::decode_shelf(key, uuid, &record.value).expect("a shelf");
             (shelf.id == id).then_some(shelf)
         })
+    }
+
+    async fn node(&self, id: NodeId) -> Option<NodeRecord> {
+        let key = key::node_online(id);
+        let state = self.store.lock();
+        state.value(&key).map(|value| encoding::read::node(&key, value).expect("a node"))
     }
 
     fn unique(&self) -> u64 {

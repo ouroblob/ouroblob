@@ -179,6 +179,23 @@ pub(crate) fn encode_node(record: NodeRecord) -> Vec<u8> {
     .encode_to_vec()
 }
 
+/// Reads what a node only writes so far.
+#[cfg_attr(not(test), expect(dead_code, reason = "for those that look for a node"))]
+pub(crate) mod read {
+    use super::*;
+
+    pub(crate) fn node(key: &str, value: &[u8]) -> Result<NodeRecord, Error> {
+        let node: NodeOnline = decode(key, value)?;
+        Ok(NodeRecord {
+            data_address: node.data_address,
+            replica_address: node.replica_address,
+            zone: node.zone,
+            version: node.version,
+            started_ms: node.started_ms,
+        })
+    }
+}
+
 #[cfg(test)]
 #[path = "tests/encoding.rs"]
 mod tests;

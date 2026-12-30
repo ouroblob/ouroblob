@@ -3,7 +3,6 @@
 use std::collections::BTreeSet;
 
 use ouroblob_types::Disk;
-use ouroblob_types::ShelfId;
 
 use super::*;
 
@@ -19,6 +18,9 @@ pub(crate) trait Cluster {
 
     /// Reads a shelf by its id.
     async fn shelf(&self, id: ShelfId) -> Option<ShelfRecord>;
+
+    /// Reads the record of a live node.
+    async fn node(&self, id: NodeId) -> Option<NodeRecord>;
 
     /// Returns a number that no other test on the store uses.
     fn unique(&self) -> u64;
@@ -36,6 +38,21 @@ fn new_shelf(cluster: &impl Cluster) -> NewShelf {
     }
 }
 
+fn new_node(cluster: &impl Cluster) -> NodeId {
+    NodeId::new(cluster.unique())
+}
+
+fn record(version: &str) -> NodeRecord {
+    NodeRecord { version: version.into(), ..NodeRecord::default() }
+}
+
+fn assert_shelf_claimed(result: Result<(), Error>, by: NodeId) {
+    match result {
+        Err(Error::ShelfClaimed { node, .. }) => assert_eq!(node, by),
+        result => panic!("the shelf is not claimed: {result:?}"),
+    }
+}
+
 macro_rules! meta_tests {
     ($cluster:expr, $(#[$attr:meta])+) => {
         crate::meta::tests::meta_tests! { @each $cluster, { $(#[$attr])+ },
@@ -44,6 +61,10 @@ macro_rules! meta_tests {
             test_a_shelf_registered_by_two_at_once_gets_one_id
             test_the_state_changes_and_the_index_still_finds_the_shelf
             test_an_unknown_shelf_has_no_state
+            test_a_claimed_shelf_is_refused_to_others
+            test_a_claimed_node_is_refused_to_others
+            test_one_of_two_that_race_for_a_claim_wins
+            test_claims_go_away_with_the_session_of_their_owner
             test_a_shelf_is_found_once_it_is_registered
         }
     };
@@ -126,6 +147,70 @@ pub(crate) async fn test_an_unknown_shelf_has_no_state(cluster: &impl Cluster) {
     let uuid = new_shelf(cluster).uuid;
     let result = cluster.join().await.set_shelf_state(uuid, ShelfState::Active).await;
     assert!(matches!(result, Err(Error::UnknownShelf { uuid: unknown }) if unknown == uuid), "{result:?}");
+}
+
+pub(crate) async fn test_a_claimed_shelf_is_refused_to_others(cluster: &impl Cluster) {
+    let (owner, other) = (cluster.join().await, cluster.join().await);
+    let (node, other_node) = (new_node(cluster), new_node(cluster));
+    let shelf = owner.register_shelf(new_shelf(cluster)).await.expect("registers it").id;
+    owner.claim_shelf(shelf, node).await.expect("claims it");
+    owner.claim_shelf(shelf, node).await.expect("has it already");
+    assert_shelf_claimed(other.claim_shelf(shelf, other_node).await, node);
+    // The same id in another process is not the same node.
+    assert_shelf_claimed(other.claim_shelf(shelf, node).await, node);
+}
+
+pub(crate) async fn test_a_claimed_node_is_refused_to_others(cluster: &impl Cluster) {
+    let (owner, other) = (cluster.join().await, cluster.join().await);
+    let node = new_node(cluster);
+    owner.claim_node(node, record("1")).await.expect("claims it");
+    let result = other.claim_node(node, record("2")).await;
+    assert!(matches!(result, Err(Error::NodeClaimed { node: claimed }) if claimed == node), "{result:?}");
+    assert_eq!(cluster.node(node).await, Some(record("1")));
+    owner.claim_node(node, record("3")).await.expect("has it already");
+    assert_eq!(cluster.node(node).await, Some(record("1")), "it is written once");
+}
+
+pub(crate) async fn test_one_of_two_that_race_for_a_claim_wins(cluster: &impl Cluster) {
+    let clients = [cluster.join().await, cluster.join().await];
+    for _ in 0..10 {
+        let node = new_node(cluster);
+        let shelf = clients[0].register_shelf(new_shelf(cluster)).await.expect("registers it").id;
+        let tasks = clients.clone().map(|meta| {
+            compio::runtime::spawn(async move {
+                (meta.claim_node(node, record("1")).await, meta.claim_shelf(shelf, node).await)
+            })
+        });
+        let mut wins = (0, 0);
+        for task in tasks {
+            let (node_claim, shelf_claim) = task.await.expect("no panic");
+            match node_claim {
+                Ok(()) => wins.0 += 1,
+                Err(error) => assert!(matches!(error, Error::NodeClaimed { .. }), "{error}"),
+            }
+            match shelf_claim {
+                Ok(()) => wins.1 += 1,
+                error => assert_shelf_claimed(error, node),
+            }
+        }
+        assert_eq!(wins, (1, 1));
+    }
+}
+
+pub(crate) async fn test_claims_go_away_with_the_session_of_their_owner(cluster: &impl Cluster) {
+    let (owner, other) = (cluster.join().await, cluster.join().await);
+    let (node, other_node) = (new_node(cluster), new_node(cluster));
+    let registered = owner.register_shelf(new_shelf(cluster)).await.expect("registers it");
+    for _ in 0..2 {
+        owner.claim_node(node, record("1")).await.expect("claims it");
+        owner.claim_shelf(registered.id, node).await.expect("claims it");
+    }
+    cluster.leave(owner).await;
+
+    assert_eq!(cluster.node(node).await, None);
+    other.claim_node(node, record("3")).await.expect("the node is free");
+    other.claim_shelf(registered.id, other_node).await.expect("the shelf is free");
+    assert_eq!(cluster.shelf(registered.id).await, Some(registered));
 }
 
 pub(crate) async fn test_a_shelf_is_found_once_it_is_registered(cluster: &impl Cluster) {
