@@ -222,17 +222,24 @@ fn blocks_of(range: &Range<usize>) -> Range<usize> {
 pub(crate) async fn inspect(path: &Path, uuid: Uuid, id: VolumeId) -> Result<(u64, bool), Error> {
     let file = File::open(path).await.map_err(Error::io(path))?;
     let len = file.metadata().await.map_err(Error::io(path))?.len();
+    let end = closed_end(&file, len, uuid, id).await.map_err(Error::io(path))?;
+    Ok((len, end.is_some()))
+}
+
+/// Returns where the last chunk of a file with `len` bytes ends, if it has a
+/// footer.
+async fn closed_end(file: &File, len: u64, uuid: Uuid, id: VolumeId) -> io::Result<Option<u64>> {
     let page = PAGE as u64;
     // The header and the footer are there, and only whole pages
     if len < 2 * page || !len.is_multiple_of(page) {
-        return Ok((len, false));
+        return Ok(None);
     }
-    let last = read_at(&file, Vec::new(), len - page, PAGE).await.map_err(Error::io(path))?;
-    let closed = VolumeFooter::decode(&last).is_ok_and(|footer| {
+    let last = read_at(file, Vec::new(), len - page, PAGE).await?;
+    let footer = VolumeFooter::decode(&last).ok().filter(|footer| {
         (footer.shelf, footer.id) == (uuid, id)
             && footer.end.checked_next_multiple_of(page) == Some(len - page)
     });
-    Ok((len, closed))
+    Ok(footer.map(|footer| footer.end))
 }
 
 /// Appends up to `len` bytes from `position` on to `buf`: fewer only if the
