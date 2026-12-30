@@ -4,8 +4,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use compio::time::sleep;
-use ouroblob_catalog::GroupRecord;
 use ouroblob_compactor::CompactorOptions;
+use ouroblob_types::ShelfId;
 
 use crate::group::groups;
 use crate::group::rounds;
@@ -52,14 +52,28 @@ async fn zone_start(scene: &Scene, zone: &str) {
     }
 }
 
-/// Returns the most volumes of a group that are in the same zone.
-fn most_in_zone(scene: &Scene, group: &GroupRecord) -> usize {
-    let zone = |shelf| {
-        let node = scene.nodes().iter().find(|node| node.shelf_id() == shelf).expect("there is one");
-        node.zone.borrow().clone()
-    };
-    let zones: Vec<_> = group.volumes().map(|volume| zone(volume.shelf)).collect();
+/// Returns the most of these shelves that are in the same zone.
+fn most_in_zone(scene: &Scene, shelves: impl Iterator<Item = ShelfId>) -> usize {
+    let zone = |shelf: ShelfId| scene.nodes()[shelf.get() as usize - 1].zone.borrow().clone();
+    let zones: Vec<_> = shelves.map(zone).collect();
     zones.iter().map(|zone| zones.iter().filter(|other| *other == zone).count()).max().expect("it has some")
+}
+
+/// Checks that everything is there, and that all have so many copies in the same zone at most.
+async fn check_copies(scene: &Scene, most: usize) {
+    let offsets = scene.check(3).await;
+    for copies in offsets.chunks(3) {
+        assert_eq!(most_in_zone(scene, copies.iter().map(|offset| offset.shelf)), most, "{copies:?}");
+    }
+}
+
+/// Checks that there are groups, and how many of their volumes are in the same zone at most.
+async fn check_groups(scene: &Scene, most: usize) {
+    let made = groups(scene).await;
+    assert!(!made.is_empty());
+    for group in &made {
+        assert_eq!(most_in_zone(scene, group.volumes().map(|volume| volume.shelf)), most, "{group:?}");
+    }
 }
 
 /// Reads everything while each of the zones is gone, one after the other.
@@ -78,9 +92,7 @@ async fn test_no_zone_has_more_volumes_of_a_group_than_can_be_lost() {
     let scene = old_objects(&THREE, 60).await;
     let (_, compactor) = scene.compactor(options(), 0.0);
     rounds(&compactor, 150).await;
-    let made = groups(&scene).await;
-    assert!(!made.is_empty());
-    assert!(made.iter().all(|group| most_in_zone(&scene, group) == 2), "{made:?}");
+    check_groups(&scene, 2).await;
     scene.check(3).await;
     check_without_each(&scene, &["a", "b", "c"], (0..60).map(|index| index.to_string())).await;
 }
@@ -90,9 +102,7 @@ async fn test_two_zones_share_a_group_evenly() {
     let scene = old_objects(&["a", "a", "a", "a", "a", "b", "b", "b"], 60).await;
     let (_, compactor) = scene.compactor(options(), 0.0);
     rounds(&compactor, 150).await;
-    let made = groups(&scene).await;
-    assert!(!made.is_empty());
-    assert!(made.iter().all(|group| most_in_zone(&scene, group) == 3), "{made:?}");
+    check_groups(&scene, 3).await;
 }
 
 #[compio_sim::test]
@@ -108,8 +118,44 @@ async fn test_new_groups_wait_for_a_zone_that_is_away() {
     assert_eq!(groups(&scene).await, []);
     zone_start(&scene, "c").await;
     rounds(&compactor, 200).await;
-    let made = groups(&scene).await;
-    assert!(!made.is_empty());
-    assert!(made.iter().all(|group| most_in_zone(&scene, group) == 2), "{made:?}");
+    check_groups(&scene, 2).await;
     scene.check(3).await;
+}
+
+#[compio_sim::test]
+async fn test_copies_move_when_nodes_get_zones() {
+    let scene = Scene::new(9).await;
+    let count = 30;
+    for index in 0..count {
+        scene.put(&format!("{index}"), Duration::ZERO).await;
+    }
+    for (node, zone) in scene.nodes().iter().zip(THREE) {
+        node.kill();
+        node.zone.replace(zone.to_owned());
+        node.start().await;
+    }
+    // They are so young that they are in no groups
+    let (_, compactor) = scene.compactor(CompactorOptions { min_age: 3600 * SECOND, ..options() }, 0.0);
+    let numbers = rounds(&compactor, 200).await;
+    assert!(numbers.iter().map(|round| round.bytes_moved).sum::<u64>() > 0);
+    check_copies(&scene, 1).await;
+    let numbers = rounds(&compactor, 200).await;
+    assert_eq!(numbers.iter().map(|round| round.bytes_moved).sum::<u64>(), 0, "it goes on forever");
+    check_without_each(&scene, &["a", "b", "c"], (0..count).map(|index| index.to_string())).await;
+}
+
+#[compio_sim::test]
+async fn test_missing_copies_go_to_other_zones_and_back() {
+    let scene = Scene::in_zones(&THREE).await;
+    for index in 0..30 {
+        scene.put(&format!("{index}"), Duration::ZERO).await;
+    }
+    let (_, compactor) = scene.compactor(CompactorOptions { min_age: 3600 * SECOND, ..options() }, 0.0);
+    compactor.round().await.expect("works");
+    zone_kill(&scene, "c");
+    rounds(&compactor, 200).await;
+    check_copies(&scene, 2).await;
+    zone_start(&scene, "c").await;
+    rounds(&compactor, 200).await;
+    check_copies(&scene, 1).await;
 }
