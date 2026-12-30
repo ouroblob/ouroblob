@@ -54,6 +54,9 @@ async fn main() {
         for (streams, len) in [(1, MAX_CHUNK), (16, MAX_CHUNK), (1, 4096), (16, 4096)] {
             measure(&address, streams, len);
         }
+        for len in [4096, 64 << 10, 1 << 20] {
+            measure_wait(&address, len);
+        }
         drop(done);
     });
     select(pin!(server.run(&ctl)), all_done).await;
@@ -92,6 +95,51 @@ fn measure(address: &str, streams: usize, len: usize) {
         speed(writes),
         speed(reads),
     );
+}
+
+/// Writes with 8 streams at a steady rate that the disk can easily take, and tells how long
+/// the chunks take until they are confirmed, counted from when they should be sent.
+fn measure_wait(address: &str, len: usize) {
+    let run = |_| {
+        let address = address.to_owned();
+        thread::spawn(move || Runtime::new().expect("a runtime").block_on(waits(address, len)))
+    };
+    let clients: Vec<_> = (0..8).map(run).collect();
+    let mut waits: Vec<_> =
+        clients.into_iter().flat_map(|client| client.join().expect("doesn't panic")).collect();
+    waits.sort_unstable();
+    let at = |part: f64| waits[((waits.len() - 1) as f64 * part) as usize].as_secs_f64() * 1e3;
+    println!(
+        "a chunk of {len:7} is confirmed after {:.2} ms, 99% after {:.2} ms, 99.9% after {:.2} ms, all after {:.2} ms",
+        at(0.5),
+        at(0.99),
+        at(0.999),
+        at(1.0),
+    );
+}
+
+/// Writes 100 chunks in a second, long enough for several syncs in the background.
+async fn waits(address: String, len: usize) -> Vec<Duration> {
+    let endpoint = Endpoint::from_shared(address).expect("an address");
+    let client = OuroblobClient::new(endpoint.connect().await.expect("connects"));
+    let data = Bytes::from(vec![7; len]);
+    let crc32c = crc32c::crc32c(&data);
+    let chunk = WriteRequest { crc32c, data, owner: Bytes::from_static(b"owner"), sync: false };
+    let (start, every) = (Instant::now(), Duration::from_millis(10));
+    let chunks = stream::iter(0..2200).then(move |index| {
+        let chunk = chunk.clone();
+        async move {
+            compio::time::sleep((start + every * index).saturating_duration_since(Instant::now())).await;
+            chunk
+        }
+    });
+    let mut acks = client.write(chunks).await.expect("starts it").into_inner().enumerate();
+    let mut waits = Vec::new();
+    while let Some((index, ack)) = acks.next().await {
+        ack.expect("writes it");
+        waits.push((start + every * index as u32).elapsed());
+    }
+    waits
 }
 
 /// Returns how many chunks it has written and read in a second.
