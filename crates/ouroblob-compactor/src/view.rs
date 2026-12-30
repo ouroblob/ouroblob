@@ -132,6 +132,12 @@ impl Shelves {
         }
     }
 
+    /// Whether no node has had a shelf for that long.
+    pub(crate) fn is_away_for(&self, shelf: ShelfId, time: Duration) -> bool {
+        let since = self.away_since.borrow().get(&shelf).copied().flatten();
+        since.is_some_and(|since| since.elapsed() >= time)
+    }
+
     /// Returns those that count as gone.
     pub(crate) fn lost(&self) -> BTreeSet<ShelfId> {
         let shelves: Vec<_> = self.away_since.borrow().keys().copied().collect();
