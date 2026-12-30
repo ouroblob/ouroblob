@@ -12,7 +12,9 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+bytes.workspace = true
 ouroblob-meta.workspace = true
 ouroblob-types.workspace = true
 prost.workspace = true
 thiserror.workspace = true
+uuid = { workspace = true, features = ["v4"] }

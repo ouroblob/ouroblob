@@ -2,12 +2,14 @@
 
 #![allow(dead_code, reason = "the catalog isn't complete yet")]
 
+mod bucket;
 mod catalog;
 mod encoding;
 mod error;
 mod key;
 mod owner;
 mod record;
+mod record_catalog;
 
 pub use catalog::Catalog;
 pub use catalog::Condition;
@@ -27,3 +29,4 @@ pub use record::PartRecord;
 pub use record::PartRef;
 pub use record::Upload;
 pub use record::UploadRecord;
+pub use record_catalog::RecordCatalog;
