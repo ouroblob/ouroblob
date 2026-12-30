@@ -58,3 +58,20 @@ async fn test_the_region_can_be_configured() {
     assert_eq!(answer.header("x-amz-bucket-region"), Some("here"));
     assert!(client.send("GET", "/bucket?location", &[], "").body.ends_with(">here</LocationConstraint>"));
 }
+
+#[compio::test]
+async fn test_uploads_go_away_with_their_bucket_but_objects_do_not() {
+    let client = Client::start().await;
+    client.send("PUT", "/bucket", &[], "");
+    client.send("PUT", "/bucket/object", &[], "");
+    for name in ["a", "a", "b"] {
+        assert_eq!(client.send("POST", &format!("/bucket/{name}?uploads"), &[], "").status, 200);
+    }
+    let uploads = || client.send("GET", "/bucket?uploads", &[], "").body.matches("<Upload>").count();
+    assert_eq!(client.send("DELETE", "/bucket", &[], "").error(), (409, "BucketNotEmpty"));
+    assert_eq!(uploads(), 3);
+    assert_eq!(client.send("DELETE", "/bucket/object", &[], "").status, 204);
+    assert_eq!(client.send("DELETE", "/bucket", &[], "").status, 204);
+    client.send("PUT", "/bucket", &[], "");
+    assert_eq!(uploads(), 0);
+}
