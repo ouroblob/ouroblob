@@ -1,20 +1,31 @@
 use std::io;
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use ouroblob_types::Disk;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
+use ouroblob_types::VolumeId;
 
+use crate::clock::now_ms;
 use crate::directory;
 use crate::error::Error;
 use crate::shelf_meta::ShelfMeta;
+use crate::volume::Volume;
+use crate::volume_header::VolumeHeader;
 
 const META: &str = "shelf.meta";
 const NEW_META: &str = "shelf.meta.new";
 const LOCK: &str = "lock";
 const VOLUMES: &str = "volumes";
 const TRASH: &str = "trash";
+/// Ends the name of a file that is being created.
+const NEW: &str = ".new";
+/// Higher numbers of volumes are refused, so that counting on never overflows.
+const HIGHEST_VOLUME: u64 = u64::MAX / 2;
 /// Made by ext4 at the root of a disk.
 const LOST_AND_FOUND: &str = "lost+found";
 
@@ -53,7 +64,9 @@ pub struct Shelf(Arc<Inner>);
 
 #[derive(Debug)]
 struct Inner {
+    dir: PathBuf,
     info: ShelfInfo,
+    next_volume: AtomicU64,
     _lock: Lock,
 }
 
@@ -82,8 +95,33 @@ impl Shelf {
             create_shelf(dir, options).await?
         };
 
+        // The numbers of deleted volumes must not come back: a stale place
+        // would find other data. The highest is always there to be seen, as
+        // its file is only removed once there is a higher one.
+        let mut highest = 0;
+        for sub in [TRASH, VOLUMES] {
+            let sub = dir.join(sub);
+            let names = directory::list(&sub).await.map_err(Error::io(&sub))?;
+            for name in names {
+                let path = sub.join(&name);
+                if is_unfinished(&name) {
+                    directory::remove_file(&path).await.map_err(Error::io(&path))?;
+                } else if let Some(number) = volume_number(&name) {
+                    if number > HIGHEST_VOLUME {
+                        return Err(Error::Invalid { path, reason: "the number is too high" });
+                    }
+                    highest = highest.max(number);
+                }
+            }
+            // An earlier process may have died before its own sync, and what is
+            // seen now must stay
+            directory::sync(&sub).await.map_err(Error::io(&sub))?;
+        }
+
         Ok(Self(Arc::new(Inner {
+            dir: dir.to_path_buf(),
             info: ShelfInfo { id: meta.id, uuid: meta.uuid, disk: meta.disk },
+            next_volume: AtomicU64::new(highest + 1),
             _lock: lock,
         })))
     }
@@ -91,6 +129,38 @@ impl Shelf {
     /// Returns what the shelf is.
     pub fn info(&self) -> &ShelfInfo {
         &self.0.info
+    }
+
+    /// Creates a volume, for the calling thread to write to.
+    ///
+    /// Its file is on disk when this returns.
+    ///
+    /// # Errors
+    ///
+    /// When the file can't be created.
+    pub async fn new_volume(&self) -> Result<Volume, Error> {
+        // Only the uniqueness of the id matters
+        let id = VolumeId::new(self.0.next_volume.fetch_add(1, Ordering::Relaxed));
+        let volumes = self.0.dir.join(VOLUMES);
+        // Under its final name, a file is always whole
+        let path = volumes.join(volume_name(id));
+        let new_path = volumes.join(volume_name(id) + NEW);
+        let header = VolumeHeader { shelf: self.0.info.uuid, id, created_ms: now_ms() };
+        let created = async {
+            let volume = Volume::create(new_path.clone(), self.0.info.id, header).await?;
+            compio::fs::rename(&new_path, &path).await.map_err(Error::io(&path))?;
+            Ok(volume)
+        };
+        let volume = match created.await {
+            Ok(volume) => volume,
+            Err(error) => {
+                // If this fails too, the next open does it
+                let _ = directory::remove_file(&new_path).await;
+                return Err(error);
+            }
+        };
+        directory::sync(&volumes).await.map_err(Error::io(&volumes))?;
+        Ok(volume)
     }
 }
 
@@ -154,6 +224,22 @@ async fn create_shelf(dir: &Path, options: ShelfOptions) -> Result<ShelfMeta, Er
     compio::fs::rename(&new_path, &path).await.map_err(Error::io(&path))?;
     directory::sync(dir).await.map_err(Error::io(dir))?;
     Ok(meta)
+}
+
+/// The number in the name of a volume file, such as `42.vol`.
+fn volume_number(name: &str) -> Option<u64> {
+    let number = name.strip_suffix(".vol")?.parse().ok()?;
+    // Not `007.vol` or `+7.vol`
+    (volume_name(VolumeId::new(number)) == name).then_some(number)
+}
+
+fn volume_name(id: VolumeId) -> String {
+    format!("{id}.vol")
+}
+
+/// Whether it is the name of a volume whose creation didn't finish.
+fn is_unfinished(name: &str) -> bool {
+    name.strip_suffix(NEW).is_some_and(|name| volume_number(name).is_some())
 }
 
 /// Keeps other processes out of a shelf. The system releases it when the
