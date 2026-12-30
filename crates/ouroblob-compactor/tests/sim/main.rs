@@ -15,5 +15,6 @@ mod nodes;
 mod other_chunk;
 mod quiet;
 mod repair;
+mod scatter;
 mod scene;
 mod walk;

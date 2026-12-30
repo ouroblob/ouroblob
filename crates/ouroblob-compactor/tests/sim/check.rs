@@ -14,7 +14,7 @@ use crate::scene::SECOND;
 use crate::scene::Scene;
 use crate::scene::options;
 
-fn checking() -> CompactorOptions {
+pub fn checking() -> CompactorOptions {
     CompactorOptions { check_interval: 200 * SECOND, ..options() }
 }
 

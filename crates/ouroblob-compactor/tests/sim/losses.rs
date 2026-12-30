@@ -18,7 +18,11 @@ use crate::scene::options;
 
 /// Returns a scene with old objects in groups, on so many nodes.
 async fn grouped_on(nodes: u64, objects: u32) -> (Rc<Scene>, SimCompactor) {
-    let scene = Scene::new(nodes).await;
+    grouped_in(Scene::new(nodes).await, objects).await
+}
+
+/// Writes objects, and puts them into groups.
+pub async fn grouped_in(scene: Rc<Scene>, objects: u32) -> (Rc<Scene>, SimCompactor) {
     for index in 0..objects {
         scene.put(&format!("{index}"), Duration::ZERO).await;
     }
