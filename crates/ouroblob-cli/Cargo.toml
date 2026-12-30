@@ -1,5 +1,5 @@
 [package]
-name = "ouroblob"
+name = "ouroblob-cli"
 description = "The program that runs ouroblob"
 publish = false
 version.workspace = true
@@ -7,6 +7,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+
+[[bin]]
+name = "ouroblob"
+path = "src/main.rs"
 
 [lints]
 workspace = true
