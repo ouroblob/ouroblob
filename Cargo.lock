@@ -998,9 +998,12 @@ name = "ouroblob-node"
 version = "0.0.1"
 dependencies = [
  "compio-dst",
+ "compio-sim",
  "ouroblob-meta",
  "ouroblob-shelf",
  "ouroblob-types",
+ "thiserror 2.0.27",
+ "tracing",
 ]
 
 [[package]]
