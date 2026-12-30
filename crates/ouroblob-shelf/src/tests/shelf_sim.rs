@@ -87,7 +87,7 @@ async fn test_a_shelf_is_full_until_stats_find_room() {
     let disk = compio_sim::fs::Disk::current();
     let shelf = Shelf::open("/shelf", OPTIONS).await.expect("creates it");
     disk.set_capacity(disk.usage());
-    shelf.new_volume().await.expect_err("there is no room");
+    assert!(shelf.new_volume().await.is_err(), "there is no room");
     for _ in 0..2 {
         shelf.stats().await.expect("the disk works");
         assert!(shelf.full() && !shelf.failing());
