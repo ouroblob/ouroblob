@@ -39,6 +39,12 @@ s3-test:
 s3-tests store="memory" *args:
     tests/s3/run.sh "$@"
 
+# Measure the performance of a cluster with a gateway, or of another target of
+# tests/perf/run.sh. Needs Docker, gawk, curl and zstd.
+[positional-arguments]
+perf target="cluster" *workloads:
+    tests/perf/run.sh "$@"
+
 # Build the container image.
 image tag="ouroblob:dev" *args:
     docker build --tag {{tag}} {{args}} .

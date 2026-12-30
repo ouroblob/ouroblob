@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Measures an S3 server with `warp`, and prints the median of several rounds.
+# Usage: run.sh TARGET [WORKLOAD...]
+#
+# The target is one of those in servers.sh, which this starts, or `endpoint`, which runs
+# already: see workload.sh for how the environment says where it is. The workloads are
+# put, get, range, stat, delete, list and mixed: all if none is given.
+#
+# PERF_ROUNDS, PERF_DURATION, PERF_SIZES and PERF_CONCURRENCY change what is run. What was
+# measured is added to PERF_RESULTS, a file, so that several targets can be compared.
+#
+# It needs Docker, gawk, curl and zstd.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+source "$here/servers.sh"
+
+target=${1:?the target is missing}
+shift
+workloads=("$@")
+[ $# -gt 0 ] || workloads=(put get range stat delete list mixed)
+read -ra sizes <<< "${PERF_SIZES:-4KiB 128KiB 1MiB 16MiB 128MiB}"
+read -ra concurrency <<< "${PERF_CONCURRENCY:-1 16 64}"
+
+mkdir -p "$root/target/perf"
+work=$(mktemp -d "$root/target/perf/run-XXXXXX")
+results=${PERF_RESULTS:-$work.tsv}
+
+clean_up() {
+    trap - EXIT
+    stop_server
+    rm -rf "$work"
+}
+trap clean_up EXIT
+trap 'exit 1' INT TERM
+
+# Prints the sizes that a workload is run with
+sizes_of() {
+    case $1 in
+        put) echo "${sizes[@]}" ;;
+        # 128 MiB is only there as an upload in parts
+        get) echo "${sizes[@]/128MiB/}" ;;
+        range) echo 16MiB ;;
+        stat | delete | list) echo 4KiB ;;
+        mixed) echo 128KiB ;;
+        *) echo "there is no such workload: $1" >&2 && return 2 ;;
+    esac
+}
+
+if [ "$target" = endpoint ]; then check_endpoint; else build_server "$target"; fi
+for round in $(seq "${PERF_ROUNDS:-3}"); do
+    for workload in "${workloads[@]}"; do
+        for size in $(sizes_of "$workload"); do
+            # A new one each time, as what was deleted may still need its space
+            [ "$target" = endpoint ] || start_server "$target"
+            for many in "${concurrency[@]}"; do
+                # Of large objects, more don't fit into the memory of a small machine
+                [ "$size" != 128MiB ] || [ "$many" -le 16 ] || continue
+                load=$(cut -d ' ' -f 1 /proc/loadavg)
+                "$here/workload.sh" "$workload" "$size" "$many" "$work" |
+                    while read -r line; do printf '%s\t%s\t%s\t%s\n' "$target" "$round" "$load" "$line"; done |
+                    tee -a "$results"
+                rm -f "$work"/*.csv.zst
+            done
+            stop_server
+        done
+    done
+done
+echo
+echo "The median and the spread of all rounds, also in $results:"
+awk -f "$here/summary.awk" "$results"
