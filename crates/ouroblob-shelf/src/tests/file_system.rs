@@ -1,0 +1,107 @@
+use std::os::unix::fs::symlink;
+
+use super::*;
+
+const UUID: Uuid = Uuid::from_u128(0xf222_513b_ded1_49fa_b591_20ce_86a2_fe7f);
+
+fn temp_dir() -> tempfile::TempDir {
+    tempfile::tempdir().expect("a temporary directory")
+}
+
+fn device_number(path: &str) -> u64 {
+    fs::metadata(path).expect("a device").rdev()
+}
+
+/// The machine may have no disk with a UUID, as in some containers. Then there
+/// must be an error.
+#[compio::test]
+async fn test_a_directory_has_the_file_system_of_its_parent() {
+    let here = env!("CARGO_MANIFEST_DIR");
+    match FileSystem::of(here).await {
+        Ok(found) => {
+            assert!(!found.uuid.is_nil());
+            assert!(found.capacity_bytes > 0);
+            assert!(!found.kind.is_empty(), "{found:?}");
+            let same = FileSystem::of(Path::new(here).join("src")).await.expect("the same one");
+            assert_eq!(same, found);
+        }
+        Err(error) => assert!(matches!(error, Error::NoUuid { .. }), "{error}"),
+    }
+}
+
+#[test]
+fn test_the_kernel_and_the_links_agree() {
+    let file = File::open(env!("CARGO_MANIFEST_DIR")).expect("opens it");
+    let number = file.metadata().expect("reads it").dev();
+    // Only where both ways work
+    if let (Ok(kernel), Some(link)) = (uuid_from_kernel(&file), uuid_from_links(Path::new(BY_UUID), number)) {
+        assert_eq!(kernel, link);
+    }
+}
+
+#[compio::test]
+async fn test_a_file_system_without_a_uuid_is_an_error() {
+    let error = FileSystem::of("/proc").await.expect_err("it has none");
+    assert!(matches!(error, Error::NoUuid { .. }), "{error}");
+}
+
+#[compio::test]
+async fn test_a_missing_directory_is_an_error() {
+    let temp = temp_dir();
+    let error = FileSystem::of(temp.path().join("missing")).await.expect_err("missing");
+    assert!(matches!(error, Error::Io { .. }), "{error}");
+}
+
+#[test]
+fn test_links_give_the_uuid_of_the_device_they_lead_to() {
+    let temp = temp_dir();
+    let link = |device: &str, name: &str| symlink(device, temp.path().join(name)).expect("links it");
+    // Ids that aren't UUIDs, a link to nothing, and another device
+    link("/dev/null", "12CE-A600");
+    link("/dev/null", "2026-12-20-12-54-47-92");
+    link("/dev/missing", &Uuid::from_u128(1).to_string());
+    link("/dev/zero", &Uuid::from_u128(2).to_string());
+    assert_eq!(uuid_from_links(temp.path(), device_number("/dev/null")), None);
+    link("/dev/null", &UUID.to_string());
+    assert_eq!(uuid_from_links(temp.path(), device_number("/dev/null")), Some(UUID));
+    assert_eq!(uuid_from_links(&temp.path().join("missing"), device_number("/dev/null")), None);
+}
+
+#[test]
+fn test_a_mount_is_found_by_its_id() {
+    let mounts = "\
+        28 1 254:2 / / rw,relatime shared:1 - ext4 /dev/vda2 rw\n\
+        2 28 0:40 /sub /data rw master:1 propagate_from:2 - btrfs /dev/sda1 rw,subvol=/sub\n\
+        31 28 0:41 / /run rw - tmpfs tmpfs rw\n";
+    let mount = |kind: &str, source: &str| Some(Mount { kind: kind.into(), source: source.into() });
+    assert_eq!(Mount::find(mounts, "28"), mount("ext4", "/dev/vda2"));
+    assert_eq!(Mount::find(mounts, "2"), mount("btrfs", "/dev/sda1"));
+    assert_eq!(Mount::find(mounts, "31"), mount("tmpfs", "tmpfs"));
+    assert_eq!(Mount::find(mounts, "3"), None);
+}
+
+#[test]
+fn test_a_device_without_a_number_is_named_by_its_source() {
+    assert_eq!(device_name(0, "/dev/null").as_deref(), Some("null"));
+    assert_eq!(device_name(0, "tmpfs"), None);
+    assert_eq!(device_name(0, "/dev/missing"), None);
+}
+
+#[test]
+fn test_the_serial_number_is_that_of_the_disk() {
+    let temp = temp_dir();
+    let part = temp.path().join("sda1");
+    fs::create_dir_all(&part).expect("creates it");
+    fs::create_dir(temp.path().join("device")).expect("creates it");
+    fs::write(part.join("partition"), "1\n").expect("writes it");
+    assert_eq!(serial_number(&part), None);
+
+    let write = |name: &str, content: &[u8]| fs::write(temp.path().join(name), content).expect("writes it");
+    write("device/vpd_pg80", b"\0\x80\0\x08  SCSI1 ");
+    assert_eq!(serial_number(&part).as_deref(), Some("SCSI1"));
+    write("device/serial", b"NVME1   \n");
+    assert_eq!(serial_number(&part).as_deref(), Some("NVME1"));
+    write("serial", b"VIRTIO1\n");
+    assert_eq!(serial_number(&part).as_deref(), Some("VIRTIO1"));
+    assert_eq!(serial_number(temp.path()).as_deref(), Some("VIRTIO1"));
+}

@@ -147,3 +147,7 @@ fn serial_number(device: &Path) -> Option<String> {
     let serial = String::from_utf8_lossy(&serial);
     Some(serial.trim_matches(|c: char| c.is_whitespace() || c == '\0').into())
 }
+
+#[cfg(test)]
+#[path = "tests/file_system.rs"]
+mod tests;
