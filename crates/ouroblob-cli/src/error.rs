@@ -36,6 +36,9 @@ pub(crate) enum Error {
     /// The gateway can't start.
     #[error(transparent)]
     Gateway(#[from] ouroblob_gateway::Error),
+    /// The compactor can't start.
+    #[error(transparent)]
+    Compactor(#[from] ouroblob_compactor::Error),
     /// The output can't be written.
     #[error("can't write the output: {0}")]
     Output(#[source] io::Error),

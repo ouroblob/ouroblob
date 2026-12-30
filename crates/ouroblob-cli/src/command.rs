@@ -4,6 +4,8 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use crate::banner;
+use crate::compactor;
+use crate::compactor_config::CompactorConfig;
 use crate::config::Config;
 use crate::error::Error;
 use crate::files;
@@ -14,10 +16,12 @@ use crate::node;
 
 const HELP: &str = "\
 Usage:
-  ouroblob node <config file>       Run a node
-  ouroblob gateway <config file>    Run a gateway, which speaks S3
-  ouroblob --help                   Print this help
-  ouroblob --version                Print the version
+  ouroblob node <config file>         Run a node
+  ouroblob gateway <config file>      Run a gateway, which speaks S3
+  ouroblob compactor <config file>    Free the space of deleted objects, and repair
+                                      copies. One works at a time, however many run
+  ouroblob --help                     Print this help
+  ouroblob --version                  Print the version
 ";
 
 const VERSION: &str = concat!("ouroblob ", env!("CARGO_PKG_VERSION"), "\n");
@@ -29,6 +33,7 @@ pub(crate) enum Command {
     Version,
     Node { config: PathBuf },
     Gateway { config: PathBuf },
+    Compactor { config: PathBuf },
 }
 
 impl Command {
@@ -39,6 +44,7 @@ impl Command {
             [flag] if flag == "--version" => Ok(Self::Version),
             [node, config] if node == "node" => Ok(Self::Node { config: config.into() }),
             [gateway, config] if gateway == "gateway" => Ok(Self::Gateway { config: config.into() }),
+            [compactor, config] if compactor == "compactor" => Ok(Self::Compactor { config: config.into() }),
             _ => Err(Error::Arguments),
         }
     }
@@ -60,6 +66,13 @@ impl Command {
                 files::raise_limit();
                 banner::show(&banner::gateway_facts(&config.oxia(), config.zone(), &config.server()));
                 gateway::run(&config)
+            }
+            Self::Compactor { config } => {
+                let config = CompactorConfig::read(&config)?;
+                logs::init()?;
+                files::raise_limit();
+                banner::show(&banner::compactor_facts(&config.oxia()));
+                compactor::run(&config)
             }
         }
     }

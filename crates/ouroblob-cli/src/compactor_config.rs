@@ -1,0 +1,85 @@
+use std::num::NonZeroU32;
+use std::path::Path;
+use std::time::Duration;
+
+use ouroblob_compactor::CompactorOptions;
+use ouroblob_meta::OxiaOptions;
+use ouroblob_types::MAX_WRITE_TIME;
+use serde::Deserialize;
+
+use crate::config_file;
+use crate::config_file::Oxia;
+use crate::duration::duration;
+use crate::error::Error;
+
+/// The config file of a compactor. Everything but `oxia` can be left out.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CompactorConfig {
+    oxia: Oxia,
+    /// How often it looks for something to do.
+    #[serde(default = "interval", deserialize_with = "duration")]
+    interval: Duration,
+    /// How old data must be at least that is moved or deleted: `24h` or more.
+    #[serde(default = "min_age", deserialize_with = "duration")]
+    min_age: Duration,
+    /// How long data stays that nothing uses any more, for those who still read it.
+    #[serde(default = "delete_delay", deserialize_with = "duration")]
+    delete_delay: Duration,
+    /// Volumes of which less is used than this part, from 0 to 1, are emptied.
+    #[serde(default = "max_used")]
+    max_used: f64,
+    /// How many MiB it reads in a second.
+    #[serde(default = "max_rate")]
+    max_rate: NonZeroU32,
+}
+
+fn interval() -> Duration {
+    CompactorOptions::default().interval
+}
+
+fn min_age() -> Duration {
+    CompactorOptions::default().min_age
+}
+
+fn delete_delay() -> Duration {
+    CompactorOptions::default().delete_delay
+}
+
+fn max_used() -> f64 {
+    CompactorOptions::default().max_used
+}
+
+fn max_rate() -> NonZeroU32 {
+    NonZeroU32::new(100).expect("not zero")
+}
+
+impl CompactorConfig {
+    pub(crate) fn read(path: &Path) -> Result<Self, Error> {
+        config_file::read(path, |config: &Self| {
+            if !(0.0..=1.0).contains(&config.max_used) {
+                return Err("`max_used` is from 0 to 1");
+            }
+            if config.min_age < 2 * MAX_WRITE_TIME {
+                return Err("`min_age` must be at least `24h`, as writing an object may take 12 hours");
+            }
+            Ok(())
+        })
+    }
+
+    /// How to reach the cluster state.
+    pub(crate) fn oxia(&self) -> OxiaOptions {
+        self.oxia.options()
+    }
+
+    pub(crate) fn compactor(&self) -> CompactorOptions {
+        CompactorOptions {
+            interval: self.interval,
+            min_age: self.min_age,
+            delete_delay: self.delete_delay,
+            max_used: self.max_used,
+            max_rate: u64::from(self.max_rate.get()) << 20,
+            ..CompactorOptions::default()
+        }
+    }
+}

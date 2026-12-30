@@ -2,8 +2,11 @@
 
 mod banner;
 mod command;
+mod compactor;
+mod compactor_config;
 mod config;
 mod config_file;
+mod duration;
 mod error;
 mod files;
 mod gateway;

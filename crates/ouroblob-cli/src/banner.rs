@@ -65,6 +65,15 @@ pub(crate) fn gateway_facts(oxia: &OxiaOptions, zone: &str, server: &ServerOptio
     facts
 }
 
+/// Returns what a compactor is.
+pub(crate) fn compactor_facts(oxia: &OxiaOptions) -> Facts {
+    vec![
+        ("Compactor", String::new()),
+        ("Oxia", format!("{}, namespace {}", oxia.address, oxia.namespace)),
+        ("Version", env!("CARGO_PKG_VERSION").to_owned()),
+    ]
+}
+
 #[cfg(test)]
 #[path = "tests/banner.rs"]
 mod tests;

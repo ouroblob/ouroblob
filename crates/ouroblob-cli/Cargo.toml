@@ -19,6 +19,7 @@ workspace = true
 compio = { workspace = true, features = ["signal", "time"] }
 futures-util.workspace = true
 ouroblob-catalog.workspace = true
+ouroblob-compactor.workspace = true
 ouroblob-gateway.workspace = true
 ouroblob-meta.workspace = true
 ouroblob-node.workspace = true
