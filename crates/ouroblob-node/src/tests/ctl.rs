@@ -1221,3 +1221,81 @@ async fn test_a_stop_while_the_store_is_away_leaves_the_claims() {
     assert!(matches!(error, Error::Meta(ouroblob_meta::Error::Unreachable(_))), "{error}");
     assert_claimed(&store, &[1]);
 }
+
+/// Checks that nobody has the shelf 1, and that no stats of it are left.
+fn assert_free(store: &MemoryStore) {
+    let shelf = ShelfId::new(1);
+    assert_eq!((store.shelf_owner(shelf), store.shelf_stats(shelf)), (None, None));
+}
+
+#[compio_sim::test]
+async fn test_a_shelf_that_is_let_go_is_free_for_other_nodes() {
+    for way in 0..4 {
+        let store = MemoryStore::new();
+        let process = run(&store, &[1, 2]).await;
+        sleep(SOON).await;
+        assert!(store.shelf_stats(ShelfId::new(1)).is_some());
+        match way {
+            0 => unplug(1).await,
+            1 => plug_disk(1, 9, "ssd false").await,
+            2 => plug_as(1, 9).await,
+            _ => change_state(&process, ShelfState::Active, ShelfState::Removed).await,
+        }
+        sleep(MEASURED + SOON).await;
+        assert_free(&store);
+        assert_claimed(&store, &[2]);
+        stop(process).await.expect("stops");
+        for number in [1, 2] {
+            plug(number).await;
+            wipe(number).await;
+        }
+    }
+}
+
+#[compio_sim::test]
+async fn test_a_shelf_is_free_only_once_nobody_writes_to_it() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1]).await;
+    let volume = process.ctl.shelves()[0].new_volume().await.expect("creates it");
+    // Its file moves along, and it is the only disk
+    unplug(1).await;
+    sleep(MEASURED * 3).await;
+    assert_eq!(ids(&process.ctl), [0; 0]);
+    assert_claimed(&store, &[1]);
+    drop(volume);
+    sleep(SOON).await;
+    assert_free(&store);
+}
+
+#[compio_sim::test]
+async fn test_a_shelf_that_is_let_go_while_the_store_is_away_is_free_once_it_is_back() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1, 2]).await;
+    store.set_away(true);
+    unplug(1).await;
+    sleep(MEASURED * 3).await;
+    assert_claimed(&store, &[1, 2]);
+    store.set_away(false);
+    sleep(SOON).await;
+    assert_free(&store);
+    assert_claimed(&store, &[2]);
+    // Another node may have it now, and keeps it
+    let other = NodeId::new(2);
+    store.connect().shelf_claim(ShelfId::new(1), other).await.expect("is free");
+    sleep(MEASURED).await;
+    assert_eq!(store.shelf_owner(ShelfId::new(1)), Some(other));
+    assert_eq!(ids(&process.ctl), [2]);
+}
+
+#[compio_sim::test]
+async fn test_a_shelf_that_moves_to_another_directory_stays_claimed() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1, 2]).await;
+    unplug(1).await;
+    plug_as(3, 1).await;
+    for _ in 0..60 {
+        assert_claimed(&store, &[1, 2]);
+        sleep(Duration::from_secs(1)).await;
+    }
+    assert_eq!(ids(&process.ctl), [2, 1]);
+}
