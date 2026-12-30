@@ -35,13 +35,21 @@ pub struct RemoteMeta {
     /// The shelves that can't be claimed.
     unanswered: Rc<RefCell<Vec<ShelfId>>>,
     slow_release: Rc<Cell<bool>>,
+    /// How much later the claims of shelves arrive.
+    claim_delay: Rc<Cell<Option<Duration>>>,
 }
 
 impl RemoteMeta {
     /// While `lossy` is set, half of the calls fail: the question gets lost, or the
     /// answer, after the store has done its part.
     pub fn new(meta: MemoryMeta, lossy: Rc<Cell<bool>>) -> Self {
-        Self { meta, lossy, unanswered: Rc::default(), slow_release: Rc::default() }
+        Self {
+            meta,
+            lossy,
+            unanswered: Rc::default(),
+            slow_release: Rc::default(),
+            claim_delay: Rc::default(),
+        }
     }
 
     /// Answers no claims of these shelves from now on, but those of all others.
@@ -54,6 +62,12 @@ impl RemoteMeta {
     /// is the same for all clones.
     pub fn slow_down_release(&self) {
         self.slow_release.set(true);
+    }
+
+    /// Makes the claims of shelves arrive only so much later, when nobody waits for them
+    /// any more. It is the same for all clones.
+    pub fn delay_claims(&self, delay: Option<Duration>) {
+        self.claim_delay.set(delay);
     }
 
     async fn ask<T>(&self, answer: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
@@ -88,6 +102,16 @@ impl Meta for RemoteMeta {
         let unanswered = self.unanswered.borrow().contains(&shelf);
         if unanswered {
             sleep(TIME_LIMIT).await;
+            return Err(Error::Unreachable("no answer".into()));
+        }
+        if let Some(delay) = self.claim_delay.get() {
+            let meta = self.meta.clone();
+            let late = async move {
+                sleep(delay).await;
+                _ = meta.shelf_claim(shelf, node).await;
+            };
+            compio::runtime::spawn(late).detach();
+            sleep(TIME_LIMIT.min(delay)).await;
             return Err(Error::Unreachable("no answer".into()));
         }
         self.ask(self.meta.shelf_claim(shelf, node)).await
