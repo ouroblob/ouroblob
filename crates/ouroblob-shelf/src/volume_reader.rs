@@ -1,6 +1,5 @@
 use std::io;
 use std::ops::Range;
-use std::path::Path;
 use std::path::PathBuf;
 
 use bytes::Bytes;
@@ -72,14 +71,14 @@ impl Reader {
         Self { file, path, shelf, uuid, id }
     }
 
-    /// Opens a file and checks that it is that volume. Returns its length too.
+    /// Checks that a file is that volume. Returns its length too.
     pub(crate) async fn open(
+        file: File,
         path: PathBuf,
         shelf: ShelfId,
         uuid: Uuid,
         id: VolumeId,
     ) -> Result<(Self, u64), Error> {
-        let file = File::open(&path).await.map_err(Error::io(&path))?;
         let page = read_at(&file, Vec::new(), 0, PAGE).await.map_err(Error::io(&path))?;
         let header = match VolumeHeader::decode(&page) {
             Ok(header) => header,
@@ -233,10 +232,9 @@ fn blocks_of(range: &Range<usize>) -> Range<usize> {
 }
 
 /// Returns the length of a volume file, and whether it is closed.
-pub(crate) async fn inspect(path: &Path, uuid: Uuid, id: VolumeId) -> Result<(u64, bool), Error> {
-    let file = File::open(path).await.map_err(Error::io(path))?;
-    let len = file.metadata().await.map_err(Error::io(path))?.len();
-    let footer = read_footer(&file, len, uuid, id).await.map_err(Error::io(path))?;
+pub(crate) async fn inspect(file: &File, uuid: Uuid, id: VolumeId) -> io::Result<(u64, bool)> {
+    let len = file.metadata().await?.len();
+    let footer = read_footer(file, len, uuid, id).await?;
     Ok((len, footer.is_some()))
 }
 

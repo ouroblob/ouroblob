@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use compio::fs::File;
 use futures_util::future::join_all;
 use ouroblob_types::Disk;
 use ouroblob_types::ShelfId;
@@ -54,7 +55,8 @@ impl Fixture {
     /// Goes through the volume, which is opened anew. Returns the indexes of the chunks,
     /// and the positions of what is damaged.
     async fn walk(&self, with_data: bool) -> Vec<Result<usize, u64>> {
-        let volume = Volume::open(self.path(), SHELF.id, SHELF.uuid, self.id);
+        let file = File::open(self.path()).await.expect("is there");
+        let volume = Volume::open(file, self.path(), SHELF.id, SHELF.uuid, self.id);
         let volume = volume.await.expect("opens it");
         let mut chunks = if with_data { volume.chunks_with_data().await } else { volume.chunks().await };
         let mut found = Vec::new();

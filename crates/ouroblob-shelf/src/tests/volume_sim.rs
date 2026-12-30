@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::path::Path;
 use std::time::Duration;
 
 use compio_sim::fs::CrashPoint;
@@ -89,13 +90,21 @@ impl Log {
 async fn create(path: &str) -> Result<Volume, Error> {
     let header = VolumeHeader { shelf: UUID, id: ID, created_ms: 1 };
     let lock = Arc::new(Lock::take(Path::new("/")).await?);
-    let volume = Volume::create(path.into(), SHELF, header, lock, Health::default()).await?;
+    let mut options = compio::fs::OpenOptions::new();
+    let file = options.read(true).write(true).create_new(true).open(path).await.map_err(Error::io(path))?;
+    let volume = Volume::create(file, path.into(), SHELF, header, lock, Health::default()).await?;
     directory::sync(Path::new("/")).await.map_err(Error::io("/"))?;
     Ok(volume)
 }
 
 async fn open(path: &str) -> Result<Volume, Error> {
-    Volume::open(path.into(), SHELF, UUID, ID).await
+    let file = File::open(path).await.map_err(Error::io(path))?;
+    Volume::open(file, path.into(), SHELF, UUID, ID).await
+}
+
+async fn inspect(path: &str) -> (u64, bool) {
+    let file = File::open(path).await.expect("opens it");
+    Volume::inspect(&file, UUID, ID).await.expect("inspects it")
 }
 
 /// Several tasks write and sync, and then the volume is closed.
@@ -204,7 +213,7 @@ async fn test_a_power_cut_loses_no_synced_chunk() {
                 }
             };
             log.check(&volume, false).await;
-            let (len, closed) = Volume::inspect(Path::new(&path), UUID, ID).await.expect("inspects it");
+            let (len, closed) = inspect(&path).await;
             assert_eq!(len, volume.len());
             assert!(closed || result.is_err(), "lost the footer");
             if closed {
@@ -273,7 +282,7 @@ async fn test_the_error_of_a_cancelled_sync_is_not_forgotten() {
     assert!(matches!(error, Error::NotWritable { .. }), "{error}");
     let error = volume.close().await.expect_err("the chunk is lost");
     assert!(matches!(error, Error::NotWritable { .. }), "{error}");
-    assert!(!Volume::inspect(Path::new("/3.vol"), UUID, ID).await.expect("inspects it").1);
+    assert!(!inspect("/3.vol").await.1);
 }
 
 #[compio_sim::test]
@@ -314,7 +323,7 @@ async fn test_cancelled_writes_harm_nobody() {
     assert_no_page_is_written_twice(disk, "/3.vol");
     disk.power_loss();
     log.check(&open("/3.vol").await.expect("opens it"), true).await;
-    assert!(Volume::inspect(Path::new("/3.vol"), UUID, ID).await.expect("inspects it").1);
+    assert!(inspect("/3.vol").await.1);
 }
 
 #[compio_sim::test]
@@ -328,7 +337,7 @@ async fn test_a_cancelled_close_goes_on() {
     assert!(cancelled.is_none(), "it is not done yet");
     compio::time::sleep(Duration::from_secs(1)).await;
     disk.power_loss();
-    assert!(Volume::inspect(Path::new("/3.vol"), UUID, ID).await.expect("inspects it").1);
+    assert!(inspect("/3.vol").await.1);
     log.check(&open("/3.vol").await.expect("opens it"), true).await;
 }
 

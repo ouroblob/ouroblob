@@ -29,17 +29,29 @@ impl Fixture {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let path = dir.path().join("3.vol");
         let header = VolumeHeader { shelf: UUID, id: ID, created_ms: 1 };
-        let volume = Volume::create(path.clone(), SHELF, header, lock(&dir).await, Health::default());
+        let file = compio::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path).await;
+        let file = file.expect("creates it");
+        let volume = Volume::create(file, path.clone(), SHELF, header, lock(&dir).await, Health::default());
         let volume = volume.await.expect("creates it");
         (Self { _dir: dir, path }, Rc::new(volume))
     }
 
     async fn open(&self) -> Volume {
-        Volume::open(self.path.clone(), SHELF, UUID, ID).await.expect("opens it")
+        self.open_as(UUID, ID).await.expect("opens it")
+    }
+
+    async fn open_as(&self, uuid: Uuid, id: VolumeId) -> Result<Volume, Error> {
+        let file = File::open(&self.path).await.expect("is there");
+        Volume::open(file, self.path.clone(), SHELF, uuid, id).await
     }
 
     async fn inspect(&self) -> (u64, bool) {
-        Volume::inspect(&self.path, UUID, ID).await.expect("inspects it")
+        self.inspect_as(UUID).await
+    }
+
+    async fn inspect_as(&self, uuid: Uuid) -> (u64, bool) {
+        let file = File::open(&self.path).await.expect("is there");
+        Volume::inspect(&file, uuid, ID).await.expect("inspects it")
     }
 
     fn bytes(&self) -> Vec<u8> {
@@ -366,16 +378,6 @@ async fn test_a_far_range_of_a_damaged_chunk() {
 }
 
 #[compio::test]
-async fn test_errors_name_the_file_as_it_is_called_in_the_end() {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let header = VolumeHeader { shelf: UUID, id: ID, created_ms: 1 };
-    let path = dir.path().join("3.vol.new");
-    let volume = Volume::create(path, SHELF, header, lock(&dir).await, Health::default());
-    let volume = volume.await.expect("creates it");
-    assert_eq!(volume.path, dir.path().join("3.vol"));
-}
-
-#[compio::test]
 async fn test_a_misplaced_chunk_is_not_returned() {
     let (fixture, volume) = Fixture::new().await;
     let first = write(&volume, &data(100)).await.position;
@@ -425,12 +427,10 @@ async fn test_inspect_and_open() {
     assert_eq!(fixture.open().await.read(offset).await.expect("reads it"), data(5120));
 
     let other = Uuid::from_u128(8);
-    let inspected = Volume::inspect(&fixture.path, other, ID).await.expect("reads it");
-    assert_eq!(inspected, (4 * 4096, false), "a footer of another shelf");
-    let error = Volume::open(fixture.path.clone(), SHELF, other, ID).await.expect_err("another shelf");
+    assert_eq!(fixture.inspect_as(other).await, (4 * 4096, false), "a footer of another shelf");
+    let error = fixture.open_as(other, ID).await.expect_err("another shelf");
     assert!(matches!(error, Error::Invalid { .. }), "{error}");
-    let error =
-        Volume::open(fixture.path.clone(), SHELF, UUID, VolumeId::new(4)).await.expect_err("another volume");
+    let error = fixture.open_as(UUID, VolumeId::new(4)).await.expect_err("another volume");
     assert!(matches!(error, Error::Invalid { .. }), "{error}");
 
     // A footer that is not at the end of the chunks
@@ -443,12 +443,8 @@ async fn test_inspect_and_open() {
     // What a crash in the middle of creating it may leave
     file.set_len(0).expect("empties it");
     assert_eq!(fixture.inspect().await, (0, false));
-    let error = Volume::open(fixture.path.clone(), SHELF, UUID, ID).await.expect_err("is empty");
+    let error = fixture.open_as(UUID, ID).await.expect_err("is empty");
     assert!(matches!(error, Error::Invalid { .. }), "{error}");
-
-    let missing = fixture.path.with_extension("missing");
-    let error = Volume::open(missing, SHELF, UUID, ID).await.expect_err("isn't there");
-    assert!(matches!(error, Error::Io { .. }), "{error}");
 }
 
 #[compio::test]
@@ -467,7 +463,8 @@ async fn test_another_thread_reads_while_this_one_writes() {
     let reader = std::thread::spawn(move || {
         let runtime = compio::runtime::Runtime::new().expect("a runtime");
         runtime.block_on(async {
-            let volume = Volume::open(path, SHELF, UUID, ID).await.expect("opens it");
+            let file = File::open(&path).await.expect("is there");
+            let volume = Volume::open(file, path, SHELF, UUID, ID).await.expect("opens it");
             let mut count = 0;
             for (offset, len) in receiver {
                 assert_eq!(volume.read(offset).await.expect("reads it"), data(len));

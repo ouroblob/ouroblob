@@ -5,6 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
+use compio::fs::File;
+use compio::fs::OpenOptions;
 use ouroblob_types::Disk;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
@@ -293,7 +295,10 @@ impl Shelf {
         let header = VolumeHeader { shelf: self.0.info.uuid, id, created_ms: now_ms() };
         let created = async {
             let health = self.0.health.clone();
-            let volume = Volume::create(new_path.clone(), self.0.info.id, header, lock, health).await?;
+            let mut options = OpenOptions::new();
+            options.read(true).write(true).create_new(true);
+            let file = options.open(&new_path).await.map_err(Error::io(&new_path))?;
+            let volume = Volume::create(file, path.clone(), self.0.info.id, header, lock, health).await?;
             // Not a rename, which would replace a volume that is there: another
             // disk may have been mounted here
             compio::fs::hard_link(&new_path, &path).await.map_err(Error::io(&path))?;
@@ -320,8 +325,8 @@ impl Shelf {
     /// When the shelf has no such volume, or its header is damaged.
     pub async fn volume_open(&self, id: VolumeId) -> Result<Volume, Error> {
         let info = &self.0.info;
-        let path = self.0.dir.join(VOLUMES).join(volume_name(id));
-        Volume::open(path, info.id, info.uuid, id).await.map_err(|error| self.no_volume(id, error))
+        let (file, path) = self.open_file(id).await?;
+        Volume::open(file, path, info.id, info.uuid, id).await
     }
 
     /// Returns all volumes, sorted by their id, without those in the trash.
@@ -394,20 +399,20 @@ impl Shelf {
     }
 
     async fn inspect(&self, id: VolumeId) -> Result<VolumeInfo, Error> {
-        let path = self.0.dir.join(VOLUMES).join(volume_name(id));
-        let (len, closed) =
-            Volume::inspect(&path, self.0.info.uuid, id).await.map_err(|error| self.no_volume(id, error))?;
+        let (file, path) = self.open_file(id).await?;
+        let (len, closed) = Volume::inspect(&file, self.0.info.uuid, id).await.map_err(Error::io(path))?;
         Ok(VolumeInfo { id, len, closed })
     }
 
-    /// Says that there is no such volume if that is why its file can't be
-    /// opened.
-    fn no_volume(&self, id: VolumeId, error: Error) -> Error {
-        match error {
-            Error::Io { source, .. } if source.kind() == io::ErrorKind::NotFound => {
-                Error::NoVolume { dir: self.0.dir.clone(), id }
+    /// Opens the file of a volume to read it.
+    async fn open_file(&self, id: VolumeId) -> Result<(File, PathBuf), Error> {
+        let path = self.0.dir.join(VOLUMES).join(volume_name(id));
+        match File::open(&path).await {
+            Ok(file) => Ok((file, path)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Err(Error::NoVolume { dir: self.0.dir.clone(), id })
             }
-            error => error,
+            Err(error) => Err(Error::io(path)(error)),
         }
     }
 }
