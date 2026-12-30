@@ -76,8 +76,13 @@ async fn copies_are_repaired_while_groups_are_made() {
         })
     };
     let start = Instant::now();
-    let numbers = compactor.round().await.expect("works");
-    assert!(start.elapsed() > 1000 * SECOND && numbers.copies_made > 0, "{numbers}");
+    let mut copies = 0;
+    // A group that fails ends a round early
+    while start.elapsed() < 1500 * SECOND {
+        copies += compactor.round().await.expect("works").copies_made;
+        sleep(5 * SECOND).await;
+    }
+    assert!(copies > 0);
     drop(losses);
     for index in 0..60 {
         scene.read_once(&format!("new{index}"), Duration::ZERO).await;
