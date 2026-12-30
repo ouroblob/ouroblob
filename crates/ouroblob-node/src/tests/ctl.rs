@@ -595,6 +595,60 @@ async fn test_a_disk_that_hangs_gets_no_volumes_until_it_answers() {
     assert_eq!(reserve(&process.ctl, &mut reserved, 1), [1]);
 }
 
+/// Changes the state of the shelf on `/disk1`, and waits until its node must know.
+async fn change_state(process: &Process, from: ShelfState, to: ShelfState) {
+    process.meta.set_shelf_state(Uuid::from_u128(1), from, to).await.expect("changes it");
+    sleep(MEASURED + SOON).await;
+}
+
+fn writable(store: &MemoryStore) -> u64 {
+    store.node_stats(NODE).expect("was reported").ssd.writable.into()
+}
+
+#[compio_sim::test]
+async fn test_a_running_node_notices_that_the_state_of_a_shelf_has_changed() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1, 2]).await;
+    let mut reserved = Vec::new();
+    change_state(&process, ShelfState::Active, ShelfState::Draining).await;
+    assert_eq!(reserve(&process.ctl, &mut reserved, 3), [2, 2, 2]);
+    assert_eq!((ids(&process.ctl), writable(&store)), (vec![1, 2], 1));
+
+    // The last state counts
+    store.set_away(true);
+    sleep(MEASURED).await;
+    assert_eq!(reserve(&process.ctl, &mut reserved, 1), [2]);
+    store.set_away(false);
+
+    change_state(&process, ShelfState::Draining, ShelfState::Active).await;
+    assert_eq!(reserve(&process.ctl, &mut reserved, 1), [1]);
+    assert_eq!(writable(&store), 2);
+    store.set_away(true);
+    sleep(MEASURED).await;
+    assert_eq!(reserve(&process.ctl, &mut reserved, 1), [1]);
+}
+
+#[compio_sim::test]
+async fn test_a_running_node_lets_go_of_a_shelf_that_was_removed() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1, 2]).await;
+    for hangs in [false, true] {
+        if hangs {
+            simulated_disk().pause_at(1, Duration::from_secs(600), OpFilter::any().under("/disk1"));
+            sleep(MEASURED).await;
+        }
+        change_state(&process, ShelfState::Active, ShelfState::Removed).await;
+        assert_eq!((ids(&process.ctl), writable(&store)), (vec![2], 1));
+        let (dir, error) = only_problem(&process.ctl);
+        assert_eq!(dir, PathBuf::from("/disk1"));
+        assert!(matches!(*error, Error::Removed { shelf } if shelf.get() == 1), "{error}");
+        if !hangs {
+            change_state(&process, ShelfState::Removed, ShelfState::Active).await;
+            assert_eq!((ids(&process.ctl), writable(&store)), (vec![1, 2], 2));
+        }
+    }
+}
+
 #[compio_sim::test]
 async fn test_a_disk_that_hangs_at_the_start_doesnt_hold_up_the_others() {
     let store = MemoryStore::new();
