@@ -116,7 +116,7 @@ async fn test_a_volume_with_chunks_is_written_listed_read_and_deleted() {
     let volumes = list(&client, id.shelf).await;
     assert_eq!(volumes.len(), 1);
     assert_eq!((volumes[0].id, volumes[0].kind(), volumes[0].length), (Some(id), VolumeKind::Data, length));
-    assert!(volumes[0].closed && volumes[0].closed_ms > 0);
+    assert!(volumes[0].closed && volumes[0].closed_ms > 0 && !volumes[0].abandoned);
 
     let found = chunks(&client, id).await.expect("lists them");
     assert_eq!(found.len(), lens.len());

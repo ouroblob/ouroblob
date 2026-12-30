@@ -54,6 +54,10 @@ message Volume {
   bool closed = 4;
   // Since when, in milliseconds since 1970.
   uint64 closed_ms = 5;
+  // Whether nobody has ended it properly, as after a crash or a failure of the disk.
+  // Chunks that were confirmed can be missing or damaged then, also at its end, where
+  // nothing tells.
+  bool abandoned = 6;
 }
 
 message ChunkListRequest {

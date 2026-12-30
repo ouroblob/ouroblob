@@ -137,7 +137,8 @@ async fn look_at(shelf: Shelf, id: VolumeId) -> Option<replica::Volume> {
             };
             let closed = !info.in_use;
             let closed_ms = if closed { info.closed_ms } else { 0 };
-            Some(replica::Volume { id: place, kind: kind.into(), length: info.len, closed, closed_ms })
+            let (kind, length, abandoned) = (kind.into(), info.len, closed && !info.closed);
+            Some(replica::Volume { id: place, kind, length, closed, closed_ms, abandoned })
         }
         Err(Error::NoVolume { .. }) => None,
         Err(error) => {
