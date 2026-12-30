@@ -7,6 +7,7 @@
 use ouroblob_types::Uuid;
 
 use crate::Error;
+use crate::bucket::BucketRef;
 
 /// The keys of all buckets start with it, and no others.
 pub(crate) const BUCKETS: &str = "bucket:";
@@ -27,19 +28,18 @@ pub(crate) fn bucket(bucket: &str) -> Result<String, Error> {
 }
 
 /// Returns what the keys of all objects in a bucket start with.
-pub(crate) fn objects(bucket: &str) -> Result<String, Error> {
-    check_bucket(bucket)?;
-    Ok(format!("{OBJECTS}{bucket}:"))
+pub(crate) fn objects(bucket: BucketRef<'_>) -> String {
+    format!("{OBJECTS}{}:", bucket.name)
 }
 
-pub(crate) fn object(bucket: &str, name: &str) -> Result<String, Error> {
-    Ok(objects(bucket)? + &encode_name(checked_name(name)?))
+pub(crate) fn object(bucket: BucketRef<'_>, name: &str) -> Result<String, Error> {
+    check_name(name)?;
+    Ok(objects(bucket) + &encode_name(name))
 }
 
 /// Returns what the keys of all uploads in a bucket start with.
-pub(crate) fn uploads(bucket: &str) -> Result<String, Error> {
-    check_bucket(bucket)?;
-    Ok(format!("{UPLOADS}{bucket}:"))
+pub(crate) fn uploads(bucket: BucketRef<'_>) -> String {
+    format!("{UPLOADS}{}:", bucket.name)
 }
 
 /// Returns the key of an upload of the object with this key.
@@ -70,13 +70,15 @@ pub(crate) fn parse_part(key: &str) -> Option<(Uuid, u32)> {
 pub(crate) fn parse_object(key: &str) -> Option<(&str, String)> {
     let (bucket, name) = key.strip_prefix(OBJECTS)?.split_once(':')?;
     let name = decode_name(name);
-    object(bucket, &name).is_ok_and(|same| same == key).then_some((bucket, name))
+    check_bucket(bucket).ok()?;
+    let found = BucketRef { name: bucket, id: Uuid::nil() };
+    object(found, &name).is_ok_and(|same| same == key).then_some((bucket, name))
 }
 
 /// Reads the key of an upload in the bucket.
-pub(crate) fn parse_upload(bucket: &str, key: &str) -> Option<(String, Uuid)> {
+pub(crate) fn parse_upload(bucket: BucketRef<'_>, key: &str) -> Option<(String, Uuid)> {
     // The name may have more of these
-    let (name, id) = key.strip_prefix(&uploads(bucket).ok()?)?.rsplit_once(':')?;
+    let (name, id) = key.strip_prefix(&uploads(bucket))?.rsplit_once(':')?;
     Some((decode_name(name), id.parse().ok()?))
 }
 
@@ -103,9 +105,10 @@ pub(crate) fn after(prefix: &str) -> String {
     text
 }
 
-fn checked_name(name: &str) -> Result<&str, Error> {
+/// Checks the name of an object.
+pub(crate) fn check_name(name: &str) -> Result<(), Error> {
     let length = name.len();
-    if (1..=MAX_NAME).contains(&length) { Ok(name) } else { Err(Error::InvalidObjectName { length }) }
+    if (1..=MAX_NAME).contains(&length) { Ok(()) } else { Err(Error::InvalidObjectName { length }) }
 }
 
 /// Checks the rules of S3 for new buckets, so there is no `:` and no `/`.

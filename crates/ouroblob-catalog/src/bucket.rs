@@ -22,6 +22,14 @@ use crate::encoding::decode_upload;
 use crate::encoding::encode_bucket;
 use crate::key;
 
+/// A bucket that was there a moment ago.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BucketRef<'a> {
+    pub(crate) name: &'a str,
+    /// Another bucket that gets this name later has another one.
+    pub(crate) id: Uuid,
+}
+
 impl<S: Meta + Records> RecordCatalog<S> {
     pub(crate) async fn bucket_create(&self, bucket: &str) -> Result<BucketRecord, Error> {
         let key = key::bucket(bucket)?;
@@ -71,7 +79,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 // Read it again, whoever has written it
                 continue;
             }
-            if self.has_any(&key::objects(bucket)?).await? || self.has_uploads(bucket).await? {
+            let this = BucketRef { name: bucket, id: found.record.id };
+            if self.has_any(&key::objects(this)).await? || self.has_uploads(this).await? {
                 found.deleting = false;
                 put(&found, &stored).await?;
                 return Err(Error::BucketNotEmpty { bucket: bucket.to_owned() });
@@ -88,22 +97,50 @@ impl<S: Meta + Records> RecordCatalog<S> {
         }
     }
 
-    /// Fails if there is no such bucket.
-    pub(crate) async fn bucket_check(&self, bucket: &str) -> Result<(), Error> {
-        for read in [Read::Cached, Read::Fresh] {
-            if self.bucket_get(bucket, read).await?.is_some() {
-                return Ok(());
-            }
+    /// Finds the bucket with this name. One that this process remembers may be gone
+    /// already, but if there is none, then it has asked the store.
+    pub(crate) async fn bucket_ref<'a>(
+        &self,
+        name: &'a str,
+        read: Read,
+    ) -> Result<Option<BucketRef<'a>>, Error> {
+        let mut found = self.bucket_get(name, read).await?;
+        if found.is_none() && read == Read::Cached {
+            found = self.bucket_get(name, Read::Fresh).await?;
         }
-        Err(Error::NoSuchBucket { bucket: bucket.to_owned() })
+        Ok(found.map(|found| BucketRef { name, id: found.id }))
+    }
+
+    /// Like [`Self::bucket_ref`], but fails if there is none.
+    pub(crate) async fn bucket_known<'a>(&self, name: &'a str) -> Result<BucketRef<'a>, Error> {
+        let found = self.bucket_ref(name, Read::Cached).await?;
+        found.ok_or_else(|| Error::NoSuchBucket { bucket: name.to_owned() })
+    }
+
+    /// Looks for something in the bucket that this process remembers, and if it isn't
+    /// there, in the one that there is now, if that is another one.
+    pub(crate) async fn bucket_search<T>(
+        &self,
+        name: &str,
+        search: impl AsyncFn(BucketRef<'_>) -> Result<Option<T>, Error>,
+    ) -> Result<Option<T>, Error> {
+        let Some(known) = self.bucket_ref(name, Read::Cached).await? else { return Ok(None) };
+        if let Some(found) = search(known).await? {
+            return Ok(Some(found));
+        }
+        match self.bucket_ref(name, Read::Fresh).await? {
+            Some(now) if now.id != known.id => search(now).await,
+            _ => Ok(None),
+        }
     }
 
     /// Makes sure that nobody deletes the bucket who didn't see what was just
     /// written into it. Returns false if it is gone already.
-    pub(crate) async fn bucket_hold(&self, bucket: &str) -> Result<bool, Error> {
-        let key = key::bucket(bucket)?;
+    pub(crate) async fn bucket_hold(&self, bucket: BucketRef<'_>) -> Result<bool, Error> {
+        let key = key::bucket(bucket.name)?;
         loop {
-            let Some((mut found, stored)) = self.bucket_find(&key).await? else {
+            let found = self.bucket_find(&key).await?;
+            let Some((mut found, stored)) = found.filter(|(found, _)| found.record.id == bucket.id) else {
                 return Ok(false);
             };
             if !found.deleting {
@@ -128,8 +165,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
     }
 
     /// Returns whether the bucket has uploads that aren't aborted.
-    async fn has_uploads(&self, bucket: &str) -> Result<bool, Error> {
-        let mut pages = self.pages(&key::uploads(bucket)?);
+    async fn has_uploads(&self, bucket: BucketRef<'_>) -> Result<bool, Error> {
+        let mut pages = self.pages(&key::uploads(bucket));
         while let Some(page) = pages.next().await? {
             for stored in &page {
                 if decode_upload(&stored.key, &stored.value)?.aborted_ms.is_none() {

@@ -58,12 +58,13 @@ impl<S: Meta + Records> RecordCatalog<S> {
         number: u32,
         part: NewPart,
     ) -> Result<(), Error> {
-        let object = key::object(bucket, name)?;
         let key = key::part(upload, number)?;
         let new = PartVersion { record: PartRecord { created_ms: now_ms(), part }, sealed: false };
         // Its chunks can move
         let identity = |version: &PartVersion| (version.record.created_ms, version.record.part.etag.clone());
         let end = Instant::now() + self.patience;
+        let object = async || self.upload_object(bucket, name, upload).await;
+        let (_, object) = self.until(end, object).await?;
         let mut first = None;
         loop {
             self.until(end, async || self.upload_check(&object, upload).await).await?;
@@ -96,7 +97,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
         start_after: u32,
         limit: usize,
     ) -> Result<Vec<(u32, PartRecord)>, Error> {
-        self.upload_check(&key::object(bucket, name)?, upload).await?;
+        let (_, object) = self.upload_object(bucket, name, upload).await?;
+        self.upload_check(&object, upload).await?;
         let all = key::parts(upload);
         let start = format!("{all}{:05}", start_after.saturating_add(1));
         let mut parts = Vec::new();

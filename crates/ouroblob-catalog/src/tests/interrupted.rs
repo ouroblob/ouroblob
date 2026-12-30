@@ -15,7 +15,6 @@ use super::*;
 use crate::Contents;
 use crate::Headers;
 use crate::catalog::tests::object;
-use crate::key;
 use crate::object::FirstTry;
 use crate::upload::tests::complete;
 use crate::upload::tests::read;
@@ -165,7 +164,7 @@ fn test_cleaning_up_takes_nothing_from_an_upload_that_is_completed_again() {
 fn test_an_object_is_not_written_once_its_upload_may_be_cleaned_up() {
     let (catalog, upload) = upload();
     assert!(stop_after(&catalog, upload, 1));
-    let key = key::object(BUCKET, "a").expect("good names");
+    let (bucket, key) = all(catalog.upload_object(BUCKET, "a", upload)).expect("the bucket is there");
     let object = ObjectRecord {
         id: Uuid::new_v4(),
         created_ms: 1,
@@ -178,7 +177,7 @@ fn test_an_object_is_not_written_once_its_upload_may_be_cleaned_up() {
     };
     let place = |watch| {
         let (first, end) = (FirstTry { over: None, watch }, Instant::now());
-        all(catalog.object_place(BUCKET, &key, &object, Condition::None, Some(&first), end))
+        all(catalog.object_place(bucket, &key, &object, Condition::None, Some(&first), end))
     };
     let result = place(Stopwatch::started_before(MAX_WRITE_TIME));
     assert!(matches!(result, Err(Error::TooSlow)), "{result:?}");

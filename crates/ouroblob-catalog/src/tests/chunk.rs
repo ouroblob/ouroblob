@@ -75,7 +75,8 @@ pub(crate) async fn test_only_old_parts_that_nobody_has_are_cleaned_up(store: &i
     let started = start(&catalog, &bucket, "b", &[(1, 20)]).await;
     // As if its process had stopped before it deleted them
     let left = start(&catalog, &bucket, "c", &[(1, 30), (2, 40)]).await;
-    let key = key::upload(&key::object(&bucket, "c").expect("good names"), left);
+    let (_, object) = catalog.upload_object(&bucket, "c", left).await.expect("the bucket is there");
+    let key = key::upload(&object, left);
     store.remove_record(&key).await;
     let owner = ChunkOwner::part(left, 1).expect("a good number");
     let is_there = async || store.has_record(owner.as_str()).await;

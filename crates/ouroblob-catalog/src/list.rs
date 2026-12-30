@@ -3,6 +3,7 @@ use ouroblob_meta::Records;
 
 use crate::Error;
 use crate::ObjectPage;
+use crate::Read;
 use crate::RecordCatalog;
 use crate::encoding::decode_object;
 use crate::key;
@@ -21,7 +22,10 @@ impl<S: Meta + Records> RecordCatalog<S> {
         start_after: &str,
         limit: usize,
     ) -> Result<ObjectPage, Error> {
-        let objects = key::objects(bucket)?;
+        let Some(bucket) = self.bucket_ref(bucket, Read::Fresh).await? else {
+            return Ok(ObjectPage::default());
+        };
+        let objects = key::objects(bucket);
         let key = |name: &str| format!("{objects}{}", key::encode_name(name));
         // The part of the name up to the first delimiter after the prefix
         let common = |name: &str| {

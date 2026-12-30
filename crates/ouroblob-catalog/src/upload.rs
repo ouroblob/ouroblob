@@ -28,9 +28,11 @@ use crate::NewUpload;
 use crate::ObjectRecord;
 use crate::PartRecord;
 use crate::PartRef;
+use crate::Read;
 use crate::RecordCatalog;
 use crate::Upload;
 use crate::UploadRecord;
+use crate::bucket::BucketRef;
 use crate::encoding::Completing;
 use crate::encoding::StartedUpload;
 use crate::encoding::decode_upload;
@@ -48,8 +50,9 @@ impl<S: Meta + Records> RecordCatalog<S> {
         upload: NewUpload,
     ) -> Result<Uuid, Error> {
         let id = Uuid::new_v4();
+        key::check_name(name)?;
+        let bucket = self.bucket_known(bucket).await?;
         let key = key::upload(&key::object(bucket, name)?, id);
-        self.bucket_check(bucket).await?;
         let record = UploadRecord { created_ms: now_ms(), upload };
         // If it is there, then it is from our own write, whose reply was lost
         self.store
@@ -63,7 +66,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
             return Ok(id);
         }
         self.record_remove(&key).await?;
-        Err(Error::NoSuchBucket { bucket: bucket.to_owned() })
+        Err(Error::NoSuchBucket { bucket: bucket.name.to_owned() })
     }
 
     pub(crate) async fn upload_get(
@@ -72,6 +75,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
         name: &str,
         upload: Uuid,
     ) -> Result<Option<UploadRecord>, Error> {
+        key::check_name(name)?;
+        let Some(bucket) = self.bucket_ref(bucket, Read::Fresh).await? else { return Ok(None) };
         let found = self.upload_find_going(&key::object(bucket, name)?, upload).await?;
         Ok(found.map(|(found, _)| found.record))
     }
@@ -83,7 +88,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
         start_after: Option<(&str, Option<Uuid>)>,
         limit: usize,
     ) -> Result<Vec<Upload>, Error> {
-        let mut pages = self.pages(&(key::uploads(bucket)? + &key::encode_name(prefix)));
+        let Some(bucket) = self.bucket_ref(bucket, Read::Fresh).await? else { return Ok(Vec::new()) };
+        let mut pages = self.pages(&(key::uploads(bucket) + &key::encode_name(prefix)));
         let mut left_out = None;
         if let Some((name, id)) = start_after {
             let object = key::object(bucket, name)?;
@@ -92,7 +98,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 // Longer names come before its own uploads if they go on with less than a `:`
                 None => {
                     left_out = Some(name);
-                    key::uploads(bucket)? + &key::encode_name(name)
+                    key::uploads(bucket) + &key::encode_name(name)
                 }
             });
         }
@@ -123,7 +129,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         upload: Uuid,
         parts: &[(u32, String)],
     ) -> Result<Vec<PartRecord>, Error> {
-        let key = key::object(bucket, name)?;
+        let (_, key) = self.upload_object(bucket, name, upload).await?;
         let mut found = Vec::with_capacity(parts.len());
         for page in parts.chunks(PAGE) {
             let finds = page.iter().map(|(number, etag)| self.part_with(upload, *number, etag));
@@ -148,10 +154,12 @@ impl<S: Meta + Records> RecordCatalog<S> {
         checksum: Option<String>,
         condition: Condition<'_>,
     ) -> Result<Option<ObjectRecord>, Error> {
-        let key = key::object(bucket, name)?;
         if parts.is_empty() || !parts.is_sorted_by(|(a, _), (b, _)| a < b) {
             return Err(Error::InvalidPartOrder);
         }
+        let end = Instant::now() + self.patience;
+        let object = async || self.upload_object(bucket, name, upload).await;
+        let (bucket, key) = self.until(end, object).await?;
         match self.upload_make(bucket, &key, upload, parts, etag, checksum, condition).await {
             Err(Error::NoSuchUpload { .. }) if self.object_is_from(&key, upload).await? => Ok(None),
             result => result,
@@ -162,7 +170,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
     #[allow(clippy::too_many_arguments, reason = "each of them is something else")]
     async fn upload_make(
         &self,
-        bucket: &str,
+        bucket: BucketRef<'_>,
         key: &str,
         upload: Uuid,
         parts: &[(u32, String)],
@@ -238,7 +246,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
     }
 
     pub(crate) async fn upload_abort(&self, bucket: &str, name: &str, upload: Uuid) -> Result<(), Error> {
-        let object = key::object(bucket, name)?;
+        let (_, object) = self.upload_object(bucket, name, upload).await?;
         self.upload_check(&object, upload).await?;
         while let Some((mut found, stored)) = self.upload_find(&object, upload).await?
             && found.aborted_ms.is_none()
@@ -272,6 +280,18 @@ impl<S: Meta + Records> RecordCatalog<S> {
     ) -> Result<Option<(StartedUpload, StoredRecord)>, Error> {
         let Some(found) = self.upload_find(object, upload).await? else { return Ok(None) };
         Ok(self.upload_is_going(object, upload, &found.0).await?.then_some(found))
+    }
+
+    /// Returns the bucket and the key of the object that an upload is for.
+    pub(crate) async fn upload_object<'a>(
+        &self,
+        bucket: &'a str,
+        name: &str,
+        upload: Uuid,
+    ) -> Result<(BucketRef<'a>, String), Error> {
+        key::check_name(name)?;
+        let bucket = self.bucket_ref(bucket, Read::Fresh).await?.ok_or(Error::NoSuchUpload { upload })?;
+        Ok((bucket, key::object(bucket, name)?))
     }
 
     /// Fails if an upload is completed or aborted.

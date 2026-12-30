@@ -10,6 +10,7 @@ use ouroblob_types::Uuid;
 use crate::Chunk;
 use crate::Contents;
 use crate::Error;
+use crate::Read;
 use crate::RecordCatalog;
 use crate::encoding::decode_part;
 use crate::key;
@@ -21,6 +22,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
         name: &str,
         min_age: Duration,
     ) -> Result<bool, Error> {
+        key::check_name(name)?;
+        let Some(bucket) = self.bucket_ref(bucket, Read::Fresh).await? else { return Ok(false) };
         let key = key::object(bucket, name)?;
         let Some(found) = self.object_find(&key).await? else { return Ok(false) };
         let Contents::Parts { upload, parts } = &found.object.contents else { return Ok(false) };

@@ -4,6 +4,7 @@ use std::str::FromStr;
 use ouroblob_types::Uuid;
 
 use crate::Error;
+use crate::bucket::BucketRef;
 use crate::key;
 
 /// The owner of a chunk: the key of the record that lists it. It is stored with
@@ -18,7 +19,8 @@ impl ChunkOwner {
     ///
     /// When a name is not allowed.
     pub fn object(bucket: &str, name: &str) -> Result<Self, Error> {
-        key::object(bucket, name).map(Self)
+        key::bucket(bucket)?;
+        key::object(BucketRef { name: bucket, id: Uuid::nil() }, name).map(Self)
     }
 
     /// Returns the owner of the chunks of a part.

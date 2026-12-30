@@ -18,6 +18,7 @@ use crate::NewObject;
 use crate::ObjectRecord;
 use crate::Read;
 use crate::RecordCatalog;
+use crate::bucket::BucketRef;
 use crate::encoding::decode_object;
 use crate::encoding::encode_object;
 use crate::key;
@@ -69,11 +70,12 @@ impl<S: Meta + Records> RecordCatalog<S> {
         object: NewObject,
         condition: Condition<'_>,
     ) -> Result<Option<ObjectRecord>, Error> {
-        let key = key::object(bucket, name)?;
+        key::check_name(name)?;
         let end = Instant::now() + self.patience;
-        self.until(end, async || self.bucket_check(bucket).await).await?;
+        let bucket = self.until(end, async || self.bucket_known(bucket).await).await?;
+        let key = key::object(bucket, name)?;
         if object.owner.is_some_and(|owner| owner.as_str() != key) {
-            return Err(Error::NoSuchBucket { bucket: bucket.to_owned() });
+            return Err(Error::NoSuchBucket { bucket: bucket.name.to_owned() });
         }
         let object = ObjectRecord {
             id: Uuid::new_v4(),
@@ -100,13 +102,28 @@ impl<S: Meta + Records> RecordCatalog<S> {
         name: &str,
         read: Read,
     ) -> Result<Option<ObjectRecord>, Error> {
-        let key = key::object(bucket, name)?;
-        self.read(&key, read).await?.map(|value| decode_object(&key, &value)).transpose()
+        key::check_name(name)?;
+        let search = async |bucket: BucketRef<'_>| {
+            let key = key::object(bucket, name)?;
+            self.read(&key, read).await?.map(|value| decode_object(&key, &value)).transpose()
+        };
+        self.bucket_search(bucket, search).await
     }
 
     pub(crate) async fn object_delete(
         &self,
         bucket: &str,
+        name: &str,
+        etag: Option<&str>,
+    ) -> Result<Option<ObjectRecord>, Error> {
+        key::check_name(name)?;
+        let delete = async |bucket: BucketRef<'_>| self.object_delete_in(bucket, name, etag).await;
+        self.bucket_search(bucket, delete).await
+    }
+
+    async fn object_delete_in(
+        &self,
+        bucket: BucketRef<'_>,
         name: &str,
         etag: Option<&str>,
     ) -> Result<Option<ObjectRecord>, Error> {
@@ -145,7 +162,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
     /// before that. `first` is for an object from an upload.
     pub(crate) async fn object_place(
         &self,
-        bucket: &str,
+        bucket: BucketRef<'_>,
         key: &str,
         object: &ObjectRecord,
         condition: Condition<'_>,
@@ -217,7 +234,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
             // Whatever was replaced has come after the bucket was gone, too
             self.store.record_delete(key, version).await?;
         }
-        Err(Error::NoSuchBucket { bucket: bucket.to_owned() })
+        Err(Error::NoSuchBucket { bucket: bucket.name.to_owned() })
     }
 
     pub(crate) async fn object_find(&self, key: &str) -> Result<Option<FoundObject>, Error> {
