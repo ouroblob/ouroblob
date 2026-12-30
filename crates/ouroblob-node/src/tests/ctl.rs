@@ -44,6 +44,10 @@ async fn plug_disk(number: u32, uuid: u128, kind: &str) {
     compio::fs::write(dir.with_extension("uuid"), content).await.0.expect("writes it");
 }
 
+fn uuid(uuid: u128) -> String {
+    Uuid::from_u128(uuid).to_string()
+}
+
 /// Creates the directory `/ouroblob/disk<number>`, unless it exists.
 async fn create_directory(number: u32) {
     compio::fs::create_dir_all(dir(number)).await.expect("creates it");
@@ -505,6 +509,61 @@ async fn test_a_disk_is_used_as_soon_as_it_is_there() {
     sleep(SOON).await;
     assert_eq!(ids(&process.ctl), [2, 1]);
     assert_claimed(&store, &[1, 2]);
+}
+
+#[compio_sim::test]
+async fn test_new_disks_get_their_ids_in_the_order_of_their_names() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[5, 3]).await;
+    assert_eq!(ids(&process.ctl), [1, 2]);
+    for number in [6, 1, 4] {
+        plug(number).await;
+    }
+    sleep(SOON).await;
+    // Those of 1, 3, 4, 5 and 6
+    assert_eq!(ids(&process.ctl), [3, 1, 4, 2, 5]);
+    assert_claimed(&store, &[1, 2, 3, 4, 5]);
+}
+
+#[compio_sim::test]
+async fn test_each_directory_is_a_shelf_and_nothing_else() {
+    plug(1).await;
+    for dir in ["/elsewhere", "/ouroblob/.hidden"] {
+        compio::fs::create_dir(dir).await.expect("creates it");
+    }
+    for (path, content) in [("/file", ""), ("/ouroblob/README", ""), ("/ouroblob/link.uuid", &*uuid(7))] {
+        compio::fs::write(path, content.to_owned()).await.0.expect("writes it");
+    }
+    compio::fs::symlink("/elsewhere", "/ouroblob/link").await.expect("links it");
+    compio::fs::symlink("/file", "/ouroblob/link-to-file").await.expect("links it");
+    let process = run_as_it_is(&MemoryStore::new()).await;
+    for _ in 0..3 {
+        assert_eq!(ids(&process.ctl), [1, 2]);
+        assert_eq!(process.ctl.shelves()[1].info().uuid, Uuid::from_u128(7));
+        assert_eq!(process.ctl.problems().len(), 0);
+        sleep(SOON).await;
+    }
+}
+
+#[compio_sim::test]
+async fn test_a_new_disk_that_hangs_holds_up_no_other_new_one() {
+    let process = run(&MemoryStore::new(), &[1]).await;
+    // Also when it is tried again
+    for attempt in [1, 2] {
+        let look = OpFilter::any().under(dir(2)).kinds([DiskOp::Stat]);
+        simulated_disk().pause_at(attempt, Duration::from_secs(600), look);
+    }
+    let content = uuid(2);
+    compio::fs::create_dir(dir(2)).await.expect("creates it");
+    compio::fs::write("/ouroblob/disk2.uuid", content).await.0.expect("writes it");
+    plug(3).await;
+    sleep(SOON + PATIENCE).await;
+    assert_eq!(ids(&process.ctl), [1, 2]);
+    // It still looks for others
+    plug(4).await;
+    sleep(SOON).await;
+    assert_eq!(ids(&process.ctl), [1, 2, 3]);
+    assert_eq!(only_problem(&process.ctl).0, dir(2));
 }
 
 #[compio_sim::test]
