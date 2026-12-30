@@ -1,6 +1,7 @@
 /// Puts values from elsewhere into the text of a config file: `${NAME}` is that of the
-/// variable `NAME` of the environment, and `${file:/path}` what is in that file. In a string
-/// in double quotes, any value is taken as it is. Comments stay as they are.
+/// variable `NAME` of the environment, or `other` for `${NAME:-other}` if that is missing or empty, and
+/// `${file:/path}` what is in that file. In a string in double quotes, any value is taken as it
+/// is. Comments stay as they are.
 ///
 /// The error is what stands between the brackets when `find` doesn't know it, or when it has no
 /// end.
@@ -20,8 +21,16 @@ pub(crate) async fn fill(text: &str, find: impl AsyncFn(&str) -> Option<String>)
             if is_file { c == '}' || c.is_control() } else { !c.is_ascii_alphanumeric() && c != '_' }
         };
         let (name, after) = after.split_at(after.find(is_end).unwrap_or(after.len()));
-        let after = after.strip_prefix('}').ok_or(name)?;
-        let value = find(name).await.ok_or(name)?;
+        let (other, after) = match after.strip_prefix(":-") {
+            Some(after) => after.split_once('}').map(|(other, after)| (Some(other), after)),
+            None => after.strip_prefix('}').map(|after| (None, after)),
+        }
+        .ok_or(name)?;
+        let value = match (find(name).await, other) {
+            (Some(value), _) if other.is_none() || !value.is_empty() => value,
+            (_, Some(other)) => other.to_owned(),
+            _ => return Err(name.to_owned()),
+        };
         // As it has to be in a string in double quotes
         for c in value.chars() {
             match c {
