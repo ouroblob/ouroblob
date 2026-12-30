@@ -61,8 +61,7 @@ fn no_access_control() -> S3Error {
 /// Refuses a request if its query asks for something that isn't known: it may be about
 /// a part or a setting of an object, and not about the object.
 pub(crate) fn check_query(query: &Query) -> Result<(), S3Error> {
-    let is_harmless = |name: &str| name == "x-id" || name.to_ascii_lowercase().starts_with("x-amz-");
-    match query.iter().find(|(name, _)| *name != "versionId" && !is_harmless(name)) {
+    match query.iter().find(|(name, _)| !["versionId", "x-id"].contains(name)) {
         None => check_version(query),
         Some((name, _)) => Err(S3Error::not_implemented(&format!("The query parameter {name}"))),
     }

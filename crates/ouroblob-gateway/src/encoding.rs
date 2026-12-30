@@ -46,6 +46,11 @@ impl Query {
         self.get(name).is_some()
     }
 
+    /// Takes out those with names that are wanted.
+    pub(crate) fn take_all(&mut self, is_wanted: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+        self.0.extract_if(.., |(name, _)| is_wanted(name)).collect()
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         self.0.iter().map(|(name, value)| (name.as_str(), value.as_str()))
     }

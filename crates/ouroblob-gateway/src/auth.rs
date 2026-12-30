@@ -32,6 +32,8 @@ pub(crate) struct Access {
     /// The region that the client believes to talk to. Any is fine.
     pub(crate) region: String,
     pub(crate) content: Content,
+    /// Whether the signature is in the URL.
+    pub(crate) is_presigned: bool,
 }
 
 /// A signature, and what it takes to check it.
@@ -67,14 +69,15 @@ impl Keys {
         let unknown = || S3Error::new(Code::InvalidAccessKeyId, "The access key does not exist.");
         let secret_key = self.0.get(claim.access_key).ok_or_else(unknown)?;
         let signer = Signer::new(secret_key, claim.time, claim.region);
-        let content = content_header(headers, claim.expires.is_some())?;
+        let is_presigned = claim.expires.is_some();
+        let content = content_header(query, headers, is_presigned)?;
         let hash = hash_request(method, path, query, headers, &claim.signed_headers, content);
         if !signer.verify(ALGORITHM, &hash, claim.signature) {
             let message = "The signature does not match. Check your secret key and how you sign.";
             return Err(S3Error::new(Code::SignatureDoesNotMatch, message));
         }
         let content = Content::parse(content, ChunkSigner::new(signer, claim.signature))?;
-        Ok(Access { region: claim.region.to_owned(), content })
+        Ok(Access { region: claim.region.to_owned(), content, is_presigned })
     }
 }
 
@@ -178,10 +181,14 @@ fn split_credential(credential: &str) -> Option<(&str, &str, &str)> {
 }
 
 /// Returns what the client says about the body, which is a part of what it signs.
-fn content_header(headers: &HeaderMap, is_presigned: bool) -> Result<&str, S3Error> {
+fn content_header<'a>(
+    query: &'a Query,
+    headers: &'a HeaderMap,
+    is_presigned: bool,
+) -> Result<&'a str, S3Error> {
     match headers.get("x-amz-content-sha256") {
         Some(content) => content.to_str().map_err(|_| Content::wrong()),
-        None if is_presigned => Ok(Content::UNSIGNED),
+        None if is_presigned => Ok(query.get("X-Amz-Content-Sha256").unwrap_or(Content::UNSIGNED)),
         None => Err(S3Error::new(Code::InvalidRequest, "The request needs an x-amz-content-sha256 header.")),
     }
 }

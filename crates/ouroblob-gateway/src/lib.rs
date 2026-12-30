@@ -26,6 +26,7 @@ mod objects;
 mod options;
 mod part_get;
 mod payload;
+mod presigned;
 mod request_body;
 mod s3_error;
 mod sdk_object;

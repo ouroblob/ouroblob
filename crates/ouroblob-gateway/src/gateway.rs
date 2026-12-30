@@ -21,6 +21,7 @@ use crate::auth::Keys;
 use crate::encoding::Query;
 use crate::encoding::decode_path;
 use crate::payload::Payload;
+use crate::presigned;
 use crate::request_body::RequestBody;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
@@ -106,9 +107,16 @@ impl<S: Store> Gateway<S> {
         let wrong_uri = || S3Error::new(Code::InvalidURI, "The URI can't be read.");
         let path = head.uri.path();
         let decoded_path = decode_path(path).ok_or_else(wrong_uri)?;
-        let query = Query::parse(head.uri.query().unwrap_or_default()).ok_or_else(wrong_uri)?;
+        let mut query = Query::parse(head.uri.query().unwrap_or_default()).ok_or_else(wrong_uri)?;
         let (method, headers) = (&head.method, &head.headers);
         let access = self.settings.keys.check(method, &decoded_path, &query, headers, SystemTime::now())?;
+        let mut with_query = headers.clone();
+        if access.is_presigned {
+            presigned::take_headers(&mut query, &mut with_query)?;
+        } else {
+            presigned::refuse_headers(&query)?;
+        }
+        let headers = &with_query;
         let address = Address::find(host, &decoded_path, self.settings.domain.as_deref())?;
         let region = self.settings.region.as_deref().unwrap_or(&access.region);
         let payload = Payload::new(body, headers, access.content)?;
