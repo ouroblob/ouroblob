@@ -41,8 +41,8 @@ const CLAIM_EVERY: Duration = Duration::from_secs(10);
 const RETRY_EVERY: Duration = Duration::from_secs(10);
 /// How often to measure a shelf.
 const MEASURE_EVERY: Duration = Duration::from_secs(30);
-/// How long to wait for a disk that is measured, and for the cluster state when
-/// the node stops.
+/// How long to wait for a disk that is opened at the start or measured, and for
+/// the cluster state when the node stops.
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Controls the shelves of a node: opens them, decides where new volumes go, and
@@ -104,7 +104,11 @@ impl<M: Meta> Ctl<M> {
         ctl.meta.claim_node(ctl.options.id, ctl.record()).await?;
         ctl.meta.init().await?;
         for index in 0..ctl.options.shelves.len() {
-            ctl.open(index).await;
+            // The others don't wait for a disk that hangs, which `run` tries again
+            if compio::time::timeout(PATIENCE, ctl.open(index)).await.is_err() {
+                let dir = ctl.options.shelves[index].dir.display();
+                tracing::error!(%dir, "the disk doesn't answer");
+            }
         }
         Ok(ctl)
     }
