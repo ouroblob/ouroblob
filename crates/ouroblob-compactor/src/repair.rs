@@ -195,8 +195,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         self.shelves.presence(offset.shelf) != Presence::Lost && !self.is_broken(offset, written_ms)
     }
 
-    /// Whether a copy is in a volume that is gone, has some damage, or was left by a crash, or
-    /// on a shelf that should become empty. The copy itself may be fine then.
+    /// Whether a copy is bad, or in a volume that is gone, has some damage, or was left by a
+    /// crash, or on a shelf that should become empty. The copy itself may be fine then.
     fn is_broken(&self, offset: &Offset, written_ms: u64) -> bool {
         let volume = VolumeKey::from(*offset);
         let survey = self.survey.borrow();
@@ -205,6 +205,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         let is_gone = !is_listed && written_ms < survey.began_ms && !survey.written.contains(&volume);
         is_gone
             || self.view().leaving.contains_key(&volume.shelf)
+            || self.bad.borrow().contains(offset)
             || survey.is_abandoned(volume)
             || matches!(self.known.get(volume), Some(Known::Damaged { .. }))
     }

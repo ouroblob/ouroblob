@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fmt;
 use std::pin::pin;
 use std::rc::Rc;
@@ -25,6 +26,7 @@ use ouroblob_meta::now_ms;
 use ouroblob_metrics::Page;
 use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::NodeId;
+use ouroblob_types::Offset;
 
 use crate::Error;
 use crate::Nodes;
@@ -81,6 +83,8 @@ pub struct Compactor<C, M, N> {
     pub(crate) listed: Cell<Option<Instant>>,
     /// Which was the last turn of a volume to be checked.
     pub(crate) checked: RefCell<HashMap<VolumeKey, u64>>,
+    /// The copies that are being replaced, as their nodes have just said that they are bad.
+    pub(crate) bad: RefCell<HashSet<Offset>>,
     /// Whether records with too few good copies were left alone since they are new.
     pub(crate) has_young: Cell<bool>,
     /// Each chunk that is copied takes one.
@@ -133,6 +137,7 @@ impl<C, M, N> Compactor<C, M, N> {
             mended: RefCell::default(),
             listed: Cell::default(),
             checked: RefCell::default(),
+            bad: RefCell::default(),
             has_young: Cell::default(),
             chunk_slots: Slots::new(options.max_memory / 4 / CHUNK_MEMORY),
             group_slots: Slots::new(options.max_memory / 4 * 3 / GROUP_MEMORY),
