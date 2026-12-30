@@ -560,3 +560,29 @@ async fn test_a_probe_that_was_cut_off_is_no_file_of_others() {
     shelf.stats().await.expect("has some");
     assert!(!temp.path().join(PROBE).exists());
 }
+
+#[compio::test]
+async fn test_the_trash_is_emptied_of_old_volumes_but_for_the_highest_number() {
+    let temp = temp_dir();
+    let shelf = Shelf::open(temp.path(), OPTIONS).await.expect("creates it");
+    let clean = async |min_age| shelf.trash_clean(min_age).await.expect("works");
+    let trashed = || fs::read_dir(temp.path().join("trash")).expect("lists it").count();
+    assert_eq!(clean(Duration::ZERO).await, 0);
+    for _ in 0..3 {
+        let id = closed_volume(&shelf).await;
+        shelf.volume_delete(id).await.expect("deletes it");
+    }
+    fs::write(temp.path().join("trash/notes.txt"), "mine").expect("writes it");
+    // What counts is when it was moved
+    let old = std::time::SystemTime::now() - Duration::from_secs(1000);
+    let file = fs::File::open(temp.path().join("trash/1.vol")).expect("opens it");
+    file.set_modified(old).expect("changes it");
+    assert_eq!((clean(Duration::from_secs(500)).await, trashed()), (0, 4));
+
+    assert_eq!((clean(Duration::ZERO).await, trashed()), (2, 2));
+    assert!(temp.path().join("trash/3.vol").exists());
+    let id = closed_volume(&shelf).await;
+    assert_eq!((id.get(), clean(Duration::ZERO).await), (4, 1));
+    let error = shelf.volume_delete(VolumeId::new(3)).await.expect_err("is gone");
+    assert!(matches!(error, Error::NoVolume { .. }), "{error}");
+}
