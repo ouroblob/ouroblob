@@ -79,6 +79,7 @@ macro_rules! catalog_tests {
             test_a_part_is_found_also_if_it_is_remembered_from_before_the_object
             test_tags_change_without_the_object_and_never_come_back
             test_a_write_sees_an_object_whose_tags_change_as_the_same
+            test_a_bucket_is_configured_and_never_as_before
         }
         crate::catalog::tests::catalog_tests! { @each chunk, $store, { $(#[$attr])+ },
             test_a_chunk_is_used_while_its_owner_lists_it
