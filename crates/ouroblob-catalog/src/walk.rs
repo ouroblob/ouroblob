@@ -1,5 +1,6 @@
 //! What is done by whoever goes through everything there is.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ouroblob_meta::Meta;
@@ -12,10 +13,68 @@ use crate::Contents;
 use crate::Error;
 use crate::Read;
 use crate::RecordCatalog;
+use crate::encoding::decode_object;
 use crate::encoding::decode_part;
+use crate::encoding::invalid;
 use crate::key;
 
 impl<S: Meta + Records> RecordCatalog<S> {
+    pub(crate) async fn bucket_clean(&self) -> Result<usize, Error> {
+        let mut buckets = self.bucket_ids().await?;
+        let mut deleted = 0;
+        for all in [key::UPLOADS, key::OBJECTS] {
+            let (mut start, end) = (all.to_owned(), key::after(all));
+            while let Some(first) = self.store.record_scan(&start, &end, 1).await?.pop() {
+                let bucket =
+                    key::bucket_of(all, &first.key).ok_or_else(|| invalid(&first.key, "it has no bucket"))?;
+                if !buckets.contains(&bucket) {
+                    // Only now: a bucket is there before anything in it, and no id comes back
+                    buckets = self.bucket_ids().await?;
+                }
+                if !buckets.contains(&bucket) {
+                    deleted += self.uploads_delete(bucket).await? + self.objects_delete(bucket).await?;
+                }
+                start = key::after(&format!("{all}{bucket}:"));
+            }
+        }
+        Ok(deleted)
+    }
+
+    async fn bucket_ids(&self) -> Result<BTreeSet<Uuid>, Error> {
+        Ok(self.bucket_list().await?.into_iter().map(|(_, bucket)| bucket.id).collect())
+    }
+
+    /// Deletes all uploads of a bucket that is gone, with their parts.
+    async fn uploads_delete(&self, bucket: Uuid) -> Result<usize, Error> {
+        let mut deleted = 0;
+        let mut pages = self.pages(&key::uploads(bucket));
+        while let Some(page) = pages.next().await? {
+            for stored in page {
+                let (name, upload) = key::parse_upload(bucket, &stored.key)
+                    .ok_or_else(|| invalid(&stored.key, "it is not the key of an upload"))?;
+                self.upload_clean(&key::object(bucket, &name)?, upload).await?;
+                deleted += 1;
+            }
+        }
+        Ok(deleted)
+    }
+
+    /// Deletes all objects of a bucket that is gone, with their parts.
+    async fn objects_delete(&self, bucket: Uuid) -> Result<usize, Error> {
+        let mut deleted = 0;
+        let mut pages = self.pages(&key::objects(bucket));
+        while let Some(page) = pages.next().await? {
+            for stored in page {
+                let object = decode_object(&stored.key, &stored.value)?;
+                if self.store.record_delete(&stored.key, stored.version).await? {
+                    self.object_clean(&stored.key, &object).await;
+                    deleted += 1;
+                }
+            }
+        }
+        Ok(deleted)
+    }
+
     pub(crate) async fn object_drop_empty(
         &self,
         bucket: &str,

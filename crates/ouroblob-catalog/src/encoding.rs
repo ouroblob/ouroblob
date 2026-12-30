@@ -178,7 +178,7 @@ pub(crate) struct PartVersion {
     pub(crate) sealed: bool,
 }
 
-fn invalid(key: &str, reason: impl Into<String>) -> Error {
+pub(crate) fn invalid(key: &str, reason: impl Into<String>) -> Error {
     ouroblob_meta::Error::Invalid { key: key.to_owned(), reason: reason.into() }.into()
 }
 

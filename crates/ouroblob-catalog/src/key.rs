@@ -75,6 +75,12 @@ pub(crate) fn parse_object(key: &str) -> Option<(Uuid, String)> {
     object(bucket, &name).is_ok_and(|same| same == key).then_some((bucket, name))
 }
 
+/// Returns the id of the bucket in a key that starts with `all`, which is [`OBJECTS`] or
+/// [`UPLOADS`].
+pub(crate) fn bucket_of(all: &str, key: &str) -> Option<Uuid> {
+    key.strip_prefix(all)?.split_once(':')?.0.parse().ok()
+}
+
 /// Reads the key of an upload in the bucket.
 pub(crate) fn parse_upload(bucket: Uuid, key: &str) -> Option<(String, Uuid)> {
     // The name may have more of these
