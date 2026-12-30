@@ -29,6 +29,12 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// thing that takes a while.
     pub(crate) async fn step(&self) {
         self.pause().await;
+        if self.shelves.take_back()
+            && let Err(error) = self.survey_take().await
+        {
+            self.note_problem();
+            tracing::warn!(%error, "can't find out what a shelf has that is back");
+        }
         if self.is_mend_due() {
             // On the heap, as it would be a part of all other work
             Box::pin(self.mend()).await;

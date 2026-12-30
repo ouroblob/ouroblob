@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -25,11 +26,13 @@ pub(crate) struct Shelves {
     lost_after: Duration,
     /// None for those that are here.
     away_since: RefCell<HashMap<ShelfId, Option<Instant>>>,
+    /// Whether one has come back.
+    are_back: Cell<bool>,
 }
 
 impl Shelves {
     pub(crate) fn new(lost_after: Duration) -> Self {
-        Self { lost_after, away_since: RefCell::default() }
+        Self { lost_after, away_since: RefCell::default(), are_back: Cell::default() }
     }
 
     /// Notes which ones are there now.
@@ -40,7 +43,17 @@ impl Shelves {
                 since.get_or_insert_with(Instant::now);
             }
         }
-        shelves.extend(view.shelves.keys().map(|shelf| (*shelf, None)));
+        for shelf in view.shelves.keys() {
+            if let Some(Some(_)) = shelves.insert(*shelf, None) {
+                self.are_back.set(true);
+            }
+        }
+    }
+
+    /// Returns whether a shelf has come back since the last question. A crash may have
+    /// changed what it has.
+    pub(crate) fn take_back(&self) -> bool {
+        self.are_back.take()
     }
 
     /// Tells whether a shelf is there. The time of one that never was counts from the
