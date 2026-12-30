@@ -29,6 +29,11 @@ sim-test seeds="32" *args:
     RUSTFLAGS="--cfg compio_sim" CARGO_TARGET_DIR=target/sim COMPIO_SIM_SEEDS={{seeds}} COMPIO_SIM_CHECK_DETERMINISM=1 \
         cargo test -p ouroblob-compactor -p ouroblob-integration -p ouroblob-meta -p ouroblob-node -p ouroblob-shelf --tests --profile sim {{args}}
 
+# Run the S3 tests of Ceph against a gateway, with its data in `memory`. Needs Docker.
+[positional-arguments]
+s3-tests store="memory" *args:
+    tests/s3/run.sh "$@"
+
 # Build the container image.
 image tag="ouroblob:dev" *args:
     docker build --tag {{tag}} {{args}} .
