@@ -1,0 +1,41 @@
+//! What the AWS command line does with real nodes, a gateway and an Oxia server. The
+//! rest of it runs with `just s3-test`.
+
+mod cluster;
+#[path = "../program/process.rs"]
+#[allow(dead_code, reason = "the tests of the program use the rest")]
+mod process;
+
+use ouroblob_test_s3::Aws;
+
+use crate::cluster::Cluster;
+
+/// Runs scenarios on one cluster, after each other.
+fn run(nodes: u64, scenarios: &[fn(&Aws)]) {
+    let Some(cluster) = Cluster::start(nodes) else { return };
+    let aws = Aws::start(&cluster.address);
+    for scenario in scenarios {
+        scenario(&aws);
+    }
+}
+
+#[test]
+fn test_a_few_scenarios() {
+    run(3, &[ouroblob_test_s3::requests, ouroblob_test_s3::uploads]);
+}
+
+#[test]
+#[ignore = "it takes long: `just s3-test`"]
+fn test_all_scenarios() {
+    run(
+        4,
+        &[
+            ouroblob_test_s3::files,
+            ouroblob_test_s3::requests,
+            ouroblob_test_s3::presigned_urls,
+            ouroblob_test_s3::checksums,
+            ouroblob_test_s3::uploads,
+            ouroblob_test_s3::many_files,
+        ],
+    );
+}

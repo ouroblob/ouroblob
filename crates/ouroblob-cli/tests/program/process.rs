@@ -26,7 +26,7 @@ pub fn program() -> Command {
     command
 }
 
-/// A process that runs a node. It is killed when this is dropped.
+/// A process that runs a node or a gateway. It is killed when this is dropped.
 pub struct Node {
     child: Child,
     logs: Receiver<String>,
@@ -39,13 +39,22 @@ impl Node {
         Self::start_as(program(), config)
     }
 
+    /// Starts a gateway with that config.
+    pub fn start_gateway(config: &str) -> Self {
+        Self::run(program(), "gateway", config)
+    }
+
     /// Starts a node with that config, as `program`.
-    pub fn start_as(mut program: Command, config: &str) -> Self {
+    pub fn start_as(program: Command, config: &str) -> Self {
+        Self::run(program, "node", config)
+    }
+
+    fn run(mut program: Command, what: &str, config: &str) -> Self {
         let temp = tempfile::tempdir().expect("a temporary directory");
-        let path = temp.path().join("node.toml");
+        let path = temp.path().join(format!("{what}.toml"));
         fs::write(&path, config).expect("writes the config");
         let mut child =
-            program.arg("node").arg(path).stderr(Stdio::piped()).spawn().expect("starts the program");
+            program.arg(what).arg(path).stderr(Stdio::piped()).spawn().expect("starts the program");
         let stderr = BufReader::new(child.stderr.take().expect("it is piped"));
         let (sender, logs) = mpsc::channel();
         thread::spawn(move || stderr.lines().map_while(Result::ok).try_for_each(|line| sender.send(line)));

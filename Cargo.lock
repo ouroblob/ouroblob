@@ -2281,6 +2281,7 @@ dependencies = [
  "ouroblob-server",
  "ouroblob-shelf",
  "ouroblob-test-oxia",
+ "ouroblob-test-s3",
  "ouroblob-types",
  "oxia-client",
  "rustix",

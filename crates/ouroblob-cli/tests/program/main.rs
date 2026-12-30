@@ -2,6 +2,7 @@
 
 mod arguments;
 mod client;
+mod gateway;
 mod node;
 mod oxia;
 mod process;
