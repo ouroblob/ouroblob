@@ -63,6 +63,8 @@ pub struct Compactor<C, M, N> {
     pub(crate) mended: RefCell<Option<Mended>>,
     /// When it was last known of all damaged volumes whether the catalog lists them.
     pub(crate) listed: Cell<Option<Instant>>,
+    /// Which was the last turn of a volume to be checked.
+    pub(crate) checked: RefCell<HashMap<VolumeKey, u64>>,
     /// What was done in this round.
     numbers: Cell<Numbers>,
 }
@@ -96,6 +98,7 @@ impl<C, M, N> Compactor<C, M, N> {
             shelves: Shelves::new(options.repair_after),
             mended: RefCell::default(),
             listed: Cell::default(),
+            checked: RefCell::default(),
             numbers: Cell::default(),
         })
     }
@@ -137,6 +140,7 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
         }
         // What fills no group stays as copies
         self.empty_all().await;
+        self.check_all().await;
         Ok(())
     }
 }
