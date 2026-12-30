@@ -259,3 +259,59 @@ async fn test_the_error_of_a_cancelled_sync_is_not_forgotten() {
     assert!(matches!(error, Error::NotWritable { .. }), "{error}");
     assert!(!Volume::inspect(Path::new("/3.vol"), UUID, ID).await.expect("inspects it").1);
 }
+
+#[compio_sim::test]
+async fn test_cancelled_writes_harm_nobody() {
+    let disk = Disk::current();
+    disk.set_faults(DiskFaults::new().cancelled_write_lands(0.5).slow(0.5, Duration::from_micros(500)));
+    let volume = Rc::new(create("/3.vol").await.expect("creates it"));
+    let log = Rc::new(Log::default());
+    let tasks: Vec<_> = (0..8)
+        .map(|task| {
+            let (volume, log) = (volume.clone(), log.clone());
+            compio::runtime::spawn(async move {
+                let mut cancelled = 0;
+                for _ in 0..20 {
+                    let size = below(10_000) as usize;
+                    if task % 2 == 0 {
+                        log.write(&volume, size).await.expect("nobody cancels it");
+                    } else {
+                        let patience = Duration::from_micros(below(300));
+                        match give_up_after(patience, log.write(&volume, size)).await {
+                            Some(result) => result.expect("nothing fails"),
+                            None => cancelled += 1,
+                        }
+                    }
+                }
+                cancelled
+            })
+        })
+        .collect();
+    let mut cancelled = 0;
+    for task in tasks {
+        cancelled += task.await.expect("doesn't panic");
+    }
+    assert!(cancelled > 0);
+    log.check(&volume, true).await;
+
+    Rc::into_inner(volume).expect("no task has it any more").close().await.expect("closes it");
+    assert_no_page_is_written_twice(disk, "/3.vol");
+    disk.power_loss();
+    log.check(&open("/3.vol").await.expect("opens it"), true).await;
+    assert!(Volume::inspect(Path::new("/3.vol"), UUID, ID).await.expect("inspects it").1);
+}
+
+#[compio_sim::test]
+async fn test_a_cancelled_close_goes_on() {
+    let disk = Disk::current();
+    let volume = create("/3.vol").await.expect("creates it");
+    let log = Log::default();
+    log.write(&volume, 100).await.expect("writes it");
+    disk.set_faults(DiskFaults::new().slow(1.0, Duration::from_millis(1)));
+    let cancelled = give_up_after(Duration::from_nanos(1), volume.close()).await;
+    assert!(cancelled.is_none(), "it is not done yet");
+    compio::time::sleep(Duration::from_secs(1)).await;
+    disk.power_loss();
+    assert!(Volume::inspect(Path::new("/3.vol"), UUID, ID).await.expect("inspects it").1);
+    log.check(&open("/3.vol").await.expect("opens it"), true).await;
+}
