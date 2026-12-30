@@ -3,14 +3,24 @@
 #![cfg(compio_sim)]
 
 use std::cell::RefCell;
+use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use compio::time::sleep;
+use compio::time::timeout;
+use compio_sim::fs::Disk;
+use compio_sim::fs::DiskOp;
+use compio_sim::fs::OpFilter;
+use compio_sim::machine;
+use compio_sim::net;
+use compio_sim::net::Group;
 use compio_sim::rand::below;
+use futures_util::future::join_all;
 use futures_util::stream;
 use futures_util::stream::StreamExt;
+use grpc_compio::Code;
 use grpc_compio::Status;
 use grpc_compio::client::Channel;
 use ouroblob_integration::ServerProcess;
@@ -21,6 +31,8 @@ use ouroblob_proto::WriteRequest;
 use ouroblob_proto::ouroblob_client::OuroblobClient;
 
 type Client = OuroblobClient<Channel>;
+
+const EIO: i32 = 5;
 
 /// The chunks that have an ack.
 #[derive(Clone, Default)]
@@ -87,4 +99,65 @@ async fn test_what_has_an_ack_survives_a_power_cut() {
         drop(streams);
     }
     acked.check(&node.client().await).await;
+}
+
+#[compio_sim::test]
+async fn test_what_has_an_ack_survives_lost_connections() {
+    let node = ServerProcess::spawn(MemoryStore::new(), 1);
+    let acked = Acked::default();
+    let client = node.client().await;
+    let streams = (0..4).map(|_| async {
+        while acked.write(&client, 20).await.is_err() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    });
+    let mut writing = pin!(join_all(streams));
+    let mut resets = 0;
+    while timeout(Duration::from_micros(below(5000)), writing.as_mut()).await.is_err() {
+        if resets < 5 {
+            net::reset(Group::all(), Group::all());
+            resets += 1;
+        }
+    }
+    assert!(acked.count() >= 80);
+    acked.check(&client).await;
+}
+
+#[compio_sim::test]
+async fn test_a_disk_that_fails_ends_no_stream_if_there_is_another() {
+    for kind in [DiskOp::Write, DiskOp::DataSync, DiskOp::Open] {
+        let node = ServerProcess::spawn(MemoryStore::new(), 2);
+        let client = node.client().await;
+        let ctl = node.ctl().expect("it serves");
+        // Those of the volumes, and not of what the node writes there itself
+        let volumes = OpFilter::any().under("/ouroblob/disk1/volumes").kinds([kind]);
+        // A volume is opened once, and written to all the time
+        let nth = if kind == DiskOp::Open { 1 } else { 1 + below(4) };
+        Disk::from_machine(node.machine()).fail_at(nth, EIO, volumes);
+        let acked = Acked::default();
+        // Each goes to a connection of its own, and so to any slot
+        let clients = join_all((0..6).map(|_| node.client())).await;
+        for ended in join_all(clients.iter().map(|client| acked.write(client, 50))).await {
+            ended.expect("there is another disk");
+        }
+        assert!(ctl.shelves()[0].load().failing, "{kind:?}");
+        // What was written there before can still be read
+        acked.check(&client).await;
+        machine::kill(node.machine());
+    }
+}
+
+#[compio_sim::test]
+async fn test_streams_end_when_no_disk_takes_data() {
+    let node = ServerProcess::spawn(MemoryStore::new(), 1);
+    let client = node.client().await;
+    let acked = Acked::default();
+    acked.write(&client, 5).await.expect("the disk works");
+    let volumes = OpFilter::any().under("/ouroblob/disk1/volumes").kinds([DiskOp::DataSync]);
+    Disk::from_machine(node.machine()).fail_at(1 + below(3), EIO, volumes);
+    for _ in 0..2 {
+        let status = acked.write(&client, 100).await.expect_err("the disk fails");
+        assert_eq!(status.code(), Code::ResourceExhausted, "{status}");
+    }
+    acked.check(&client).await;
 }
