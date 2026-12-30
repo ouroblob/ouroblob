@@ -71,6 +71,12 @@ impl OpenVolume {
         since.elapsed() >= MAX_AGE
     }
 
+    /// Puts on disk what was written since the last time. No write waits for it. If it fails,
+    /// the volume takes no more chunks, and may have lost some.
+    pub(crate) async fn flush(&self) -> Result<(), Error> {
+        self.volume().flush().await
+    }
+
     /// Writes a chunk. If it should be on disk when this returns, it shares the sync with
     /// others that are written at the same time.
     pub(crate) async fn write(&self, chunk: WriteRequest) -> Result<Offset, Error> {

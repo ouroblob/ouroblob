@@ -25,6 +25,9 @@ pub(crate) type VolumeRequest = oneshot::Sender<Result<Reservation, ouroblob_nod
 
 /// How many volumes may fail a chunk before its client is told.
 const ATTEMPTS: u32 = 2;
+/// How long to wait between two syncs of what was confirmed without one. The system alone
+/// promises no end.
+const FLUSH_EVERY: Duration = Duration::from_secs(5);
 /// How often to look whether the volume is old.
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 
@@ -82,6 +85,28 @@ impl SlotWriter {
         }
     }
 
+    /// Puts what was written on disk from time to time, so that only the last seconds can be
+    /// lost with the power. Never ends.
+    pub(crate) async fn flush(self: Rc<Self>) -> Result<(), Infallible> {
+        loop {
+            compio::time::sleep(FLUSH_EVERY).await;
+            // One that is full or old by then is synced as it is closed
+            let volume = self.volume.borrow().clone();
+            if let Some(volume) = volume
+                && let Err(error) = volume.flush().await
+            {
+                self.give_up(&volume, "the disk may have lost chunks of the volume", &error.to_string());
+            }
+        }
+    }
+
+    /// Takes a volume away that has failed. Only the first who finds out tells it.
+    fn give_up(&self, volume: &Rc<OpenVolume>, what: &str, reason: &str) {
+        if self.volume.borrow_mut().take_if(|current| Rc::ptr_eq(current, volume)).is_some() {
+            tracing::error!(error = reason, "{what}");
+        }
+    }
+
     /// Closes all volumes, once nobody writes any more.
     pub(crate) async fn close(&self) {
         let opening = self.opening.borrow().clone();
@@ -112,10 +137,7 @@ impl SlotWriter {
                 }
                 Err(error) => error.to_string(),
             };
-            // It takes no more chunks. Only the first who finds out tells it.
-            if self.volume.borrow_mut().take_if(|current| Rc::ptr_eq(current, &volume)).is_some() {
-                tracing::error!(error = reason, "can't write to the volume");
-            }
+            self.give_up(&volume, "can't write to the volume", &reason);
             failures += 1;
             if failures == ATTEMPTS {
                 return Err(Status::unavailable(reason));

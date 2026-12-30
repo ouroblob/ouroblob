@@ -59,6 +59,7 @@ impl Server {
             .mailbox(move |slot| {
                 let data = DataSlot::new(node.clone(), options.sync);
                 slot.spawn(data.writer.clone().close_old());
+                slot.spawn(data.writer.clone().flush());
                 data
             })
             .add_server(move |slot| {
