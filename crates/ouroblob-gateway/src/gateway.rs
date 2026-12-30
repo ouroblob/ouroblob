@@ -200,6 +200,7 @@ impl<S: Store> Gateway<S> {
                         let found = self.store.bucket_get(bucket).await?;
                         return match setting {
                             "cors" => self.configure_cors(found, call).await,
+                            "lifecycle" => self.configure_expiry(found, call).await,
                             _ => buckets::answer_setting(setting, &call),
                         };
                     }

@@ -4,6 +4,7 @@ use std::fmt::Write;
 use ouroblob_sdk::CorsRule;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::de::IgnoredAny;
 
 use crate::answer::Code;
 use crate::answer::S3Error;
@@ -197,6 +198,73 @@ impl From<CorsRuleElement> for CorsRule {
         let CorsRuleElement { id, origins, methods, headers, exposed, max_age } = rule;
         Self { id, origins, methods, headers, exposed, max_age }
     }
+}
+
+/// When objects and uploads of a bucket are deleted.
+#[derive(Debug, Deserialize)]
+pub(crate) struct LifecycleConfiguration {
+    #[serde(rename = "Rule", default)]
+    pub(crate) rules: Vec<LifecycleRule>,
+}
+
+/// To leave out what isn't known would delete too much, so that is an error here.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub(crate) struct LifecycleRule {
+    #[serde(rename = "ID")]
+    pub(crate) id: Option<String>,
+    pub(crate) status: String,
+    pub(crate) prefix: Option<String>,
+    pub(crate) filter: Option<Filter>,
+    pub(crate) expiration: Option<Expiration>,
+    #[serde(rename = "AbortIncompleteMultipartUpload")]
+    pub(crate) abort: Option<Abort>,
+    #[serde(rename = "Transition", default)]
+    pub(crate) transitions: Vec<IgnoredAny>,
+    #[serde(rename = "NoncurrentVersionTransition", default)]
+    pub(crate) old_transitions: Vec<IgnoredAny>,
+    #[serde(rename = "NoncurrentVersionExpiration", default)]
+    pub(crate) old_expirations: Vec<IgnoredAny>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub(crate) struct Filter {
+    pub(crate) prefix: Option<String>,
+    pub(crate) tag: Option<Tag>,
+    #[serde(rename = "ObjectSizeGreaterThan")]
+    pub(crate) larger_than: Option<u64>,
+    #[serde(rename = "ObjectSizeLessThan")]
+    pub(crate) smaller_than: Option<u64>,
+    pub(crate) and: Option<And>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub(crate) struct And {
+    pub(crate) prefix: Option<String>,
+    #[serde(rename = "Tag", default)]
+    pub(crate) tags: Vec<Tag>,
+    #[serde(rename = "ObjectSizeGreaterThan")]
+    pub(crate) larger_than: Option<u64>,
+    #[serde(rename = "ObjectSizeLessThan")]
+    pub(crate) smaller_than: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub(crate) struct Expiration {
+    pub(crate) days: Option<u32>,
+    pub(crate) date: Option<String>,
+    #[serde(rename = "ExpiredObjectDeleteMarker")]
+    pub(crate) delete_marker: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Abort {
+    #[serde(rename = "DaysAfterInitiation")]
+    pub(crate) days: u32,
 }
 
 /// Reads settings of a bucket from the body of a request. They must be short, as they are

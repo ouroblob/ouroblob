@@ -8,6 +8,7 @@ mod buckets;
 mod checksum;
 mod cors;
 mod encoding;
+mod expiry;
 mod gateway;
 #[cfg(test)]
 mod memory;

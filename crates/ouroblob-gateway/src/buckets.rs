@@ -192,7 +192,6 @@ fn get_setting(setting: &str, region: &str) -> Result<Answer, S3Error> {
         _ => {
             let code = match setting {
                 "encryption" => Code::ServerSideEncryptionConfigurationNotFoundError,
-                "lifecycle" => Code::NoSuchLifecycleConfiguration,
                 "object-lock" => Code::ObjectLockConfigurationNotFoundError,
                 "policy" | "policyStatus" => Code::NoSuchBucketPolicy,
                 "publicAccessBlock" => Code::NoSuchPublicAccessBlockConfiguration,
