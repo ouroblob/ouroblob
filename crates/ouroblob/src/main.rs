@@ -1,5 +1,6 @@
 //! The program `ouroblob`: see `ouroblob --help`.
 
+mod banner;
 mod command;
 mod config;
 mod error;

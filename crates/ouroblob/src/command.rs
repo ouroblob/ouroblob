@@ -3,6 +3,7 @@ use std::io;
 use std::io::Write;
 use std::path::PathBuf;
 
+use crate::banner;
 use crate::config::Config;
 use crate::error::Error;
 use crate::logs;
@@ -43,6 +44,7 @@ impl Command {
             Self::Node { config } => {
                 let config = Config::read(&config)?;
                 logs::init()?;
+                banner::show(&config.oxia(), &config.node());
                 node::run(&config)
             }
         }
