@@ -1,7 +1,13 @@
 use super::*;
 
-const FOOTER: VolumeFooter =
-    VolumeFooter { shelf: Uuid::from_u128(7), id: VolumeId::new(3), closed_ms: 0x1122, chunks: 2, end: 9304 };
+const FOOTER: VolumeFooter = VolumeFooter {
+    shelf: Uuid::from_u128(7),
+    id: VolumeId::new(3),
+    closed_ms: 0x1122,
+    chunks: 2,
+    end: 9304,
+    parity: None,
+};
 
 #[test]
 fn test_bytes() {

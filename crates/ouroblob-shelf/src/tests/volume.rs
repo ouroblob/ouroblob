@@ -53,7 +53,8 @@ impl Fixture {
 
     async fn inspect_as(&self, uuid: Uuid) -> (u64, bool) {
         let file = File::open(&self.path).await.expect("is there");
-        Volume::inspect(&file, uuid, ID).await.expect("inspects it")
+        let (len, footer) = Volume::inspect(&file, uuid, ID).await.expect("inspects it");
+        (len, footer.is_some())
     }
 
     fn bytes(&self) -> Vec<u8> {

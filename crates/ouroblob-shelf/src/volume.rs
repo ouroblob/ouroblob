@@ -17,6 +17,7 @@ use crate::error::Error;
 use crate::health::Health;
 use crate::lock::Lock;
 use crate::volume_chunks::Chunks;
+use crate::volume_footer::VolumeFooter;
 use crate::volume_header::VolumeHeader;
 use crate::volume_reader;
 use crate::volume_reader::Reader;
@@ -76,9 +77,13 @@ impl Volume {
         Ok(Self { id, path, reader, opened_len, writer: None, _one_thread: PhantomData })
     }
 
-    /// Returns the length of a file, and whether it is closed: all that was
+    /// Returns the length of a file, and its footer if it is closed: all that was
     /// written to it is there, and nothing will follow.
-    pub(crate) async fn inspect(file: &File, uuid: Uuid, id: VolumeId) -> io::Result<(u64, bool)> {
+    pub(crate) async fn inspect(
+        file: &File,
+        uuid: Uuid,
+        id: VolumeId,
+    ) -> io::Result<(u64, Option<VolumeFooter>)> {
         volume_reader::inspect(file, uuid, id).await
     }
 

@@ -230,6 +230,7 @@ impl Writer {
                 closed_ms: now_ms(),
                 chunks: state.chunks,
                 end: state.chunks_end,
+                parity: None,
             };
             (footer, state.end)
         };

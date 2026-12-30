@@ -104,7 +104,8 @@ async fn open(path: &str) -> Result<Volume, Error> {
 
 async fn inspect(path: &str) -> (u64, bool) {
     let file = File::open(path).await.expect("opens it");
-    Volume::inspect(&file, UUID, ID).await.expect("inspects it")
+    let (len, footer) = Volume::inspect(&file, UUID, ID).await.expect("inspects it");
+    (len, footer.is_some())
 }
 
 /// Several tasks write and sync, and then the volume is closed.

@@ -80,7 +80,7 @@ impl DataWriter {
     pub async fn close(self) -> Result<u64, Error> {
         let ChunkPlace { shelf, volume: id, .. } = self.place;
         let end = self.pieces.len();
-        let footer = VolumeFooter { shelf, id, closed_ms: now_ms(), chunks: self.chunks, end };
+        let footer = VolumeFooter { shelf, id, closed_ms: now_ms(), chunks: self.chunks, end, parity: None };
         self.pieces.finish(&footer.encode()).await
     }
 }

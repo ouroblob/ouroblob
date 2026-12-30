@@ -231,11 +231,15 @@ fn blocks_of(range: &Range<usize>) -> Range<usize> {
     range.start / BLOCK * BLOCK..range.end.next_multiple_of(BLOCK)
 }
 
-/// Returns the length of a volume file, and whether it is closed.
-pub(crate) async fn inspect(file: &File, uuid: Uuid, id: VolumeId) -> io::Result<(u64, bool)> {
+/// Returns the length of a volume file, and its footer if it is closed.
+pub(crate) async fn inspect(
+    file: &File,
+    uuid: Uuid,
+    id: VolumeId,
+) -> io::Result<(u64, Option<VolumeFooter>)> {
     let len = file.metadata().await?.len();
     let footer = read_footer(file, len, uuid, id).await?;
-    Ok((len, footer.is_some()))
+    Ok((len, footer))
 }
 
 /// Returns the footer of a file with `len` bytes, if it has one.

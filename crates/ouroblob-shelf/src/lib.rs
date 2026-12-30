@@ -28,6 +28,7 @@ mod volume;
 mod volume_chunks;
 mod volume_footer;
 mod volume_header;
+mod volume_kind;
 mod volume_reader;
 mod volume_writer;
 
@@ -45,3 +46,4 @@ pub use shelf::VolumeInfo;
 pub use volume::Volume;
 pub use volume_chunks::Chunk;
 pub use volume_chunks::Chunks;
+pub use volume_kind::VolumeKind;

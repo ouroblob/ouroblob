@@ -13,6 +13,7 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
 
+use crate::clock::ms_since_1970;
 use crate::clock::now_ms;
 use crate::data_writer::DataWriter;
 use crate::directory::Directory;
@@ -29,6 +30,7 @@ use crate::shelf_uuid::UUID;
 use crate::space::Space;
 use crate::volume::Volume;
 use crate::volume_header::VolumeHeader;
+use crate::volume_kind::VolumeKind;
 
 const META: &str = "shelf.meta";
 const NEW_META: &str = "shelf.meta.new";
@@ -116,6 +118,14 @@ pub struct VolumeInfo {
     /// Whether it is closed: nothing in it is missing, and nothing will follow.
     /// One that isn't is still written to, or was left by a crash or an error.
     pub closed: bool,
+    /// Whether it may still be written to: it isn't closed, and this process has created
+    /// it.
+    pub in_use: bool,
+    /// When it was closed, in milliseconds since 1970, by the clock of the node. If it
+    /// isn't closed, when its file was changed last.
+    pub closed_ms: u64,
+    /// What it has.
+    pub kind: VolumeKind,
 }
 
 /// A directory that holds volumes.
@@ -407,18 +417,29 @@ impl Shelf {
         Volume::open(file, path, info.id, info.uuid, id).await
     }
 
+    /// Returns the ids of all volumes, sorted, without those in the trash. This is quicker
+    /// than [`volume_list`](Self::volume_list), which looks into each file.
+    ///
+    /// # Errors
+    ///
+    /// When the file system fails.
+    pub async fn volume_ids(&self) -> Result<Vec<VolumeId>, Error> {
+        let names = self.0.volumes.list().await?;
+        let mut numbers: Vec<_> = names.iter().filter_map(|name| volume_number(name)).collect();
+        numbers.sort_unstable();
+        Ok(numbers.into_iter().map(VolumeId::new).collect())
+    }
+
     /// Returns all volumes, sorted by their id, without those in the trash.
     ///
     /// # Errors
     ///
     /// When the file system fails.
     pub async fn volume_list(&self) -> Result<Vec<VolumeInfo>, Error> {
-        let names = self.0.volumes.list().await?;
-        let mut numbers: Vec<_> = names.iter().filter_map(|name| volume_number(name)).collect();
-        numbers.sort_unstable();
-        let mut volumes = Vec::with_capacity(numbers.len());
-        for id in numbers.into_iter().map(VolumeId::new) {
-            match self.inspect(id).await {
+        let ids = self.volume_ids().await?;
+        let mut volumes = Vec::with_capacity(ids.len());
+        for id in ids {
+            match self.volume_info(id).await {
                 Ok(info) => volumes.push(info),
                 // Deleted in the meantime
                 Err(Error::NoVolume { .. }) => {}
@@ -442,7 +463,7 @@ impl Shelf {
     /// can't be moved. When it isn't closed.
     pub async fn volume_delete(&self, id: VolumeId) -> Result<(), Error> {
         if id.get() >= self.0.first_new {
-            match self.inspect(id).await {
+            match self.volume_info(id).await {
                 Ok(VolumeInfo { closed: false, .. }) => {
                     return Err(Error::NotClosed { dir: self.0.dir.path().into(), id });
                 }
@@ -502,10 +523,26 @@ impl Shelf {
         Ok(old.len())
     }
 
-    async fn inspect(&self, id: VolumeId) -> Result<VolumeInfo, Error> {
+    /// Returns what a volume is like now.
+    ///
+    /// # Errors
+    ///
+    /// When the shelf has no such volume, or it can't be read.
+    pub async fn volume_info(&self, id: VolumeId) -> Result<VolumeInfo, Error> {
         let (file, path) = self.open_file(id).await?;
-        let (len, closed) = Volume::inspect(&file, self.0.info.uuid, id).await.map_err(Error::io(path))?;
-        Ok(VolumeInfo { id, len, closed })
+        let looked_at = async {
+            let (len, footer) = Volume::inspect(&file, self.0.info.uuid, id).await?;
+            let closed_ms = match &footer {
+                Some(footer) => footer.closed_ms,
+                None => ms_since_1970(file.metadata().await?.modified()?),
+            };
+            Ok((len, footer, closed_ms))
+        };
+        let (len, footer, closed_ms) = looked_at.await.map_err(Error::io(path))?;
+        let closed = footer.is_some();
+        // Every volume with parity has a footer
+        let kind = footer.map_or(VolumeKind::Data, |footer| footer.kind());
+        Ok(VolumeInfo { id, len, closed, in_use: !closed && id.get() >= self.0.first_new, closed_ms, kind })
     }
 
     /// Opens the file of a volume to read it.
