@@ -19,14 +19,15 @@ pub(crate) async fn probe(dir: &Path, disk: Disk, zone: &str) -> Result<NewShelf
 }
 
 /// A simulated file system has no UUID, so the test writes one to a file next to
-/// the directory: `/disk1.uuid` for `/disk1`.
+/// the directory: `/disk1.uuid` for `/disk1`. A second word tells the kind of disk.
 #[cfg(compio_sim)]
 pub(crate) async fn probe(dir: &Path, disk: Disk, zone: &str) -> Result<NewShelf, ouroblob_shelf::Error> {
     let path = dir.with_extension("uuid");
     let io = |source| ouroblob_shelf::Error::Io { path: path.clone(), source };
     let text = compio::fs::read(&path).await.map_err(io)?;
+    let uuid = text.split(|byte| *byte == b' ').next().unwrap_or_default();
     let uuid =
-        ouroblob_types::Uuid::try_parse_ascii(&text).map_err(|error| io(std::io::Error::other(error)))?;
+        ouroblob_types::Uuid::try_parse_ascii(uuid).map_err(|error| io(std::io::Error::other(error)))?;
     Ok(NewShelf {
         uuid,
         disk,

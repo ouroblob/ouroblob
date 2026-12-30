@@ -59,7 +59,7 @@ impl Cluster {
     async fn new() -> Self {
         Disk::current().boot(&DiskImage::default());
         for (dir, uuid) in DISKS {
-            plug(dir, uuid).await.expect("the disk works");
+            plug(dir, uuid, Ssd).await.expect("the disk works");
         }
         let mut cluster = Self { store: MemoryStore::new(), ids: BTreeMap::new(), chunks: Vec::new() };
         let meta = cluster.connect();
@@ -205,7 +205,7 @@ fn steps(ops: u64) -> impl Iterator<Item = (u64, CrashPoint)> {
 #[compio_sim::test]
 async fn test_a_disk_is_known_after_a_power_cut() {
     let store = MemoryStore::new();
-    plug("/disk1", 7).await.expect("the disk works");
+    plug("/disk1", 7, Ssd).await.expect("the disk works");
     for _ in 0..2 {
         power_loss();
         let meta = store.connect();

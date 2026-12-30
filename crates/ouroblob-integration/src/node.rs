@@ -8,15 +8,17 @@ use ouroblob_types::Disk;
 use ouroblob_types::NodeId;
 use ouroblob_types::Uuid;
 
-/// Puts the disk with that UUID at `dir`, such as `/disk1`, where it stays also
-/// after a power cut. A node finds the UUID in a file next to the directory.
+/// Puts the disk of that kind and with that UUID at `dir`, such as `/disk1`, where
+/// it stays also after a power cut. A node finds both in a file next to the
+/// directory.
 ///
 /// # Errors
 ///
 /// When the simulated disk fails.
-pub async fn plug(dir: &str, uuid: u128) -> io::Result<()> {
+pub async fn plug(dir: &str, uuid: u128, disk: Disk) -> io::Result<()> {
+    let kind = if disk == Disk::Hdd { " hdd" } else { "" };
     let mut file = File::create(format!("{dir}.uuid")).await?;
-    file.write_all_at(Uuid::from_u128(uuid).to_string(), 0).await.0?;
+    file.write_all_at(format!("{}{kind}", Uuid::from_u128(uuid)), 0).await.0?;
     file.sync_all().await?;
     File::open("/").await?.sync_all().await
 }

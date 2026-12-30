@@ -21,7 +21,7 @@ async fn test_a_claim_without_an_answer_holds_up_no_other() {
     let store = MemoryStore::new();
     let dirs = ["/disk1", "/disk2", "/disk3", "/disk4"];
     for (dir, uuid) in dirs.iter().zip(1..) {
-        plug(dir, uuid).await.expect("the disk works");
+        plug(dir, uuid, Disk::Ssd).await.expect("the disk works");
     }
     let session = store.connect();
     let meta = RemoteMeta::new(session.clone(), Rc::default());

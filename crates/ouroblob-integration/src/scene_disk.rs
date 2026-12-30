@@ -78,7 +78,8 @@ impl SceneDisk {
     ///
     /// When the simulated disk fails.
     pub async fn set_missing(&self, missing: bool) {
-        let done = if missing { unplug(self.dir).await } else { plug(self.dir, self.number.into()).await };
+        let plugged = async || plug(self.dir, self.number.into(), self.kind).await;
+        let done = if missing { unplug(self.dir).await } else { plugged().await };
         done.expect("the disk works");
         self.missing.set(missing);
         self.disturb(Duration::ZERO);
