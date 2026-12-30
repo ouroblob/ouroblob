@@ -1,6 +1,9 @@
 //! The cluster state of ouroblob, as a node sees it: which shelves there are,
 //! and which node has each of them now.
 
+#[cfg(not(compio_sim))]
+#[allow(dead_code, reason = "nobody reads through it")]
+mod cache;
 mod clock;
 mod config;
 mod encoding;

@@ -20,6 +20,7 @@ thiserror.workspace = true
 [target.'cfg(not(compio_sim))'.dependencies]
 compio = { workspace = true, features = ["net", "time"] }
 futures-util = { workspace = true, features = ["alloc"] }
+lru.workspace = true
 oxia-client.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
