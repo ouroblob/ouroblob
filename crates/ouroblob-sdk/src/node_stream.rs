@@ -74,9 +74,9 @@ impl NodeStream {
         self.node
     }
 
-    /// Tells whether it takes no more chunks.
-    pub(crate) fn has_failed(&self) -> bool {
-        self.state.failure.borrow().is_some()
+    /// Returns why it takes no more chunks, if it has failed.
+    pub(crate) fn failure(&self) -> Option<Status> {
+        self.state.failure.borrow().clone()
     }
 
     /// Sends a chunk, and then waits until it is confirmed.
@@ -85,7 +85,7 @@ impl NodeStream {
         request: WriteRequest,
     ) -> impl Future<Output = Result<Offset, Status>> + use<> {
         let (sender, receiver) = oneshot::channel();
-        if !self.has_failed() {
+        if self.failure().is_none() {
             let mut waiting = self.state.waiting.borrow_mut();
             if waiting.is_empty() {
                 self.state.since.set(Instant::now());
