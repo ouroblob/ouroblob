@@ -21,8 +21,9 @@ node:
   # Whether each chunk is on disk before it is confirmed. If not, a machine that loses its
   # power can lose the last 5 seconds or a little more, of which other nodes have copies.
   sync: false
-  # Where the nodes are, so that copies can be in different zones. The gateway reads from
-  # nodes in the same zone if it can.
+  # The zone of all nodes and gateways that don't know that of their machine. They get it from
+  # its label `topology.kubernetes.io/zone`, from Kubernetes 1.35 on. Copies are in different
+  # zones, and a gateway reads from nodes in its own if it can.
   zone: ""
   # Lets everybody in the network reach the data port, 7000, and not only the pods of this
   # release: for programs that use the SDK and not the gateway. Without `cluster.tlsSecret`, they
