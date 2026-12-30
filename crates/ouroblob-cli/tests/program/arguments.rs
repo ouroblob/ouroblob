@@ -12,6 +12,7 @@ fn test_help_and_version() {
     let (success, help, _) = run(&["--help"]);
     assert!(success);
     assert!(help.contains("ouroblob node <config file>"), "{help}");
+    assert!(help.contains("ouroblob compactor <config file>"), "{help}");
     assert!(help.contains("ouroblob gateway <config file>"), "{help}");
     let version = format!("ouroblob {}\n", env!("CARGO_PKG_VERSION"));
     assert_eq!(run(&["--version"]), (true, version, String::new()));

@@ -26,7 +26,7 @@ pub fn program() -> Command {
     command
 }
 
-/// A process that runs a node or a gateway. It is killed when this is dropped.
+/// A process that runs a node, a gateway or a compactor. It is killed when this is dropped.
 pub struct Node {
     child: Child,
     logs: Receiver<String>,
@@ -42,6 +42,11 @@ impl Node {
     /// Starts a gateway with that config.
     pub fn start_gateway(config: &str) -> Self {
         Self::run(program(), "gateway", config)
+    }
+
+    /// Starts a compactor with that config.
+    pub fn start_compactor(config: &str) -> Self {
+        Self::run(program(), "compactor", config)
     }
 
     /// Starts a node with that config, as `program`.
