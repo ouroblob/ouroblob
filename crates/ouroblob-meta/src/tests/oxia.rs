@@ -380,7 +380,7 @@ async fn test_it_listens_until_it_is_closed_or_the_last_clone_is_gone() {
     let meta = cluster.join().await;
     remember(&meta, uuid).await;
     meta.close().await.expect("closes");
-    soon(async || Rc::strong_count(&meta.cache) == 1).await;
+    assert_eq!(Rc::strong_count(&meta.cache), 1, "it still listens");
     let result = meta.shelf_find(uuid).await;
     assert!(result.is_err(), "it is closed: {result:?}");
 }
