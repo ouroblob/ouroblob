@@ -93,3 +93,7 @@ impl<S: Store> Gateway<S> {
         Ok(answer)
     }
 }
+
+#[cfg(test)]
+#[path = "tests/buckets.rs"]
+mod tests;
