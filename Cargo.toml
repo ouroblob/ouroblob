@@ -27,6 +27,7 @@ ouroblob-test-history = { path = "crates/ouroblob-test-history" }
 ouroblob-test-oxia = { path = "crates/ouroblob-test-oxia" }
 ouroblob-test-random = { path = "crates/ouroblob-test-random" }
 ouroblob-test-s3 = { path = "crates/ouroblob-test-s3" }
+ouroblob-trust = { path = "crates/ouroblob-trust" }
 ouroblob-types = { path = "crates/ouroblob-types" }
 
 base64 = "0.22"
