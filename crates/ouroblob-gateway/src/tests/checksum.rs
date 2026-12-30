@@ -1,3 +1,5 @@
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use hyper::header::HeaderName;
 
 use super::*;
@@ -13,7 +15,7 @@ fn check(headers: &[(&'static str, &str)], trailer: Option<&str>) -> Result<Stri
     let mut checksum = find(headers)?.expect("there is one");
     checksum.update(b"1234");
     checksum.update(b"56789");
-    checksum.check(|_| trailer).map_err(|error| error.code)
+    checksum.check(|_| trailer).map(|sum| sum.value).map_err(|error| error.code)
 }
 
 #[test]

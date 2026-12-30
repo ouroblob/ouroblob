@@ -6,13 +6,13 @@ use md5::Digest;
 use md5::Md5;
 use sha2::Sha256;
 
-use crate::checksum::Algorithm;
 use crate::checksum::Checksum;
 use crate::chunks::Chunks;
 use crate::content::Content;
 use crate::request_body::RequestBody;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
+use crate::sum::Sum;
 
 /// The body of a request. It is decoded and checked while it is read.
 #[derive(Debug)]
@@ -33,7 +33,7 @@ pub(crate) struct Payload<'a> {
 pub(crate) struct Digests {
     pub(crate) md5: [u8; 16],
     /// The checksum that the client sent. It is right.
-    pub(crate) checksum: Option<(Algorithm, String)>,
+    pub(crate) checksum: Option<Sum>,
 }
 
 impl<'a> Payload<'a> {
@@ -112,7 +112,7 @@ impl<'a> Payload<'a> {
         }
         let trailer = |name: &str| self.chunks.as_ref().and_then(|chunks| chunks.trailer(name));
         let checksum = match self.checksum {
-            Some(checksum) => Some((checksum.algorithm, checksum.check(trailer)?)),
+            Some(checksum) => Some(checksum.check(trailer)?),
             None => None,
         };
         Ok(Digests { md5: md5.into(), checksum })

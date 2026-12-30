@@ -1,5 +1,3 @@
-use base64::Engine;
-use base64::prelude::BASE64_STANDARD;
 use crc_fast::CrcAlgorithm;
 use hyper::HeaderMap;
 use sha1::Sha1;
@@ -8,6 +6,7 @@ use sha2::Sha256;
 
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
+use crate::sum::Sum;
 
 const HEADER_PREFIX: &str = "x-amz-checksum-";
 /// Headers that start like a checksum, but have none.
@@ -41,6 +40,16 @@ impl Algorithm {
         all.find(|algorithm| algorithm.name().eq_ignore_ascii_case(name)).ok_or_else(unknown)
     }
 
+    /// Returns which CRC it is, if it is one.
+    pub(crate) fn crc(self) -> Option<CrcAlgorithm> {
+        match self {
+            Self::Crc32 => Some(CrcAlgorithm::Crc32IsoHdlc),
+            Self::Crc32c => Some(CrcAlgorithm::Crc32Iscsi),
+            Self::Crc64Nvme => Some(CrcAlgorithm::Crc64Nvme),
+            Self::Sha1 | Self::Sha256 => None,
+        }
+    }
+
     /// Returns the name of its header.
     pub(crate) fn header(self) -> String {
         format!("{HEADER_PREFIX}{}", self.name().to_ascii_lowercase())
@@ -58,7 +67,7 @@ pub(crate) struct Checksum {
 
 #[derive(Debug)]
 enum Hasher {
-    Crc(CrcAlgorithm, crc_fast::Digest),
+    Crc(crc_fast::Digest),
     Sha1(Sha1),
     Sha256(Sha256),
 }
@@ -87,46 +96,46 @@ impl Checksum {
         Ok(found.pop())
     }
 
-    fn new(algorithm: Algorithm, expected: Option<String>) -> Self {
-        let crc = |algorithm| Hasher::Crc(algorithm, crc_fast::Digest::new(algorithm));
-        let hasher = match algorithm {
-            Algorithm::Crc32 => crc(CrcAlgorithm::Crc32IsoHdlc),
-            Algorithm::Crc32c => crc(CrcAlgorithm::Crc32Iscsi),
-            Algorithm::Crc64Nvme => crc(CrcAlgorithm::Crc64Nvme),
-            Algorithm::Sha1 => Hasher::Sha1(Sha1::new()),
-            Algorithm::Sha256 => Hasher::Sha256(Sha256::new()),
+    /// `expected` is what it should be, unless a trailer says that or nothing does.
+    pub(crate) fn new(algorithm: Algorithm, expected: Option<String>) -> Self {
+        let hasher = match (algorithm.crc(), algorithm) {
+            (Some(crc), _) => Hasher::Crc(crc_fast::Digest::new(crc)),
+            (None, Algorithm::Sha1) => Hasher::Sha1(Sha1::new()),
+            (None, _) => Hasher::Sha256(Sha256::new()),
         };
         Self { algorithm, expected, hasher }
     }
 
     pub(crate) fn update(&mut self, data: &[u8]) {
         match &mut self.hasher {
-            Hasher::Crc(_, digest) => digest.update(data),
+            Hasher::Crc(digest) => digest.update(data),
             Hasher::Sha1(hash) => hash.update(data),
             Hasher::Sha256(hash) => hash.update(data),
         }
     }
 
-    /// Returns the checksum as text, once it was compared. `trailer` returns a trailer
+    /// Returns the checksum of the data, without comparing it.
+    pub(crate) fn finish(self) -> Sum {
+        match self.hasher {
+            Hasher::Crc(digest) => Sum::of_crc(self.algorithm, digest.finalize()),
+            Hasher::Sha1(hash) => Sum::of_bytes(self.algorithm, &hash.finalize()),
+            Hasher::Sha256(hash) => Sum::of_bytes(self.algorithm, &hash.finalize()),
+        }
+    }
+
+    /// Returns the checksum, once it was compared. `trailer` returns a trailer
     /// by its name.
-    pub(crate) fn check<'a>(self, trailer: impl FnOnce(&str) -> Option<&'a str>) -> Result<String, S3Error> {
-        let algorithm = self.algorithm;
-        let sum = match self.hasher {
-            Hasher::Crc(CrcAlgorithm::Crc64Nvme, digest) => digest.finalize().to_be_bytes().to_vec(),
-            Hasher::Crc(_, digest) => digest.finalize().to_be_bytes()[4..].to_vec(),
-            Hasher::Sha1(hash) => hash.finalize().to_vec(),
-            Hasher::Sha256(hash) => hash.finalize().to_vec(),
-        };
-        let sum = BASE64_STANDARD.encode(sum);
-        let expected = self.expected.or_else(|| trailer(&algorithm.header()).map(str::to_owned));
+    pub(crate) fn check<'a>(self, trailer: impl FnOnce(&str) -> Option<&'a str>) -> Result<Sum, S3Error> {
+        let expected = self.expected.clone().or_else(|| trailer(&self.algorithm.header()).map(str::to_owned));
         let Some(expected) = expected else {
             return Err(S3Error::new(
                 Code::MalformedTrailerError,
                 "The trailer with the checksum is missing.",
             ));
         };
-        if expected != sum {
-            let message = format!("The {} does not match the one of the data.", algorithm.name());
+        let sum = self.finish();
+        if expected != sum.value {
+            let message = format!("The {} does not match the one of the data.", sum.algorithm.name());
             return Err(S3Error::new(Code::BadDigest, message));
         }
         Ok(sum)

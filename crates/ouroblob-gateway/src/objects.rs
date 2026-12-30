@@ -1,8 +1,6 @@
 use hyper::HeaderMap;
 use hyper::Method;
 use hyper::StatusCode;
-use hyper::header::HeaderName;
-use hyper::header::HeaderValue;
 
 use crate::Object;
 use crate::Store;
@@ -105,9 +103,8 @@ pub(crate) async fn receive<W: Writer>(
 
 /// Sends the checksum back that the client has sent.
 pub(crate) fn write_checksum(digests: Digests, headers: &mut HeaderMap) {
-    if let Some((algorithm, sum)) = digests.checksum {
-        let name = HeaderName::try_from(algorithm.header()).expect("it is a name");
-        headers.insert(name, HeaderValue::try_from(sum).expect("base64 has only plain characters"));
+    if let Some(sum) = digests.checksum {
+        sum.write(headers);
     }
 }
 
