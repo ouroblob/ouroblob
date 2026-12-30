@@ -4,6 +4,8 @@
 //! its number, its record has both, and the object keeps the one that it was made
 //! from.
 
+use std::time::Duration;
+
 use futures_util::future::join_all;
 use ouroblob_meta::Meta;
 use ouroblob_meta::Records;
@@ -112,6 +114,32 @@ impl<S: Meta + Records> RecordCatalog<S> {
         Ok(decode_part(&key, &value)?.sealed(&part.etag).map(|version| version.record.clone()))
     }
 
+    pub(crate) async fn part_clean(&self, min_age: Duration) -> Result<usize, Error> {
+        let min_age = u64::try_from(min_age.as_millis()).unwrap_or(u64::MAX);
+        let is_old = |created_ms: u64| created_ms <= now_ms().saturating_sub(min_age);
+        let mut pages = self.pages(key::PARTS);
+        let mut deleted = 0;
+        // Parts of the same upload come one after the other
+        let (mut last, mut object) = (None, None);
+        while let Some(page) = pages.next().await? {
+            for stored in &page {
+                let part = decode_part(&stored.key, &stored.value)?;
+                let Some((upload, _)) = key::parse_part(&stored.key) else { continue };
+                if last != Some(upload) {
+                    last = Some(upload);
+                    object = self.upload_over(&part.object, upload, is_old).await?;
+                }
+                if let Some(object) = &object
+                    && part.versions.iter().all(|version| is_old(version.record.created_ms))
+                    && self.part_trim(stored, object.as_ref()).await?
+                {
+                    deleted += 1;
+                }
+            }
+        }
+        Ok(deleted)
+    }
+
     /// Makes sure that a part with this etag doesn't change any more.
     pub(crate) async fn part_seal(&self, upload: Uuid, number: u32, etag: &str) -> Result<PartRef, Error> {
         let key = key::part(upload, number)?;
@@ -143,6 +171,27 @@ impl<S: Meta + Records> RecordCatalog<S> {
             }
         }
         Ok(())
+    }
+
+    /// If an upload is over, returns the object that is there now, which may refer to
+    /// its parts.
+    async fn upload_over(
+        &self,
+        object: &str,
+        upload: Uuid,
+        is_old: impl Fn(u64) -> bool,
+    ) -> Result<Option<Option<ObjectRecord>>, Error> {
+        // The upload first: it only goes away once the object is there
+        let started = self.upload_find(object, upload).await?;
+        let object = self.object_find(object).await?.map(|found| found.object);
+        if let Some((started, stored)) = started {
+            if !started.completing.is_some_and(|completing| is_old(completing.since_ms)) {
+                return Ok(None);
+            }
+            // Whoever completes it has stopped before the end
+            self.record_remove(&stored.key).await?;
+        }
+        Ok(Some(object))
     }
 
     /// Deletes what a part of an upload that is over has, without what the object
