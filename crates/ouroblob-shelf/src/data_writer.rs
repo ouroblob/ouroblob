@@ -88,3 +88,7 @@ impl DataWriter {
 #[cfg(all(test, not(compio_sim)))]
 #[path = "tests/data_writer.rs"]
 mod tests;
+
+#[cfg(all(test, compio_sim))]
+#[path = "tests/data_writer_sim.rs"]
+mod sim_tests;
