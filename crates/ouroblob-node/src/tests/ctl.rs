@@ -929,7 +929,7 @@ async fn test_a_node_waits_for_its_first_disk() {
     assert_only_line(&logs, "WARN", "No such file or directory");
     compio::fs::create_dir("/ouroblob").await.expect("creates it");
     sleep(Duration::from_secs(100)).await;
-    assert_only_line(&logs, "WARN", "it is empty");
+    assert_only_line(&logs, "WARN", "no disk is mounted in it");
     let list = OpFilter::any().under("/ouroblob").kinds([DiskOp::ReadDir]);
     for nth in 1..=5 {
         simulated_disk().fail_at(nth, EIO, list.clone());

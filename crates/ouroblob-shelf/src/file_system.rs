@@ -1,10 +1,12 @@
 //! All files here are read through the runtime. Those of `/proc`, `/sys` and `/run` are in
 //! memory, but the kernel can still take a while for them.
 
+use std::ffi::OsString;
 use std::fmt::Display;
 use std::io;
 use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::path::PathBuf;
@@ -23,6 +25,9 @@ use crate::space::Space;
 
 /// Where udev keeps what it knows about devices, in files such as `b254:2`.
 const UDEV: &str = "/run/udev/data";
+
+/// Where the kernel tells what is mounted.
+const MOUNTS: &str = "/proc/self/mountinfo";
 
 /// Where the kernel tells about its devices.
 const SYSFS: &str = "/sys";
@@ -93,6 +98,24 @@ impl FileSystem {
             }
         };
         kind.map_err(|source| Error::UnknownDisk { dir: dir.into(), source })
+    }
+
+    /// Returns the names of the directories in `dir` where something is mounted. This looks at
+    /// none of them, as one may have a disk that hangs.
+    ///
+    /// # Errors
+    ///
+    /// When `dir` or the list of the kernel can't be read.
+    pub async fn mounted_in(dir: impl AsRef<Path>) -> Result<Vec<OsString>, Error> {
+        let dir = dir.as_ref();
+        let file = File::open(dir).await.map_err(Error::io(dir))?;
+        let read = async {
+            // The kernel has its path without links in memory
+            let link = format!("/proc/self/fd/{}", file.as_raw_fd());
+            let path = rustix::fs::readlink(link, Vec::new())?;
+            Ok(mounted_in(&read_text(MOUNTS).await?, &mount_id(&file).await?, path.as_bytes()))
+        };
+        read.await.map_err(Error::io(dir))
     }
 
     async fn read(dir: &Path, own: Option<Uuid>) -> Result<Self, Error> {
@@ -195,9 +218,7 @@ struct Mount {
 impl Mount {
     /// The mount that `file` was opened through.
     async fn of(file: &File) -> Option<Self> {
-        let info = read_text(format!("/proc/self/fdinfo/{}", file.as_raw_fd())).await.ok()?;
-        let id = info.lines().find_map(|line| line.strip_prefix("mnt_id:"))?.trim();
-        Self::find(&read_text("/proc/self/mountinfo").await.ok()?, id)
+        Self::find(&read_text(MOUNTS).await.ok()?, &mount_id(file).await.ok()?)
     }
 
     /// Finds the mount with `id` in the text of `mountinfo`, with lines such as
@@ -207,6 +228,35 @@ impl Mount {
         let mut fields = line.split_once(" - ")?.1.split(' ');
         Some(Self { kind: fields.next()?.into(), source: fields.next()?.into() })
     }
+}
+
+/// The id of the mount that `file` was opened through.
+async fn mount_id(file: &File) -> io::Result<String> {
+    let info = read_text(format!("/proc/self/fdinfo/{}", file.as_raw_fd())).await?;
+    let id = info.lines().find_map(|line| line.strip_prefix("mnt_id:"));
+    Ok(id.ok_or(io::ErrorKind::InvalidData)?.trim().to_owned())
+}
+
+/// Finds the names of what is mounted directly in `dir`, in the text of `mountinfo`. They count
+/// only if `dir` itself is on the mount with that id: another one may be mounted over them.
+fn mounted_in(mounts: &str, id: &str, dir: &[u8]) -> Vec<OsString> {
+    let names = mounts.lines().filter_map(|line| {
+        let mut fields = line.split(' ').skip(1);
+        let (parent, path) = (fields.next()?, fields.nth(2)?);
+        // Spaces and such are written as `\040`
+        let (mut left, mut bytes) = (path.as_bytes(), Vec::new());
+        while let Some((byte, rest)) = left.split_first() {
+            let code = rest.get(..3).filter(|_| *byte == b'\\');
+            let code = code.and_then(|code| u8::from_str_radix(str::from_utf8(code).ok()?, 8).ok());
+            bytes.push(code.unwrap_or(*byte));
+            left = if code.is_some() { &rest[3..] } else { rest };
+        }
+        let name = bytes.strip_prefix(dir)?;
+        // Only the root ends with a slash
+        let name = if dir == b"/" { name } else { name.strip_prefix(b"/")? };
+        (parent == id && !name.is_empty() && !name.contains(&b'/')).then(|| OsString::from_vec(name.to_vec()))
+    });
+    names.collect()
 }
 
 /// Finds the directory in sysfs of the device with that number. Some file systems, such as

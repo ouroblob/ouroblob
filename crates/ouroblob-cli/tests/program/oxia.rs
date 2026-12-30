@@ -95,7 +95,7 @@ fn test_a_directory_without_a_disk_is_left_alone() {
     let temp = tempfile::tempdir().expect("a temporary directory");
     let node = start_with(3, temp.path(), "");
     assert!(node.may_open_all_files());
-    node.wait_for("it is empty");
+    node.wait_for("no disk is mounted in it");
     node.wait_for("the node runs");
     let dir = temp.path().join("disk1");
     std::fs::create_dir(&dir).expect("creates it");

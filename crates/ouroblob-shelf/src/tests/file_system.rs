@@ -216,3 +216,33 @@ async fn test_the_serial_number_is_that_of_the_disk() {
     assert_eq!(serial_number(&part).await.as_deref(), Some("VIRTIO1"));
     assert_eq!(serial_number(temp.path()).await.as_deref(), Some("VIRTIO1"));
 }
+
+#[test]
+fn test_what_is_mounted_in_a_directory_is_found_by_the_text_of_the_kernel() {
+    let mounts = r"
+28 1 254:2 / / rw,relatime shared:1 - ext4 /dev/vda2 rw
+40 28 8:1 / /ouroblob/disk1 rw - xfs /dev/sda1 rw
+41 28 8:2 / /ouroblob/my\040disk\134 rw shared:2 - xfs /dev/sdb1 rw
+42 40 8:3 / /ouroblob/disk1/deeper rw - xfs /dev/sdc1 rw
+43 28 8:4 / /ouroblob2 rw - xfs /dev/sdd1 rw
+44 28 8:5 / /ouroblob rw - xfs /dev/sde1 rw
+45 44 8:6 / /ouroblob/disk3 rw - xfs /dev/sdf1 rw
+";
+    assert_eq!(mounted_in(mounts, "28", b"/ouroblob"), ["disk1", "my disk\\"]);
+    // Another disk was mounted over them
+    assert_eq!(mounted_in(mounts, "44", b"/ouroblob"), ["disk3"]);
+    assert_eq!(mounted_in(mounts, "28", b"/"), ["ouroblob2", "ouroblob"]);
+    assert!(mounted_in(mounts, "28", b"/other").is_empty());
+}
+
+#[compio::test]
+async fn test_the_kernel_tells_what_is_mounted_in_a_directory() {
+    let mounted = async |dir: &Path| FileSystem::mounted_in(dir).await;
+    assert!(mounted(Path::new("/")).await.expect("lists them").contains(&"proc".into()));
+    // Also through a link
+    let temp = temp_dir();
+    symlink("/", temp.path().join("root")).expect("links it");
+    assert!(mounted(&temp.path().join("root")).await.expect("lists them").contains(&"proc".into()));
+    assert!(mounted(temp.path()).await.expect("lists them").is_empty());
+    assert!(mounted(&temp.path().join("missing")).await.expect_err("isn't there").is_not_found());
+}

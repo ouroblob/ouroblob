@@ -13,8 +13,8 @@ pub struct NodeOptions {
     pub data_address: String,
     /// Where other nodes reach it. Empty without a service for them.
     pub replica_address: String,
-    /// Where its disks are: each directory in it is a shelf, and its name is only
-    /// for people.
+    /// Where its disks are: each one that is mounted in a directory in it is a shelf, and so are
+    /// the directories `disk1` to `disk99`. The name is only for people.
     pub dir: PathBuf,
     /// Whether to take a directory where nothing is mounted. Shelves are then known
     /// by a UUID in their directory, and not by that of their file system, so that

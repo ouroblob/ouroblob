@@ -249,10 +249,10 @@ impl<M: Meta> Ctl<M> {
     /// directories are gone.
     async fn search(&self) -> Vec<PathBuf> {
         let (listed, nothing) = match list(&self.options.dir).await {
-            Ok(dirs) if dirs.is_empty() => (BTreeSet::new(), Some("it is empty".to_owned())),
+            Ok(dirs) if dirs.is_empty() => (BTreeSet::new(), Some("no disk is mounted in it".to_owned())),
             Ok(dirs) => (dirs.into_iter().filter(|dir| !is_ignored(dir)).collect(), None),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                (BTreeSet::new(), Some(error.to_string()))
+            Err(ouroblob_shelf::Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+                (BTreeSet::new(), Some(source.to_string()))
             }
             Err(error) => {
                 self.note_nothing(Some(error.to_string()), false);

@@ -1,9 +1,11 @@
+#[cfg(not(compio_sim))]
+use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 
 #[cfg(not(compio_sim))]
-use compio::runtime::ResumeUnwind;
+use futures_util::future::join_all;
 use ouroblob_shelf::Error;
 use ouroblob_types::Disk;
 use ouroblob_types::Uuid;
@@ -21,19 +23,32 @@ pub(crate) struct Found {
     pub(crate) serial: String,
 }
 
-/// The paths of all that is in `dir`, without looking at any of it: one may be
-/// where a disk is that hangs.
+/// The paths of the disks in `dir`: of all that is mounted there, and of the directories
+/// `disk1` to `disk99`, also if nothing is mounted. Linux can't list a directory without
+/// making a thread wait for the disk.
 #[cfg(not(compio_sim))]
-pub(crate) async fn list(dir: &Path) -> io::Result<Vec<PathBuf>> {
-    let dir = dir.to_path_buf();
-    let list = move || std::fs::read_dir(dir)?.map(|entry| Ok(entry?.path())).collect();
-    compio::runtime::spawn_blocking(list).await.resume_unwind().expect("nobody cancels it")
+pub(crate) async fn list(dir: &Path) -> Result<Vec<PathBuf>, Error> {
+    let mounted = ouroblob_shelf::FileSystem::mounted_in(dir).await?;
+    let mut found: BTreeSet<_> = mounted.into_iter().map(|name| dir.join(name)).collect();
+    // Never looks at one that is mounted, as its disk may hang
+    let others = (1..=99).map(|number| dir.join(format!("disk{number}")));
+    let others: Vec<_> = others.filter(|path| !found.contains(path)).collect();
+    let looked_at = join_all(others.iter().map(compio::fs::metadata)).await;
+    for (path, metadata) in others.into_iter().zip(looked_at) {
+        match metadata {
+            Ok(_) => _ = found.insert(path),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => return Err(Error::Io { path, source }),
+        }
+    }
+    Ok(found.into_iter().collect())
 }
 
 /// The paths of all that is in `dir`.
 #[cfg(compio_sim)]
-pub(crate) async fn list(dir: &Path) -> io::Result<Vec<PathBuf>> {
-    Ok(compio::fs::read_dir(dir).await?.map(|entry| entry.path()).collect())
+pub(crate) async fn list(dir: &Path) -> Result<Vec<PathBuf>, Error> {
+    let entries = compio::fs::read_dir(dir).await.map_err(|source| Error::Io { path: dir.into(), source })?;
+    Ok(entries.map(|entry| entry.path()).collect())
 }
 
 /// Finds out about the file system of `dir`. If the directory has a UUID of its

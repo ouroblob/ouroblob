@@ -44,4 +44,4 @@ A disk is known by the UUID of its file system, so it may be mounted in another 
 - **Keep Oxia's data.** Oxia knows which disk is which. If its data is lost, so are the objects. Never use a backup of it that is older than the data.
 - **Containers:** pass the folder with `-v /ouroblob:/ouroblob:rslave`, so that the node sees disks that are mounted later.
 
-With `allow_unmounted = true` a folder can stand for a disk, to try things out. It gets a UUID in the file `shelf.uuid`: don't copy that.
+With `allow_unmounted = true` a folder with a name from `disk1` to `disk99` can stand for a disk, to try things out. It gets a UUID in the file `shelf.uuid`: don't copy that.
