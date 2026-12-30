@@ -23,6 +23,8 @@ use futures_util::future::select;
 use futures_util::stream::FuturesUnordered;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
+use rustix::net::Shutdown;
+use rustix::net::shutdown;
 
 use crate::Store;
 use crate::gateway::Gateway;
@@ -113,7 +115,10 @@ pub(crate) async fn run<S: Store>(
             None => tracing::warn!("too many connections: one is closed"),
         }
     }
-    drop(listener);
+    // Closing it isn't enough: the kernel keeps it for a moment, for the last accept
+    if let Err(error) = shutdown(&listener, Shutdown::Both) {
+        tracing::warn!(%error, "can't stop to listen");
+    }
     while let Some(ended) = tasks.next().await {
         log_panic(&ended);
     }
