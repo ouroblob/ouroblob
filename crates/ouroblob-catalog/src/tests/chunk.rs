@@ -10,6 +10,7 @@ use crate::catalog::tests::Store;
 use crate::catalog::tests::chunk;
 use crate::catalog::tests::new_bucket;
 use crate::catalog::tests::object;
+use crate::catalog::tests::soon;
 use crate::upload::tests::complete;
 use crate::upload::tests::read;
 use crate::upload::tests::start;
@@ -83,8 +84,13 @@ pub(crate) async fn test_only_old_parts_that_nobody_has_are_cleaned_up(store: &i
     catalog.part_clean(Duration::from_secs(3600)).await.expect("the store works");
     assert!(is_there().await, "it is too new");
     compio::time::sleep(MIN_AGE).await;
-    let count = catalog.part_clean(MIN_AGE).await.expect("the store works");
-    assert!(count >= 2, "{count}");
+    // The clock of the machine may be set back a little meanwhile
+    let mut count = 0;
+    soon(async || {
+        count += catalog.part_clean(MIN_AGE).await.expect("the store works");
+        count >= 2
+    })
+    .await;
     assert!(!is_there().await);
     assert_eq!(read(&catalog, &bucket, "a").await, Some(vec![chunk(10)]));
     let parts = catalog.part_list(&bucket, "b", started, 0, 10).await.expect("lists them");
