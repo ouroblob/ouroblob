@@ -4,6 +4,7 @@
 #![cfg(compio_sim)]
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use compio_sim::fs::CrashPoint;
 use compio_sim::fs::Disk;
@@ -29,6 +30,8 @@ struct Seen {
     /// The one whose deletion was started, and didn't return.
     deleting: Option<u64>,
     deleted: BTreeSet<u64>,
+    /// Whether the trash may have lost all but its highest one.
+    cleaned: bool,
 }
 
 async fn work(dir: &str, seen: &mut Seen) -> Result<(), Error> {
@@ -47,6 +50,8 @@ async fn work(dir: &str, seen: &mut Seen) -> Result<(), Error> {
             seen.deleted.insert(id.get());
         }
     }
+    seen.cleaned = true;
+    shelf.trash_clean(Duration::ZERO).await?;
     Ok(())
 }
 
@@ -80,7 +85,11 @@ async fn check(dir: &str, shelf: &Shelf, seen: &Seen) {
     let trash = numbers(dir, "trash").await;
     assert_eq!(shelf.stats().await.expect("has some").volumes, volumes.len() as u64);
     assert!(volumes.is_superset(&seen.volumes), "{dir}: {:?} are gone", seen.volumes);
-    assert!(trash.is_superset(&seen.deleted), "{dir}: {:?} are not in the trash", seen.deleted);
+    let kept: BTreeSet<_> = match seen.cleaned {
+        true => seen.deleted.last().copied().into_iter().collect(),
+        false => seen.deleted.clone(),
+    };
+    assert!(trash.is_superset(&kept), "{dir}: {kept:?} are not in the trash");
     assert!(volumes.is_disjoint(&seen.deleted), "{dir}: one of {:?} is back", seen.deleted);
 
     if let Some(number) = seen.deleting {

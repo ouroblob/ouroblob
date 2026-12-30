@@ -161,3 +161,20 @@ async fn test_a_disk_that_fails_while_it_is_full_is_failing() {
     assert!(matches!(result, Err(Error::Io { .. })), "{result:?}");
     assert!(shelf.load().full && shelf.load().failing);
 }
+
+#[compio_sim::test]
+async fn test_a_trash_with_nothing_to_remove_is_not_synced() {
+    let shelf = Shelf::open("/shelf", OPTIONS).await.expect("creates it");
+    for count in [0, 1] {
+        let volume = shelf.volume_create().await.expect("creates one");
+        let id = volume.id();
+        volume.close().await.expect("closes it");
+        shelf.volume_delete(id).await.expect("deletes it");
+        assert_eq!(shelf.trash_clean(Duration::ZERO).await.expect("cleans it"), count);
+        // Only the one with the highest number is left
+        let syncs = OpFilter::any().kinds([DiskOp::Sync]);
+        let before = compio_sim::fs::Disk::current().ops(&syncs);
+        assert_eq!(shelf.trash_clean(Duration::ZERO).await.expect("cleans it"), 0);
+        assert_eq!(compio_sim::fs::Disk::current().ops(&syncs), before);
+    }
+}
