@@ -68,6 +68,19 @@ pub struct Stats {
     pub volumes: u64,
 }
 
+/// What a volume is like now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct VolumeInfo {
+    /// Its id.
+    pub id: VolumeId,
+    /// The length of its file.
+    pub len: u64,
+    /// Whether it is closed: nothing in it is missing, and nothing will follow.
+    /// One that isn't is still written to, or was left by a crash or an error.
+    pub closed: bool,
+}
+
 /// A directory that holds volumes.
 ///
 /// Open it once and clone it to every thread that uses it: the clones are the
@@ -189,6 +202,58 @@ impl Shelf {
         };
         directory::sync(&volumes).await.map_err(Error::io(&volumes))?;
         Ok(volume)
+    }
+
+    /// Opens an existing volume to read it, also while another thread writes to
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// When the shelf has no such volume, or its header is damaged.
+    pub async fn open_volume(&self, id: VolumeId) -> Result<Volume, Error> {
+        let info = &self.0.info;
+        let path = self.0.dir.join(VOLUMES).join(volume_name(id));
+        Volume::open(path, info.id, info.uuid, id).await.map_err(|error| self.no_volume(id, error))
+    }
+
+    /// Returns all volumes, sorted by their id, without those in the trash.
+    ///
+    /// # Errors
+    ///
+    /// When the file system fails.
+    pub async fn volumes(&self) -> Result<Vec<VolumeInfo>, Error> {
+        let dir = self.0.dir.join(VOLUMES);
+        let names = directory::list(&dir).await.map_err(Error::io(&dir))?;
+        let mut numbers: Vec<_> = names.iter().filter_map(|name| volume_number(name)).collect();
+        numbers.sort_unstable();
+        let mut volumes = Vec::with_capacity(numbers.len());
+        for id in numbers.into_iter().map(VolumeId::new) {
+            match self.inspect(id).await {
+                Ok(info) => volumes.push(info),
+                // Deleted in the meantime
+                Err(Error::NoVolume { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(volumes)
+    }
+
+    async fn inspect(&self, id: VolumeId) -> Result<VolumeInfo, Error> {
+        let path = self.0.dir.join(VOLUMES).join(volume_name(id));
+        let (len, closed) =
+            Volume::inspect(&path, self.0.info.uuid, id).await.map_err(|error| self.no_volume(id, error))?;
+        Ok(VolumeInfo { id, len, closed })
+    }
+
+    /// Says that there is no such volume if that is why its file can't be
+    /// opened.
+    fn no_volume(&self, id: VolumeId, error: Error) -> Error {
+        match error {
+            Error::Io { source, .. } if source.kind() == io::ErrorKind::NotFound => {
+                Error::NoVolume { dir: self.0.dir.clone(), id }
+            }
+            error => error,
+        }
     }
 }
 

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
+use ouroblob_types::VolumeId;
 
 /// Why an operation on a shelf failed.
 #[must_use]
@@ -57,6 +58,14 @@ pub enum Error {
         path: PathBuf,
         /// What is wrong with it.
         reason: &'static str,
+    },
+    /// The shelf has no such volume.
+    #[error("{} has no volume {id}", dir.display())]
+    NoVolume {
+        /// The directory of the shelf.
+        dir: PathBuf,
+        /// The volume.
+        id: VolumeId,
     },
     /// No chunk starts at the offset. Either the offset is wrong, or the file
     /// lost what was there.
