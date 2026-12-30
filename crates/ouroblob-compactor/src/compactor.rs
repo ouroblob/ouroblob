@@ -1,6 +1,9 @@
 use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::pin::pin;
 use std::time::Duration;
+use std::time::Instant;
 
 use compio::time::sleep;
 use compio::time::timeout;
@@ -9,6 +12,7 @@ use ouroblob_catalog::Catalog;
 use ouroblob_meta::Claim;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Meta;
+use ouroblob_types::ShelfId;
 
 use crate::CompactorOptions;
 use crate::Error;
@@ -37,6 +41,8 @@ pub struct Compactor<C, M, N> {
     pub(crate) rate: Rate,
     pub(crate) known: KnownVolumes,
     pub(crate) shelves: Shelves,
+    /// When the copies of all chunks were last looked at, and which shelves were gone.
+    pub(crate) walked: RefCell<Option<(Instant, BTreeSet<ShelfId>)>>,
     /// What was done in this round.
     numbers: Cell<Numbers>,
 }
@@ -61,6 +67,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             rate,
             known: KnownVolumes::default(),
             shelves: Shelves::new(options.repair_after),
+            walked: RefCell::default(),
             numbers: Cell::default(),
         })
     }
@@ -75,6 +82,10 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         let view = ClusterView::read(&self.cluster).await?;
         self.shelves.update(&view);
         self.free_all(&view).await;
+        if let Err(error) = self.repair_all(&view).await {
+            self.note_problem();
+            tracing::warn!(%error, "can't look at the copies of all chunks");
+        }
         Ok(self.numbers.get())
     }
 
