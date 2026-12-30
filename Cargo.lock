@@ -997,6 +997,7 @@ dependencies = [
 name = "ouroblob-node"
 version = "0.0.1"
 dependencies = [
+ "compio",
  "compio-dst",
  "compio-sim",
  "ouroblob-meta",

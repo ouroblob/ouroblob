@@ -1,11 +1,14 @@
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 use ouroblob_meta::AUTO_REGISTER_SHELVES;
+use ouroblob_meta::Claim;
 use ouroblob_meta::Meta;
 use ouroblob_meta::NewShelf;
 use ouroblob_meta::NodeRecord;
@@ -24,6 +27,9 @@ use crate::probe::probe;
 use crate::stats::has_room;
 use crate::stats::measure;
 
+/// How often to look whether the claims are still there.
+const CLAIM_EVERY: Duration = Duration::from_secs(10);
+
 /// Controls the shelves of a node: opens them, decides where new volumes go, and
 /// keeps the cluster informed.
 ///
@@ -36,6 +42,8 @@ pub struct Ctl<M> {
     started_ms: u64,
     /// One for each shelf of the options. Never borrowed across an await.
     slots: RefCell<Vec<Slot>>,
+    /// Whether the cluster state could not be reached the last time.
+    away: Cell<bool>,
 }
 
 /// The place of a shelf, whether it could be opened or not.
@@ -76,7 +84,7 @@ impl<M: Meta> Ctl<M> {
             Slot { uuid: None, shelf: Err(Arc::new(error)) }
         };
         let slots = RefCell::new(options.shelves.iter().map(slot).collect());
-        let ctl = Self { meta, options, started_ms, slots };
+        let ctl = Self { meta, options, started_ms, slots, away: Cell::new(false) };
         ctl.meta.claim_node(ctl.options.id, ctl.record()).await?;
         ctl.meta.init().await?;
         for index in 0..ctl.options.shelves.len() {
@@ -85,10 +93,54 @@ impl<M: Meta> Ctl<M> {
         Ok(ctl)
     }
 
+    /// Keeps the claims, for as long as the node runs. It goes on when the cluster
+    /// state can't be reached, and claims everything again once it can be.
+    ///
+    /// Returns why the node has to stop: another process has taken its id.
+    pub async fn run(&self) -> Error {
+        loop {
+            compio::time::sleep(CLAIM_EVERY).await;
+            match self.claim_again().await {
+                Ok(()) if self.away.take() => tracing::info!("reached the cluster state again"),
+                Ok(()) => {}
+                Err(error @ ouroblob_meta::Error::NodeClaimed { .. }) => return error.into(),
+                Err(error) if !self.away.replace(true) => {
+                    tracing::warn!(%error, "can't reach the cluster state, and go on without it");
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    /// Claims the node and its shelves again. This only reads, unless a claim was
+    /// lost: the store drops them if it doesn't hear from a process for a while.
+    async fn claim_again(&self) -> Result<(), ouroblob_meta::Error> {
+        let node = self.options.id;
+        if self.meta.claim_node(node, self.record()).await? == Claim::New {
+            tracing::warn!("claimed the node again");
+        }
+        for index in 0..self.options.shelves.len() {
+            let Some(shelf) = self.shelf(index).map(|shelf| shelf.info().id) else { continue };
+            match self.meta.claim_shelf(shelf, node).await {
+                Ok(Claim::New) => tracing::warn!(%shelf, "claimed the shelf again"),
+                Ok(Claim::Kept) => {}
+                Err(error @ ouroblob_meta::Error::ShelfClaimed { .. }) => {
+                    self.note(index, Err(error.into()));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns a shelf, if it can be used.
+    fn shelf(&self, index: usize) -> Option<Shelf> {
+        Some(self.slots.borrow()[index].shelf.as_ref().ok()?.shelf.clone())
+    }
+
     /// Returns the shelves that can be used.
     pub fn shelves(&self) -> Vec<Shelf> {
-        let slots = self.slots.borrow();
-        slots.iter().filter_map(|slot| Some(slot.shelf.as_ref().ok()?.shelf.clone())).collect()
+        (0..self.options.shelves.len()).filter_map(|index| self.shelf(index)).collect()
     }
 
     /// Returns the directories of the shelves that can't be used, and why.
@@ -132,12 +184,17 @@ impl<M: Meta> Ctl<M> {
             Ok(found) => self.open_found(options, found).await,
             Err(error) => Err(error),
         };
-        let dir = options.dir.display();
-        match &opened {
+        self.note(index, opened);
+    }
+
+    /// Notes whether a shelf can be used from now on.
+    fn note(&self, index: usize, shelf: Result<Open, Error>) {
+        let dir = self.options.shelves[index].dir.display();
+        match &shelf {
             Ok(open) => tracing::info!(%dir, shelf = %open.shelf.info().id, "opened the shelf"),
             Err(error) => tracing::error!(%dir, %error, "can't use the shelf"),
         }
-        self.slots.borrow_mut()[index].shelf = opened.map_err(Arc::new);
+        self.slots.borrow_mut()[index].shelf = shelf.map_err(Arc::new);
     }
 
     /// Finds the file system of a shelf, which no other shelf may be on.

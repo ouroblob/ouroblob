@@ -18,9 +18,12 @@ ouroblob-types.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
+[target.'cfg(not(compio_sim))'.dependencies]
+compio = { workspace = true, features = ["time"] }
+
 [target.'cfg(compio_sim)'.dependencies]
-compio-dst.workspace = true
+compio-dst = { workspace = true, features = ["time"] }
 
 [target.'cfg(compio_sim)'.dev-dependencies]
-compio-dst = { workspace = true, features = ["macros", "time"] }
+compio-dst = { workspace = true, features = ["macros"] }
 compio-sim.workspace = true
