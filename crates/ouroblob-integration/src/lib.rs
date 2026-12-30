@@ -1,6 +1,8 @@
 //! What the simulated tests of ouroblob in `tests/` share: `just sim-test`.
 
 #[cfg(compio_sim)]
+mod faulty_meta;
+#[cfg(compio_sim)]
 mod node;
 #[cfg(compio_sim)]
 mod node_process;
@@ -17,6 +19,8 @@ mod scene_writer;
 #[cfg(compio_sim)]
 mod synced;
 
+#[cfg(compio_sim)]
+pub use faulty_meta::FaultyMeta;
 #[cfg(compio_sim)]
 pub use node::node_options;
 #[cfg(compio_sim)]
