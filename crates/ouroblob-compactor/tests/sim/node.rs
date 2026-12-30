@@ -73,7 +73,8 @@ impl Node {
         let options = ShelfOptions { id, uuid, disk: Disk::Ssd, create: true };
         let shelf = Shelf::open(self.dir(), options).await.expect("opens it");
         let session = self.store.connect();
-        let record = NodeRecord { data_address: self.id.to_string(), ..NodeRecord::default() };
+        let (data_address, replica_address) = (self.id.to_string(), self.id.to_string());
+        let record = NodeRecord { data_address, replica_address, ..NodeRecord::default() };
         session.node_claim(self.id, record).await.expect("is free");
         session.shelf_claim(id, self.id).await.expect("is free");
         let ssd =

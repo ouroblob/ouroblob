@@ -13,6 +13,7 @@ use ouroblob_catalog::ChunkOwner;
 use ouroblob_catalog::GroupVolume;
 use ouroblob_group::Scheme;
 use ouroblob_meta::Cluster;
+use ouroblob_meta::Node;
 use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
 use ouroblob_types::Stopwatch;
@@ -173,9 +174,12 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
 /// Returns a node for each volume of a group, all of them different, if there are enough
 /// with room.
 fn pick_places(view: &ClusterView, scheme: Scheme) -> Option<Vec<NodeId>> {
+    // A node that others can't reach takes no whole volumes
+    let is_reached = |node: &&Node| !node.record.replica_address.is_empty();
+    let nodes: Vec<_> = view.nodes.iter().filter(is_reached).cloned().collect();
     let mut places = Vec::new();
     while places.len() < scheme.volumes() {
-        places.push(node_pick(&view.nodes, &places, None)?);
+        places.push(node_pick(&nodes, &places, None)?);
     }
     Some(places)
 }
