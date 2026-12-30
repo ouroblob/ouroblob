@@ -70,6 +70,7 @@ spec:
                 fieldRef: {fieldPath: "metadata.labels['apps.kubernetes.io/pod-index']"}
           ports:
             - {name: data, containerPort: 7000}
+            - {name: internal, containerPort: 7001}
           # It listens once it has its id. There is no check that restarts it: it ends by
           # itself if it can not go on, and waits if Oxia is away
           readinessProbe:

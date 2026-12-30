@@ -4,10 +4,15 @@
 {{- if contains "ouroblob" $release }}{{ $release }}{{ else }}{{ $release }}-ouroblob{{ end }}-{{ .part }}
 {{- end }}
 
+{{/* The labels that all pods of the release have. They never change. */}}
+{{- define "ouroblob.releaseSelector" -}}
+app.kubernetes.io/name: ouroblob
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
 {{/* The labels that a part is found by. They never change. */}}
 {{- define "ouroblob.selector" -}}
-app.kubernetes.io/name: ouroblob
-app.kubernetes.io/instance: {{ .root.Release.Name }}
+{{ include "ouroblob.releaseSelector" .root }}
 app.kubernetes.io/component: {{ .part }}
 {{- end }}
 
@@ -55,9 +60,13 @@ index = ${POD_INDEX}
 zone = {{ .Values.node.zone | quote }}
 allow_unmounted = {{ .Values.node.allowUnmounted }}
 
+{{- $host := printf "${POD_NAME}.%s.%s.svc" (include "ouroblob.name" (dict "root" . "part" "node")) .Release.Namespace }}
+
 [server]
 listen = "0.0.0.0:7000"
-advertise = "${POD_NAME}.{{ include "ouroblob.name" (dict "root" . "part" "node") }}.{{ .Release.Namespace }}.svc:7000"
+advertise = "{{ $host }}:7000"
+internal_listen = "0.0.0.0:7001"
+internal_advertise = "{{ $host }}:7001"
 
 {{ include "ouroblob.oxiaConfig" . }}
 {{- end }}
