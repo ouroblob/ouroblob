@@ -301,7 +301,13 @@ impl<S: Store> Gateway<S> {
         let is_new = query.get("list-type") == Some("2");
         let token = query.get("continuation-token").filter(|_| is_new);
         let start_after = match token {
-            Some(token) => Some(Cow::from(decode_token(token)?)),
+            Some(token) => {
+                // It is where another page has ended
+                let after =
+                    BASE64_STANDARD.decode(token).ok().and_then(|token| String::from_utf8(token).ok());
+                let wrong = || S3Error::invalid_argument("The continuation token is not valid.");
+                Some(Cow::from(after.ok_or_else(wrong)?))
+            }
             None => query.get(if is_new { "start-after" } else { "marker" }).map(Cow::from),
         };
         let list = self.list_page(bucket, &options, start_after.as_deref()).await?;
@@ -383,12 +389,6 @@ impl<S: Store> Gateway<S> {
     }
 }
 
-/// Reads where a page starts from a token that another page gave.
-fn decode_token(token: &str) -> Result<String, S3Error> {
-    let start_after = BASE64_STANDARD.decode(token).ok().and_then(|token| String::from_utf8(token).ok());
-    start_after.ok_or_else(|| S3Error::invalid_argument("The continuation token is not valid."))
-}
-
 impl<S: Store> Gateway<S> {
     /// Lists the uploads of a bucket that aren't complete.
     pub(crate) async fn list_uploads(&self, bucket: &str, query: &Query) -> Result<Answer, S3Error> {
@@ -450,9 +450,17 @@ impl<S: Store> Gateway<S> {
             return Err(malformed("One request deletes from 1 to 1000 objects, each with a key."));
         }
         self.store.bucket_get(bucket).await?;
-        let deletions =
-            stream::iter(&objects).map(|object| self.delete_one(bucket, object)).buffered(AT_ONCE);
-        let results: Vec<_> = deletions.collect().await;
+        let deletions = stream::iter(&objects).map(async |object: &ObjectToDelete| {
+            if object.version_id.as_ref().is_some_and(|version| version != "null") {
+                return Err(S3Error::new(Code::NoSuchVersion, "The version does not exist."));
+            }
+            if object.last_modified_time.is_some() || object.size.is_some() {
+                return Err(S3Error::not_implemented("This condition of a delete"));
+            }
+            check_name(&object.key)?;
+            self.delete_if(bucket, &object.key, object.etag.as_deref()).await
+        });
+        let results: Vec<_> = deletions.buffered(AT_ONCE).collect().await;
         Ok(answer::xml(Xml::document("DeleteResult", |xml| {
             for (ObjectToDelete { key, .. }, result) in objects.iter().zip(&results) {
                 match result {
@@ -466,17 +474,6 @@ impl<S: Store> Gateway<S> {
                 }
             }
         })))
-    }
-
-    async fn delete_one(&self, bucket: &str, object: &ObjectToDelete) -> Result<(), S3Error> {
-        if object.version_id.as_ref().is_some_and(|version| version != "null") {
-            return Err(S3Error::new(Code::NoSuchVersion, "The version does not exist."));
-        }
-        if object.last_modified_time.is_some() || object.size.is_some() {
-            return Err(S3Error::not_implemented("This condition of a delete"));
-        }
-        check_name(&object.key)?;
-        self.delete_if(bucket, &object.key, object.etag.as_deref()).await
     }
 }
 
