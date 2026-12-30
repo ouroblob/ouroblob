@@ -71,7 +71,7 @@ fn test_after_a_crash_a_node_is_refused_until_its_session_has_ended() {
     let mut refused = 0;
     loop {
         let mut node = start(2, "");
-        let line = node.wait_for("node");
+        let line = node.wait_for("runs");
         if line.contains("the node runs") {
             break;
         }

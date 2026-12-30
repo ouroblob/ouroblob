@@ -58,9 +58,8 @@ impl Cluster {
     /// Starts with empty disks, of which a node has already used one.
     async fn new() -> Self {
         Disk::current().boot(&DiskImage::default());
-        for (dir, uuid) in DISKS {
-            plug(dir, uuid, Ssd).await.expect("the disk works");
-        }
+        let plug = async |(dir, uuid)| plug(dir, uuid, Ssd).await.expect("the disk works");
+        plug(DISKS[1]).await;
         let mut cluster = Self { store: MemoryStore::new(), ids: BTreeMap::new(), chunks: Vec::new() };
         let meta = cluster.connect();
         let ctl = Ctl::start(meta.clone(), node_options(1, &[DISKS[1].0])).await.expect("starts");
@@ -68,6 +67,8 @@ impl Cluster {
         cluster.note_ids().await;
         assert_eq!(cluster.ids.len(), 1);
         meta.end_session();
+        plug(DISKS[0]).await;
+        plug(DISKS[2]).await;
         cluster
     }
 
