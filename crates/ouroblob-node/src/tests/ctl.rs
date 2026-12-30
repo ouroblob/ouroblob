@@ -21,24 +21,58 @@ const MEASURED: Duration = Duration::from_secs(31);
 const EIO: i32 = 5;
 const ENOSPC: i32 = 28;
 
-/// Puts the disk with that UUID at `/disk<number>`.
-async fn plug_as(number: u32, uuid: u128) {
-    let content = Uuid::from_u128(uuid).to_string();
-    compio::fs::write(format!("/disk{number}.uuid"), content).await.0.expect("writes it");
+fn dir(number: u32) -> PathBuf {
+    format!("/ouroblob/disk{number}").into()
 }
 
-/// Puts a disk at `/disk<number>` whose kind is said to be that.
-async fn plug_kind(number: u32, kind: &str) {
-    let content = format!("{} {kind}", Uuid::from_u128(number.into()));
-    compio::fs::write(format!("/disk{number}.uuid"), content).await.0.expect("writes it");
+/// Puts the disk with that UUID at `/ouroblob/disk<number>`, with what it had when
+/// it was unplugged.
+async fn plug_as(number: u32, uuid: u128) {
+    plug_disk(number, uuid, "").await;
+}
+
+/// Like [`plug_as`], for a disk whose kind is said to be that.
+async fn plug_disk(number: u32, uuid: u128, kind: &str) {
+    let (dir, uuid) = (dir(number), Uuid::from_u128(uuid));
+    unplug(number).await;
+    let away = format!("/unplugged/{uuid}");
+    match compio::fs::metadata(&away).await {
+        Ok(_) => compio::fs::rename(away, &dir).await.expect("moves it"),
+        Err(_) => compio::fs::create_dir(&dir).await.expect("creates it"),
+    }
+    let content = format!("{uuid} {kind}");
+    compio::fs::write(dir.with_extension("uuid"), content).await.0.expect("writes it");
+}
+
+/// Takes away the disk at `/ouroblob/disk<number>` if there is one, and its
+/// directory.
+async fn unplug(number: u32) {
+    for parent in ["/ouroblob", "/unplugged"] {
+        compio::fs::create_dir_all(parent).await.expect("creates it");
+    }
+    let (dir, told) = (dir(number), dir(number).with_extension("uuid"));
+    if let Ok(text) = compio::fs::read(&told).await {
+        let text = String::from_utf8(text).expect("a UUID");
+        let uuid = text.split_whitespace().next().expect("a UUID");
+        compio::fs::rename(dir, format!("/unplugged/{uuid}")).await.expect("moves it");
+        compio::fs::remove_file(told).await.expect("removes it");
+    }
+}
+
+/// Empties the disk at `/ouroblob/disk<number>`.
+async fn wipe(number: u32) {
+    let old = format!("/old{}", compio_sim::rand::below(u64::MAX));
+    compio::fs::rename(dir(number), old).await.expect("moves what it had");
+    compio::fs::create_dir(dir(number)).await.expect("creates it");
+}
+
+/// Whether nothing is on the disk at `/ouroblob/disk<number>`.
+async fn is_empty(number: u32) -> bool {
+    compio::fs::read_dir(dir(number)).await.expect("lists it").next().is_none()
 }
 
 async fn plug(number: u32) {
     plug_as(number, number.into()).await;
-}
-
-fn shelf(number: u32) -> PathBuf {
-    format!("/disk{number}").into()
 }
 
 /// The one that has all directories of a test.
@@ -47,7 +81,7 @@ fn simulated_disk() -> compio_sim::fs::Disk {
 }
 
 fn options(disks: &[u32]) -> NodeOptions {
-    NodeOptions { id: NODE, zone: "a".into(), shelves: disks.iter().copied().map(shelf).collect() }
+    NodeOptions { id: NODE, zone: "a".into(), shelves: disks.iter().copied().map(dir).collect() }
 }
 
 /// Starts a process that has these disks. It ends with its session.
@@ -98,9 +132,7 @@ async fn test_a_disk_keeps_its_id_wherever_it_is() {
     meta.end_session();
 
     // Somebody swaps the disks
-    for (from, to) in [("/disk1", "/disk3"), ("/disk2", "/disk1"), ("/disk3", "/disk2")] {
-        compio::fs::rename(from, to).await.expect("moves it");
-    }
+    unplug(2).await;
     plug_as(1, 2).await;
     plug_as(2, 1).await;
     let (_, ctl) = start(&store, &[1, 2]).await;
@@ -149,7 +181,7 @@ async fn test_a_disk_that_is_missing_doesnt_stop_the_others() {
     let (_, ctl) = start(&store, &[1, 2]).await;
     assert_eq!(ids(&ctl), [1]);
     let (dir, error) = only_problem(&ctl);
-    assert_eq!(dir, PathBuf::from("/disk1"));
+    assert_eq!(dir, PathBuf::from("/ouroblob/disk1"));
     assert!(matches!(*error, Error::Shelf(ouroblob_shelf::Error::Io { .. })), "{error}");
 }
 
@@ -167,7 +199,7 @@ async fn test_a_disk_that_another_node_has_is_refused() {
     let store = MemoryStore::new();
     plug(1).await;
     let _first = start(&store, &[1]).await;
-    let error = refused(&store, shelf(1)).await;
+    let error = refused(&store, dir(1)).await;
     let Error::Meta(ouroblob_meta::Error::ShelfClaimed { node, .. }) = *error else { panic!("{error}") };
     assert_eq!(node, NODE);
 }
@@ -181,7 +213,7 @@ async fn test_only_the_first_of_two_directories_on_one_disk_is_used() {
     assert_eq!(ids(&ctl), [1]);
     let (dir, error) = only_problem(&ctl);
     let Error::SameDisk { other, .. } = &*error else { panic!("{error}") };
-    assert_eq!((dir, other), (PathBuf::from("/disk2"), &PathBuf::from("/disk1")));
+    assert_eq!((dir, other), (PathBuf::from("/ouroblob/disk2"), &PathBuf::from("/ouroblob/disk1")));
 }
 
 #[compio_sim::test]
@@ -190,10 +222,10 @@ async fn test_an_unknown_disk_is_left_alone_if_the_cluster_says_so() {
     plug(1).await;
     let meta = store.connect();
     meta.set_setting(AUTO_REGISTER_SHELVES, false).await.expect("sets it");
-    let error = refused(&store, shelf(1)).await;
+    let error = refused(&store, dir(1)).await;
     assert!(matches!(*error, Error::NotRegistered { uuid, .. } if uuid == Uuid::from_u128(1)), "{error}");
     assert_eq!(meta.find_shelf(Uuid::from_u128(1)).await.expect("reads it"), None);
-    assert!(compio::fs::metadata("/disk1").await.is_err(), "nothing is created");
+    assert!(is_empty(1).await, "nothing is created");
 }
 
 #[compio_sim::test]
@@ -205,7 +237,7 @@ async fn test_a_removed_disk_is_refused() {
     meta.set_shelf_state(Uuid::from_u128(1), ShelfState::Active, ShelfState::Removed)
         .await
         .expect("removes it");
-    let error = refused(&store, shelf(1)).await;
+    let error = refused(&store, dir(1)).await;
     assert!(matches!(*error, Error::Removed { shelf } if shelf.get() == 1), "{error}");
 }
 
@@ -215,8 +247,8 @@ async fn test_a_disk_that_lost_its_data_is_refused() {
     plug(1).await;
     let (meta, _) = start(&store, &[1]).await;
     meta.end_session();
-    compio::fs::rename("/disk1", "/elsewhere").await.expect("moves it");
-    let error = refused(&store, shelf(1)).await;
+    wipe(1).await;
+    let error = refused(&store, dir(1)).await;
     assert!(matches!(*error, Error::Shelf(ouroblob_shelf::Error::Missing { .. })), "{error}");
 }
 
@@ -231,9 +263,9 @@ async fn test_a_disk_with_data_of_another_cluster_is_refused() {
     }
     drop(ctl);
     // Each gets the id 1 now, which only the first one had before
-    let error = refused(&MemoryStore::new(), shelf(1)).await;
+    let error = refused(&MemoryStore::new(), dir(1)).await;
     assert!(matches!(*error, Error::Foreign { .. }), "{error}");
-    let error = refused(&MemoryStore::new(), shelf(2)).await;
+    let error = refused(&MemoryStore::new(), dir(2)).await;
     assert!(matches!(*error, Error::Shelf(ouroblob_shelf::Error::Mismatch { .. })), "{error}");
 }
 
@@ -293,7 +325,7 @@ async fn test_a_volume_goes_where_the_others_leave_room_for_it() {
 #[compio_sim::test]
 async fn test_a_volume_needs_the_right_kind_of_disk() {
     plug(1).await;
-    plug_kind(2, "hdd").await;
+    plug_disk(2, 2, "hdd").await;
     let ctl = start(&MemoryStore::new(), &[1, 2]).await.1;
     let mut reserved = Vec::new();
     assert_eq!(reserve(&ctl, &mut reserved, 3), [1, 1, 1]);
@@ -306,7 +338,7 @@ async fn test_a_disk_keeps_the_kind_it_was_registered_with() {
     plug(1).await;
     // The last one says nothing that makes sense
     for kind in ["", "hdd", "tape"] {
-        plug_kind(1, kind).await;
+        plug_disk(1, 1, kind).await;
         let (meta, ctl) = start(&store, &[1]).await;
         assert_eq!(reserve(&ctl, &mut Vec::new(), 1), [1], "{kind:?}");
         assert_no_shelf(&ctl, Disk::Hdd);
@@ -317,16 +349,16 @@ async fn test_a_disk_keeps_the_kind_it_was_registered_with() {
 #[compio_sim::test]
 async fn test_a_new_disk_is_refused_while_nobody_knows_its_kind() {
     let store = MemoryStore::new();
-    plug_kind(1, "tape").await;
+    plug_disk(1, 1, "tape").await;
     let process = run_as_it_is(&store, &[1]).await;
     let (_, error) = only_problem(&process.ctl);
     assert!(matches!(*error, Error::Shelf(ouroblob_shelf::Error::UnknownDisk { .. })), "{error}");
     sleep(SOON).await;
     assert_eq!(process.meta.find_shelf(Uuid::from_u128(1)).await.expect("reads it"), None);
-    assert!(compio::fs::metadata("/disk1").await.is_err(), "nothing is created");
+    assert!(is_empty(1).await, "nothing is created");
     assert_eq!(store.node_stats(NODE), Some(NodeStats::default()));
 
-    plug_kind(1, "hdd").await;
+    plug_disk(1, 1, "hdd").await;
     sleep(SOON * 2).await;
     assert_eq!(ids(&process.ctl), [1]);
     assert_eq!(store.node_stats(NODE).expect("was reported").hdd.writable, 1);
@@ -496,7 +528,7 @@ async fn test_a_shelf_that_cant_create_files_gets_no_volumes_until_it_can() {
     let process = run(&MemoryStore::new(), &[1, 2]).await;
     let shelf = process.ctl.shelves().remove(0);
     let next_file_fails = |errno| {
-        simulated_disk().fail_at(1, errno, OpFilter::any().under("/disk1").kinds([DiskOp::Open]));
+        simulated_disk().fail_at(1, errno, OpFilter::any().under("/ouroblob/disk1").kinds([DiskOp::Open]));
     };
     next_file_fails(ENOSPC);
     assert!(shelf.new_volume().await.is_err(), "it is full");
@@ -540,7 +572,7 @@ async fn test_a_slow_disk_holds_up_neither_the_others_nor_the_claims() {
     plug(3).await;
     // The second one is slow while it is tried again, the first one while it is measured
     let process = run_as_it_is(&store, &[1, 2, 3]).await;
-    for dir in ["/disk1", "/disk2.uuid"] {
+    for dir in ["/ouroblob/disk1", "/ouroblob/disk2.uuid"] {
         simulated_disk().pause_at(1, Duration::from_secs(600), OpFilter::any().under(dir));
     }
     sleep(MEASURED).await;
@@ -577,7 +609,7 @@ async fn test_a_node_tells_how_much_room_it_has() {
         DiskStats { shelves: 2, writable: 2, total_bytes: 2 * empty, free_bytes: 2 * empty }
     );
 
-    simulated_disk().fail_at(1, EIO, OpFilter::any().under("/disk1"));
+    simulated_disk().fail_at(1, EIO, OpFilter::any().under("/ouroblob/disk1"));
     assert!(process.ctl.shelves()[0].new_volume().await.is_err(), "the disk fails");
     sleep(MEASURED + SOON).await;
     assert_reported(&store, 1, ShelfStatus::Failing, empty);
@@ -624,7 +656,7 @@ async fn test_everything_is_reported_again_after_a_claim_was_lost() {
 async fn test_a_disk_that_hangs_gets_no_volumes_until_it_answers() {
     let store = MemoryStore::new();
     let process = run(&store, &[1, 2]).await;
-    simulated_disk().pause_at(1, Duration::from_secs(100), OpFilter::any().under("/disk1"));
+    simulated_disk().pause_at(1, Duration::from_secs(100), OpFilter::any().under("/ouroblob/disk1"));
     sleep(MEASURED + PATIENCE).await;
     assert_reported(&store, 1, ShelfStatus::Failing, 1 << 40);
     let mut reserved = Vec::new();
@@ -638,7 +670,7 @@ async fn test_a_disk_that_hangs_gets_no_volumes_until_it_answers() {
     assert_eq!(reserve(&process.ctl, &mut reserved, 1), [1]);
 }
 
-/// Changes the state of the shelf on `/disk1`, and waits until its node must know.
+/// Changes the state of the shelf on `/ouroblob/disk1`, and waits until its node must know.
 async fn change_state(process: &Process, from: ShelfState, to: ShelfState) {
     process.meta.set_shelf_state(Uuid::from_u128(1), from, to).await.expect("changes it");
     sleep(MEASURED + SOON).await;
@@ -677,13 +709,13 @@ async fn test_a_running_node_lets_go_of_a_shelf_that_was_removed() {
     let process = run(&store, &[1, 2]).await;
     for hangs in [false, true] {
         if hangs {
-            simulated_disk().pause_at(1, Duration::from_secs(600), OpFilter::any().under("/disk1"));
+            simulated_disk().pause_at(1, Duration::from_secs(600), OpFilter::any().under("/ouroblob/disk1"));
             sleep(MEASURED).await;
         }
         change_state(&process, ShelfState::Active, ShelfState::Removed).await;
         assert_eq!((ids(&process.ctl), writable(&store)), (vec![2], 1));
         let (dir, error) = only_problem(&process.ctl);
-        assert_eq!(dir, PathBuf::from("/disk1"));
+        assert_eq!(dir, PathBuf::from("/ouroblob/disk1"));
         assert!(matches!(*error, Error::Removed { shelf } if shelf.get() == 1), "{error}");
         if !hangs {
             change_state(&process, ShelfState::Removed, ShelfState::Active).await;
@@ -719,7 +751,7 @@ async fn test_a_disk_that_failed_gets_no_volumes_when_its_shelf_comes_back() {
     for only_measured in [false, true] {
         let store = MemoryStore::new();
         let process = run(&store, &[1, 2]).await;
-        simulated_disk().fail_at(1, EIO, OpFilter::any().under("/disk1"));
+        simulated_disk().fail_at(1, EIO, OpFilter::any().under("/ouroblob/disk1"));
         if only_measured {
             sleep(MEASURED).await;
         } else {
@@ -732,14 +764,14 @@ async fn test_a_disk_that_failed_gets_no_volumes_when_its_shelf_comes_back() {
 
         // Another disk in its place is fine
         let _other = take(&store, &process).await;
-        compio::fs::rename("/disk1", format!("/old{only_measured}")).await.expect("moves it");
         plug_as(1, 9).await;
         sleep(MEASURED).await;
         assert_eq!(ids(&process.ctl), [3, 2]);
         assert_eq!(reserve(&process.ctl, &mut Vec::new(), 1), [3]);
         process.task.cancel().await;
-        for dir in ["/disk1", "/disk2"] {
-            compio::fs::rename(dir, format!("{dir}{only_measured}")).await.expect("moves it");
+        plug(1).await;
+        for number in [1, 2] {
+            wipe(number).await;
         }
     }
 }
@@ -756,7 +788,7 @@ async fn test_a_disk_that_fails_after_its_shelf_was_taken_gets_no_volumes_later(
     assert_eq!(ids(&process.ctl), [2]);
     let error = only_problem(&process.ctl).1;
     assert!(matches!(*error, Error::Shelf(ouroblob_shelf::Error::Locked { .. })), "{error}");
-    simulated_disk().fail_at(1, EIO, OpFilter::any().under("/disk1"));
+    simulated_disk().fail_at(1, EIO, OpFilter::any().under("/ouroblob/disk1"));
     assert!(volume.close().await.is_err(), "the disk fails");
     sleep(SOON).await;
     assert_failing(&store, &process).await;
@@ -765,7 +797,7 @@ async fn test_a_disk_that_fails_after_its_shelf_was_taken_gets_no_volumes_later(
 #[compio_sim::test]
 async fn test_a_disk_that_fails_while_its_shelf_is_opened_gets_no_volumes() {
     let store = MemoryStore::new();
-    simulated_disk().fail_at(1, EIO, OpFilter::any().under("/disk1/probe"));
+    simulated_disk().fail_at(1, EIO, OpFilter::any().under("/ouroblob/disk1/probe"));
     let process = run(&store, &[1, 2]).await;
     assert_eq!(ids(&process.ctl).len(), 1);
     sleep(SOON).await;
@@ -776,13 +808,13 @@ async fn test_a_disk_that_fails_while_its_shelf_is_opened_gets_no_volumes() {
 async fn test_a_disk_that_hangs_at_the_start_doesnt_hold_up_the_others() {
     let store = MemoryStore::new();
     let hang = Duration::from_secs(300);
-    simulated_disk().pause_at(1, hang, OpFilter::any().under("/disk1.uuid").kinds([DiskOp::Read]));
+    simulated_disk().pause_at(1, hang, OpFilter::any().under("/ouroblob/disk1.uuid").kinds([DiskOp::Read]));
     let before = compio::time::Instant::now();
     let process = run(&store, &[1, 2]).await;
     assert!(before.elapsed() < PATIENCE * 2);
     assert_eq!(process.ctl.shelves()[0].info().uuid, Uuid::from_u128(2));
     let (dir, error) = only_problem(&process.ctl);
-    assert_eq!(dir, PathBuf::from("/disk1"));
+    assert_eq!(dir, PathBuf::from("/ouroblob/disk1"));
     assert!(matches!(*error, Error::NotOpen { .. }), "{error}");
     sleep(SOON).await;
     assert_eq!(process.ctl.shelves().len(), 2);
