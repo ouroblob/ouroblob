@@ -1,0 +1,115 @@
+//! Nodes in several zones, of which one can be lost.
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use compio::time::sleep;
+use ouroblob_catalog::GroupRecord;
+use ouroblob_compactor::CompactorOptions;
+
+use crate::group::groups;
+use crate::group::rounds;
+use crate::node::Node;
+use crate::scene::SECOND;
+use crate::scene::Scene;
+use crate::scene::options;
+
+const THREE: [&str; 9] = ["a", "b", "c", "a", "b", "c", "a", "b", "a"];
+
+/// Returns a scene with old objects.
+async fn old_objects(zones: &[&str], objects: u32) -> Rc<Scene> {
+    let scene = Scene::in_zones(zones).await;
+    write_old(&scene, "", objects).await;
+    scene
+}
+
+/// Writes more objects, and waits until they are old.
+async fn write_old(scene: &Scene, prefix: &str, objects: u32) {
+    for index in 0..objects {
+        scene.put(&format!("{prefix}{index}"), Duration::ZERO).await;
+    }
+    for node in scene.nodes() {
+        node.close().await;
+    }
+    sleep(61 * SECOND).await;
+}
+
+fn nodes_in<'a>(scene: &'a Scene, zone: &'a str) -> impl Iterator<Item = &'a Node> {
+    scene.nodes().iter().filter(move |node| *node.zone.borrow() == zone)
+}
+
+/// Ends all nodes of a zone.
+fn zone_kill(scene: &Scene, zone: &str) {
+    for node in nodes_in(scene, zone) {
+        node.kill();
+        node.end_session();
+    }
+}
+
+async fn zone_start(scene: &Scene, zone: &str) {
+    for node in nodes_in(scene, zone) {
+        node.start().await;
+    }
+}
+
+/// Returns the most volumes of a group that are in the same zone.
+fn most_in_zone(scene: &Scene, group: &GroupRecord) -> usize {
+    let zone = |shelf| {
+        let node = scene.nodes().iter().find(|node| node.shelf_id() == shelf).expect("there is one");
+        node.zone.borrow().clone()
+    };
+    let zones: Vec<_> = group.volumes().map(|volume| zone(volume.shelf)).collect();
+    zones.iter().map(|zone| zones.iter().filter(|other| *other == zone).count()).max().expect("it has some")
+}
+
+/// Reads everything while each of the zones is gone, one after the other.
+async fn check_without_each(scene: &Scene, zones: &[&str], objects: impl Iterator<Item = String> + Clone) {
+    for zone in zones {
+        nodes_in(scene, zone).for_each(Node::kill);
+        for name in objects.clone() {
+            scene.read_once(&name, Duration::ZERO).await;
+        }
+        zone_start(scene, zone).await;
+    }
+}
+
+#[compio_sim::test]
+async fn test_no_zone_has_more_volumes_of_a_group_than_can_be_lost() {
+    let scene = old_objects(&THREE, 60).await;
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    rounds(&compactor, 150).await;
+    let made = groups(&scene).await;
+    assert!(!made.is_empty());
+    assert!(made.iter().all(|group| most_in_zone(&scene, group) == 2), "{made:?}");
+    scene.check(3).await;
+    check_without_each(&scene, &["a", "b", "c"], (0..60).map(|index| index.to_string())).await;
+}
+
+#[compio_sim::test]
+async fn test_two_zones_share_a_group_evenly() {
+    let scene = old_objects(&["a", "a", "a", "a", "a", "b", "b", "b"], 60).await;
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    rounds(&compactor, 150).await;
+    let made = groups(&scene).await;
+    assert!(!made.is_empty());
+    assert!(made.iter().all(|group| most_in_zone(&scene, group) == 3), "{made:?}");
+}
+
+#[compio_sim::test]
+async fn test_new_groups_wait_for_a_zone_that_is_away() {
+    let scene = old_objects(&THREE, 60).await;
+    // Nobody expects it back after a day, which is what this is here
+    let (_, compactor) = scene.compactor(CompactorOptions { min_age: 200 * SECOND, ..options() }, 0.0);
+    compactor.round().await.expect("works");
+    zone_kill(&scene, "c");
+    sleep(150 * SECOND).await;
+    let numbers = rounds(&compactor, 30).await;
+    assert!(numbers.iter().any(|round| round.problems > 0), "nobody is told");
+    assert_eq!(groups(&scene).await, []);
+    zone_start(&scene, "c").await;
+    rounds(&compactor, 200).await;
+    let made = groups(&scene).await;
+    assert!(!made.is_empty());
+    assert!(made.iter().all(|group| most_in_zone(&scene, group) == 2), "{made:?}");
+    scene.check(3).await;
+}
