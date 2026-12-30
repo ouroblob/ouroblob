@@ -71,6 +71,45 @@ fn test_what_a_config_must_have() {
 }
 
 #[test]
+fn test_what_an_address_can_be() {
+    for address in ["localhost:6648", "oxia-0.my_ns.svc:1", "10.0.0.1:65535", "[::1]:6648", "[fd00::a:1]:80"]
+    {
+        let config = read(&SMALLEST.replace("oxia:6648", address)).expect(address);
+        assert_eq!(config.oxia().address, address);
+    }
+}
+
+#[test]
+fn test_what_an_address_must_not_be() {
+    for address in [
+        "",
+        "localhost",
+        "localhost:",
+        "localhost:0",
+        "localhost:+6648",
+        "localhost:65536",
+        "localhost:oxia",
+        "localhost:6648/",
+        ":6648",
+        "a:b:6648",
+        "http://localhost:6648",
+        "http://localhost",
+        "local host:6648",
+        " localhost:6648",
+        "::1",
+        "::1:6648",
+        "[::1]",
+        "[]:6648",
+        "[::1:6648",
+        "[localhost]:6648",
+    ] {
+        let error = read(&SMALLEST.replace("oxia:6648", address)).expect_err(address);
+        assert!(error.contains(&format!("wrong address `{address}`, expected a host and a port")), "{error}");
+        assert!(error.contains("line 2"), "{error}");
+    }
+}
+
+#[test]
 fn test_a_missing_file_is_an_error() {
     let error = Config::read(Path::new("/missing/node.toml")).expect_err("it is missing").to_string();
     assert!(error.contains("/missing/node.toml"), "{error}");
