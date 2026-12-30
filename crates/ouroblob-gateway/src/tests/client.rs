@@ -9,6 +9,7 @@ use std::time::SystemTime;
 use hyper::HeaderMap;
 use hyper::Method;
 use hyper::header::HeaderName;
+use hyper::header::HeaderValue;
 
 use crate::AccessKey;
 use crate::MemoryStore;
@@ -59,7 +60,8 @@ impl Client {
         all.extend_from_slice(headers);
         let mut map = HeaderMap::new();
         for (name, value) in &all {
-            map.append(HeaderName::try_from(*name).expect("a name"), value.parse().expect("a value"));
+            let value = HeaderValue::from_bytes(value.as_bytes()).expect("a value");
+            map.append(HeaderName::try_from(*name).expect("a name"), value);
         }
         let mut names: Vec<_> = map.keys().map(HeaderName::as_str).collect();
         names.sort_unstable();

@@ -92,3 +92,7 @@ pub(crate) fn write_checksum(digests: Digests, headers: &mut HeaderMap) {
         headers.insert(name, HeaderValue::try_from(sum).expect("base64 has only plain characters"));
     }
 }
+
+#[cfg(test)]
+#[path = "tests/objects.rs"]
+mod tests;

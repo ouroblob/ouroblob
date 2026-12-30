@@ -118,3 +118,7 @@ pub(crate) fn parse_range(range: &str) -> Option<Range> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/object_get.rs"]
+mod tests;
