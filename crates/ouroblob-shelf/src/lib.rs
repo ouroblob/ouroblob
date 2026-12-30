@@ -5,3 +5,6 @@
 mod blocking;
 #[allow(dead_code, reason = "opening a shelf needs it")]
 mod directory;
+mod format;
+#[allow(dead_code, reason = "opening a shelf needs it")]
+mod shelf_meta;

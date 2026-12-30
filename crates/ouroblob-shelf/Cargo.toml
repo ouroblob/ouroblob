@@ -12,6 +12,10 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[dependencies]
+crc32c.workspace = true
+ouroblob-types.workspace = true
+
 [target.'cfg(not(compio_sim))'.dependencies]
 compio.workspace = true
 
