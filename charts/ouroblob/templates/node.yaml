@@ -20,6 +20,8 @@ spec:
   # The nodes tell in Oxia whether they run
   publishNotReadyAddresses: true
   selector: {{- include "ouroblob.selector" $part | nindent 4 }}
+  ports:
+    - {name: data, port: 7000, targetPort: data}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
@@ -60,9 +62,19 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: [node, /etc/ouroblob/node.toml]
           env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef: {fieldPath: metadata.name}
             - name: POD_INDEX
               valueFrom:
                 fieldRef: {fieldPath: "metadata.labels['apps.kubernetes.io/pod-index']"}
+          ports:
+            - {name: data, containerPort: 7000}
+          # It listens once it has its id. There is no check that restarts it: it ends by
+          # itself if it can not go on, and waits if Oxia is away
+          readinessProbe:
+            tcpSocket: {port: data}
+            periodSeconds: 5
           resources: {{- toYaml $node.resources | nindent 12 }}
           securityContext: {{- include "ouroblob.containerSecurity" . | nindent 12 }}
           volumeMounts:

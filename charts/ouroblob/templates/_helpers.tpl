@@ -55,6 +55,10 @@ index = ${POD_INDEX}
 zone = {{ .Values.node.zone | quote }}
 allow_unmounted = {{ .Values.node.allowUnmounted }}
 
+[server]
+listen = "0.0.0.0:7000"
+advertise = "${POD_NAME}.{{ include "ouroblob.name" (dict "root" . "part" "node") }}.{{ .Release.Namespace }}.svc:7000"
+
 {{ include "ouroblob.oxiaConfig" . }}
 {{- end }}
 
