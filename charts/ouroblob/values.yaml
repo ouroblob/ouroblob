@@ -76,13 +76,16 @@ compactor:
   maxRate: ""
   # The same while it repairs what was lost.
   repairRate: ""
+  # How many MiB of memory it takes for the data that it moves. The rest of the process needs
+  # some hundred MiB more.
+  maxMemory: ""
   # How long a disk must be away until its data is copied from others.
   repairAfter: ""
   # How often it reads all old data to find what is damaged.
   checkInterval: ""
   nodeSelector: {}
   resources:
-    requests: {cpu: 100m, memory: 256Mi}
+    requests: {cpu: 100m, memory: 1Gi}
 
 # The state of the cluster.
 oxia:

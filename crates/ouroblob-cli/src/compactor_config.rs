@@ -35,6 +35,9 @@ pub(crate) struct CompactorConfig {
     /// The same while it repairs what was lost.
     #[serde(default = "repair_rate")]
     repair_rate: NonZeroU32,
+    /// How many MiB of memory it takes for the data that it moves.
+    #[serde(default = "max_memory")]
+    max_memory: NonZeroU32,
     /// How long a disk must be away until its data is copied from others.
     #[serde(default = "repair_after", deserialize_with = "duration")]
     repair_after: Duration,
@@ -65,6 +68,10 @@ fn max_rate() -> NonZeroU32 {
 
 fn repair_rate() -> NonZeroU32 {
     NonZeroU32::new(400).expect("not zero")
+}
+
+fn max_memory() -> NonZeroU32 {
+    NonZeroU32::new(1024).expect("not zero")
 }
 
 fn repair_after() -> Duration {
@@ -101,6 +108,7 @@ impl CompactorConfig {
             max_used: self.max_used,
             max_rate: u64::from(self.max_rate.get()) << 20,
             repair_rate: u64::from(self.repair_rate.get()) << 20,
+            max_memory: u64::from(self.max_memory.get()) << 20,
             repair_after: self.repair_after,
             check_interval: self.check_interval,
             ..CompactorOptions::default()
