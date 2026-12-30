@@ -16,11 +16,15 @@ use crate::answer;
 use crate::answer::Answer;
 use crate::answer::Code;
 use crate::answer::S3Error;
+use crate::buckets::parse_limit;
+use crate::buckets::write_who;
 use crate::checksum::Algorithm;
 use crate::checksum::Checksum;
 use crate::checksum::Sum;
 use crate::copy::COPY_SOURCE;
+use crate::encoding::Query;
 use crate::encoding::hex;
+use crate::encoding::iso8601;
 use crate::encoding::unhex;
 use crate::gateway;
 use crate::gateway::Call;
@@ -80,6 +84,43 @@ impl<S: Store> Gateway<S> {
             }
             _ => Err(method_not_allowed()),
         }
+    }
+
+    /// Lists the parts of an upload.
+    async fn list_parts(&self, upload: &Upload, query: &Query) -> Result<Answer, S3Error> {
+        let limit = parse_limit(query, "max-parts")?;
+        let marker = query.get("part-number-marker").unwrap_or("0");
+        let wrong = |_| S3Error::invalid_argument("The part-number-marker must be a number.");
+        let after = marker.parse().map_err(wrong)?;
+        let list = self.store.part_list(upload, after, limit).await?;
+        let sum = |part: &Part| part.checksum.as_deref().and_then(Sum::parse);
+        let next = list.parts.last().filter(|_| list.more);
+        Ok(answer::xml(Xml::document("ListPartsResult", |xml| {
+            xml.text("Bucket", &upload.bucket);
+            xml.text("Key", &upload.name);
+            xml.text("UploadId", &upload.id);
+            write_who(xml);
+            if let Some(sum) = list.parts.first().and_then(sum) {
+                xml.text("ChecksumAlgorithm", sum.algorithm.name());
+            }
+            xml.text("PartNumberMarker", after);
+            xml.text("MaxParts", limit);
+            xml.text("IsTruncated", next.is_some());
+            if let Some(next) = next {
+                xml.text("NextPartNumberMarker", next.number);
+            }
+            for part in &list.parts {
+                xml.element("Part", |xml| {
+                    xml.text("PartNumber", part.number);
+                    xml.text("LastModified", iso8601(part.modified));
+                    xml.text("ETag", format_args!("\"{}\"", part.etag));
+                    xml.text("Size", part.size);
+                    if let Some(sum) = sum(part) {
+                        sum.write_value(xml);
+                    }
+                });
+            }
+        })))
     }
 
     async fn upload_part(&self, upload: &Upload, call: Call<'_>) -> Result<Answer, S3Error> {

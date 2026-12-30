@@ -174,3 +174,24 @@ async fn test_wrong_checksums_are_refused() {
     let change = |body: String| body.replacen("<ChecksumCRC32>", "<ChecksumCRC32>A", 1);
     assert_eq!(upload(Algorithm::Crc32, &[], change).await.error(), (400, "InvalidPart"));
 }
+
+#[compio::test]
+async fn test_parts_are_listed_in_pages() {
+    let client = Client::start().await;
+    client.send("PUT", "/bucket", &[], "");
+    let answer = client.send("POST", "/bucket/a?uploads", &[], "");
+    let upload = format!("/bucket/a?uploadId={}", answer.text("UploadId").expect("it is made"));
+    for number in [3, 1, 2] {
+        let sum = [("x-amz-checksum-crc32", "rfPzYw==")];
+        let part = client.send("PUT", &format!("{upload}&partNumber={number}"), &sum, "data");
+        assert_eq!(part.status, 200, "{}", part.body);
+    }
+    let page = client.send("GET", &format!("{upload}&max-parts=2"), &[], "");
+    assert_eq!(page.body.matches("<Part>").count(), 2);
+    let sums = (page.text("ChecksumAlgorithm"), page.text("ChecksumCRC32"));
+    assert_eq!(sums, (Some("CRC32"), Some("rfPzYw==")));
+    assert_eq!((page.text("Size"), page.text("NextPartNumberMarker")), (Some("4"), Some("2")));
+    let page = client.send("GET", &format!("{upload}&part-number-marker=2"), &[], "");
+    assert_eq!((page.text("PartNumber"), page.text("IsTruncated")), (Some("3"), Some("false")));
+    assert_eq!(client.send("GET", "/bucket/a?uploadId=x", &[], "").error(), (404, "NoSuchUpload"));
+}
