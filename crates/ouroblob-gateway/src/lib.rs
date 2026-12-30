@@ -2,14 +2,13 @@
 
 mod body;
 mod error;
-#[allow(dead_code, reason = "the server that uses it is still to come")]
 mod gateway;
 mod memory;
 mod object;
 mod options;
+mod server;
 mod store;
 mod stream;
-#[allow(dead_code, reason = "the server that uses it is still to come")]
 mod worker;
 
 pub use error::Error;
@@ -32,6 +31,7 @@ pub use object::UploadList;
 pub use object::WriterOptions;
 pub use options::AccessKey;
 pub use options::ServerOptions;
+pub use server::Server;
 pub use store::ObjectReader;
 pub use store::ObjectWriter;
 pub use store::PartWriter;
