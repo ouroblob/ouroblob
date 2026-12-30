@@ -1,6 +1,6 @@
 # ouroblob-gateway
 
-An HTTP server that speaks S3, on top of any `Store`. Clients need its address and their keys, and nothing else.
+An HTTP server that speaks S3, on top of any `Store`. The program runs it as `ouroblob gateway`, with the objects on the nodes of a cluster. Clients need its address and their keys, and nothing else.
 
 ## What works
 
@@ -12,13 +12,13 @@ An HTTP server that speaks S3, on top of any `Store`. Clients need its address a
 | **Headers of objects** | `Content-Type`, `Cache-Control`, `Content-Disposition`, `Content-Encoding`, `Content-Language`, `Expires`, metadata of the user up to 2 KB, `response-*` in the query | the only storage class is `STANDARD`; no redirects, tags, object lock or encryption with keys |
 | **Lists** | ListObjects, ListObjectsV2, ListObjectVersions, with prefix, delimiter, pages and `encoding-type=url` | each object has one version, `null` |
 | **Ranges** | one range, `If-Range` | of several ranges at once, all are ignored; `partNumber` sees each object as one part |
-| **Conditions** | `If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since` for reads and for the source of a copy; `If-Match` and `If-None-Match: *` for writes | none for deletes |
+| **Conditions** | `If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since` for reads and for the source of a copy; `If-Match` and `If-None-Match: *` for writes | `If-Match` for deletes, but not the others that S3 has only for directory buckets |
 | **Uploads in parts** | create, UploadPart, UploadPartCopy, complete, abort, ListParts, ListMultipartUploads | no delimiter for ListMultipartUploads |
 | **Checksums** | CRC32, CRC32C, CRC64NVME, SHA1, SHA256 and `Content-MD5`; in headers or trailers; checked, stored and returned | one that the client doesn't send isn't made; not in lists of objects |
 | **Checksums of uploads** | of the whole object for CRCs, of those of the parts for the others | for CRC32 and CRC32C of the parts, CompleteMultipartUpload must say `x-amz-checksum-type: COMPOSITE`, not only CreateMultipartUpload |
 | **Bodies** | `Content-Length`, `aws-chunked` with and without signatures, `Expect: 100-continue` | up to 5 GiB for one request |
 | **Signatures** | version 4, in headers and in URLs | no version 2 or 4A, no temporary keys, nothing without a signature |
-| **Access** | a list of keys, all with full rights | no ACLs: `private` and `bucket-owner-full-control` are fine, others are refused |
+| **Access** | a list of keys, all with full rights | no ACLs: those that change nothing, such as `private`, are fine, and others are refused |
 | **Addresses** | the bucket in the path, or in the host if a domain is configured | no TLS: put a proxy in front |
 
 What isn't there is refused, mostly with `NotImplemented`: also a write with a query parameter that isn't known, or with one of the headers above that don't work.
@@ -27,5 +27,6 @@ What isn't there is refused, mostly with `NotImplemented`: also a write with a q
 
 ## Tried with
 
-- The AWS command line, in the tests: `cargo test -p ouroblob-gateway --test aws`. They need Docker.
+- The AWS command line, in the tests of this crate with a store in memory, and in those of `ouroblob-cli` with real nodes. `just s3-test` runs all of them.
+- The S3 tests of Ceph: `just s3-tests`. [expected.txt](../../tests/s3/expected.txt) has those that don't pass, and why.
 - By hand: boto3, the AWS SDKs for Java and JavaScript, minio-go, rclone and s5cmd. boto3 signs URLs with version 2 unless it is told `signature_version='s3v4'`.

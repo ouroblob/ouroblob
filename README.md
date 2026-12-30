@@ -15,7 +15,7 @@ The name joins *ouroboros*, the snake that eats its own tail and an old symbol o
 
 ## Status
 
-Early development. It runs on Linux only. The first version, 0.0.1, runs the part of a node that takes care of its disks: it finds and registers them, watches their space and health, and keeps its state in [Oxia](https://github.com/oxia-db/oxia). It can't store objects yet: there is no S3 or other interface.
+Early development. It runs on Linux only. The first version, 0.0.1, stores objects on the disks of several nodes, keeps its state in [Oxia](https://github.com/oxia-db/oxia), and speaks S3.
 
 ## Try it
 
@@ -74,6 +74,50 @@ internal_advertise = "node-1:7001"    # what they connect to: the name of the ma
 In a container, pass the folder with `-v /ouroblob:/ouroblob:rslave`, so that the node sees disks that are mounted later.
 
 Oxia knows which disk is which shelf. If its data is lost, so are the shelves: keep it on a disk of its own, not inside a container.
+
+## Use it with S3
+
+A gateway speaks S3, and stores the objects on the nodes. Each part of an object has three copies on different nodes, so there must be three nodes that serve clients. When one of them is away, the others are enough. To try it on one machine, with the Oxia from above:
+
+```sh
+for id in 1 2 3; do
+mkdir -p ~/ouroblob/node$id/disk1
+cat > node$id.toml <<EOF
+id = $id
+dir = "$HOME/ouroblob/node$id"
+allow_unmounted = true
+server.listen = "127.0.0.1:700$id"
+oxia = { address = "localhost:6648", namespace = "default" }
+EOF
+target/release/ouroblob node node$id.toml &
+done
+
+cat > gateway.toml <<EOF
+oxia = { address = "localhost:6648", namespace = "default" }
+
+[gateway]
+listen = "127.0.0.1:9000"
+# domain = "s3.example.com"    # its subdomains are the buckets then, not only the paths
+# region = "us-east-1"         # what clients are told: the one that they ask for if left out
+# threads = 4                  # one for each core if left out
+# max_connections = 4096
+
+[[gateway.keys]]               # there can be more
+access_key = "me"
+secret_key = "\${SECRET_KEY}"   # a variable of the environment
+EOF
+SECRET_KEY=secret target/release/ouroblob gateway gateway.toml
+```
+
+Any client of S3 only needs the address and the keys:
+
+```sh
+export AWS_ENDPOINT_URL=http://127.0.0.1:9000 AWS_ACCESS_KEY_ID=me AWS_SECRET_ACCESS_KEY=secret
+aws s3 mb s3://bucket
+aws s3 cp README.md s3://bucket
+```
+
+There can be many gateways, as they keep nothing themselves. They have no TLS, so put a proxy in front of them. [What works compared to S3](crates/ouroblob-gateway/README.md) is a list of its own.
 
 ## Install it on Kubernetes
 
