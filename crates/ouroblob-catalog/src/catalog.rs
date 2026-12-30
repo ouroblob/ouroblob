@@ -447,6 +447,19 @@ pub trait Catalog: Archives + Groups {
         limit: usize,
     ) -> Result<Vec<(Uuid, u32, Vec<Chunk>)>, Error>;
 
+    /// Returns the chunks of up to `limit` objects or parts, with their owners, from where the
+    /// last page says. These are all chunks that any record lists: those of
+    /// [`Self::part_chunks`], and those of objects that weren't uploaded in parts.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    async fn chunk_walk(
+        &self,
+        start: Option<&str>,
+        limit: usize,
+    ) -> Result<WalkPage<(ChunkOwner, Vec<Chunk>)>, Error>;
+
     /// Tells whether an object or upload has a chunk with a copy at `offset`. An
     /// error doesn't mean that none has.
     ///

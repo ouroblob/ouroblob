@@ -11,6 +11,7 @@ use ouroblob_types::Uuid;
 
 use crate::BucketRecord;
 use crate::Chunk;
+use crate::ChunkOwner;
 use crate::Contents;
 use crate::Error;
 use crate::ObjectRecord;
@@ -253,6 +254,32 @@ impl<S: Meta + Records> RecordCatalog<S> {
         };
         let all = key::parts(upload);
         self.walk_page((&all, &key::after(&all)), start, limit, read).await
+    }
+
+    pub(crate) async fn chunk_walk(
+        &self,
+        start: Option<&str>,
+        limit: usize,
+    ) -> Result<WalkPage<(ChunkOwner, Vec<Chunk>)>, Error> {
+        let read = |stored: &StoredRecord| {
+            let chunks = if stored.key.starts_with(key::PARTS) {
+                let versions = decode_part(&stored.key, &stored.value)?.versions;
+                versions.into_iter().flat_map(|version| version.record.part.chunks).collect()
+            } else {
+                match decode_object(&stored.key, &stored.value)?.contents {
+                    Contents::Chunks(chunks) => chunks,
+                    Contents::Parts { .. } => Vec::new(),
+                }
+            };
+            Ok((stored.key.parse()?, chunks))
+        };
+        let all =
+            if start.is_some_and(|start| start.starts_with(key::PARTS)) { key::PARTS } else { key::OBJECTS };
+        let mut page = self.walk_page((all, &key::after(all)), start, limit, read).await?;
+        if all == key::OBJECTS && page.next.is_none() {
+            page.next = Some(key::PARTS.to_owned());
+        }
+        Ok(page)
     }
 
     pub(crate) async fn part_chunks(

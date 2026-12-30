@@ -236,6 +236,14 @@ impl<S: Meta + Records> Catalog for RecordCatalog<S> {
         self.part_chunks(start_after, limit).await
     }
 
+    async fn chunk_walk(
+        &self,
+        start: Option<&str>,
+        limit: usize,
+    ) -> Result<WalkPage<(ChunkOwner, Vec<Chunk>)>, Error> {
+        self.chunk_walk(start, limit).await
+    }
+
     async fn chunk_is_used(&self, owner: &ChunkOwner, offset: Offset) -> Result<bool, Error> {
         Ok(self.chunk_find(owner, offset).await?.is_some())
     }
