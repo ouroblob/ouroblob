@@ -3,6 +3,7 @@
 
 mod check;
 mod compactor;
+mod compare;
 mod error;
 mod free;
 mod group_make;
