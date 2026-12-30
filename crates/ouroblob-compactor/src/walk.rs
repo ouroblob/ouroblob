@@ -216,7 +216,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let is_grouped = |chunk: &&Chunk| {
             chunk.offsets.iter().any(|offset| self.survey.borrow().is_grouped(VolumeKey::from(*offset)))
         };
-        let is_meant = |chunk: &&Chunk| walk.aim == Aim::All || self.copies_left(chunk) == 1;
+        let is_meant = |chunk: &&Chunk| walk.aim == Aim::All || self.copies_left(chunk) <= 1;
         for chunk in chunks.iter().filter(|chunk| !is_grouped(chunk) && is_meant(chunk)) {
             // The next walk begins at once if this ends early
             if self.copies_left(chunk) < walk.replicas && !self.may_go_on(walk).await {

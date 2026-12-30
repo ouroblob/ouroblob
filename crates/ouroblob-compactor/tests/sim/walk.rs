@@ -9,6 +9,7 @@ use ouroblob_catalog::Condition;
 use ouroblob_catalog::Contents;
 use ouroblob_catalog::NewPart;
 use ouroblob_catalog::NewUpload;
+use ouroblob_compactor::Nodes;
 use ouroblob_compactor::VolumeKey;
 use ouroblob_meta::Records;
 use ouroblob_meta::WriteFault;
@@ -77,5 +78,12 @@ async fn test_a_damaged_volume_stays_while_an_upload_with_it_is_completed() {
     assert!(is_there().await, "it may still be used");
     complete().await.expect("goes on");
     rounds(&compactor, 200).await;
-    assert!(is_there().await, "it is used");
+    assert!(!is_there().await, "its copies are in other volumes now");
+    let object = scene.client.object_get(name).await.expect("it is complete");
+    for (_, chunk) in scene.client.chunks(name, &object).await.expect("its part is there") {
+        assert_eq!(chunk.offsets.len(), 3);
+        for offset in chunk.offsets {
+            scene.client.nodes.chunk_read(offset, chunk.crc32c).await.expect("the copy is good");
+        }
+    }
 }

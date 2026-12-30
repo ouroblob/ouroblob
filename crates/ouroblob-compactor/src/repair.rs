@@ -12,20 +12,22 @@ use ouroblob_types::Stopwatch;
 use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
+use crate::VolumeKey;
+use crate::known::Known;
 use crate::placement::node_pick;
 use crate::presence::Presence;
 
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
-    /// Makes the copies that a chunk should have and hasn't, and forgets those that are
-    /// lost once there are enough others.
+    /// Makes the copies that a chunk should have and hasn't, and forgets those that are lost
+    /// or in damaged volumes once there are enough others.
     pub(crate) async fn chunk_repair(
         &self,
         owner: &ChunkOwner,
         chunk: &Chunk,
         replicas: usize,
     ) -> Result<(), Error> {
-        let is_lost = |offset: &Offset| self.shelves.presence(offset.shelf) == Presence::Lost;
-        let (lost, mut kept): (Vec<_>, Vec<_>) = chunk.offsets.iter().partition(|offset| is_lost(offset));
+        let (lost, mut kept): (Vec<Offset>, Vec<_>) =
+            chunk.offsets.iter().partition(|offset| !self.is_good(offset));
         if lost.is_empty() && kept.len() >= replicas {
             return Ok(());
         }
@@ -37,7 +39,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                 return Ok(());
             }
             // They may come back, after all
-            kept.extend(&lost);
+            let is_new_shelf = |lost: &&Offset| added.iter().all(|new| new.shelf != lost.shelf);
+            kept.extend(lost.iter().filter(is_new_shelf));
         }
         self.check_is_new(started)?;
         // If it isn't so, the chunk was deleted or changed
@@ -47,10 +50,19 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         Ok(())
     }
 
-    /// Returns how many copies of a chunk are on shelves that aren't lost.
+    /// Returns how many good copies a chunk has.
     pub(crate) fn copies_left(&self, chunk: &Chunk) -> usize {
-        let is_lost = |offset: &&Offset| self.shelves.presence(offset.shelf) == Presence::Lost;
-        chunk.offsets.iter().filter(|offset| !is_lost(offset)).count()
+        chunk.offsets.iter().filter(|offset| self.is_good(offset)).count()
+    }
+
+    /// Whether a copy is on a shelf that isn't lost, and in a volume that isn't damaged.
+    fn is_good(&self, offset: &Offset) -> bool {
+        self.shelves.presence(offset.shelf) != Presence::Lost && !self.is_in_damaged(offset)
+    }
+
+    /// Whether a copy is in a volume that has some damage. The copy itself may be fine.
+    fn is_in_damaged(&self, offset: &Offset) -> bool {
+        matches!(self.known.get(VolumeKey::from(*offset)), Some(Known::Damaged { .. }))
     }
 
     /// Writes more copies of a chunk next to those that are `kept`, as far as there are
@@ -74,7 +86,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             };
             let owner = Bytes::copy_from_slice(owner.as_str().as_bytes());
             // Also not where one is that is lost, as that shelf may come back
-            let others: Vec<_> = chunk.offsets.iter().chain(&added).copied().collect();
+            let others = chunk.offsets.iter().filter(|offset| !self.is_in_damaged(offset));
+            let others: Vec<_> = others.chain(&added).copied().collect();
             added.push(self.copy_write(node, owner, data, &others).await?);
             used.push(node);
         }
