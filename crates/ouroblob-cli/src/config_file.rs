@@ -7,8 +7,10 @@ use std::num::NonZeroU16;
 use std::path::Path;
 
 use ouroblob_meta::OxiaOptions;
+use ouroblob_trust::Certificates;
 use ouroblob_trust::MIN_SECRET;
 use ouroblob_trust::Secrets;
+use ouroblob_trust::Trust;
 use serde::Deserialize;
 use serde::Deserializer;
 use serde::de::DeserializeOwned;
@@ -81,6 +83,20 @@ pub(crate) struct Cluster {
     /// Trusts everybody. Whoever reaches a node can delete data then.
     #[serde(default)]
     insecure_internal: bool,
+    /// Without it, nothing is encrypted.
+    tls: Option<ClusterTls>,
+}
+
+/// What is in PEM files, not where they are.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClusterTls {
+    #[serde(deserialize_with = "pem")]
+    ca: String,
+    #[serde(deserialize_with = "pem")]
+    certificate: String,
+    #[serde(deserialize_with = "pem")]
+    key: String,
 }
 
 /// Without the secrets.
@@ -104,12 +120,37 @@ impl Cluster {
         Ok(())
     }
 
+    /// How it knows the others, and they it.
+    pub(crate) fn trust(&self) -> Result<Trust, Error> {
+        let trust = Trust::new(self.secrets());
+        match self.certificates() {
+            Some(certificates) => trust.with_tls(certificates).map_err(Error::Certificates),
+            None => Ok(trust),
+        }
+    }
+
+    fn certificates(&self) -> Option<Certificates> {
+        let ClusterTls { ca, certificate, key } = self.tls.as_ref()?;
+        let [ca, certificate, key] = [ca, certificate, key].map(|pem| pem.clone().into_bytes());
+        Some(Certificates { ca, certificate, key })
+    }
+
     pub(crate) fn secrets(&self) -> Secrets {
         Secrets {
             secret: self.secret.clone(),
             old_secret: Some(self.old_secret.clone()).filter(|secret| !secret.is_empty()),
             insecure: self.insecure_internal,
         }
+    }
+}
+
+/// Reads the text of a PEM file.
+pub(crate) fn pem<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    if text.contains("-----BEGIN ") {
+        Ok(text)
+    } else {
+        Err(D::Error::custom("expected what a PEM file has in it, such as `${file:/path}`"))
     }
 }
 

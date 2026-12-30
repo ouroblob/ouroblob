@@ -109,8 +109,8 @@ impl CompactorConfig {
     }
 
     /// How it knows the other parts of the cluster.
-    pub(crate) fn trust(&self) -> Trust {
-        Trust::new(self.cluster.secrets())
+    pub(crate) fn trust(&self) -> Result<Trust, Error> {
+        self.cluster.trust()
     }
 
     /// How to reach the cluster state.

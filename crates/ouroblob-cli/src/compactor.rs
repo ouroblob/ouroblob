@@ -26,7 +26,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// Runs a compactor until a signal stops it. An error is why it can't start.
 pub(crate) fn run(runtime: &Runtime, config: &CompactorConfig) -> Result<(), Error> {
     let shown = Shown::new();
-    let compactor = run_compactor(config.oxia(), config.trust(), config.compactor(), &shown);
+    let compactor = run_compactor(config.oxia(), config.trust()?, config.compactor(), &shown);
     runtime.block_on(logs::write_while(shown.serve_while(config.metrics(), compactor)))
 }
 

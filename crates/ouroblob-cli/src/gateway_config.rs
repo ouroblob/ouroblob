@@ -71,8 +71,8 @@ impl GatewayConfig {
     }
 
     /// How it knows the other parts of the cluster.
-    pub(crate) fn trust(&self) -> Trust {
-        Trust::new(self.cluster.secrets())
+    pub(crate) fn trust(&self) -> Result<Trust, Error> {
+        self.cluster.trust()
     }
 
     pub(crate) fn metrics(&self) -> Option<Metrics> {

@@ -5,13 +5,15 @@ use grpc_compio::client::Endpoint;
 use grpc_compio::transport::Certificate;
 use grpc_compio::transport::CertificateStore;
 use grpc_compio::transport::ClientTlsConfig;
-use grpc_compio::transport::Error;
 use grpc_compio::transport::Identity;
 use grpc_compio::transport::KeyMaterial;
 use grpc_compio::transport::ServerTlsConfig;
 use grpc_compio::transport::TransportSecurity;
 
 use crate::Trust;
+
+/// Why certificates can't be used.
+pub use grpc_compio::transport::Error as TlsError;
 
 /// What a part of a cluster shows to the others, and what it trusts, as in PEM files.
 #[derive(Clone, PartialEq, Eq)]
@@ -54,7 +56,7 @@ impl Trust {
     /// # Errors
     ///
     /// When they can't be read, or don't belong together.
-    pub fn with_tls(mut self, certificates: Certificates) -> Result<Self, Error> {
+    pub fn with_tls(mut self, certificates: Certificates) -> Result<Self, TlsError> {
         let store = Arc::new(CertificateStore::new(certificates.material())?);
         let client = ClientTlsConfig::new().default_roots(false).certificate_provider(store.clone());
         self.tls = Some(Tls { client: TransportSecurity::new(client)?, store });
@@ -66,7 +68,7 @@ impl Trust {
     /// # Errors
     ///
     /// When they can't be read, or don't belong together. The last ones stay then.
-    pub fn set_certificates(&self, certificates: Certificates) -> Result<(), Error> {
+    pub fn set_certificates(&self, certificates: Certificates) -> Result<(), TlsError> {
         self.tls.iter().try_for_each(|tls| tls.store.update(certificates.clone().material()))
     }
 
@@ -75,7 +77,7 @@ impl Trust {
     /// # Errors
     ///
     /// When the address makes no sense.
-    pub fn endpoint(&self, address: &str) -> Result<Endpoint, Error> {
+    pub fn endpoint(&self, address: &str) -> Result<Endpoint, TlsError> {
         let Some(tls) = &self.tls else {
             return Ok(Endpoint::from_shared(format!("http://{address}"))?.proxy(None));
         };

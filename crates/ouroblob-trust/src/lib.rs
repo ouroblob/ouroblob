@@ -10,3 +10,4 @@ pub use secret::MIN_SECRET;
 pub use secret::Secrets;
 pub use secret::Trust;
 pub use tls::Certificates;
+pub use tls::TlsError;
