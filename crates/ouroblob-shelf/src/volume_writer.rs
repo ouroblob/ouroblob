@@ -68,6 +68,15 @@ struct State {
 #[derive(Debug)]
 struct Write {
     chunk: NewChunk,
+    /// Whether it must be on disk before the answer.
+    synced: bool,
+    answer: Answer<Offset>,
+}
+
+/// A chunk that is written, and who waits for it.
+struct Written {
+    offset: Offset,
+    synced: bool,
     answer: Answer<Offset>,
 }
 
@@ -76,7 +85,7 @@ struct Batch {
     start: u64,
     buf: Vec<u8>,
     chunks_end: u64,
-    answers: Vec<(Answer<Offset>, Offset)>,
+    chunks: Vec<Written>,
 }
 
 impl Writer {
@@ -108,10 +117,18 @@ impl Writer {
         self.state.borrow().end
     }
 
-    pub(crate) async fn write(self: &Rc<Self>, owner: Bytes, data: Bytes, crc: u32) -> Result<Offset, Error> {
+    /// Adds a chunk, and answers once it is written, or also on disk if it should be
+    /// `synced`.
+    pub(crate) async fn write(
+        self: &Rc<Self>,
+        owner: Bytes,
+        data: Bytes,
+        crc: u32,
+        synced: bool,
+    ) -> Result<Offset, Error> {
         let chunk = NewChunk::new(owner, data, crc)?;
         self.ask(|state, answer| {
-            state.writes.push_back(Write { chunk, answer });
+            state.writes.push_back(Write { chunk, synced, answer });
         })
         .await
     }
@@ -161,8 +178,8 @@ impl Writer {
         let start = state.end;
         let written_ms = now_ms();
         let mut buf = Vec::with_capacity(size.next_multiple_of(PAGE));
-        let mut answers = Vec::with_capacity(writes.len());
-        for Write { chunk, answer } in writes {
+        let mut chunks = Vec::with_capacity(writes.len());
+        for Write { chunk, synced, answer } in writes {
             let position = start + buf.len() as u64;
             let place = ChunkPlace {
                 first_of_batch: buf.is_empty(),
@@ -176,14 +193,16 @@ impl Writer {
             buf.extend_from_slice(&chunk.data);
             buf.extend_from_slice(&chunk.owner);
             buf.resize(chunk_end, 0);
-            answers.push((answer, Offset { shelf: self.shelf, volume: self.id, position }));
+            let offset = Offset { shelf: self.shelf, volume: self.id, position };
+            chunks.push(Written { offset, synced, answer });
         }
         let chunks_end = start + buf.len() as u64;
         buf.resize(buf.len().next_multiple_of(PAGE), 0);
-        Some(Batch { start, buf, chunks_end, answers })
+        Some(Batch { start, buf, chunks_end, chunks })
     }
 
-    async fn write_batch(&self, batch: Batch) {
+    /// Returns the chunks that must be synced now.
+    async fn write_batch(&self, batch: Batch) -> Vec<Written> {
         let end = batch.start + batch.buf.len() as u64;
         match self.write_at(batch.buf, batch.start).await {
             Ok(()) => {
@@ -191,32 +210,39 @@ impl Writer {
                     let mut state = self.state.borrow_mut();
                     state.end = end;
                     state.chunks_end = batch.chunks_end;
-                    state.chunks += batch.answers.len() as u64;
+                    state.chunks += batch.chunks.len() as u64;
                 }
-                for (answer, offset) in batch.answers {
+                let (synced, written): (Vec<_>, _) = batch.chunks.into_iter().partition(|chunk| chunk.synced);
+                for chunk in written {
                     // Whoever asked may be gone
-                    let _ = answer.send(Ok(offset));
+                    let _ = chunk.answer.send(Ok(chunk.offset));
                 }
+                synced
             }
             Err(error) => {
                 self.health.note(&error);
                 // Some of the pages may be written, and must not be again
                 self.stop("an earlier write failed");
-                for (answer, _) in batch.answers {
-                    let _ = answer.send(Err(self.io(&error)));
+                for chunk in batch.chunks {
+                    let _ = chunk.answer.send(Err(self.io(&error)));
                 }
+                Vec::new()
             }
         }
     }
 
-    async fn sync_for(&self, answers: Vec<Answer<()>>) {
+    async fn sync_for(&self, answers: Vec<Answer<()>>, chunks: Vec<Written>) {
         let result = self.file.sync_data().await;
         if let Err(error) = &result {
             self.health.note(error);
             self.stop("an earlier sync failed");
         }
+        let result = || result.as_ref().map_err(|error| self.io(error)).copied();
         for answer in answers {
-            let _ = answer.send(result.as_ref().map_err(|error| self.io(error)).copied());
+            let _ = answer.send(result());
+        }
+        for chunk in chunks {
+            let _ = chunk.answer.send(result().map(|()| chunk.offset));
         }
     }
 
@@ -279,13 +305,14 @@ impl Task {
     async fn run(self) {
         let writer = &*self.0;
         loop {
-            if let Some(batch) = writer.next_batch() {
-                writer.write_batch(batch).await;
-            }
+            let chunks = match writer.next_batch() {
+                Some(batch) => writer.write_batch(batch).await,
+                None => Vec::new(),
+            };
             let mut syncs = std::mem::take(&mut writer.state.borrow_mut().syncs);
             syncs.retain(|answer| !answer.is_canceled());
-            if !syncs.is_empty() {
-                writer.sync_for(syncs).await;
+            if !syncs.is_empty() || !chunks.is_empty() {
+                writer.sync_for(syncs, chunks).await;
             }
             let close = {
                 let mut state = writer.state.borrow_mut();

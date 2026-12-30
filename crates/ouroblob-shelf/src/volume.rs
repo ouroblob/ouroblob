@@ -120,7 +120,17 @@ impl Volume {
     /// - [`Error::NotWritable`] when an earlier write or sync failed, or the
     ///   volume is open only for reading.
     pub async fn write(&self, owner: Bytes, data: Bytes, crc: u32) -> Result<Offset, Error> {
-        self.writer()?.write(owner, data, crc).await
+        self.writer()?.write(owner, data, crc, false).await
+    }
+
+    /// Like [`write`](Self::write) and then [`sync`](Self::sync), but chunks that are
+    /// written at the same time always share one sync.
+    ///
+    /// # Errors
+    ///
+    /// Same as those. If syncing failed, the chunk may be lost.
+    pub async fn write_synced(&self, owner: Bytes, data: Bytes, crc: u32) -> Result<Offset, Error> {
+        self.writer()?.write(owner, data, crc, true).await
     }
 
     /// Reads the data of a chunk, and checks it.
