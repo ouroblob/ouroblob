@@ -21,6 +21,7 @@ futures-channel.workspace = true
 futures-util = { workspace = true, features = ["io", "std"] }
 hmac.workspace = true
 hyper.workspace = true
+md-5.workspace = true
 percent-encoding.workspace = true
 rustix = { workspace = true, features = ["net"] }
 sha1.workspace = true
