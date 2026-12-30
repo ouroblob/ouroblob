@@ -2385,6 +2385,7 @@ dependencies = [
  "compio",
  "compio-dst",
  "compio-sim",
+ "fastrand",
  "futures-util",
  "ouroblob-meta",
  "ouroblob-test-oxia",

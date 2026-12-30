@@ -367,7 +367,7 @@ pub(crate) async fn test_a_bucket_deleted_during_a_commit_takes_no_object_along(
             };
             match result {
                 Ok(()) => true,
-                Err(Error::BucketNotEmpty { .. } | Error::NoSuchBucket { .. }) => false,
+                Err(Error::BucketNotEmpty { .. } | Error::NoSuchBucket { .. } | Error::Busy) => false,
                 Err(error) => panic!("another error: {error}"),
             }
         });

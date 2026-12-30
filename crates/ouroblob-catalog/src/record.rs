@@ -72,6 +72,11 @@ pub struct ObjectRecord {
     pub metadata: Headers,
     /// Where its data is.
     pub contents: Contents,
+    /// The ids of the objects that were there before it, the last one first, each followed by
+    /// that of its upload if it has one. Older ones are left out if there are too many, and
+    /// it starts again once the object is deleted. So whoever is overtaken can tell what has
+    /// become of its own write.
+    pub replaced: Vec<Uuid>,
 }
 
 /// Where the data of an object is.
