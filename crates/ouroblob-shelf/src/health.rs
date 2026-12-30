@@ -29,6 +29,11 @@ impl Health {
         self.0.full.load(Ordering::Relaxed)
     }
 
+    /// Notes that the disk may have lost something, whatever the error was.
+    pub(crate) fn fail(&self) {
+        self.0.failing.store(true, Ordering::Relaxed);
+    }
+
     /// Notes that there is room again.
     pub(crate) fn clear_full(&self) {
         self.0.full.store(false, Ordering::Relaxed);

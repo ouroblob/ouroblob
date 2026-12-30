@@ -197,3 +197,33 @@ async fn test_a_volume_whose_data_may_be_lost_gets_no_end() {
         shelf.volume_delete(id).await.expect("nobody writes to it");
     }
 }
+
+#[compio_sim::test]
+async fn test_what_a_crashed_process_has_left_is_on_disk_once_the_shelf_is_open() {
+    let disk = compio_sim::fs::Disk::current();
+    for fails in [false, true] {
+        let dir = format!("/shelf-{fails}");
+        let shelf = Shelf::open(&dir, OPTIONS).await.expect("creates it");
+        let volume = shelf.volume_create().await.expect("creates it");
+        let data = Bytes::from_static(b"meow");
+        let written = volume.write(Bytes::new(), data.clone(), crc32c::crc32c(&data)).await;
+        let offset = written.expect("the system takes it");
+        drop((volume, shelf));
+
+        if fails {
+            let volumes = OpFilter::any().under(format!("{dir}/volumes/1.vol")).kinds([DiskOp::Sync]);
+            disk.fail_at(1, EIO, volumes);
+        }
+        let shelf = Shelf::open(&dir, OPTIONS).await.expect("opens it");
+        assert_eq!(shelf.load().failing, fails);
+        let volume = shelf.volume_open(offset.volume).await.expect("is there");
+        assert_eq!(volume.read(offset).await.expect("reads it"), data);
+        if !fails {
+            drop((volume, shelf));
+            disk.power_loss();
+            let shelf = Shelf::open(&dir, OPTIONS).await.expect("opens it");
+            let volume = shelf.volume_open(offset.volume).await.expect("is there");
+            assert_eq!(volume.read(offset).await.expect("reads it"), data);
+        }
+    }
+}

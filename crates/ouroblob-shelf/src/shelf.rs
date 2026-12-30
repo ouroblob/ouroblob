@@ -160,7 +160,9 @@ impl Shelf {
     /// # Errors
     ///
     /// When `dir` has other files or no shelf, is open in another process, or holds a
-    /// shelf that is damaged or was created with other options.
+    /// shelf that is damaged or was created with other options. If only what an earlier
+    /// process has written can't be put on disk, the shelf is
+    /// [`failing`](Load::failing) instead.
     pub async fn open(dir: impl AsRef<Path>, options: ShelfOptions) -> Result<Self, Error> {
         let path = dir.as_ref();
         let missing = || Error::Missing { dir: path.into(), id: options.id };
@@ -190,8 +192,9 @@ impl Shelf {
         // its file is only removed once there is a higher one.
         let trash = dir.open_dir(TRASH).await?;
         let volumes = dir.open_dir(VOLUMES).await?;
-        let mut highest = 0;
+        let (mut highest, mut files) = (0, Vec::new());
         for sub in [&trash, &volumes] {
+            files.clear();
             for name in sub.list().await? {
                 if is_unfinished(&name) {
                     sub.remove_file(&name).await?;
@@ -201,11 +204,19 @@ impl Shelf {
                         return Err(Error::Invalid { path, reason: "the number is too high" });
                     }
                     highest = highest.max(number);
+                    files.push(name);
                 }
             }
             // An earlier process may have died before its own sync, and what is
             // seen now must stay
             sub.sync().await?;
+        }
+
+        // A process that has crashed may have confirmed what only the system has. If the disk
+        // doesn't take it, there may still be something to read.
+        let health = Health::default();
+        if volumes.sync_file_system(&files).await.is_err() {
+            health.fail();
         }
 
         #[cfg_attr(compio_sim, allow(clippy::arc_with_non_send_sync, reason = "a simulation has one thread"))]
@@ -215,7 +226,7 @@ impl Shelf {
             trash,
             info: ShelfInfo { id: meta.id, uuid: meta.uuid, disk: meta.disk },
             next_volume: AtomicU64::new(highest + 1),
-            health: Health::default(),
+            health,
             lock: Arc::new(lock),
         });
         Ok(Self(inner))

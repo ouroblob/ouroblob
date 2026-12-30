@@ -138,8 +138,9 @@ impl Cluster {
     fn check_reports(&self, free_bytes: u64, since: Duration) {
         let mut online = 0;
         for (dir, uuid) in DISKS {
-            let probe = Disk::current().trace(format!("{dir}/probe"));
-            let failed = probe.iter().any(|op| op.at >= since && op.result == Some(Err(EIO)));
+            // Its first volume is synced as the shelf is opened
+            let files = ["probe", "volumes/1.vol"].map(|file| Disk::current().trace(format!("{dir}/{file}")));
+            let failed = files.concat().iter().any(|op| op.at >= since && op.result == Some(Err(EIO)));
             let status = if failed { ShelfStatus::Failing } else { ShelfStatus::Online };
             online += u64::from(!failed);
             let shelf = self.ids[&Uuid::from_u128(uuid)];
