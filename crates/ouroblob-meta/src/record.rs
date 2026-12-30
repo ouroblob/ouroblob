@@ -62,6 +62,8 @@ pub struct NodeRecord {
     pub version: String,
     /// When its process started, in milliseconds since 1970.
     pub started_ms: u64,
+    /// The highest [`FORMAT`](crate::FORMAT) that it knows.
+    pub format: u32,
 }
 
 /// How much room a node has, by the kind of disk. Its shelves have the details.

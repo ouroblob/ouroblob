@@ -31,6 +31,7 @@ async fn test_no_record_stops_who_reads_it() {
         zone: "a".into(),
         version: "v".into(),
         started_ms: 6,
+        format: 2,
     };
     let room = DiskStats { shelves: 3, writable: 1, total_bytes: 9, free_bytes: 8 };
     let stats = ShelfStats { status: ShelfStatus::Full, total_bytes: 9, free_bytes: 8, volumes: 7 };

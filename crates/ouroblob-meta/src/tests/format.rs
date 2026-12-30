@@ -40,7 +40,7 @@ fn newer(format: u32) -> Newer {
 
 #[test]
 fn test_what_a_newer_version_has_written_stays() {
-    for format in [0, 1] {
+    for format in [0, 1, FORMAT] {
         let old = newer(format).encode_to_vec();
         let known: Known = read_record("a", &old).expect("reads it");
         let changed = Known { name: "other".into(), is_done: true, parts: vec![Empty {}] };
@@ -59,13 +59,26 @@ fn test_what_a_newer_version_has_written_stays() {
 
 #[test]
 fn test_a_record_with_a_higher_format_is_refused() {
-    for format in [2, u32::MAX] {
+    for format in [FORMAT + 1, u32::MAX] {
         let error = read_record::<Known>("a", &newer(format).encode_to_vec()).expect_err("it is newer");
         assert!(matches!(&error, Error::Invalid { key, .. } if key == "a"), "{error}");
-        assert!(error.to_string().contains("knows only 1"), "{error}");
+        assert!(error.to_string().contains("knows only 2"), "{error}");
     }
     // Something else than a number
     let text = b"\xa2\x06\x01a";
     let _ = read_record::<Known>("a", text).expect_err("nobody knows what that is");
     let _ = read_record::<Known>("a", b"\x0a\x05a").expect_err("it is cut off");
+}
+
+#[test]
+fn test_a_record_says_once_which_format_it_has() {
+    let plain = Known { name: "n".into(), ..Known::default() }.encode_to_vec();
+    let record = with_format(plain.clone(), 2);
+    assert_eq!(record, [&plain[..], b"\xa0\x06\x02"].concat());
+    assert_eq!(with_format(record.clone(), 2), record);
+    assert_eq!(with_format(record.clone(), 1), record);
+    // Whoever writes it again keeps it, and it doesn't grow
+    assert_eq!(with_format(keep_unknown::<Known>(plain.clone(), &record), 2), record);
+    assert_eq!(format_of(&with_format(record, 3)), 3);
+    assert_eq!(format_of(&plain), 0);
 }

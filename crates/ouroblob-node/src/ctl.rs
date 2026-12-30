@@ -948,6 +948,7 @@ impl<M: Meta> Ctl<M> {
             zone: self.options.zone.clone(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             started_ms: self.started_ms,
+            format: ouroblob_meta::FORMAT,
         }
     }
 }

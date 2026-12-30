@@ -176,6 +176,16 @@ impl OxiaMeta {
         }
     }
 
+    /// Returns the highest format that the compactor knows, if one works now.
+    ///
+    /// # Errors
+    ///
+    /// When Oxia fails.
+    pub async fn compactor_format(&self) -> Result<Option<u32>, Error> {
+        let found = self.get(key::COMPACTOR).await?;
+        found.map(|found| encoding::decode_compactor(key::COMPACTOR, value(&found))).transpose()
+    }
+
     async fn scan(&self, start: &str, end: &str, limit: usize) -> Result<Vec<GetResult>, Error> {
         let scan = async {
             let mut records = self.client.range_scan(start, end).stream().await?;
@@ -440,7 +450,7 @@ impl Meta for OxiaMeta {
     }
 
     async fn compactor_claim(&self) -> Result<Claim, Error> {
-        self.claim(key::COMPACTOR, Vec::new()).await?.map_err(|_| Error::CompactorClaimed)
+        self.claim(key::COMPACTOR, encoding::encode_compactor()).await?.map_err(|_| Error::CompactorClaimed)
     }
 
     async fn compactor_report(&self, stats: CompactorStats) -> Result<(), Error> {

@@ -11,13 +11,15 @@ use prost::encoding::DecodeContext;
 use prost::encoding::WireType;
 use prost::encoding::decode_key;
 use prost::encoding::decode_varint;
+use prost::encoding::encode_key;
+use prost::encoding::encode_varint;
 use prost::encoding::skip_field;
 
 use crate::Error;
 use crate::encoding::invalid;
 
-/// The highest format that this version of the program can read.
-pub(crate) const FORMAT: u32 = 1;
+/// The highest format that this version of the program can read. 0.1.0 knows only 1.
+pub const FORMAT: u32 = 2;
 
 /// The number of the field with the format of a record, in all records. Without it, every
 /// version can read the record.
@@ -29,21 +31,35 @@ const FORMAT_FIELD: u32 = 100;
 ///
 /// When it is damaged, or has a higher format.
 pub fn read_record<M: Message + Default>(key: &str, value: &[u8]) -> Result<M, Error> {
-    for (number, field) in Fields(value) {
-        if number != FORMAT_FIELD {
-            continue;
-        }
-        let mut field = field;
-        let format = match decode_key(&mut field) {
-            Ok((_, WireType::Varint)) => decode_varint(&mut field).unwrap_or(u64::MAX),
-            _ => u64::MAX,
-        };
-        if format > FORMAT.into() {
-            let reason = format!("it has format {format}, and this version of ouroblob knows only {FORMAT}");
-            return Err(invalid(key, reason));
-        }
+    let format = format_of(value);
+    if format > FORMAT.into() {
+        let reason = format!("it has format {format}, and this version of ouroblob knows only {FORMAT}");
+        return Err(invalid(key, reason));
     }
     M::decode(value).map_err(|error| invalid(key, error.to_string()))
+}
+
+/// Returns the format of a record. Without one, every version can read it.
+fn format_of(value: &[u8]) -> u64 {
+    let formats = Fields(value).filter(|(number, _)| *number == FORMAT_FIELD);
+    let read = |(_, mut field): (u32, &[u8])| match decode_key(&mut field) {
+        Ok((_, WireType::Varint)) => decode_varint(&mut field).unwrap_or(u64::MAX),
+        _ => u64::MAX,
+    };
+    formats.map(read).max().unwrap_or_default()
+}
+
+/// Says that a record can only be read by versions that know this format, as others would read it
+/// wrongly. A format that it has already stays if it is higher.
+///
+/// Nobody may write such a record before the whole cluster has the format: see
+/// [`CLUSTER_FORMAT`](crate::CLUSTER_FORMAT).
+pub fn with_format(mut value: Vec<u8>, format: u32) -> Vec<u8> {
+    if format_of(&value) < format.into() {
+        encode_key(FORMAT_FIELD, WireType::Varint, &mut value);
+        encode_varint(format.into(), &mut value);
+    }
+    value
 }
 
 /// Adds the fields of a record that this version of the program doesn't know to `value`, which

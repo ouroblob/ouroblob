@@ -27,6 +27,7 @@ fn node() -> NodeRecord {
         zone: "a".into(),
         version: "v".into(),
         started_ms: 6,
+        format: 2,
     }
 }
 
@@ -57,7 +58,11 @@ fn test_the_bytes_of_the_records_do_not_change() {
         b"\x08\x05\x10\x02\x18\x02\x22\x01a\x28\xac\x02\x30\x06\x3a\x03xfs\x42\x04vda2\x4a\x02s1"
     );
     assert_eq!(encode_shelf_online(NodeId::new(3)), b"\x08\x03");
-    assert_eq!(encode_node(node()), b"\x0a\x03d:1\x12\x03r:2\x1a\x01a\x22\x01v\x28\x06");
+    assert_eq!(encode_node(node()), b"\x0a\x03d:1\x12\x03r:2\x1a\x01a\x22\x01v\x28\x06\x30\x02");
+    assert_eq!(encode_compactor(), b"\x08\x02");
+    // 0.1.0 says nothing
+    assert_eq!(read::node(KEY, b"\x22\x050.1.0").expect("a node").format, 1);
+    assert_eq!(decode_compactor(KEY, b"").expect("a compactor"), 1);
     assert_eq!(
         encode_node_stats(node_stats()),
         b"\x0a\x08\x08\x03\x10\x01\x18\x09\x20\x08\x12\x08\x08\x02\x10\x01\x18\x09\x20\x08"
