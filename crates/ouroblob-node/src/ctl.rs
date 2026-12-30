@@ -258,9 +258,17 @@ impl<M: Meta> Ctl<M> {
     /// lost: the store drops them if it doesn't hear from a process for a while.
     async fn claim_again(&self) -> Result<(), ouroblob_meta::Error> {
         let node = self.options.id;
-        if self.meta.claim_node(node, self.record()).await? == Claim::New {
-            tracing::warn!("claimed the node again");
-            self.reported.set(None);
+        match self.meta.claim_node(node, self.record()).await {
+            Ok(Claim::New) => {
+                tracing::warn!("claimed the node again");
+                self.reported.set(None);
+            }
+            Ok(Claim::Kept) => {}
+            Err(error) => {
+                // The claim may be new all the same, if only the answer got lost
+                self.reported.set(None);
+                return Err(error);
+            }
         }
         for index in 0..self.options.shelves.len() {
             let Some(shelf) = self.shelf(index).map(|shelf| shelf.info().id) else { continue };
@@ -273,7 +281,10 @@ impl<M: Meta> Ctl<M> {
                 Err(error @ ouroblob_meta::Error::ShelfClaimed { .. }) => {
                     self.note(index, Err(error.into()));
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    self.forget_report(index);
+                    return Err(error);
+                }
             }
         }
         Ok(())
