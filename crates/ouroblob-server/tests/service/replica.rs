@@ -1,9 +1,17 @@
+use std::path::Path;
+use std::time::Duration;
+
 use bytes::Bytes;
+use futures_channel::mpsc;
 use futures_util::StreamExt;
 use futures_util::stream;
 use grpc_compio::Code;
 use grpc_compio::Status;
 use grpc_compio::client::Channel;
+use ouroblob_group::Encoder;
+use ouroblob_group::ReplicaVolumes;
+use ouroblob_group::Scheme;
+use ouroblob_group::restore;
 use ouroblob_proto::ReadRequest;
 use ouroblob_proto::replica::ChunkListRequest;
 use ouroblob_proto::replica::Volume;
@@ -15,6 +23,7 @@ use ouroblob_proto::replica::VolumeReadRequest;
 use ouroblob_proto::replica::VolumeWriteEnd;
 use ouroblob_proto::replica::VolumeWriteRequest;
 use ouroblob_proto::replica::VolumeWriteStart;
+use ouroblob_proto::replica::WriteBytes;
 use ouroblob_proto::replica::WriteChunk;
 use ouroblob_proto::replica::chunk::Result as Found;
 use ouroblob_proto::replica::replica_client::ReplicaClient;
@@ -36,6 +45,10 @@ fn start(kind: VolumeKind) -> Part {
 fn chunk(seed: usize, len: usize) -> Part {
     let data = data(seed, len);
     Part::Chunk(WriteChunk { owner: format!("owner {seed}").into(), crc32c: crc32c::crc32c(&data), data })
+}
+
+fn bytes(data: Bytes) -> Part {
+    Part::Bytes(WriteBytes { crc32c: crc32c::crc32c(&data), data })
 }
 
 /// Sends parts, and returns all answers.
@@ -88,6 +101,10 @@ async fn chunks(client: &Client, id: VolumeId) -> Result<Vec<Found>, Status> {
     Ok(all)
 }
 
+fn files(shelf: &Path) -> usize {
+    std::fs::read_dir(shelf.join("volumes")).expect("lists it").count()
+}
+
 #[compio::test]
 async fn test_a_volume_with_chunks_is_written_listed_read_and_deleted() {
     let Some(node) = Node::start(1).await else { return };
@@ -129,6 +146,76 @@ async fn test_a_volume_with_chunks_is_written_listed_read_and_deleted() {
 }
 
 #[compio::test]
+async fn test_a_lost_volume_is_restored_from_the_others() {
+    let Some(node) = Node::start(1).await else { return };
+    let client = node.replica_client().await;
+    let scheme = Scheme::new(2, 2).expect("it is valid");
+    let mut places = Vec::new();
+    let mut files = Vec::new();
+    for (seed, len) in [(1, 2_500_000), (2, 70_000)] {
+        let (id, _, length) = volume(&client, VolumeKind::Data, vec![chunk(seed, len)]).await;
+        files.push(read(&client, id, 0, length).await.expect("reads it"));
+        places.push(Some((client.clone(), id)));
+    }
+    let parity = Encoder::new(scheme).encode(&[&files[0], &files[1]]).expect("encodes");
+    for parity in parity {
+        let parity = Bytes::from(parity);
+        let parts = (0..parity.len()).step_by(1 << 20);
+        let parts = parts.map(|at| bytes(parity.slice(at..parity.len().min(at + (1 << 20))))).collect();
+        let (id, ..) = volume(&client, VolumeKind::Parity, parts).await;
+        assert!(read(&client, id, 0, parity.len() as u64).await.expect("reads it") == parity);
+        let error = chunks(&client, id).await.expect_err("it has none");
+        assert_eq!(error.code(), Code::FailedPrecondition);
+        places.push(Some((client.clone(), id)));
+    }
+
+    // The first one, and one more, are gone
+    places[0] = None;
+    places[1] = None;
+    let source = ReplicaVolumes::new(places);
+    for (start, end) in [(0, files[0].len()), (1_048_000, 1_050_000), (2_000_000, 2_000_001)] {
+        let restored = restore(&source, scheme, 0, start as u64..end as u64).await.expect("restores");
+        assert!(restored == files[0][start..end], "{start}..{end}");
+    }
+    node.stop().await;
+}
+
+#[compio::test]
+async fn test_a_volume_that_does_not_end_well_leaves_nothing() {
+    let Some(node) = Node::start(1).await else { return };
+    let client = node.replica_client().await;
+    let (data, parity, end) = (VolumeKind::Data, VolumeKind::Parity, Part::End(VolumeWriteEnd {}));
+    let wrong = Part::Bytes(WriteBytes { data: Bytes::from_static(b"meow"), crc32c: 1 });
+    let away = VolumeWriteStart { avoid_shelves: vec![1], ..VolumeWriteStart::default() };
+    let away = Part::Start(VolumeWriteStart { kind: data.into(), ..away });
+    for (parts, code) in [
+        (vec![start(data), chunk(1, 5 << 20)], Code::Aborted),
+        (vec![start(parity), chunk(1, 5)], Code::InvalidArgument),
+        (vec![start(parity), wrong], Code::InvalidArgument),
+        (vec![start(data), start(data)], Code::InvalidArgument),
+        (vec![start(VolumeKind::Unset)], Code::InvalidArgument),
+        (vec![end], Code::InvalidArgument),
+        (vec![away], Code::ResourceExhausted),
+    ] {
+        assert_eq!(write(&client, parts).await.expect_err("it fails").code(), code);
+    }
+
+    // The client goes away
+    let (parts, waiting) = mpsc::unbounded();
+    let answers = client.volume_write(waiting).await.expect("starts it");
+    let mut answers = answers.into_inner();
+    for part in [start(data), chunk(1, 100)] {
+        parts.unbounded_send(VolumeWriteRequest { part: Some(part) }).expect("it listens");
+        answers.message().await.expect("goes on").expect("answers");
+    }
+    drop((parts, answers));
+    while files(&node.shelf()) > 0 {
+        compio::time::sleep(Duration::from_millis(1)).await;
+    }
+    node.stop().await;
+}
+
+#[compio::test]
 async fn test_what_is_not_there_or_still_written_to_is_refused() {
     let Some(node) = Node::start(1).await else { return };
     let client = node.replica_client().await;
@@ -148,4 +235,19 @@ async fn test_what_is_not_there_or_still_written_to_is_refused() {
     assert_eq!(error.code(), Code::FailedPrecondition);
     drop((open, shelf));
     node.stop().await;
+}
+
+/// A mover that is slow must not keep the node from stopping.
+#[compio::test]
+async fn test_a_node_stops_while_a_volume_is_written() {
+    let Some(node) = Node::start(1).await else { return };
+    let client = node.replica_client().await;
+    let (parts, waiting) = mpsc::unbounded();
+    let mut answers = client.volume_write(waiting).await.expect("starts it").into_inner();
+    parts.unbounded_send(VolumeWriteRequest { part: Some(start(VolumeKind::Data)) }).expect("it listens");
+    answers.message().await.expect("goes on").expect("answers");
+    let begin = std::time::Instant::now();
+    node.stop().await;
+    assert!(begin.elapsed() < Duration::from_secs(5));
+    assert_eq!(answers.message().await.expect_err("it has stopped").code(), Code::Unavailable);
 }

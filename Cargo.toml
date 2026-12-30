@@ -15,6 +15,7 @@ repository = "https://github.com/ouroblob/ouroblob"
 ouroblob-catalog = { path = "crates/ouroblob-catalog" }
 ouroblob-compactor = { path = "crates/ouroblob-compactor" }
 ouroblob-gateway = { path = "crates/ouroblob-gateway" }
+ouroblob-group = { path = "crates/ouroblob-group" }
 ouroblob-meta = { path = "crates/ouroblob-meta" }
 ouroblob-node = { path = "crates/ouroblob-node" }
 ouroblob-proto = { path = "crates/ouroblob-proto" }

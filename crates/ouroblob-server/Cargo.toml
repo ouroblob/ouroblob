@@ -33,6 +33,7 @@ compio = { workspace = true, features = ["time"] }
 compio-dst = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
+ouroblob-group.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(not(compio_sim))'.dev-dependencies]

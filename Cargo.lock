@@ -2435,6 +2435,7 @@ dependencies = [
  "futures-util",
  "grpc-compio",
  "lru",
+ "ouroblob-group",
  "ouroblob-meta",
  "ouroblob-node",
  "ouroblob-proto",
