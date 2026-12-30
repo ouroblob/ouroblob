@@ -20,6 +20,7 @@ thiserror.workspace = true
 # The client runs on the real compio, so simulated builds go without it.
 [target.'cfg(not(compio_sim))'.dependencies]
 compio = { workspace = true, features = ["net", "time"] }
+futures-channel.workspace = true
 futures-util = { workspace = true, features = ["alloc"] }
 lru.workspace = true
 oxia-client.workspace = true

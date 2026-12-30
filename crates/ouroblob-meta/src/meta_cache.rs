@@ -6,6 +6,7 @@ use std::sync::PoisonError;
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures_channel::oneshot;
 use lru::LruCache;
 use ouroblob_types::Stopwatch;
 
@@ -68,7 +69,8 @@ struct Call {
     /// Nothing if it began while nobody was listening.
     era: Option<u64>,
     seen: Seen,
-    is_read: bool,
+    /// Those who wait for the answer of a read, and nothing for a write.
+    waiting: Option<Vec<oneshot::Sender<Answer>>>,
 }
 
 /// What was heard of a record since a call began.
@@ -80,6 +82,9 @@ enum Seen {
     /// More than one, or that it is gone.
     More,
 }
+
+/// What those hear who wait for the read of another one. An error is only told as such.
+type Answer = Result<Option<StoredRecord>, ()>;
 
 /// What has become of a record by a call.
 #[derive(Debug)]
@@ -126,6 +131,46 @@ impl MetaCache {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Returns a record from here if it can, and otherwise reads it. Several at once for
+    /// the same one do only one real read.
+    pub(crate) async fn read(
+        &self,
+        key: &str,
+        real: impl AsyncFn() -> Result<Option<StoredRecord>, Error>,
+    ) -> Result<Option<StoredRecord>, Error> {
+        let mut has_waited = false;
+        loop {
+            let answer = {
+                let mut state = self.lock();
+                if let Some(record) = state.get(key) {
+                    return Ok(Some(record));
+                }
+                let era = state.is_on.then_some(state.era);
+                // One that may have read what is old by now is of no use
+                let joined = state.calls.get_mut(key).and_then(|calls| {
+                    calls
+                        .iter_mut()
+                        .find(|call| call.waiting.is_some() && call.seen == Seen::Nothing && call.era == era)
+                });
+                joined.and_then(|call| call.waiting.as_mut()).map(|waiting| {
+                    let (sender, receiver) = oneshot::channel();
+                    waiting.push(sender);
+                    receiver
+                })
+            };
+            let Some(answer) = answer else { return self.read_now(key, real).await };
+            match answer.await {
+                Ok(Ok(Some(record))) => return Ok(Some(record)),
+                // It may have been created since that read began. The next one begins now
+                Ok(Ok(None)) if !has_waited => has_waited = true,
+                Ok(Ok(None)) => return Ok(None),
+                Ok(Err(())) => return Err(Error::Unreachable("another read of it has failed".into())),
+                // Whoever read it doesn't want it any more
+                Err(oneshot::Canceled) => {}
+            }
+        }
+    }
+
     /// Reads a record from the store, whatever is known here.
     pub(crate) async fn read_now(
         &self,
@@ -152,7 +197,7 @@ impl MetaCache {
             since: Stopwatch::start(),
             era: state.is_on.then_some(state.era),
             seen: Seen::Nothing,
-            is_read,
+            waiting: is_read.then(Vec::new),
         };
         state.calls.entry(key.to_owned()).or_default().push(call);
         Begun { cache: self, key, id }
@@ -236,7 +281,7 @@ impl Begun<'_> {
         let says_nothing = match outcome {
             Outcome::Is(_) | Outcome::Unknown => false,
             Outcome::Failed => true,
-            Outcome::Dropped => call.is_read,
+            Outcome::Dropped => call.waiting.is_some(),
         };
         if !says_nothing {
             state.note_changed(self.key, version);
@@ -262,6 +307,16 @@ impl Begun<'_> {
             {
                 state.used -= OVERHEAD + key.len() as u64 + record.value.len() as u64;
             }
+        }
+        drop(state);
+        for waiting in call.waiting.into_iter().flatten() {
+            _ = waiting.send(match outcome {
+                Outcome::Is(record) => Ok(Some((*record).clone())),
+                Outcome::Unknown => Ok(None),
+                Outcome::Failed => Err(()),
+                // One of them reads it
+                Outcome::Dropped => return,
+            });
         }
     }
 }
