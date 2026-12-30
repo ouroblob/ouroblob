@@ -113,3 +113,23 @@ async fn test_only_what_can_be_read_is_opened() {
     let error = shelf.volume_open_raw(VolumeId::new(99)).await.expect_err("it isn't there");
     assert!(matches!(error, Error::NoVolume { .. }), "{error}");
 }
+
+#[compio::test]
+async fn test_parity_without_its_footer_is_not_opened() {
+    let (dir, shelf) = shelf().await;
+    let id = parity(&shelf, &data(100_000), 4096).await;
+    let path = dir.path().join(format!("volumes/{id}.vol"));
+    let mut file = fs::read(&path).expect("reads it");
+    // Nobody writes to it any more, whatever it looks like
+    drop(shelf);
+    let shelf = Shelf::open(dir.path(), OPTIONS).await.expect("opens it again");
+    let last = file.len() - 1;
+    file[last] ^= 1;
+    fs::write(&path, &file).expect("writes it");
+    let error = shelf.volume_open_raw(id).await.expect_err("nobody knows what it has");
+    assert!(matches!(error, Error::Damaged { .. }), "{error}");
+    // Nor if it is also unknown what it was
+    file[0] ^= 1;
+    fs::write(&path, &file).expect("writes it");
+    assert!(shelf.volume_open_raw(id).await.is_err());
+}
