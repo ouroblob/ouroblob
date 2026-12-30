@@ -48,6 +48,8 @@ const START_MS: u64 = 1_735_689_600_000;
 #[derive(Debug)]
 pub struct Node {
     pub id: NodeId,
+    /// The node that has the shelf, if that is another one of these. Then this is one more disk.
+    pub owner: Cell<NodeId>,
     store: MemoryStore,
     running: RefCell<Option<Rc<Running>>>,
     /// The connection to the store of the last process.
@@ -89,7 +91,8 @@ impl Node {
         let (unsynced, synced, is_closed) = Default::default();
         let store = store.clone();
         let id = NodeId::new(id);
-        Self { id, store, running, session, left_open, free_bytes, sick, unsynced, synced, is_closed }
+        let owner = Cell::new(id);
+        Self { id, owner, store, running, session, left_open, free_bytes, sick, unsynced, synced, is_closed }
     }
 
     pub fn shelf_id(&self) -> ShelfId {
@@ -124,8 +127,10 @@ impl Node {
         self.is_closed.set(matches!(record.state, ShelfState::Draining | ShelfState::Drained));
         let (data_address, replica_address) = (self.id.to_string(), self.id.to_string());
         let record = NodeRecord { data_address, replica_address, ..NodeRecord::default() };
-        session.node_claim(self.id, record).await.expect("is free");
-        session.shelf_claim(id, self.id).await.expect("is free");
+        if self.owner.get() == self.id {
+            session.node_claim(self.id, record).await.expect("is free");
+        }
+        session.shelf_claim(id, self.owner.get()).await.expect("is free");
         self.session.replace(Some(session));
         self.report().await;
         self.running.replace(Some(Rc::new(Running { shelf, open: Mutex::default() })));
@@ -136,7 +141,9 @@ impl Node {
         let writable = u32::from(!self.is_closed.get());
         let ssd = DiskStats { shelves: 1, writable, total_bytes: 1 << 40, free_bytes: self.free_bytes.get() };
         let session = self.session.borrow().clone();
-        if let Some(session) = session {
+        if let Some(session) = session
+            && self.owner.get() == self.id
+        {
             session.node_report(self.id, NodeStats { ssd, ..NodeStats::default() }).await.expect("has it");
         }
     }

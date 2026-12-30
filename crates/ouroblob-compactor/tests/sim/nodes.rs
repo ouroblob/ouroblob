@@ -72,8 +72,10 @@ impl RemoteNodes {
         self.nodes.iter().find(|node| node.shelf_id() == shelf).expect("there is such a shelf")
     }
 
+    /// Returns a node with one of its disks.
     pub fn node(&self, id: NodeId) -> &Node {
-        self.nodes.iter().find(|node| node.id == id).expect("there is such a node")
+        let disks: Vec<_> = self.nodes.iter().filter(|node| node.owner.get() == id).collect();
+        disks[below(disks.len() as u64) as usize]
     }
 
     /// Waits forever or fails if a node is sick.

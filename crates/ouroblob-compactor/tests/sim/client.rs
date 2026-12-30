@@ -83,7 +83,8 @@ impl Client {
         let count = range(1..4);
         for _ in 0..count {
             let data = Bytes::from(vec![below(256) as u8; range(1..20_000) as usize]);
-            let mut nodes: Vec<_> = self.nodes.nodes.iter().map(|node| node.id).collect();
+            let mut nodes: Vec<_> = self.nodes.nodes.iter().map(|node| node.owner.get()).collect();
+            nodes.dedup();
             shuffle(&mut nodes);
             let owner = Bytes::copy_from_slice(owner.as_str().as_bytes());
             let mut offsets = Vec::new();
@@ -166,7 +167,8 @@ impl Client {
         let owner = self.object_owner(name).await.expect("the store works");
         let owner = Bytes::copy_from_slice(owner.as_str().as_bytes());
         let right = Bytes::from(vec![below(255) as u8; 5000]);
-        let mut nodes: Vec<_> = self.nodes.nodes.iter().map(|node| node.id).collect();
+        let mut nodes: Vec<_> = self.nodes.nodes.iter().map(|node| node.owner.get()).collect();
+        nodes.dedup();
         shuffle(&mut nodes);
         let mut offsets = Vec::new();
         for node in &nodes[..REPLICAS] {

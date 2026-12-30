@@ -1,5 +1,6 @@
 //! Space is freed, and nothing is lost by it.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -264,6 +265,49 @@ async fn test_nothing_is_lost_whatever_happens() {
     assert!(left.is_superset(&used));
     // The last volume of each node was too young, or was still open
     assert!(left.len() <= used.len() + scene.nodes().len(), "{left:?} are left, but {used:?} are used");
+}
+
+/// Two volumes with copies of the same chunks are emptied at the same time, and only one node
+/// has room for both.
+#[compio_sim::test]
+async fn test_two_copies_never_move_to_different_disks_of_one_node() {
+    let scene = Scene::new(5).await;
+    let nodes = scene.nodes();
+    // Node 3 has two disks, and none has anything yet
+    nodes[3].lose();
+    nodes[4].lose();
+    for index in 0..20 {
+        scene.put(&format!("{index}"), Duration::ZERO).await;
+    }
+    let placed = scene.check(3).await;
+    assert!(placed.iter().all(|offset| offset.shelf.get() <= 3));
+    for index in 1..20 {
+        scene.delete(&format!("{index}")).await;
+    }
+    nodes[3].start().await;
+    nodes[4].owner.set(nodes[3].id);
+    nodes[4].start().await;
+    for node in &nodes[..3] {
+        node.close().await;
+        node.free_bytes.set(0);
+        node.kill();
+        node.start().await;
+    }
+    let options = CompactorOptions { max_used: 0.99, ..options() };
+    let (_, compactor) = scene.compactor(options, 0.0);
+    sleep(61 * SECOND).await;
+    for _ in 0..20 {
+        compactor.round().await.expect("works");
+        sleep(5 * SECOND).await;
+        let mut on_last = BTreeMap::new();
+        for (owner, chunk) in scene.chunks("0").await {
+            let on_node = chunk.offsets.iter().filter(|offset| offset.shelf.get() > 3).count();
+            on_last.insert((owner.to_string(), chunk.crc32c), on_node);
+        }
+        assert!(on_last.values().all(|count| *count <= 1), "{on_last:?}");
+    }
+    let left = scene.check(3).await;
+    assert!(left.iter().any(|offset| offset.shelf.get() > 3), "nothing has moved");
 }
 
 #[compio_sim::test]
