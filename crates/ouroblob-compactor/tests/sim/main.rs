@@ -4,6 +4,7 @@
 
 mod client;
 mod free;
+mod group;
 mod node;
 mod nodes;
 mod repair;
