@@ -1,13 +1,13 @@
 //! How the used chunks are moved out of a volume.
 
 use std::pin::pin;
-use std::time::Instant;
 
 use futures_util::StreamExt;
 use futures_util::TryStreamExt;
 use ouroblob_catalog::Catalog;
 use ouroblob_meta::Cluster;
 use ouroblob_types::Offset;
+use ouroblob_types::Stopwatch;
 
 use crate::Compactor;
 use crate::Error;
@@ -41,7 +41,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         let node = node_pick(&view.nodes, &others, here).ok_or(Error::NoRoom)?;
 
         let data = self.chunk_fetch(&chunk).await?;
-        let started = Instant::now();
+        let started = Stopwatch::start();
         let to = self.nodes.chunk_write(node, listed.owner, data).await?;
         let moved: Vec<Offset> =
             chunk.offsets.iter().map(|offset| if *offset == from { to } else { *offset }).collect();
@@ -55,7 +55,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
 
     /// Checks that what was written since `started` is so new that nobody will delete it
     /// before the catalog lists it.
-    pub(crate) fn check_is_new(&self, started: Instant) -> Result<(), Error> {
-        if started.elapsed() < self.options.min_age / 2 { Ok(()) } else { Err(Error::TooSlow) }
+    pub(crate) fn check_is_new(&self, started: Stopwatch) -> Result<(), Error> {
+        if started.elapsed() < self.options.max_write_time { Ok(()) } else { Err(Error::TooSlow) }
     }
 }

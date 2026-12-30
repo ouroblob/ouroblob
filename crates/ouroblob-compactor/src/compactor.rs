@@ -11,6 +11,7 @@ use ouroblob_meta::Cluster;
 use ouroblob_meta::Meta;
 
 use crate::CompactorOptions;
+use crate::Error;
 use crate::Nodes;
 use crate::Numbers;
 use crate::cluster_view::ClusterView;
@@ -40,9 +41,17 @@ pub struct Compactor<C, M, N> {
 
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Makes one that has done nothing yet.
-    pub fn new(catalog: C, cluster: M, nodes: N, options: CompactorOptions) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// When `min_age` is too short to be safe.
+    pub fn new(catalog: C, cluster: M, nodes: N, options: CompactorOptions) -> Result<Self, Error> {
+        let least = 2 * options.max_write_time;
+        if options.min_age < least {
+            return Err(Error::TooYoung { least });
+        }
         let rate = Rate::new(options.max_rate);
-        Self {
+        Ok(Self {
             catalog,
             cluster,
             nodes,
@@ -50,7 +59,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             rate,
             known: KnownVolumes::default(),
             numbers: Cell::default(),
-        }
+        })
     }
 
     /// Goes through everything once, and returns what it has done.

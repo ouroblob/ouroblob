@@ -1,13 +1,19 @@
 use std::time::Duration;
 
+use ouroblob_types::MAX_WRITE_TIME;
+
 /// How the compactor works.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CompactorOptions {
     /// How often it looks for something to do.
     pub interval: Duration,
-    /// How long ago a volume must have been closed. **It must be longer than anybody
-    /// takes to commit an object after its first chunk was written**, or data is lost.
+    /// How long ago a volume must have been closed. It must be at least twice
+    /// `max_write_time`, which leaves as much for clocks that aren't right.
     pub min_age: Duration,
+    /// How long anybody takes at most from writing a chunk until the catalog lists it.
+    /// **It must be as long as that of all writers**, or data is lost. Only tests may
+    /// change it.
+    pub max_write_time: Duration,
     /// How long nothing in a volume must be used before it is deleted, for those who
     /// still read what they have just looked up.
     pub delete_delay: Duration,
@@ -25,6 +31,7 @@ impl Default for CompactorOptions {
         Self {
             interval: Duration::from_secs(10 * 60),
             min_age: 24 * HOUR,
+            max_write_time: MAX_WRITE_TIME,
             delete_delay: HOUR,
             max_used: 0.5,
             max_rate: 100 << 20,

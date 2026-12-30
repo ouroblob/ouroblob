@@ -42,6 +42,7 @@ pub fn options() -> CompactorOptions {
     CompactorOptions {
         interval: 5 * SECOND,
         min_age: 60 * SECOND,
+        max_write_time: 30 * SECOND,
         delete_delay: 20 * SECOND,
         look_again: 30 * SECOND,
         ..CompactorOptions::default()
@@ -73,7 +74,11 @@ impl Scene {
     ) -> (MemoryMeta, Compactor<MemoryCatalog, MemoryMeta, RemoteNodes>) {
         let meta = self.store.connect();
         let nodes = RemoteNodes { faults: Rc::new(Cell::new(faults)), ..self.client.nodes.clone() };
-        (meta.clone(), Compactor::new(MemoryCatalog::new(meta.clone()), meta, nodes, options))
+        (
+            meta.clone(),
+            Compactor::new(MemoryCatalog::new(meta.clone()), meta, nodes, options)
+                .expect("the times are right"),
+        )
     }
 
     /// Runs compactors one after the other, each of which is killed at any moment, and
@@ -131,7 +136,7 @@ impl Scene {
     pub async fn write(&self, name: &str, times: u32) {
         for _ in 0..times {
             // Shorter than the time after which unused chunks are deleted
-            let slow = 40 * SECOND;
+            let slow = 25 * SECOND;
             match below(10) {
                 0..5 => self.put(name, slow).await,
                 5..8 => {

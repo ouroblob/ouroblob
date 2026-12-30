@@ -10,7 +10,9 @@ use compio_sim::rand::chance;
 use futures_util::future::join_all;
 use ouroblob_catalog::MemoryCatalog;
 use ouroblob_compactor::Compactor;
+use ouroblob_compactor::CompactorOptions;
 use ouroblob_compactor::VolumeKey;
+use ouroblob_meta::MemoryStore;
 
 use crate::scene::SECOND;
 use crate::scene::Scene;
@@ -68,7 +70,8 @@ async fn test_nothing_is_freed_while_the_catalog_fails() {
     let store = scene.store.connect();
     store.set_away(true);
     let catalog = MemoryCatalog::new(store.clone());
-    let compactor = Compactor::new(catalog, scene.store.connect(), scene.client.nodes.clone(), options());
+    let compactor = Compactor::new(catalog, scene.store.connect(), scene.client.nodes.clone(), options())
+        .expect("the times are right");
     for _ in 0..30 {
         sleep(5 * SECOND).await;
         let numbers = compactor.round().await.expect("the nodes are found");
@@ -134,4 +137,16 @@ async fn test_nothing_is_lost_whatever_happens() {
     assert!(left.is_superset(&used));
     // The last volume of each node was too young, or was still open
     assert!(left.len() <= used.len() + scene.nodes().len(), "{left:?} are left, but {used:?} are used");
+}
+
+#[compio_sim::test]
+async fn test_it_refuses_times_that_would_lose_data() {
+    let store = MemoryStore::new();
+    let nodes = Scene::new(1).await.client.nodes.clone();
+    for (min_age, is_fine) in [(60, true), (59, false), (0, false)] {
+        let options = CompactorOptions { min_age: min_age * SECOND, ..options() };
+        let catalog = MemoryCatalog::new(store.connect());
+        let result = Compactor::new(catalog, store.connect(), nodes.clone(), options);
+        assert_eq!(result.is_ok(), is_fine, "{min_age}: {result:?}");
+    }
 }

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use ouroblob_types::Offset;
 
 use crate::VolumeKey;
@@ -7,6 +9,12 @@ use crate::VolumeKey;
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// The options would delete data that is about to be used.
+    #[error("the minimum age of what is deleted must be at least {least:?}")]
+    TooYoung {
+        /// The least that is allowed.
+        least: Duration,
+    },
     /// The catalog failed.
     #[error(transparent)]
     Catalog(#[from] ouroblob_catalog::Error),
