@@ -8,6 +8,7 @@ use compio::io::AsyncWriteAtExt;
 
 #[cfg(not(compio_sim))]
 use crate::blocking;
+use crate::format::PAGE;
 
 /// The names of the entries of `dir`.
 ///
@@ -58,4 +59,23 @@ pub(crate) async fn create_file(path: &Path, content: Vec<u8>) -> io::Result<Fil
     result?;
     file.sync_all().await?;
     Ok(file)
+}
+
+/// Creates a small file, writes it to disk, and removes it again.
+///
+/// So the disk has to work, and there must be room for one more file. It doesn't
+/// matter if others do the same at once, or if a crash left the file.
+pub(crate) async fn probe(path: &Path) -> io::Result<()> {
+    let result = write_probe(path).await;
+    // Also after an error: the next one must need a new file again
+    let removed = remove_file(path).await;
+    result.and(removed)
+}
+
+async fn write_probe(path: &Path) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create(true).truncate(true).open(path).await?;
+    // Some file systems keep less than this next to the name of the file
+    file.write_all_at(vec![0; PAGE], 0).await.0?;
+    file.sync_all().await?;
+    file.close().await
 }

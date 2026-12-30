@@ -29,6 +29,11 @@ impl Health {
         self.0.full.load(Ordering::Relaxed)
     }
 
+    /// Notes that there is room again.
+    pub(crate) fn clear_full(&self) {
+        self.0.full.store(false, Ordering::Relaxed);
+    }
+
     /// Notes why something couldn't be written, synced or created.
     pub(crate) fn note(&self, error: &io::Error) {
         if is_no_room(error) {
@@ -41,7 +46,7 @@ impl Health {
 
 /// Whether the file system or a quota has no room: for data, for more files, or
 /// for what the file system itself needs.
-fn is_no_room(error: &io::Error) -> bool {
+pub(crate) fn is_no_room(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded)
 }
 

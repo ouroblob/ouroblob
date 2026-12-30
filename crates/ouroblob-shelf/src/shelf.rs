@@ -14,6 +14,7 @@ use crate::clock::now_ms;
 use crate::directory;
 use crate::error::Error;
 use crate::health::Health;
+use crate::health::is_no_room;
 use crate::lock::LOCK;
 use crate::lock::Lock;
 use crate::shelf_meta::ShelfMeta;
@@ -23,6 +24,8 @@ use crate::volume_header::VolumeHeader;
 
 const META: &str = "shelf.meta";
 const NEW_META: &str = "shelf.meta.new";
+/// Written to find out whether the disk works. A crash may leave it, cut off.
+const PROBE: &str = "probe";
 const VOLUMES: &str = "volumes";
 const TRASH: &str = "trash";
 /// Ends the name of a file that is being created.
@@ -169,18 +172,37 @@ impl Shelf {
         &self.0.info
     }
 
-    /// Returns how full the shelf is. In a simulation, the disk has 1 TiB, and
-    /// is empty unless the test says otherwise.
+    /// Returns how full the shelf is, once a small write to its disk has worked. So
+    /// this waits as long as the disk hangs. If there is no room for that write,
+    /// the shelf is [`full`](Self::full); if there is, it isn't any more.
+    ///
+    /// In a simulation, the disk has 1 TiB, and is empty unless the test says
+    /// otherwise.
     ///
     /// # Errors
     ///
-    /// When the file system fails.
+    /// When the file system fails. If that was the write, the shelf is
+    /// [`failing`](Self::failing) from now on, as after any other write.
     pub async fn stats(&self) -> Result<Stats, Error> {
+        self.probe().await?;
         let space = self.space()?;
         let volumes = self.0.dir.join(VOLUMES);
         let names = directory::list(&volumes).await.map_err(Error::io(&volumes))?;
         let count = names.iter().filter(|name| volume_number(name).is_some()).count();
         Ok(Stats { total_bytes: space.total, free_bytes: space.free, volumes: count as u64 })
+    }
+
+    /// Writes to the disk. The space and the names of the volumes come from
+    /// memory, also when the disk hangs or is gone.
+    async fn probe(&self) -> Result<(), Error> {
+        let path = self.0.dir.join(PROBE);
+        let Err(error) = directory::probe(&path).await else {
+            self.0.health.clear_full();
+            return Ok(());
+        };
+        self.0.health.note(&error);
+        // The disk works, and `full` tells the rest
+        if is_no_room(&error) { Ok(()) } else { Err(Error::io(path)(error)) }
     }
 
     /// Returns the space that is left, as in [`stats`](Self::stats), but doesn't
@@ -219,10 +241,10 @@ impl Shelf {
         self.0.health.failing()
     }
 
-    /// Returns whether something couldn't be written or created for lack of room
-    /// since the shelf was opened, for any thread. There may still be
-    /// [free bytes](Self::free_bytes): a file system can also run out of files or
-    /// of space for its own data, and a quota can be used up.
+    /// Returns whether something couldn't be written or created for lack of room,
+    /// on any thread, since [`stats`](Self::stats) last found some. There may still
+    /// be [free bytes](Self::free_bytes): a file system can also run out of files
+    /// or of space for its own data, and a quota can be used up.
     pub fn full(&self) -> bool {
         self.0.health.full()
     }
@@ -411,7 +433,7 @@ async fn find_meta(dir: &Path) -> Result<bool, Error> {
     }
     for name in names {
         match name.as_str() {
-            LOCK | NEW_META | LOST_AND_FOUND => {}
+            LOCK | PROBE | NEW_META | LOST_AND_FOUND => {}
             VOLUMES | TRASH => {
                 let sub = dir.join(&name);
                 if let Some(file) = directory::list(&sub).await.map_err(Error::io(&sub))?.first() {
