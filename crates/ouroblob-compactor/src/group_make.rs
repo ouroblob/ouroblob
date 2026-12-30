@@ -46,6 +46,21 @@ struct Moved {
     new: Offset,
 }
 
+/// How it went to move the chunks of a volume.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Moves {
+    /// Whether all were moved.
+    pub(crate) is_whole: bool,
+    /// Whether it makes sense to try those again soon that were not.
+    pub(crate) may_pass: bool,
+}
+
+impl Default for Moves {
+    fn default() -> Self {
+        Self { is_whole: true, may_pass: false }
+    }
+}
+
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Makes groups of the sources and of the old volumes that are in none, as long as
     /// there is enough for a full one, or something is urgent.
@@ -62,23 +77,23 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             if bytes < full && !sources.iter().any(|source| source.is_urgent) {
                 return Ok(());
             }
-            let Some(places) = self.pick_places(scheme) else { return Ok(()) };
-            // Smaller volumes rather than empty ones
-            let limit = (bytes / scheme.data() as u64).clamp(full / 1024, self.options.group_volume);
-            let writer = GroupWriter::new(&self.nodes, scheme, places, limit);
-            match self.group_make(survey, writer, &mut sources).await {
-                Ok(true) => {}
-                Ok(false) => return Ok(()),
-                Err(error) => {
-                    if let Error::Damaged { volume, .. } = &error
-                        && let Some(node) = self.view().shelves.get(&volume.shelf)
-                    {
-                        self.distrusted.borrow_mut().insert(*node, Instant::now());
-                    }
-                    return Err(error);
-                }
-            }
+            let Some(writer) = self.group_begin(scheme, &sources) else { return Ok(()) };
+            self.group_make(survey, writer, &mut sources).await?;
         }
+    }
+
+    /// Finds nodes for a new group with the data of these sources, if there are enough with
+    /// room.
+    pub(crate) fn group_begin(
+        &self,
+        scheme: Scheme,
+        sources: &VecDeque<Source>,
+    ) -> Option<GroupWriter<'_, N>> {
+        let bytes: u64 = sources.iter().map(|source| source.bytes).sum();
+        let most = self.options.group_volume;
+        // Smaller volumes rather than empty ones
+        let limit = (bytes / scheme.data() as u64).clamp(most / 256, most);
+        Some(GroupWriter::new(&self.nodes, scheme, self.pick_places(scheme, limit)?, limit))
     }
 
     /// The old volumes in no group that have something that is used.
@@ -97,8 +112,24 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     }
 
     /// Makes one group of what the first sources have, and removes those that are done.
-    /// Returns whether there was anything.
-    async fn group_make(
+    /// Returns whether all that they have was moved.
+    pub(crate) async fn group_make(
+        &self,
+        survey: &mut Survey,
+        writer: GroupWriter<'_, N>,
+        sources: &mut VecDeque<Source>,
+    ) -> Result<bool, Error> {
+        let result = self.group_write(survey, writer, sources).await;
+        // Only what was just written is checked like that
+        if let Err(Error::Damaged { volume, .. }) = &result
+            && let Some(node) = self.view().shelves.get(&volume.shelf)
+        {
+            self.distrusted.borrow_mut().insert(*node, Instant::now());
+        }
+        result
+    }
+
+    async fn group_write(
         &self,
         survey: &mut Survey,
         mut writer: GroupWriter<'_, N>,
@@ -107,10 +138,10 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         let started = Stopwatch::start();
         let (taken, mut moved, mut done) = (Taken::default(), Vec::new(), Vec::new());
         while let Some(source) = sources.front() {
-            let Some(is_whole) = self.source_write(source, &taken, &mut writer, &mut moved).await? else {
+            let Some(moves) = self.source_write(source, &taken, &mut writer, &mut moved).await? else {
                 break;
             };
-            done.push((source.volume, is_whole));
+            done.push((source.volume, moves));
             sources.pop_front();
         }
         if !moved.is_empty() {
@@ -129,34 +160,36 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             let changes = stream::iter(mem::take(&mut moved)).map(|chunk| self.chunk_regroup(chunk, started));
             pin!(changes.buffer_unordered(CHANGES)).try_collect::<()>().await?;
         }
-        let is_any = !done.is_empty() || !taken.borrow().is_empty();
-        for (volume, is_whole) in done {
-            // The next look finds that nothing in it is used
-            if matches!(self.known.get(volume), Some(Known::Used { .. })) {
-                self.known.forget(volume);
-            }
-            if is_whole {
-                self.note_saved(volume);
-            }
-        }
-        Ok(is_any)
+        let is_whole = done.iter().all(|(_, moves)| moves.is_whole);
+        done.into_iter().for_each(|(volume, moves)| self.source_done(volume, moves));
+        Ok(is_whole)
     }
 
-    /// Writes the used chunks of a volume. Returns whether these were all, or nothing if the
-    /// group is full.
+    /// Notes that all that can be moved out of a volume was moved.
+    pub(crate) fn source_done(&self, volume: VolumeKey, moves: Moves) {
+        // The next look finds that nothing in it is used
+        if matches!(self.known.get(volume), Some(Known::Used { .. })) {
+            self.known.forget(volume);
+        }
+        if !moves.may_pass {
+            self.note_saved(volume);
+        }
+    }
+
+    /// Writes the used chunks of a volume. Returns nothing if the group is full.
     async fn source_write(
         &self,
         source: &Source,
         taken: &Taken,
         writer: &mut GroupWriter<'_, N>,
         moved: &mut Vec<Moved>,
-    ) -> Result<Option<bool>, Error> {
-        let mut is_whole = true;
+    ) -> Result<Option<Moves>, Error> {
+        let mut moves = Moves::default();
         let mut chunks = pin!(self.source_chunks(source, taken));
         loop {
             let chunk = match timeout(writer.patience(), chunks.next()).await {
                 Ok(Some(chunk)) => chunk,
-                Ok(None) => return Ok(Some(is_whole)),
+                Ok(None) => return Ok(Some(moves)),
                 Err(_) => {
                     // The node would give up on it. The next chunk gets another volume
                     writer.volume_close().await?;
@@ -167,9 +200,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                 Ok(chunk) => chunk,
                 Err(error) => {
                     // The others can be saved all the same
-                    is_whole &= matches!(error, Error::Damaged { .. });
-                    self.note_problem();
-                    tracing::warn!(volume = %source.volume, %error, "can't move a chunk to a new group");
+                    self.note_unmoved(source.volume, &error, &mut moves);
                     continue;
                 }
             };
@@ -177,6 +208,13 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             let (length, old) = (used.chunk.length, used.chunk.offsets);
             moved.push(Moved { owner: used.owner, length, old, new });
         }
+    }
+
+    pub(crate) fn note_unmoved(&self, volume: VolumeKey, error: &Error, moves: &mut Moves) {
+        moves.is_whole = false;
+        moves.may_pass |= !matches!(error, Error::Damaged { .. } | Error::NotRestored { .. });
+        self.note_problem();
+        tracing::warn!(%volume, %error, "can't move a chunk out of a volume");
     }
 
     /// Tells the catalog that a chunk is in a group now, which takes the place of all its
@@ -192,7 +230,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
 
     /// Returns a node for each volume of a group, all of them different, if there are enough
     /// with room. One whose disk has damaged a new volume isn't used for a while.
-    fn pick_places(&self, scheme: Scheme) -> Option<Vec<NodeId>> {
+    fn pick_places(&self, scheme: Scheme, volume: u64) -> Option<Vec<NodeId>> {
         let mut distrusted = self.distrusted.borrow_mut();
         distrusted.retain(|_, at| at.elapsed() < DISTRUST);
         // A node that others can't reach takes no whole volumes
@@ -201,7 +239,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         let nodes: Vec<_> = self.view().nodes.iter().filter(is_fit).cloned().collect();
         let mut places = Vec::new();
         while places.len() < scheme.volumes() {
-            places.push(node_pick(&nodes, &places, None, self.options.group_volume)?);
+            places.push(node_pick(&nodes, &places, None, volume)?);
         }
         Some(places)
     }
