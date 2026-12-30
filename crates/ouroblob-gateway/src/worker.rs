@@ -27,6 +27,7 @@ use rustix::net::Shutdown;
 use rustix::net::shutdown;
 
 use crate::Store;
+use crate::background::Running;
 use crate::gateway::Gateway;
 use crate::stream::Stream;
 
@@ -40,6 +41,8 @@ const WRITE_PATIENCE: Duration = Duration::from_secs(60);
 const MAX_HEADERS: usize = 64 << 10;
 /// How long requests may still take once the server stops.
 const GRACE: Duration = Duration::from_secs(10);
+/// How long the changes may still take after that whose clients have gone.
+const GRACE_OF_CHANGES: Duration = Duration::from_secs(5);
 /// How long to wait when no connection can be accepted, as without free files.
 const ACCEPT_AGAIN: Duration = Duration::from_millis(100);
 
@@ -88,6 +91,7 @@ pub(crate) async fn run<S: Store>(
     gateway: Gateway<S>,
     connections: Connections,
     mut stop: Stop,
+    mut running: Running,
 ) {
     let gateway = Rc::new(gateway);
     let mut tasks = FuturesUnordered::new();
@@ -121,6 +125,11 @@ pub(crate) async fn run<S: Store>(
     }
     while let Some(ended) = tasks.next().await {
         log_panic(&ended);
+    }
+    // No request can start another change now
+    drop(gateway);
+    if compio::time::timeout(GRACE_OF_CHANGES, running.next()).await.is_err() {
+        tracing::warn!("a change didn't end in time, and is cut off");
     }
 }
 

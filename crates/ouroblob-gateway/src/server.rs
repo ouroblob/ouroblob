@@ -13,8 +13,10 @@ use crate::Error;
 use crate::ServerOptions;
 use crate::Store;
 use crate::StoreError;
+use crate::background::Background;
 use crate::gateway::Gateway;
 use crate::gateway::Settings;
+use crate::steady_store::SteadyStore;
 use crate::worker;
 use crate::worker::Connections;
 use crate::worker::Stop;
@@ -105,7 +107,9 @@ fn run_thread<S: Store>(
         match start.await {
             Ok((listener, address, store)) => {
                 if ready.send(Ok(address)).is_ok() {
-                    worker::run(listener, Gateway::new(store, settings), connections, stop).await;
+                    let (background, running) = Background::new();
+                    let gateway = Gateway::new(SteadyStore::new(store, background), settings);
+                    worker::run(listener, gateway, connections, stop, running).await;
                 }
             }
             Err(error) => drop(ready.send(Err(error))),

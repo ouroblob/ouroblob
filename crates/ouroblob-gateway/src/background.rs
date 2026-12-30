@@ -7,15 +7,18 @@ use crate::StoreError;
 
 /// Runs work that goes on when nobody waits for it any more, as when the client is gone.
 #[derive(Clone, Debug)]
-pub(crate) struct Background(mpsc::UnboundedSender<Infallible>);
+pub(crate) struct Background {
+    /// It sends nothing, but tells when it is gone.
+    _running: mpsc::UnboundedSender<Infallible>,
+}
 
 /// Ends once there is no [`Background`] any more, and all of its work is done.
 pub(crate) type Running = mpsc::UnboundedReceiver<Infallible>;
 
 impl Background {
     pub(crate) fn new() -> (Self, Running) {
-        let (sender, running) = mpsc::unbounded();
-        (Self(sender), running)
+        let (_running, ended) = mpsc::unbounded();
+        (Self { _running }, ended)
     }
 
     /// Does the work to its end, also if this is dropped before.
