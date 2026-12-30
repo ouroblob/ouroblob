@@ -7,6 +7,7 @@ mod client;
 mod free;
 mod group;
 mod group_steps;
+mod long_round;
 mod losses;
 mod node;
 mod nodes;
