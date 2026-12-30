@@ -133,3 +133,7 @@ fn decode_token(token: &str) -> Result<String, S3Error> {
     let start_after = BASE64_STANDARD.decode(token).ok().and_then(|token| String::from_utf8(token).ok());
     start_after.ok_or_else(|| S3Error::invalid_argument("The continuation token is not valid."))
 }
+
+#[cfg(test)]
+#[path = "tests/list.rs"]
+mod tests;
