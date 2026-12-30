@@ -23,3 +23,7 @@ impl From<rustix::fs::StatVfs> for Space {
         Self { total: bytes(stat.f_blocks), free: bytes(stat.f_bavail) }
     }
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/space.rs"]
+mod tests;
