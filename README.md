@@ -129,7 +129,11 @@ kind load docker-image ouroblob:0.0.1
 helm install ouroblob charts/ouroblob --set node.allowUnmounted=true
 ```
 
-On a real cluster, each volume is a disk with a file system of its own, and nodes run on different machines if there are enough. `image.repository` says where the image is, and `node.disks`, `node.diskSize` and `node.storageClass` what volumes each node gets. The chart starts a small Oxia of its own, which is only good to try it out: `oxia.address` and `oxia.namespace` name another one. All values are in [values.yaml](charts/ouroblob/values.yaml).
+On a real cluster, each volume is a disk with a file system of its own, and nodes run on different machines if there are enough. `image.repository` says where the image is, and `node.disks`, `node.diskSize` and `node.storageClass` what volumes each node gets. The chart also runs two gateways, which speak S3, and a compactor, which frees the space of deleted objects and repairs copies. After the install, Helm prints how to reach S3 and where the keys are. The space of a deleted object comes back later: what it was stored with must be at least a day old, and unused for an hour.
+
+The chart starts a small Oxia of its own, which is only good to try it out: `oxia.address` and `oxia.namespace` name another one. All values are in [values.yaml](charts/ouroblob/values.yaml).
+
+Who reaches port 7001 of a node can delete its data. The chart has a `NetworkPolicy` that lets only the pods of the release in, but not every network of Kubernetes enforces those: check that yours does.
 
 `helm uninstall` keeps the volumes, both those of the nodes and that of Oxia. They only work together, so delete all of them or none.
 
