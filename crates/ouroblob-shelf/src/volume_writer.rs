@@ -14,16 +14,13 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
 
-use crate::chunk::BLOCK;
-use crate::chunk::ChunkHeader;
-use crate::chunk::MAX_DATA;
-use crate::chunk::MAX_OWNER;
-use crate::chunk::chunk_size;
 use crate::clock::now_ms;
 use crate::error::Error;
 use crate::format::PAGE;
 use crate::health::Health;
 use crate::lock::Lock;
+use crate::new_chunk::ChunkPlace;
+use crate::new_chunk::NewChunk;
 use crate::volume_footer::VolumeFooter;
 
 /// A batch takes no more chunks once it has this many bytes.
@@ -70,10 +67,7 @@ struct State {
 
 #[derive(Debug)]
 struct Write {
-    owner: Bytes,
-    data: Bytes,
-    data_crc: u32,
-    block_crcs: Vec<u32>,
+    chunk: NewChunk,
     answer: Answer<Offset>,
 }
 
@@ -115,23 +109,9 @@ impl Writer {
     }
 
     pub(crate) async fn write(self: &Rc<Self>, owner: Bytes, data: Bytes, crc: u32) -> Result<Offset, Error> {
-        if owner.len() > MAX_OWNER {
-            return Err(Error::InvalidArgument { reason: "the owner is longer than 4096 bytes" });
-        }
-        if data.len() > MAX_DATA {
-            return Err(Error::InvalidArgument { reason: "the data is longer than 8 MiB" });
-        }
-        let block_crcs: Vec<u32> = data.chunks(BLOCK).map(crc32c::crc32c).collect();
-        // Made of the CRCs of the blocks, so that those are right as well
-        let data_crc = data
-            .chunks(BLOCK)
-            .zip(&block_crcs)
-            .fold(0, |all, (block, crc)| crc32c::crc32c_combine(all, *crc, block.len()));
-        if data_crc != crc {
-            return Err(Error::InvalidArgument { reason: "the data doesn't match its CRC" });
-        }
+        let chunk = NewChunk::new(owner, data, crc)?;
         self.ask(|state, answer| {
-            state.writes.push_back(Write { owner, data, data_crc, block_crcs, answer });
+            state.writes.push_back(Write { chunk, answer });
         })
         .await
     }
@@ -170,7 +150,7 @@ impl Writer {
             && let Some(write) = state.writes.pop_front()
         {
             if !write.answer.is_canceled() {
-                size += chunk_size(write.data.len(), write.owner.len());
+                size += write.chunk.size();
                 writes.push(write);
             }
         }
@@ -182,28 +162,21 @@ impl Writer {
         let written_ms = now_ms();
         let mut buf = Vec::with_capacity(size.next_multiple_of(PAGE));
         let mut answers = Vec::with_capacity(writes.len());
-        for write in writes {
+        for Write { chunk, answer } in writes {
             let position = start + buf.len() as u64;
-            let header = ChunkHeader {
+            let place = ChunkPlace {
                 first_of_batch: buf.is_empty(),
-                owner_len: u16::try_from(write.owner.len()).expect("checked in write"),
                 shelf: self.uuid,
                 volume: self.id,
                 position,
                 written_ms,
-                data_len: u32::try_from(write.data.len()).expect("checked in write"),
-                data_crc: write.data_crc,
-                owner_crc: crc32c::crc32c(&write.owner),
             };
-            let chunk_end = buf.len() + chunk_size(write.data.len(), write.owner.len());
-            buf.extend_from_slice(&header.encode());
-            for crc in &write.block_crcs {
-                buf.extend_from_slice(&crc.to_le_bytes());
-            }
-            buf.extend_from_slice(&write.data);
-            buf.extend_from_slice(&write.owner);
+            let chunk_end = buf.len() + chunk.size();
+            buf.extend_from_slice(&chunk.head(place));
+            buf.extend_from_slice(&chunk.data);
+            buf.extend_from_slice(&chunk.owner);
             buf.resize(chunk_end, 0);
-            answers.push((write.answer, Offset { shelf: self.shelf, volume: self.id, position }));
+            answers.push((answer, Offset { shelf: self.shelf, volume: self.id, position }));
         }
         let chunks_end = start + buf.len() as u64;
         buf.resize(buf.len().next_multiple_of(PAGE), 0);

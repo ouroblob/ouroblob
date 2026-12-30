@@ -15,6 +15,7 @@ mod file_system;
 mod format;
 mod health;
 mod lock;
+mod new_chunk;
 mod shelf;
 mod shelf_meta;
 mod shelf_uuid;
