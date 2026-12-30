@@ -1,0 +1,42 @@
+use std::ffi::OsString;
+use std::io;
+use std::io::Write;
+
+use crate::error::Error;
+
+const HELP: &str = "\
+Usage:
+  ouroblob --help       Print this help
+  ouroblob --version    Print the version
+";
+
+const VERSION: &str = concat!("ouroblob ", env!("CARGO_PKG_VERSION"), "\n");
+
+/// What the program is asked to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Command {
+    Help,
+    Version,
+}
+
+impl Command {
+    /// Reads the arguments that come after the name of the program.
+    pub(crate) fn parse(args: &[OsString]) -> Result<Self, Error> {
+        match args {
+            [flag] if flag == "--help" => Ok(Self::Help),
+            [flag] if flag == "--version" => Ok(Self::Version),
+            _ => Err(Error::Arguments),
+        }
+    }
+
+    pub(crate) fn run(self) -> Result<(), Error> {
+        match self {
+            Self::Help => print(HELP),
+            Self::Version => print(VERSION),
+        }
+    }
+}
+
+fn print(text: &str) -> Result<(), Error> {
+    io::stdout().write_all(text.as_bytes()).map_err(Error::Output)
+}
