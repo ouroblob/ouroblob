@@ -1,6 +1,6 @@
 ---
 name: disks
-description: Configure an ouroblob node and its disks, move a disk to another node, take a disk or a node out of service, and choose whether writes are synced. Use when running nodes on real machines.
+description: Configure an ouroblob node and its disks, move a disk to another node, take a disk or a node out of service, choose whether writes are synced, and protect the connections between nodes, gateways and compactors with a secret and TLS. Use when running nodes on real machines.
 ---
 
 # Nodes and their disks
@@ -39,7 +39,26 @@ Without a secret, a node with `internal_listen` doesn't start. `insecure_interna
 
 - **To change it:** set `secret` to the new one and `old_secret` to the one from before, in one part after the other. Both count. Remove `old_secret` once all have the new one.
 - **From a version without one:** data isn't repaired or restored while some parts have no secret. With `insecure_internal = true` beside the secret, for as long as that takes, it is.
-- **Port 7000** asks for no secret: whoever reaches it can write chunks, and read those whose place and checksum they know. Keep users away from both.
+- **Port 7000** asks for no secret: without TLS, whoever reaches it can write chunks, and read those whose place and checksum they know. Keep users away from both ports.
+
+## TLS
+
+Without this section, nothing between the parts is encrypted.
+
+```toml
+[cluster.tls]                         # the same in nodes, gateways and compactors
+ca = "${file:/etc/ouroblob/ca.crt}"   # your own CA: nobody else's certificates count
+certificate = "${file:/etc/ouroblob/node.crt}"
+key = "${file:/etc/ouroblob/node.key}"
+```
+
+Both sides show a certificate, on both ports, so nobody without one of your CA can connect. That of a node has the host or address of `advertise` and `internal_advertise`. All of them must be good for servers and clients (`serverAuth` and `clientAuth`), and can be the same one. It doesn't replace the secret.
+
+To begin or end with TLS, stop all parts: those with it and those without can't talk to each other.
+
+## Changes without a restart
+
+All programs look at their config every 10 seconds, and at once after a SIGHUP. New secrets, certificates and keys of S3 count from then on. For the CA, first add the new one to the file `ca`, then change the certificates, then remove the old one. If something is wrong, the logs say so, and the program goes on as before. Everything else in the config needs a restart. So do variables of the environment: use `${file:/path}` for what will change.
 
 ## How safe a write is
 
