@@ -4,6 +4,7 @@ mod command;
 mod config;
 mod error;
 mod logs;
+mod node;
 
 use std::env;
 use std::io;

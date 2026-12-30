@@ -6,10 +6,11 @@ use std::path::PathBuf;
 use crate::config::Config;
 use crate::error::Error;
 use crate::logs;
+use crate::node;
 
 const HELP: &str = "\
 Usage:
-  ouroblob node <config file>    Read the config of a node, and print it
+  ouroblob node <config file>    Run a node
   ouroblob --help                Print this help
   ouroblob --version             Print the version
 ";
@@ -42,7 +43,7 @@ impl Command {
             Self::Node { config } => {
                 let config = Config::read(&config)?;
                 logs::init()?;
-                print(&format!("{:?}\n{:?}\n", config.oxia(), config.node()))
+                node::run(&config)
             }
         }
     }

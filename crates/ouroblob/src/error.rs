@@ -18,6 +18,12 @@ pub(crate) enum Error {
     /// `RUST_LOG` makes no sense.
     #[error("wrong RUST_LOG: {0}")]
     LogFilter(#[source] ParseError),
+    /// The program can't do anything without its runtime.
+    #[error("can't start the runtime: {0}")]
+    Runtime(#[source] io::Error),
+    /// The node can't start or go on.
+    #[error(transparent)]
+    Node(#[from] ouroblob_node::Error),
     /// The output can't be written.
     #[error("can't write the output: {0}")]
     Output(#[source] io::Error),
