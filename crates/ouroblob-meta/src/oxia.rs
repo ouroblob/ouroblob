@@ -302,7 +302,7 @@ impl Meta for OxiaMeta {
         let record = ShelfRecord { id, state: ShelfState::Registered, created_ms: now_ms(), shelf };
         let put = self
             .client
-            .put(key.as_str(), encoding::encode_shelf(&record))
+            .put(key.as_str(), encoding::encode_shelf(&record, &[]))
             .expected_record_not_exists()
             .secondary_index(SHELF_ID_INDEX, key::digits(id.get()));
         match put.await {
@@ -346,7 +346,7 @@ impl Meta for OxiaMeta {
             // A put replaces the index too, so it has to be there again.
             let put = self
                 .client
-                .put(key.as_str(), encoding::encode_shelf(&record))
+                .put(key.as_str(), encoding::encode_shelf(&record, value(&found)))
                 .expected_version_id(found.version.version_id)
                 .secondary_index(SHELF_ID_INDEX, key::digits(record.id.get()));
             match put.await {

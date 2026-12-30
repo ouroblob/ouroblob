@@ -37,7 +37,7 @@ async fn test_no_record_stops_who_reads_it() {
     let node_key = key::node_online(NodeId::new(3));
     let values = [
         (key::SHELF_SEQUENCE.to_owned(), encoding::encode_sequence(ShelfId::new(5))),
-        (key::shelf(Uuid::from_u128(7)), encoding::encode_shelf(&record)),
+        (key::shelf(Uuid::from_u128(7)), encoding::encode_shelf(&record, &[])),
         (key::shelf_online(ShelfId::new(5)), encoding::encode_shelf_online(NodeId::new(3))),
         (key::stats(&key::shelf_online(ShelfId::new(5))), encoding::encode_shelf_stats(stats)),
         (node_key.clone(), encoding::encode_node(node)),
@@ -60,7 +60,7 @@ async fn test_no_record_stops_who_reads_it() {
         for StoredRecord { key, value, .. } in &records {
             let uuid = Uuid::from_u128(7);
             if let Ok(shelf) = encoding::decode_shelf(key, uuid, value) {
-                let again = encoding::decode_shelf(key, uuid, &encoding::encode_shelf(&shelf));
+                let again = encoding::decode_shelf(key, uuid, &encoding::encode_shelf(&shelf, &[]));
                 assert_eq!(again.expect("it was just written"), shelf);
             }
             if let Ok(id) = encoding::next_shelf_id(key, Some(value)) {

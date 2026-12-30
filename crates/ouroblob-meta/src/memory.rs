@@ -307,7 +307,7 @@ impl Meta for MemoryMeta {
         let id = encoding::next_shelf_id(key::SHELF_SEQUENCE, state.value(key::SHELF_SEQUENCE))?;
         state.put(key::SHELF_SEQUENCE.to_owned(), encoding::encode_sequence(id), None);
         let record = ShelfRecord { id, state: ShelfState::Registered, created_ms: now_ms(), shelf };
-        state.put(key, encoding::encode_shelf(&record), None);
+        state.put(key, encoding::encode_shelf(&record, &[]), None);
         Ok(record)
     }
 
@@ -334,7 +334,8 @@ impl Meta for MemoryMeta {
         if record.state != from {
             return Err(Error::UnexpectedState { uuid, found: record.state });
         }
-        store.put(key, encoding::encode_shelf(&ShelfRecord { state: to, ..record }), None);
+        let value = encoding::encode_shelf(&ShelfRecord { state: to, ..record }, value);
+        store.put(key, value, None);
         Ok(())
     }
 

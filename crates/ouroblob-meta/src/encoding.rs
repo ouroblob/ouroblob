@@ -19,6 +19,8 @@ use crate::ShelfState;
 use crate::ShelfStats;
 use crate::ShelfStatus;
 use crate::StoredRecord;
+use crate::format::keep_unknown;
+use crate::format::read_record;
 use crate::key;
 
 #[derive(Clone, PartialEq, Message)]
@@ -142,10 +144,6 @@ pub(crate) fn invalid(key: &str, reason: impl Into<String>) -> Error {
     Error::Invalid { key: key.to_owned(), reason: reason.into() }
 }
 
-fn decode<M: Message + Default>(key: &str, value: &[u8]) -> Result<M, Error> {
-    M::decode(value).map_err(|error| invalid(key, error.to_string()))
-}
-
 /// Reads an id. They start at 1, so 0 means that it is missing.
 fn id(key: &str, what: &str, id: u64) -> Result<u64, Error> {
     if id == 0 { Err(invalid(key, format!("{what} is not set"))) } else { Ok(id) }
@@ -159,15 +157,16 @@ pub(crate) fn encode_sequence(last: ShelfId) -> Vec<u8> {
 /// before the first one.
 pub(crate) fn next_shelf_id(key: &str, value: Option<&[u8]>) -> Result<ShelfId, Error> {
     let last = match value {
-        Some(value) => id(key, "last id", decode::<ShelfSequence>(key, value)?.last)?,
+        Some(value) => id(key, "last id", read_record::<ShelfSequence>(key, value)?.last)?,
         None => 0,
     };
     last.checked_add(1).map(ShelfId::new).ok_or_else(|| invalid(key, "no ids are left"))
 }
 
-pub(crate) fn encode_shelf(record: &ShelfRecord) -> Vec<u8> {
+/// Returns the record that takes the place of `old`, which is empty if there is none.
+pub(crate) fn encode_shelf(record: &ShelfRecord, old: &[u8]) -> Vec<u8> {
     let shelf = &record.shelf;
-    Shelf {
+    let value = Shelf {
         id: record.id.get(),
         disk: DiskValue::number(shelf.disk),
         state: StateValue::number(record.state),
@@ -177,13 +176,13 @@ pub(crate) fn encode_shelf(record: &ShelfRecord) -> Vec<u8> {
         filesystem: shelf.filesystem.clone(),
         device: shelf.device.clone(),
         serial: shelf.serial.clone(),
-    }
-    .encode_to_vec()
+    };
+    keep_unknown::<Shelf>(value.encode_to_vec(), old)
 }
 
 /// Reads a shelf. Its uuid is in the key only.
 pub(crate) fn decode_shelf(key: &str, uuid: Uuid, value: &[u8]) -> Result<ShelfRecord, Error> {
-    let shelf: Shelf = decode(key, value)?;
+    let shelf: Shelf = read_record(key, value)?;
     Ok(ShelfRecord {
         id: ShelfId::new(id(key, "shelf id", shelf.id)?),
         state: StateValue::read(key, shelf.state)?,
@@ -205,7 +204,7 @@ pub(crate) fn encode_shelf_online(node: NodeId) -> Vec<u8> {
 }
 
 pub(crate) fn decode_shelf_online(key: &str, value: &[u8]) -> Result<NodeId, Error> {
-    let online: ShelfOnline = decode(key, value)?;
+    let online: ShelfOnline = read_record(key, value)?;
     Ok(NodeId::new(id(key, "node id", online.node)?))
 }
 
@@ -270,7 +269,7 @@ pub(crate) fn encode_list(records: Vec<StoredRecord>) -> Vec<u8> {
 
 /// Reads the nodes from a list of their records. The stats of a node come after it.
 pub(crate) fn decode_nodes(list: &[u8]) -> Result<Vec<Node>, Error> {
-    let list: RecordList = decode(key::NODES, list)?;
+    let list: RecordList = read_record(key::NODES, list)?;
     let mut nodes: Vec<Node> = Vec::new();
     for ListedRecord { key, value } in list.records {
         if let Some(node) = nodes.last_mut()
@@ -290,7 +289,7 @@ pub(crate) mod read {
     use super::*;
 
     pub(crate) fn node(key: &str, value: &[u8]) -> Result<NodeRecord, Error> {
-        let node: NodeOnline = decode(key, value)?;
+        let node: NodeOnline = read_record(key, value)?;
         Ok(NodeRecord {
             data_address: node.data_address,
             replica_address: node.replica_address,
@@ -301,7 +300,7 @@ pub(crate) mod read {
     }
 
     pub(crate) fn node_stats(key: &str, value: &[u8]) -> Result<NodeStats, Error> {
-        let stats: NodeOnlineStats = decode(key, value)?;
+        let stats: NodeOnlineStats = read_record(key, value)?;
         let room = |room: Option<Room>| {
             let room = room.unwrap_or_default();
             DiskStats {
@@ -315,7 +314,7 @@ pub(crate) mod read {
     }
 
     pub(crate) fn shelf_stats(key: &str, value: &[u8]) -> Result<ShelfStats, Error> {
-        let stats: ShelfOnlineStats = decode(key, value)?;
+        let stats: ShelfOnlineStats = read_record(key, value)?;
         Ok(ShelfStats {
             status: StatusValue::read(key, stats.status)?,
             total_bytes: stats.total_bytes,

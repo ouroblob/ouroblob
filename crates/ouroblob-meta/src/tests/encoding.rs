@@ -53,7 +53,7 @@ fn reason(error: Error) -> String {
 fn test_the_bytes_of_the_records_do_not_change() {
     assert_eq!(encode_sequence(ShelfId::new(5)), b"\x08\x05");
     assert_eq!(
-        encode_shelf(&shelf()),
+        encode_shelf(&shelf(), &[]),
         b"\x08\x05\x10\x02\x18\x02\x22\x01a\x28\xac\x02\x30\x06\x3a\x03xfs\x42\x04vda2\x4a\x02s1"
     );
     assert_eq!(encode_shelf_online(NodeId::new(3)), b"\x08\x03");
@@ -69,7 +69,7 @@ fn test_the_bytes_of_the_records_do_not_change() {
 fn test_records_are_read_as_they_were_written() {
     for state in [ShelfState::Registered, ShelfState::Active, ShelfState::Draining, ShelfState::Removed] {
         let shelf = ShelfRecord { state, ..shelf() };
-        assert_eq!(decode_shelf(KEY, UUID, &encode_shelf(&shelf)).expect("a shelf"), shelf);
+        assert_eq!(decode_shelf(KEY, UUID, &encode_shelf(&shelf, &[])).expect("a shelf"), shelf);
     }
     assert_eq!(read::node(KEY, &encode_node(node())).expect("a node"), node());
     let stats = encode_node_stats(node_stats());
@@ -104,7 +104,7 @@ fn test_enum_values_that_are_unknown_or_not_set_are_refused() {
 
 #[test]
 fn test_damaged_records_are_refused() {
-    let shelf = encode_shelf(&shelf());
+    let shelf = encode_shelf(&shelf(), &[]);
     reason(decode_shelf(KEY, UUID, &shelf[..shelf.len() - 1]).expect_err("cut off"));
     reason(decode_shelf_online(KEY, b"").expect_err("empty"));
     reason(next_shelf_id(KEY, Some(b"")).expect_err("empty"));
