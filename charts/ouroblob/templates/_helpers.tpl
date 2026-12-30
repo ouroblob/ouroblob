@@ -79,12 +79,23 @@ podAntiAffinity:
 {{- end }}
 
 {{- define "ouroblob.gatewayConfig" -}}
+zone = {{ .Values.node.zone | quote }}
+
 {{ include "ouroblob.oxiaConfig" . }}
 
 [gateway]
 listen = "0.0.0.0:9000"
 {{- with .Values.gateway.domain }}
 domain = {{ quote . }}
+{{- end }}
+{{- with .Values.gateway.region }}
+region = {{ quote . }}
+{{- end }}
+{{- with .Values.gateway.threads }}
+threads = {{ int . }}
+{{- end }}
+{{- with .Values.gateway.maxConnections }}
+max_connections = {{ int . }}
 {{- end }}
 
 [[gateway.keys]]
