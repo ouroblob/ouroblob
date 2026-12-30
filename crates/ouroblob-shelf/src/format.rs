@@ -1,5 +1,8 @@
 //! What the formats of all files have in common.
 
+/// The unit in which volumes are written.
+pub(crate) const PAGE: usize = 4096;
+
 /// Puts the CRC of everything before them in the last four bytes.
 pub(crate) fn seal(buf: &mut [u8]) {
     let end = buf.len() - 4;

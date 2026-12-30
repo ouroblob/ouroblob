@@ -8,6 +8,8 @@ mod error;
 mod format;
 mod shelf;
 mod shelf_meta;
+#[allow(dead_code, reason = "creating and opening a volume needs it")]
+mod volume_header;
 
 pub use error::Error;
 pub use shelf::Shelf;
