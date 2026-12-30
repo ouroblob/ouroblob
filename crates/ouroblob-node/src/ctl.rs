@@ -5,12 +5,14 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::ffi::OsStr;
+use std::future::poll_fn;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -22,6 +24,7 @@ use futures_util::future::select;
 use futures_util::lock::Mutex;
 use futures_util::stream;
 use futures_util::stream::StreamExt;
+use futures_util::task::AtomicWaker;
 use ouroblob_meta::AUTO_REGISTER_SHELVES;
 use ouroblob_meta::Claim;
 use ouroblob_meta::Meta;
@@ -88,6 +91,10 @@ pub struct Ctl<M> {
     found_nothing: RefCell<Option<String>>,
     /// Whether the cluster state could not be reached the last time.
     away: Cell<bool>,
+    /// Whether [`shelves`](Self::shelves) has changed.
+    changed: Cell<bool>,
+    /// Who waits for that.
+    waiter: AtomicWaker,
 }
 
 /// The place of a shelf, whether it could be opened or not.
@@ -161,6 +168,8 @@ impl<M: Meta> Ctl<M> {
             reported,
             found_nothing,
             away,
+            changed: Cell::default(),
+            waiter: AtomicWaker::new(),
         };
         ctl.meta.node_claim(ctl.options.id, ctl.record()).await?;
         for dir in ctl.search().await {
@@ -600,6 +609,16 @@ impl<M: Meta> Ctl<M> {
         self.dirs().iter().filter_map(|dir| self.shelf(dir)).collect()
     }
 
+    /// Waits until [`shelves`](Self::shelves) has changed since this returned the last
+    /// time. Only one can wait at a time.
+    pub async fn shelves_changed(&self) {
+        poll_fn(|context| {
+            self.waiter.register(context.waker());
+            if self.changed.take() { Poll::Ready(()) } else { Poll::Pending }
+        })
+        .await;
+    }
+
     /// Returns the directories of the shelves that can't be used, and why, but not
     /// those that are gone.
     pub fn problems(&self) -> Vec<(PathBuf, Arc<Error>)> {
@@ -665,6 +684,10 @@ impl<M: Meta> Ctl<M> {
         let mut slots = self.slots.borrow_mut();
         let Some(slot) = slots.get_mut(dir) else { return };
         slot.id = shelf.as_ref().ok().map(|open| open.shelf.info().id);
+        if shelf.is_ok() || slot.shelf.is_ok() {
+            self.changed.set(true);
+            self.waiter.wake();
+        }
         if let Ok(last) = std::mem::replace(&mut slot.shelf, shelf.map_err(Arc::new)) {
             self.given_up.borrow_mut().push(last);
             self.drop_given_up();
