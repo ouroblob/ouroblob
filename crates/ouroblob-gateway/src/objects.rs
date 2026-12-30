@@ -12,6 +12,7 @@ use crate::answer::Code;
 use crate::answer::S3Error;
 use crate::copy::COPY_SOURCE;
 use crate::encoding::hex;
+use crate::gateway;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
 use crate::gateway::method_not_allowed;
@@ -19,7 +20,6 @@ use crate::object_headers;
 use crate::object_settings;
 use crate::payload::Digests;
 use crate::payload::Payload;
-use crate::unsupported;
 
 /// The most that one request can write.
 pub(crate) const MAX_PUT: u64 = 5 << 30;
@@ -48,11 +48,11 @@ impl<S: Store> Gateway<S> {
             return self.get_object(bucket, name, &call).await;
         }
         if *call.method == Method::PUT && call.query.has("acl") {
-            unsupported::check_version(call.query)?;
+            gateway::check_version(call.query)?;
             self.store.object_head(bucket, name).await?;
-            return unsupported::put_access_control(call.headers);
+            return gateway::put_access_control(call.headers);
         }
-        unsupported::check_query(call.query)?;
+        gateway::check_query(call.query)?;
         match *call.method {
             Method::PUT if call.headers.contains_key(COPY_SOURCE) => {
                 self.copy_object(bucket, name, &call).await
@@ -64,7 +64,7 @@ impl<S: Store> Gateway<S> {
     }
 
     async fn put_object(&self, bucket: &str, name: &str, call: Call<'_>) -> Result<Answer, S3Error> {
-        unsupported::check_headers(call.headers)?;
+        gateway::check_headers(call.headers)?;
         let mut options = object_headers::writer_options(call.headers)?;
         options.condition = object_headers::write_condition(call.headers)?;
         check_size(call.payload.size())?;

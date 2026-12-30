@@ -2,12 +2,12 @@ use futures_util::StreamExt;
 use futures_util::stream;
 
 use crate::Store;
-use crate::address::check_name;
 use crate::answer;
 use crate::answer::Answer;
 use crate::answer::Code;
 use crate::answer::S3Error;
 use crate::gateway::Gateway;
+use crate::gateway::check_name;
 use crate::payload::Payload;
 use crate::xml;
 use crate::xml::Delete;

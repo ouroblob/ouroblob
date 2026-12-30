@@ -10,10 +10,10 @@ use crate::answer::S3Error;
 use crate::bucket_settings::access_control;
 use crate::checksum::Sum;
 use crate::encoding::Query;
+use crate::gateway;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
 use crate::object_headers;
-use crate::unsupported;
 use crate::xml::Xml;
 
 /// The query parameters that ask for something of an object, but not for its data.
@@ -37,7 +37,7 @@ impl<S: Store> Gateway<S> {
         setting: &str,
         call: &Call<'_>,
     ) -> Result<Answer, S3Error> {
-        unsupported::check_version(call.query)?;
+        gateway::check_version(call.query)?;
         let object = self.store.object_head(bucket, name).await?;
         match setting {
             "acl" => Ok(answer::xml(access_control())),

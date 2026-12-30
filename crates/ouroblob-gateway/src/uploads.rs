@@ -21,6 +21,7 @@ use crate::checksum::Sum;
 use crate::copy::COPY_SOURCE;
 use crate::encoding::hex;
 use crate::encoding::unhex;
+use crate::gateway;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
 use crate::gateway::method_not_allowed;
@@ -28,7 +29,6 @@ use crate::object_headers;
 use crate::objects::check_size;
 use crate::objects::receive;
 use crate::objects::write_checksum;
-use crate::unsupported;
 use crate::upload_sum;
 use crate::xml;
 use crate::xml::CompleteMultipartUpload;
@@ -48,7 +48,7 @@ impl<S: Store> Gateway<S> {
         name: &str,
         call: &Call<'_>,
     ) -> Result<Answer, S3Error> {
-        unsupported::check_headers(call.headers)?;
+        gateway::check_headers(call.headers)?;
         let options = object_headers::writer_options(call.headers)?;
         let algorithm = call.headers.get("x-amz-checksum-algorithm");
         let algorithm =
@@ -83,7 +83,7 @@ impl<S: Store> Gateway<S> {
     }
 
     async fn upload_part(&self, upload: &Upload, call: Call<'_>) -> Result<Answer, S3Error> {
-        unsupported::check_headers(call.headers)?;
+        gateway::check_headers(call.headers)?;
         let number = call.query.get("partNumber").and_then(|number| number.parse().ok());
         let wrong = || S3Error::invalid_argument("The partNumber must be from 1 to 10000.");
         let number = number.filter(|number| (1..=MAX_PART).contains(number)).ok_or_else(wrong)?;

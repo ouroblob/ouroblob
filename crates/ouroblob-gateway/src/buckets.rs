@@ -12,10 +12,10 @@ use crate::answer::Answer;
 use crate::answer::S3Error;
 use crate::bucket_settings;
 use crate::encoding::iso8601;
+use crate::gateway;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
 use crate::gateway::method_not_allowed;
-use crate::unsupported;
 use crate::xml;
 use crate::xml::CreateBucketConfiguration;
 use crate::xml::Xml;
@@ -88,7 +88,7 @@ impl<S: Store> Gateway<S> {
                 Ok(answer)
             }
             Method::DELETE => {
-                unsupported::check_query(call.query)?;
+                gateway::check_query(call.query)?;
                 self.delete_bucket(bucket).await?;
                 Ok(answer::empty(StatusCode::NO_CONTENT))
             }
@@ -123,8 +123,8 @@ impl<S: Store> Gateway<S> {
     }
 
     async fn create_bucket(&self, bucket: &str, call: Call<'_>) -> Result<Answer, S3Error> {
-        unsupported::check_query(call.query)?;
-        unsupported::check_headers(call.headers)?;
+        gateway::check_query(call.query)?;
+        gateway::check_headers(call.headers)?;
         if call.payload.size() > 0 {
             xml::read::<CreateBucketConfiguration>(call.payload).await?;
         }

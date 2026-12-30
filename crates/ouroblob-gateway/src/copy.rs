@@ -9,7 +9,6 @@ use crate::Store;
 use crate::StoreError;
 use crate::Upload;
 use crate::Writer;
-use crate::address::Address;
 use crate::answer;
 use crate::answer::Answer;
 use crate::answer::Code;
@@ -22,12 +21,13 @@ use crate::conditions::Verdict;
 use crate::encoding::decode_path;
 use crate::encoding::hex;
 use crate::encoding::iso8601;
+use crate::gateway;
+use crate::gateway::Address;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
 use crate::object_get::parse_range;
 use crate::object_headers;
 use crate::objects::MAX_PUT;
-use crate::unsupported;
 use crate::xml::Xml;
 
 /// The header that has the object to copy.
@@ -41,7 +41,7 @@ impl<S: Store> Gateway<S> {
         name: &str,
         call: &Call<'_>,
     ) -> Result<Answer, S3Error> {
-        unsupported::check_headers(call.headers)?;
+        gateway::check_headers(call.headers)?;
         let (source_bucket, source_name) = source(call.headers)?;
         let replaces = match text(call.headers, "x-amz-metadata-directive") {
             None | Some("COPY") => false,

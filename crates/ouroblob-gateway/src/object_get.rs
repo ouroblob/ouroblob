@@ -18,10 +18,10 @@ use crate::answer::S3Error;
 use crate::checksum::Sum;
 use crate::conditions;
 use crate::conditions::Verdict;
+use crate::gateway;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
 use crate::object_headers;
-use crate::unsupported;
 
 impl<S: Store> Gateway<S> {
     /// Answers with an object or a range of it, or for HEAD only with what is known
@@ -32,7 +32,7 @@ impl<S: Store> Gateway<S> {
         name: &str,
         call: &Call<'_>,
     ) -> Result<Answer, S3Error> {
-        unsupported::check_version(call.query)?;
+        gateway::check_version(call.query)?;
         if let Some(number) = call.query.get("partNumber") {
             return self.get_part(bucket, name, number, call).await;
         }
