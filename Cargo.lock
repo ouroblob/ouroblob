@@ -2529,6 +2529,7 @@ dependencies = [
  "ouroblob-sdk",
  "ouroblob-server",
  "ouroblob-shelf",
+ "ouroblob-test-bucket",
  "ouroblob-test-history",
  "ouroblob-trust",
  "ouroblob-types",
