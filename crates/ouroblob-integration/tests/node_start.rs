@@ -228,8 +228,8 @@ async fn test_a_disk_is_known_after_a_power_cut() {
 async fn test_a_process_dies_at_any_operation_on_the_cluster_state() {
     let meta = Cluster::new().await.connect();
     Ctl::start(meta.clone(), options()).await.expect("starts");
-    // The node, and six for each new disk and three for the known one
-    assert_eq!(meta.ops(), 16);
+    // The node, and seven for each new disk and three for the known one
+    assert_eq!(meta.ops(), 18);
     for (n, point) in steps(meta.ops()) {
         let mut cluster = Cluster::new().await;
         let meta = cluster.connect();

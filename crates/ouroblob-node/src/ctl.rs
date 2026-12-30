@@ -796,9 +796,14 @@ impl<M: Meta> Ctl<M> {
     /// next start goes on from there.
     async fn open_found(&self, dir: &Path, found: Found) -> Result<Open, Error> {
         let uuid = found.uuid;
-        let record = match self.meta.shelf_find(uuid).await? {
+        let is_known = |record: &ShelfRecord| record.state != ShelfState::Registered;
+        let record = match self.meta.shelf_find(uuid).await?.filter(is_known) {
             Some(record) => record,
-            None => self.register(dir, found).await?,
+            // What is remembered may be old, and another node have filled the disk since
+            None => match self.meta.shelf_find_fresh(uuid).await? {
+                Some(record) => record,
+                None => self.register(dir, found).await?,
+            },
         };
         // Linux may say something else now
         let (id, disk) = (record.id, record.shelf.disk);
