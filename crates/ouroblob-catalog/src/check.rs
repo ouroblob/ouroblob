@@ -177,3 +177,7 @@ impl<S: Meta + Records> Checks for RecordCatalog<S> {
         self.record_remove(RUNNING).await
     }
 }
+
+#[cfg(test)]
+#[path = "tests/check.rs"]
+mod tests;
