@@ -2,11 +2,15 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+use futures_util::future::Either;
+use futures_util::future::join_all;
+use futures_util::future::select;
 use ouroblob_meta::AUTO_REGISTER_SHELVES;
 use ouroblob_meta::Claim;
 use ouroblob_meta::Meta;
@@ -29,6 +33,10 @@ use crate::stats::measure;
 
 /// How often to look whether the claims are still there.
 const CLAIM_EVERY: Duration = Duration::from_secs(10);
+/// How often to try a shelf again that can't be used.
+const RETRY_EVERY: Duration = Duration::from_secs(10);
+/// How often to measure a shelf.
+const MEASURE_EVERY: Duration = Duration::from_secs(30);
 
 /// Controls the shelves of a node: opens them, decides where new volumes go, and
 /// keeps the cluster informed.
@@ -93,11 +101,55 @@ impl<M: Meta> Ctl<M> {
         Ok(ctl)
     }
 
-    /// Keeps the claims, for as long as the node runs. It goes on when the cluster
-    /// state can't be reached, and claims everything again once it can be.
+    /// Keeps the claims and looks after the shelves, for as long as the node runs.
+    /// It goes on when the cluster state can't be reached, and claims everything
+    /// again once it can be.
     ///
     /// Returns why the node has to stop: another process has taken its id.
     pub async fn run(&self) -> Error {
+        let claims = pin!(self.keep_claims());
+        let shelves = (0..self.options.shelves.len()).map(|index| self.look_after(index));
+        match select(claims, pin!(join_all(shelves))).await {
+            Either::Left((error, _)) => error,
+            // There are no shelves
+            Either::Right((_, claims)) => claims.await,
+        }
+    }
+
+    /// Measures a shelf from time to time, or tries again to open it. Each has a
+    /// loop of its own, so that a slow disk holds up nothing else.
+    async fn look_after(&self, index: usize) {
+        loop {
+            let open = self.shelf(index).is_some();
+            compio::time::sleep(if open { MEASURE_EVERY } else { RETRY_EVERY }).await;
+            match self.shelf(index) {
+                Some(shelf) => self.measure(index, &shelf).await,
+                None => self.open(index).await,
+            }
+        }
+    }
+
+    async fn measure(&self, index: usize, shelf: &Shelf) {
+        let measured = measure(shelf).await;
+        // Another node may have taken it in the meantime
+        let Ok(open) = &mut self.slots.borrow_mut()[index].shelf else { return };
+        let last = open.stats;
+        open.stats = match measured {
+            Ok(stats) => stats,
+            Err(error) => {
+                if last.status != ShelfStatus::Failing {
+                    tracing::error!(shelf = %shelf.info().id, %error, "can't measure the shelf");
+                }
+                ShelfStats { status: ShelfStatus::Failing, ..last }
+            }
+        };
+        if open.stats.status != last.status {
+            tracing::warn!(shelf = %shelf.info().id, status = ?open.stats.status, "the shelf has changed");
+        }
+    }
+
+    /// Never waits for a disk, and returns why the node has to stop.
+    async fn keep_claims(&self) -> Error {
         loop {
             compio::time::sleep(CLAIM_EVERY).await;
             match self.claim_again().await {
@@ -190,11 +242,14 @@ impl<M: Meta> Ctl<M> {
     /// Notes whether a shelf can be used from now on.
     fn note(&self, index: usize, shelf: Result<Open, Error>) {
         let dir = self.options.shelves[index].dir.display();
-        match &shelf {
-            Ok(open) => tracing::info!(%dir, shelf = %open.shelf.info().id, "opened the shelf"),
-            Err(error) => tracing::error!(%dir, %error, "can't use the shelf"),
+        let slot = &mut self.slots.borrow_mut()[index];
+        match (&shelf, &slot.shelf) {
+            (Ok(open), _) => tracing::info!(%dir, shelf = %open.shelf.info().id, "opened the shelf"),
+            // It is tried again and again
+            (Err(error), Err(last)) if error.to_string() == last.to_string() => {}
+            (Err(error), _) => tracing::error!(%dir, %error, "can't use the shelf"),
         }
-        self.slots.borrow_mut()[index].shelf = shelf.map_err(Arc::new);
+        slot.shelf = shelf.map_err(Arc::new);
     }
 
     /// Finds the file system of a shelf, which no other shelf may be on.

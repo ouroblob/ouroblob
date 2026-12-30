@@ -1000,6 +1000,7 @@ dependencies = [
  "compio",
  "compio-dst",
  "compio-sim",
+ "futures-util",
  "ouroblob-meta",
  "ouroblob-shelf",
  "ouroblob-types",
