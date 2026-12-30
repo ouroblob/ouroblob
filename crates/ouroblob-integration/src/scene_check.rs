@@ -59,7 +59,26 @@ impl Scene {
             return false;
         }
         self.check_node(&ctl);
+        self.check_empty(&ctl);
         true
+    }
+
+    /// Checks that the directories without a disk are problems, and no others than
+    /// those of the disks.
+    fn check_empty(&self, ctl: &Ctl<RemoteMeta>) {
+        // It may be about to see that something is a file
+        let problems =
+            ctl.problems().into_iter().filter(|(_, error)| !matches!(**error, Error::NotOpen { .. }));
+        for (dir, error) in problems {
+            let of_disk = self.disks.iter().any(|disk| dir == Path::new(disk.dir()));
+            let empty = self.empty.borrow().iter().any(|empty| dir == Path::new(empty));
+            assert!(of_disk || empty, "{} is not there, but {error}", dir.display());
+            assert!(of_disk || matches!(*error, Error::NotMounted { .. }), "{error}");
+        }
+        for empty in &*self.empty.borrow() {
+            let told = ctl.problems().iter().any(|(dir, _)| dir == Path::new(empty));
+            assert!(told, "{empty} is no problem");
+        }
     }
 
     /// Notes which shelves the node uses, and that it gives up only those that
@@ -124,7 +143,9 @@ impl Scene {
             let disks = || self.disks.iter().filter(|disk| disk.kind == kind);
             // It may have seen one that is missing now, or not
             let known = disks().filter(|disk| disk.known.get()).count();
-            assert!((known..=disks().count()).contains(&(stats.shelves as usize)), "{kind}: {stats:?}");
+            // One that has moved may have left a directory that still counts
+            let most = disks().count() + self.empty.borrow().len();
+            assert!((known..=most).contains(&(stats.shelves as usize)), "{kind}: {stats:?}");
             for disk in disks() {
                 if let Some((ShelfStatus::Online, free_bytes)) = expected(disk, ctl) {
                     sum.writable += 1;

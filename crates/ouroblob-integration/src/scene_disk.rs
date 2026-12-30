@@ -100,6 +100,12 @@ impl SceneDisk {
         self.places.borrow().last().expect("it was plugged in at the start").dir
     }
 
+    /// Whether its shelf may still be in use at that directory, though it has moved. What
+    /// it writes there would land on the disk that comes next.
+    pub(crate) fn may_write_at(&self, dir: &str) -> bool {
+        self.places.borrow().iter().any(|place| place.dir == dir) && !self.is_quiet()
+    }
+
     /// Plugs it in again, now at that directory.
     ///
     /// # Panics
@@ -123,8 +129,7 @@ impl SceneDisk {
     ///
     /// When the simulated disk fails.
     pub async fn set_missing(&self, missing: bool) {
-        self.is_quiet();
-        if !self.armed.borrow().is_empty() {
+        if self.is_armed() {
             return;
         }
         // The node may notice before it is done
@@ -165,8 +170,7 @@ impl SceneDisk {
     /// Returns false while other faults are still to come, and does nothing, since
     /// they would add up.
     pub fn hang(&self, operations: u64, lasts: Duration) -> bool {
-        self.is_quiet();
-        if !self.armed.borrow().is_empty() {
+        if self.is_armed() {
             return false;
         }
         let filter = match self.used_since.get() {
@@ -183,6 +187,12 @@ impl SceneDisk {
     fn arm(&self, nth: u64, lasts: Duration, filter: &OpFilter) {
         let ops = compio_sim::fs::Disk::current().ops(filter) + nth;
         self.armed.borrow_mut().push(Armed { filter: filter.clone(), ops, lasts });
+    }
+
+    /// Whether faults are still to come.
+    pub(crate) fn is_armed(&self) -> bool {
+        self.is_quiet();
+        !self.armed.borrow().is_empty()
     }
 
     /// Forgets the faults that were to come. Those that came may go on for as long

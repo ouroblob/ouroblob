@@ -81,7 +81,7 @@ async fn cut_power(scene: &Scene, node: &NodeProcess) {
 
 async fn break_something(scene: &Scene, node: &NodeProcess) {
     let disk = &scene.disks[below(4) as usize];
-    match below(14) {
+    match below(16) {
         0 => {
             scene.set_away(!scene.is_away());
             sometimes!(scene.is_away(), "the store goes away");
@@ -130,6 +130,14 @@ async fn break_something(scene: &Scene, node: &NodeProcess) {
             sometimes!(disk.is_missing(), "a disk is missing");
         }
         12 => {
+            let moved = scene.move_disk(disk).await;
+            sometimes!(moved, "a disk is plugged in at another name");
+        }
+        13 => {
+            scene.toggle_empty().await;
+            sometimes!(true, "a directory without a disk comes or goes");
+        }
+        14 => {
             kill(scene, node).await;
             sometimes!(true, "the process is killed");
         }

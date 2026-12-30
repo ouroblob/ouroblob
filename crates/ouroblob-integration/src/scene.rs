@@ -1,9 +1,12 @@
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::Duration;
 
 use compio::time::sleep;
+use compio_sim::rand::below;
+use compio_sim::rand::chance;
 use compio_sim::time::elapsed;
 use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MemoryStore;
@@ -21,6 +24,15 @@ use crate::scene_disk::SETTLE;
 pub(crate) const NODE: NodeId = NodeId::new(1);
 /// The node that takes shelves.
 pub(crate) const OTHER: NodeId = NodeId::new(2);
+/// All directories where a disk can be.
+const DIRS: [&str; 6] = [
+    "/ouroblob/disk1",
+    "/ouroblob/disk2",
+    "/ouroblob/disk3",
+    "/ouroblob/disk4",
+    "/ouroblob/disk5",
+    "/ouroblob/disk6",
+];
 pub(crate) const GIB: u64 = 1 << 30;
 
 /// A node with two SSDs and two hard disks that writes all the time, and what has
@@ -29,6 +41,8 @@ pub(crate) const GIB: u64 = 1 << 30;
 pub struct Scene {
     /// The disks of the node.
     pub disks: [SceneDisk; 4],
+    /// The directories without a disk where none was unplugged.
+    pub(crate) empty: RefCell<BTreeSet<&'static str>>,
     /// What the node has synced.
     pub synced: Synced,
     pub(crate) store: MemoryStore,
@@ -49,6 +63,7 @@ impl Scene {
                 SceneDisk::new("/ouroblob/disk3", Disk::Hdd, 3),
                 SceneDisk::new("/ouroblob/disk4", Disk::Hdd, 4),
             ],
+            empty: RefCell::default(),
             synced: Synced::default(),
             store: MemoryStore::new(),
             away: Cell::default(),
@@ -122,6 +137,51 @@ impl Scene {
         other.end_session();
         disk.disturb(Duration::ZERO);
         true
+    }
+
+    /// Unplugs a disk, and plugs it in where no other one is. Returns false if that
+    /// can't be done now.
+    pub async fn move_disk(&self, disk: &SceneDisk) -> bool {
+        let (from, to) = (disk.dir(), self.free_dir());
+        let used = self.disks.iter().any(|other| other.number != disk.number && other.may_write_at(to));
+        if used || disk.is_armed() || disk.covered.get() {
+            return false;
+        }
+        if !disk.is_missing() {
+            disk.set_missing(true).await;
+        }
+        disk.plug_at(to).await;
+        self.empty.borrow_mut().remove(to);
+        self.empty.borrow_mut().insert(from);
+        if chance(0.5) {
+            self.toggle(from).await;
+        }
+        true
+    }
+
+    /// Creates a directory without a disk, or removes one.
+    pub async fn toggle_empty(&self) {
+        self.toggle(self.free_dir()).await;
+    }
+
+    async fn toggle(&self, dir: &'static str) {
+        let done = if self.empty.borrow_mut().remove(dir) {
+            // It fails if somebody has written there
+            compio::fs::remove_dir(dir).await
+        } else {
+            self.empty.borrow_mut().insert(dir);
+            compio::fs::create_dir(dir).await
+        };
+        done.expect("the disk works, and the directory is empty");
+        compio::fs::File::open("/ouroblob").await.expect("opens it").sync_all().await.expect("syncs it");
+        self.disturb();
+    }
+
+    /// Returns any directory where no disk belongs, whether it exists or not.
+    fn free_dir(&self) -> &'static str {
+        let free: Vec<_> =
+            DIRS.into_iter().filter(|dir| self.disks.iter().all(|disk| disk.dir() != *dir)).collect();
+        free[below(free.len() as u64) as usize]
     }
 
     /// Lets another process claim the id of the node.
