@@ -144,7 +144,7 @@ impl Server {
         std::net::TcpListener::bind(options.address)
             .map_err(|source| Error::Listen { address: options.address, source })?;
         let threads = options.threads.or_else(|| thread::available_parallelism().ok());
-        let connections = Connections::new(options.max_connections);
+        let connections = Arc::new(AtomicUsize::new(0));
         let (stop_sender, stop) = oneshot::channel();
         let stop = stop.shared();
         let open = Arc::new(open);
@@ -156,7 +156,15 @@ impl Server {
             let (address, open, settings) = (server.address, open.clone(), settings.clone());
             let (connections, stop) = (connections.clone(), stop.clone());
             let work = move || {
-                run_thread(address, &*open, settings, connections, stop, ready_sender);
+                run_thread(
+                    address,
+                    &*open,
+                    settings,
+                    connections,
+                    options.max_connections,
+                    stop,
+                    ready_sender,
+                );
                 drop(ended_sender);
             };
             thread::Builder::new().name(format!("gateway-{index}")).spawn(work).map_err(Error::Thread)?;
@@ -189,7 +197,8 @@ fn run_thread<S: Store>(
     address: SocketAddr,
     open: &impl AsyncFn() -> Result<S, StoreError>,
     settings: Arc<Settings>,
-    connections: Connections,
+    connections: Arc<AtomicUsize>,
+    max_connections: usize,
     mut stop: Stop,
     ready: oneshot::Sender<Result<SocketAddr, Error>>,
 ) {
@@ -254,13 +263,14 @@ fn run_thread<S: Store>(
                     continue;
                 }
             };
-            match connections.add() {
-                Some(connection) => {
-                    let served = serve(stream, gateway.clone(), stop.clone()).map(|()| drop(connection));
-                    tasks.push(compio::runtime::spawn(served));
-                }
-                None => tracing::warn!("too many connections: one is closed"),
+            let before = connections.fetch_add(1, Ordering::Relaxed);
+            let connection = Connection(connections.clone());
+            if before >= max_connections {
+                tracing::warn!("too many connections: one is closed");
+                continue;
             }
+            let served = serve(stream, gateway.clone(), stop.clone()).map(|()| drop(connection));
+            tasks.push(compio::runtime::spawn(served));
         }
 
         // Closing it isn't enough: the kernel keeps it for a moment, for the last accept
@@ -296,25 +306,7 @@ const ACCEPT_AGAIN: Duration = Duration::from_millis(100);
 /// Is done once the server stops.
 pub(crate) type Stop = Shared<oneshot::Receiver<Infallible>>;
 
-/// Counts the connections of all threads.
-#[derive(Clone, Debug)]
-pub(crate) struct Connections {
-    open: Arc<AtomicUsize>,
-    max: usize,
-}
-
-impl Connections {
-    pub(crate) fn new(max: usize) -> Self {
-        Self { open: Arc::default(), max }
-    }
-
-    /// Counts one more until the result is dropped, unless there are too many.
-    fn add(&self) -> Option<Connection> {
-        let connection = Connection(self.open.clone());
-        (self.open.fetch_add(1, Ordering::Relaxed) < self.max).then_some(connection)
-    }
-}
-
+/// Counts as one of the connections of all threads until it is dropped.
 struct Connection(Arc<AtomicUsize>);
 
 impl Drop for Connection {
@@ -323,14 +315,16 @@ impl Drop for Connection {
     }
 }
 
+/// Answers the requests that come over a connection.
 async fn serve<S: Store>(stream: TcpStream, gateway: Rc<Gateway<S>>, stop: Stop) {
     let _ = stream.set_nodelay(true);
+    let stream = Stream { stream: Box::pin(AsyncStream::with_capacity(BUFFER, stream)), waiting: None };
     let service = service_fn(async |request| Ok::<_, Infallible>(gateway.answer(request).await));
     let connection = http1::Builder::new()
         .timer(CompioTimer)
         .header_read_timeout(HEADERS_WITHIN)
         .max_buf_size(MAX_HEADERS)
-        .serve_connection(Stream::new(stream, WRITE_PATIENCE), service);
+        .serve_connection(stream, service);
     let mut connection = pin!(connection);
     let result = match select(connection.as_mut(), stop).await {
         Either::Left((result, _)) => result,
@@ -353,24 +347,18 @@ const BUFFER: usize = 64 << 10;
 /// A connection as hyper wants it. It fails when the client takes no data for too long.
 pub(crate) struct Stream {
     stream: Pin<Box<AsyncStream<TcpStream>>>,
-    patience: Duration,
     /// Runs while a write has to wait.
     waiting: Option<Pin<Box<dyn Future<Output = ()>>>>,
 }
 
 impl Stream {
-    pub(crate) fn new(stream: TcpStream, patience: Duration) -> Self {
-        Self { stream: Box::pin(AsyncStream::with_capacity(BUFFER, stream)), patience, waiting: None }
-    }
-
     /// Passes on what a write says, unless it has waited for too long.
     fn unless_stuck<T>(&mut self, cx: &mut Context<'_>, written: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
         if written.is_ready() {
             self.waiting = None;
             return written;
         }
-        let patience = self.patience;
-        let waiting = self.waiting.get_or_insert_with(|| Box::pin(compio::time::sleep(patience)));
+        let waiting = self.waiting.get_or_insert_with(|| Box::pin(compio::time::sleep(WRITE_PATIENCE)));
         ready!(waiting.as_mut().poll(cx));
         Poll::Ready(Err(io::ErrorKind::TimedOut.into()))
     }
