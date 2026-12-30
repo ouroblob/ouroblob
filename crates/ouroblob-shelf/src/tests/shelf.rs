@@ -57,6 +57,28 @@ async fn test_open_refuses_volumes_without_a_meta() {
 }
 
 #[compio::test]
+async fn test_a_shelf_is_found_without_opening_it() {
+    let temp = temp_dir();
+    let dir = temp.path().join("disk1");
+    let find = async || Shelf::find(&dir).await;
+    assert_eq!(find().await.expect("could be one"), None);
+    assert!(!dir.exists(), "it was created");
+    fs::create_dir(&dir).expect("creates it");
+    assert_eq!(find().await.expect("could be one"), None);
+    assert_eq!(fs::read_dir(&dir).expect("lists it").count(), 0, "something was written");
+    fs::write(dir.join("notes.txt"), "mine").expect("writes it");
+    let error = find().await.expect_err("not a shelf");
+    assert!(matches!(error, Error::NotAShelf { .. }), "{error}");
+    fs::remove_file(dir.join("notes.txt")).expect("removes it");
+
+    let shelf = Shelf::open(&dir, OPTIONS).await.expect("creates it");
+    assert_eq!(find().await.expect("also while it is open"), Some(*shelf.info()));
+    fs::write(dir.join(META), "damaged").expect("writes it");
+    let error = find().await.expect_err("damaged");
+    assert!(matches!(error, Error::Invalid { .. }), "{error}");
+}
+
+#[compio::test]
 async fn test_open_refuses_other_options_and_a_damaged_meta() {
     let temp = temp_dir();
     drop(Shelf::open(temp.path(), OPTIONS).await.expect("creates it"));
