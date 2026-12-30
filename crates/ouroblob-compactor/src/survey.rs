@@ -122,8 +122,13 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         for shelf in self.view().shelves.keys().copied() {
             match self.nodes.volume_list(shelf).await {
                 Ok(volumes) => {
-                    let abandoned = volumes.iter().filter(|volume| volume.is_abandoned);
-                    survey.abandoned.extend(abandoned.map(|volume| volume.key));
+                    for volume in volumes.iter().filter(|volume| volume.is_abandoned) {
+                        survey.abandoned.insert(volume.key);
+                        if volume.closed_ms.is_none() {
+                            self.note_problem();
+                            tracing::warn!(volume = %volume.key, "a node can't read a volume, so what it has is copied or restored from others");
+                        }
+                    }
                     let volumes = volumes.into_iter().map(|volume| (volume.key, volume)).collect();
                     survey.volumes.insert(shelf, volumes);
                 }

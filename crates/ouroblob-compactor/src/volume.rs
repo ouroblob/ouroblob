@@ -45,10 +45,10 @@ pub struct VolumeInfo {
     /// The size of its file.
     pub length: u64,
     /// Since when nobody writes to it any more, in milliseconds since 1970. Nothing if
-    /// somebody still may.
+    /// somebody still may, or if the node can't tell.
     pub closed_ms: Option<u64>,
-    /// Whether nobody has ended it properly, as after a crash. Chunks that were confirmed can
-    /// be missing then.
+    /// Whether nobody has ended it properly, as after a crash, or the node can't read it.
+    /// Chunks that were confirmed can be missing then.
     pub is_abandoned: bool,
 }
 

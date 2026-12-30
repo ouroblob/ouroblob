@@ -164,7 +164,7 @@ fn volume_id(volume: VolumeKey) -> replica::VolumeId {
 fn volume_info(volume: &replica::Volume) -> Option<VolumeInfo> {
     let id = volume.id.as_ref()?;
     // A kind that isn't known here is of a newer version, or the volume can't be read. It is
-    // there, and must be left alone
+    // there, and must never be deleted
     let is_known = volume.kind() != replica::VolumeKind::Unset;
     let kind =
         if volume.kind() == replica::VolumeKind::Parity { VolumeKind::Parity } else { VolumeKind::Data };
