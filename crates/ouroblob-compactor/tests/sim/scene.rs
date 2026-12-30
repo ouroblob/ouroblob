@@ -65,9 +65,15 @@ pub fn options() -> CompactorOptions {
 
 impl Scene {
     pub async fn new(nodes: u64) -> Rc<Self> {
+        Self::in_zones(&vec![""; nodes as usize]).await
+    }
+
+    /// Starts a node in each of these zones, of which some can be the same.
+    pub async fn in_zones(zones: &[&str]) -> Rc<Self> {
         let store = MemoryStore::new();
-        let nodes: Vec<_> = (1..=nodes).map(|id| Node::new(id, &store)).collect();
-        for node in &nodes {
+        let nodes: Vec<_> = (1..=zones.len() as u64).map(|id| Node::new(id, &store)).collect();
+        for (node, zone) in nodes.iter().zip(zones) {
+            node.zone.replace((*zone).to_owned());
             node.start().await;
         }
         let catalog = MemoryCatalog::new(store.connect());
