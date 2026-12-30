@@ -67,6 +67,7 @@ listen = "0.0.0.0:7000"
 advertise = "{{ $host }}:7000"
 internal_listen = "0.0.0.0:7001"
 internal_advertise = "{{ $host }}:7001"
+sync = {{ .Values.node.sync }}
 
 {{ include "ouroblob.oxiaConfig" . }}
 {{- end }}

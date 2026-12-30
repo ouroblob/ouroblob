@@ -71,7 +71,10 @@ advertise = "node-1:7000"             # what clients connect to: the name of the
 slots = 4                             # threads that serve them: one for each core if left out
 internal_listen = "0.0.0.0:7001"      # for other nodes, which move volumes: keep users away from it
 internal_advertise = "node-1:7001"    # what they connect to: the name of the machine if left out
+sync = false                          # whether each chunk is on disk before it is confirmed
 ```
+
+Without `sync`, a node confirms a chunk once the system has it, which writes it to the disk a little later. A node that crashes loses nothing then, but a machine that loses its power can lose what it has confirmed in the last seconds, about half a minute. The other copies still have that, so it is only lost if their machines lose power at the same time, too.
 
 In a container, pass the folder with `-v /ouroblob:/ouroblob:rslave`, so that the node sees disks that are mounted later.
 
