@@ -10,7 +10,9 @@ use ouroblob_proto::Offset;
 use ouroblob_proto::ReadRequest;
 use ouroblob_proto::WriteRequest;
 use ouroblob_proto::ouroblob_client::OuroblobClient;
+use ouroblob_proto::replica::ChunkCheckRequest;
 use ouroblob_proto::replica::ChunkListRequest;
+use ouroblob_proto::replica::ExpectedChunk;
 use ouroblob_proto::replica::VolumeDeleteRequest;
 use ouroblob_proto::replica::VolumeId;
 use ouroblob_proto::replica::VolumeListRequest;
@@ -92,7 +94,7 @@ async fn test_no_message_stops_a_node() {
     }));
     run(MOST_BYTES, async |random: &mut Random| {
         let call = async {
-            match random.below(7) {
+            match random.below(8) {
                 0 => {
                     let chunks: Vec<_> = (0..random.below(4))
                         .map(|_| {
@@ -133,6 +135,17 @@ async fn test_no_message_stops_a_node() {
                     let (id, start, length) = (volume(random), random.number(), random.number());
                     let request = damaged(random, VolumeReadRequest { id, start, length });
                     read_all(replica.volume_read(request).await).await;
+                }
+                6 => {
+                    let expected = |random: &mut Random| ExpectedChunk {
+                        volume: id(random),
+                        position: if random.once_in(2) { last.position } else { random.number() },
+                        crc32c: crc32c::crc32c(b"the first chunk"),
+                    };
+                    let chunks = (0..random.below(4)).map(|_| expected(random)).collect();
+                    let shelf = id(random);
+                    let request = damaged(random, ChunkCheckRequest { shelf, chunks });
+                    let _ = replica.chunk_check(request).await;
                 }
                 _ => {
                     let kind = random.below(4) as i32;
