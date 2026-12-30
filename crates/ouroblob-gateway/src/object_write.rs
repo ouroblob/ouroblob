@@ -261,7 +261,7 @@ fn algorithm(headers: &HeaderMap, source: &Object) -> Result<Option<Algorithm>, 
 }
 
 /// Returns the bucket and the name of the object to copy.
-fn source(headers: &HeaderMap) -> Result<(String, String), S3Error> {
+pub(crate) fn source(headers: &HeaderMap) -> Result<(String, String), S3Error> {
     let wrong =
         || S3Error::invalid_argument("The copy source must be a bucket and a key, encoded as in a URL.");
     let source = first_text(headers, COPY_SOURCE).ok_or_else(wrong)?;

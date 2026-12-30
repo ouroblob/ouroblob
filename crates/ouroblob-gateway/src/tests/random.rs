@@ -368,7 +368,7 @@ async fn test_no_request_stops_the_server() {
             part.write(Bytes::from_static(b"a")).await.expect("writes it");
             part.close("0cc175b9c0f1b6a831c399e269772661".into(), None).await.expect("writes it");
             upload = id;
-            let key = AccessKey { access_key: "key".into(), secret_key: SECRET_KEY.into() };
+            let key = AccessKey::new("key", SECRET_KEY);
             let mut options = ServerOptions::new(([127, 0, 0, 1], 0).into(), vec![key]);
             options.threads = NonZeroUsize::new(1);
             options.domain = Some("s3.test".into());
@@ -397,7 +397,7 @@ async fn test_no_request_stops_the_server() {
 
 #[compio::test]
 async fn test_no_text_stops_who_parses_it() {
-    let keys = Keys::new(vec![AccessKey { access_key: "key".into(), secret_key: SECRET_KEY.into() }]);
+    let keys = Keys::new(vec![AccessKey::new("key", SECRET_KEY)]);
     run(MOST_BYTES, async |random: &mut Random| {
         let text = value(random);
         let _ = encoding::unhex::<32>(&text);

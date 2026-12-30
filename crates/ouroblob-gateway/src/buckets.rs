@@ -9,6 +9,8 @@ use hyper::StatusCode;
 use hyper::header::HeaderValue;
 use hyper::header::LOCATION;
 
+use crate::AccessKey;
+use crate::Bucket;
 use crate::ObjectEntry;
 use crate::ObjectList;
 use crate::Store;
@@ -50,7 +52,7 @@ pub(crate) fn owner(xml: &mut Xml) {
 
 impl<S: Store> Gateway<S> {
     /// Lists the buckets.
-    pub(crate) async fn list_buckets(&self, query: &Query) -> Result<Answer, S3Error> {
+    pub(crate) async fn list_buckets(&self, query: &Query, key: &AccessKey) -> Result<Answer, S3Error> {
         let limit = match query.get("max-buckets").map(str::parse::<usize>) {
             None => usize::MAX,
             Some(Ok(limit)) if limit > 0 => limit,
@@ -59,7 +61,9 @@ impl<S: Store> Gateway<S> {
         let prefix = query.get("prefix").unwrap_or_default();
         let after = query.get("continuation-token").unwrap_or_default();
         let mut buckets = self.store.bucket_list().await?;
-        buckets.retain(|bucket| bucket.name.starts_with(prefix) && bucket.name.as_str() > after);
+        buckets.retain(|Bucket { name, .. }| {
+            name.starts_with(prefix) && name.as_str() > after && key.allows(name)
+        });
         let has_more = buckets.len() > limit;
         buckets.truncate(limit);
         Ok(answer::xml(Xml::document("ListAllMyBucketsResult", |xml| {

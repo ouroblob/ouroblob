@@ -72,6 +72,10 @@ impl std::fmt::Debug for GatewayTls {
 struct Key {
     access_key: String,
     secret_key: String,
+    #[serde(default)]
+    read_only: bool,
+    /// The only ones that it can use. Names can have a `*`.
+    buckets: Option<Vec<String>>,
 }
 
 /// Without the secret.
@@ -116,9 +120,10 @@ impl GatewayConfig {
 
     pub(crate) fn server(&self) -> ServerOptions {
         let Gateway { listen, domain, region, threads, max_connections, tls, keys, .. } = &self.gateway;
-        let keys = keys.iter().map(|Key { access_key, secret_key }| AccessKey {
-            access_key: access_key.clone(),
-            secret_key: secret_key.clone(),
+        let keys = keys.iter().map(|key| AccessKey {
+            read_only: key.read_only,
+            buckets: key.buckets.clone(),
+            ..AccessKey::new(&key.access_key, &key.secret_key)
         });
         let mut options = ServerOptions::new(*listen, keys.collect());
         options.domain.clone_from(domain);
@@ -146,6 +151,13 @@ impl Gateway {
         }
         if self.keys.iter().any(|key| key.access_key.is_empty() || key.secret_key.is_empty()) {
             return Err("a key can't be empty");
+        }
+        let is_wrong = |name: &String| {
+            let known = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "-.*".contains(c);
+            name.is_empty() || !name.chars().all(known) || name.matches('*').count() > 1
+        };
+        if self.keys.iter().flat_map(|key| &key.buckets).flatten().any(is_wrong) {
+            return Err("`buckets` has names of buckets, with one `*` or none");
         }
         let names: BTreeSet<_> = self.keys.iter().map(|key| &key.access_key).collect();
         if names.len() < self.keys.len() { Err("two keys have the same `access_key`") } else { Ok(()) }

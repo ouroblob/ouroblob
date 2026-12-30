@@ -60,7 +60,7 @@ use crate::steady_store::SteadyStore;
 pub struct ServerOptions {
     /// Where it listens. Port 0 is any that is free.
     pub address: SocketAddr,
-    /// Who may use it. All of them have full rights.
+    /// Who may use it.
     pub keys: Vec<AccessKey>,
     /// The domain whose subdomains are the buckets, such as `s3.example.com` for
     /// `bucket.s3.example.com`. The path can have the bucket all the same.
@@ -99,11 +99,37 @@ pub struct AccessKey {
     pub access_key: String,
     /// The secret that only the client and the server know.
     pub secret_key: String,
+    /// Whether it can only read and list.
+    pub read_only: bool,
+    /// The only buckets that it can use, and see. The `*` in a name such as `logs-*` stands for
+    /// anything. If not given, it can use all.
+    pub buckets: Option<Vec<String>>,
+}
+
+impl AccessKey {
+    /// Makes one with full rights.
+    pub fn new(access_key: impl Into<String>, secret_key: impl Into<String>) -> Self {
+        let (access_key, secret_key) = (access_key.into(), secret_key.into());
+        Self { access_key, secret_key, read_only: false, buckets: None }
+    }
+
+    /// Tells whether it can use the bucket.
+    pub(crate) fn allows(&self, bucket: &str) -> bool {
+        let fits = |pattern: &String| match pattern.split_once('*') {
+            Some((start, end)) => bucket.strip_prefix(start).is_some_and(|rest| rest.ends_with(end)),
+            None => bucket == pattern,
+        };
+        self.buckets.as_ref().is_none_or(|patterns| patterns.iter().any(fits))
+    }
 }
 
 impl fmt::Debug for AccessKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AccessKey").field("access_key", &self.access_key).finish_non_exhaustive()
+        f.debug_struct("AccessKey")
+            .field("access_key", &self.access_key)
+            .field("read_only", &self.read_only)
+            .field("buckets", &self.buckets)
+            .finish_non_exhaustive()
     }
 }
 

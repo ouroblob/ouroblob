@@ -35,6 +35,7 @@ use crate::buckets;
 use crate::encoding::Query;
 use crate::encoding::decode_path;
 use crate::object_read;
+use crate::object_write;
 use crate::object_write::COPY_SOURCE;
 use crate::payload::Payload;
 use crate::payload::RequestBody;
@@ -144,6 +145,21 @@ impl<S: Store> Gateway<S> {
                 (_, &Method::DELETE) => &DELETES,
                 _ => &OTHERS,
             });
+            let bucket = match address {
+                Address::Service => None,
+                Address::Bucket(bucket) | Address::Object(bucket, _) => Some(bucket),
+            };
+            let is_copy = method == Method::PUT && headers.contains_key(COPY_SOURCE);
+            let copied = if is_copy { Some(object_write::source(&headers)?.0) } else { None };
+            if access.key.read_only && ![Method::GET, Method::HEAD].contains(method) {
+                return Err(S3Error::new(Code::AccessDenied, "Access denied: this key can only read."));
+            }
+            if let Some(bucket) =
+                bucket.into_iter().chain(copied.as_deref()).find(|it| !access.key.allows(it))
+            {
+                let message = format!("Access denied: this key can't use the bucket {bucket}.");
+                return Err(S3Error::new(Code::AccessDenied, message));
+            }
             let region = self.settings.region.as_deref().unwrap_or(&access.region);
             let payload = Payload::new(&mut body, &headers, access.content)?;
             let call = Call {
@@ -159,7 +175,9 @@ impl<S: Store> Gateway<S> {
             let not_allowed =
                 || S3Error::new(Code::MethodNotAllowed, "This method is not allowed for this resource.");
             let (bucket, name) = match address {
-                Address::Service if method == Method::GET => return self.list_buckets(&query).await,
+                Address::Service if method == Method::GET => {
+                    return self.list_buckets(&query, access.key).await;
+                }
                 Address::Service => return Err(not_allowed()),
                 Address::Bucket(bucket) => {
                     if let Some(setting) = buckets::SETTINGS.into_iter().find(|setting| query.has(setting)) {
