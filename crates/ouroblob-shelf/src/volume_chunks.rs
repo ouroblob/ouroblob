@@ -45,6 +45,8 @@ pub struct Chunks<'a> {
     end: u64,
     /// Whether there is a footer.
     closed: bool,
+    /// How many chunks must follow, as long as that is known.
+    left: Option<u64>,
     /// Where the last chunk that was found ends, or where a batch starts.
     position: u64,
     /// The last bytes that were read, from `window_start` on in the file.
@@ -58,12 +60,13 @@ impl<'a> Chunks<'a> {
     /// The file has `len` bytes.
     pub(crate) async fn new(reader: &'a Reader, len: u64, with_data: bool) -> Self {
         // If the disk can't read the footer, it may still read the chunks
-        let closed_end = reader.closed_end(len).await.ok().flatten();
+        let footer = reader.footer(len).await.ok().flatten();
         Self {
             reader,
             with_data,
-            end: closed_end.unwrap_or(len),
-            closed: closed_end.is_some(),
+            end: footer.map_or(len, |footer| footer.end),
+            closed: footer.is_some(),
+            left: footer.map(|footer| footer.chunks),
             position: PAGE as u64,
             window: Bytes::new(),
             window_start: 0,
@@ -86,25 +89,30 @@ impl<'a> Chunks<'a> {
         // future is dropped
         let before = self.position;
         let at = self.skip_zeros(before).await;
-        let missing = Error::Damaged { offset: self.reader.offset(before), reason: "a chunk is missing" };
+        let missing = Error::Damaged {
+            offset: self.reader.offset(before),
+            reason: "a chunk is missing, there or before",
+        };
         if at >= self.end {
             self.position = self.end;
-            // A footer knows about a chunk that ends there
-            return (self.closed && at > before).then_some(Err(missing));
+            // A footer knows about a chunk that ends there, and how many there are
+            let some_left = self.left.take().is_some_and(|left| left > 0);
+            return (self.closed && at > before || some_left).then_some(Err(missing));
         }
         let header = match self.header(at).await {
             Ok(header) if at > before && !header.first_of_batch => {
-                self.position = at;
+                (self.position, self.left) = (at, None);
                 return Some(Err(missing));
             }
             Ok(header) => header,
             Err(error) => {
-                self.position = self.next_batch(at).await;
+                (self.position, self.left) = (self.next_batch(at).await, None);
                 return Some(Err(error));
             }
         };
         let chunk = self.chunk(at, &header).await;
         self.position = at + size(&header);
+        self.left = self.left.map(|left| left.saturating_sub(1));
         Some(chunk)
     }
 
