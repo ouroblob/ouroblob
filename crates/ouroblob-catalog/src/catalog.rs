@@ -214,8 +214,9 @@ pub trait Catalog {
     async fn part_get(&self, upload: Uuid, part: &PartRef, read: Read) -> Result<Option<PartRecord>, Error>;
 
     /// Makes an object from the parts with these numbers and etags, and returns the
-    /// one that it has replaced, as [`Self::object_commit`] does. `etag` is that of
-    /// the object. The upload is gone then, and so are its other parts.
+    /// one that it has replaced, as [`Self::object_commit`] does. `etag` and
+    /// `checksum` are those of the object. The upload is gone then, and so are its
+    /// other parts.
     ///
     /// If the object was already made from this upload, that is fine, and it returns
     /// nothing.
@@ -225,6 +226,7 @@ pub trait Catalog {
     /// When there is no such upload, a part isn't there or has another etag, they
     /// aren't in order, the condition isn't met, or the store fails. Unless the
     /// store failed, the upload stays as it is.
+    #[allow(clippy::too_many_arguments, reason = "each of them is something else")]
     async fn upload_complete(
         &self,
         bucket: &str,
@@ -232,6 +234,7 @@ pub trait Catalog {
         upload: Uuid,
         parts: &[(u32, String)],
         etag: String,
+        checksum: Option<String>,
         condition: Condition<'_>,
     ) -> Result<Option<ObjectRecord>, Error>;
 

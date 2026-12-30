@@ -33,6 +33,9 @@ pub struct NewObject {
     pub size: u64,
     /// The entity tag, without quotes.
     pub etag: String,
+    /// A checksum of the data that the writer gave, in a form that only writers and
+    /// readers know.
+    pub checksum: Option<String>,
     /// The content type and other headers that are returned with it.
     pub headers: Headers,
     /// What the user says about it.
@@ -52,6 +55,9 @@ pub struct ObjectRecord {
     pub size: u64,
     /// The entity tag, without quotes.
     pub etag: String,
+    /// A checksum of the data that the writer gave, in a form that only writers and
+    /// readers know.
+    pub checksum: Option<String>,
     /// The content type and other headers that are returned with it.
     pub headers: Headers,
     /// What the user says about it.
@@ -121,6 +127,9 @@ pub struct NewPart {
     pub size: u64,
     /// The entity tag, without quotes.
     pub etag: String,
+    /// A checksum of the data that the writer gave, in a form that only writers and
+    /// readers know.
+    pub checksum: Option<String>,
     /// Its data, in order.
     pub chunks: Vec<Chunk>,
 }
