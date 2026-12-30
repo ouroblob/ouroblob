@@ -84,15 +84,6 @@ impl OxiaMeta {
         Ok(Self { client, identity, session_timeout: options.session_timeout })
     }
 
-    /// Ends the connection, and with it everything the process has claimed.
-    ///
-    /// # Errors
-    ///
-    /// When Oxia can't be told. The claims then end with the session timeout.
-    pub async fn close(&self) -> Result<(), Error> {
-        self.client.close().await.map_err(store)
-    }
-
     async fn get(&self, key: &str) -> Result<Option<GetResult>, Error> {
         match self.client.get(key).await {
             Ok(record) => Ok(Some(record)),
@@ -271,6 +262,10 @@ impl Meta for OxiaMeta {
     async fn set_setting<T: SettingValue>(&self, setting: Setting<T>, value: T) -> Result<(), Error> {
         self.client.put(setting.key(), value.to_string()).await.map_err(store)?;
         Ok(())
+    }
+
+    async fn close(&self) -> Result<(), Error> {
+        self.client.close().await.map_err(store)
     }
 }
 

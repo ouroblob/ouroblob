@@ -208,6 +208,12 @@ impl Meta for MemoryMeta {
         self.store.lock().put(setting.key(), value.to_string().into_bytes(), None);
         Ok(())
     }
+
+    async fn close(&self) -> Result<(), Error> {
+        self.store.check()?;
+        self.end_session();
+        Ok(())
+    }
 }
 
 #[cfg(test)]

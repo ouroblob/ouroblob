@@ -105,6 +105,14 @@ pub trait Meta {
     ///
     /// When the store fails.
     async fn set_setting<T: SettingValue>(&self, setting: Setting<T>, value: T) -> Result<(), Error>;
+
+    /// Gives up everything that this process has claimed. It is the last thing
+    /// that a process does.
+    ///
+    /// # Errors
+    ///
+    /// When the store can't be told. The claims then go away as after a crash.
+    async fn close(&self) -> Result<(), Error>;
 }
 
 #[cfg(test)]
