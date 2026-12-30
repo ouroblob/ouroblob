@@ -238,9 +238,7 @@ impl<M: Meta> Ctl<M> {
     /// Never waits for a disk, and returns why the node has to stop.
     async fn keep_claims(&self) -> Error {
         loop {
-            if !self.away.get() {
-                self.report_node().await;
-            }
+            self.report_node().await;
             compio::time::sleep(CLAIM_EVERY).await;
             match self.claim_again().await {
                 Ok(()) if self.away.take() => tracing::info!("reached the cluster state again"),
@@ -256,35 +254,44 @@ impl<M: Meta> Ctl<M> {
 
     /// Claims the node and its shelves again. This only reads, unless a claim was
     /// lost: the store drops them if it doesn't hear from a process for a while.
+    ///
+    /// One that can't be claimed doesn't stop the others. Returns the first error.
     async fn claim_again(&self) -> Result<(), ouroblob_meta::Error> {
-        let node = self.options.id;
-        match self.meta.claim_node(node, self.record()).await {
+        let node = match self.meta.claim_node(self.options.id, self.record()).await {
             Ok(Claim::New) => {
                 tracing::warn!("claimed the node again");
                 self.reported.set(None);
+                Ok(())
             }
-            Ok(Claim::Kept) => {}
+            Ok(Claim::Kept) => Ok(()),
+            Err(error @ ouroblob_meta::Error::NodeClaimed { .. }) => return Err(error),
             Err(error) => {
                 // The claim may be new all the same, if only the answer got lost
                 self.reported.set(None);
-                return Err(error);
+                Err(error)
             }
-        }
-        for index in 0..self.options.shelves.len() {
-            let Some(shelf) = self.shelf(index).map(|shelf| shelf.info().id) else { continue };
-            match self.meta.claim_shelf(shelf, node).await {
-                Ok(Claim::New) => {
-                    tracing::warn!(%shelf, "claimed the shelf again");
-                    self.forget_report(index);
-                }
-                Ok(Claim::Kept) => {}
-                Err(error @ ouroblob_meta::Error::ShelfClaimed { .. }) => {
-                    self.note(index, Err(error.into()));
-                }
-                Err(error) => {
-                    self.forget_report(index);
-                    return Err(error);
-                }
+        };
+        // All at once, so that a store that doesn't answer takes its time limit
+        // only once
+        let shelves = (0..self.options.shelves.len()).map(|index| self.claim_shelf_again(index));
+        node.and(join_all(shelves).await.into_iter().collect())
+    }
+
+    /// Claims a shelf again, or lets go of it if another node has it.
+    async fn claim_shelf_again(&self, index: usize) -> Result<(), ouroblob_meta::Error> {
+        let Some(shelf) = self.shelf(index).map(|shelf| shelf.info().id) else { return Ok(()) };
+        match self.meta.claim_shelf(shelf, self.options.id).await {
+            Ok(Claim::New) => {
+                tracing::warn!(%shelf, "claimed the shelf again");
+                self.forget_report(index);
+            }
+            Ok(Claim::Kept) => {}
+            Err(error @ ouroblob_meta::Error::ShelfClaimed { .. }) => {
+                self.note(index, Err(error.into()));
+            }
+            Err(error) => {
+                self.forget_report(index);
+                return Err(error);
             }
         }
         Ok(())
