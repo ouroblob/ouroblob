@@ -57,3 +57,7 @@ pub use volume_chunks::Chunk;
 pub use volume_chunks::Chunks;
 pub use volume_kind::VolumeKind;
 pub use volume_parser::VolumeParser;
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/random.rs"]
+mod random;
