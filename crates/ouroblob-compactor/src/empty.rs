@@ -36,14 +36,13 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         let from = listed.offset;
         let view = self.view();
         let others: Vec<_> = chunk.offsets.iter().copied().filter(|offset| *offset != from).collect();
-        let used: Vec<_> =
-            others.iter().filter_map(|offset| view.shelves.get(&offset.shelf).copied()).collect();
-        let here = view.shelves.get(&from.shelf).copied();
-        let node = node_pick(&view.nodes, &used, here, chunk.length).ok_or(Error::NoRoom)?;
+        let nodes = (self.nodes_of(&others), view.shelves.get(&from.shelf).copied());
+        node_pick(&self.good_nodes(), &nodes.0, nodes.1, chunk.length).ok_or(Error::NoRoom)?;
 
         let data = self.chunk_fetch(&chunk).await?;
         let started = Stopwatch::start();
-        let to = self.copy_write(node, listed.owner, data, &others).await?;
+        let to =
+            self.copies_write((listed.owner, data), 1, nodes, others).await.pop().ok_or(Error::NoRoom)?;
         let moved: Vec<Offset> =
             chunk.offsets.iter().map(|offset| if *offset == from { to } else { *offset }).collect();
         self.check_is_new(started)?;

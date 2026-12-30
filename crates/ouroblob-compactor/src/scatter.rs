@@ -73,10 +73,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let UsedChunk { listed, owner, chunk } = used;
         let group = self.survey.borrow().group_of(listed.offset.into()).ok_or(Error::NoCopy)?;
         let wanted = wanted.max(group.parity.len() + 1);
-        let view = self.view();
-        let mut nodes = Vec::new();
+        let (good, mut nodes) = (self.good_nodes(), Vec::new());
         while nodes.len() < wanted
-            && let Some(node) = node_pick(&view.nodes, &nodes, None, chunk.length)
+            && let Some(node) = node_pick(&good, &nodes, None, chunk.length)
         {
             nodes.push(node);
         }
@@ -85,13 +84,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             return Err(Error::NoRoom);
         }
         let started = Stopwatch::start();
-        let mut offsets = Vec::new();
-        for node in nodes {
-            let offset = self.copy_write(node, listed.owner.clone(), data.clone(), &offsets).await?;
-            offsets.push(offset);
-        }
+        let offsets = self.copies_write((listed.owner, data), wanted, (Vec::new(), None), Vec::new()).await;
         self.check_is_new(started)?;
-        // A volume that was away may be back
+        // A node may have failed, or a volume that was away may be back
         if !is_enough(offsets.len()) {
             return Err(Error::NoRoom);
         }

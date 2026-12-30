@@ -129,6 +129,15 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         let scheme = Scheme::new(group.data.len(), group.parity.len())?;
         self.rate.take((range.end - range.start) * group.data.len() as u64).await;
         let volumes = GroupVolumes { nodes: &self.nodes, group, without };
+        let error = match restore(&volumes, scheme, number, range.clone()).await {
+            Ok(bytes) => return Ok(bytes.into()),
+            Err(error) => error,
+        };
+        if group.volumes().all(|volume| self.nodes.can_read(volume.shelf)) {
+            return Err(error.into());
+        }
+        // Some have failed a moment ago, but without them it can't be done
+        let volumes = GroupVolumes { nodes: &self.nodes.patient(), group, without };
         Ok(restore(&volumes, scheme, number, range).await?.into())
     }
 }

@@ -34,7 +34,8 @@ async fn test_copies_that_were_not_written_are_made() {
     for index in [0, 1] {
         scene.nodes()[index].start().await;
     }
-    sleep(31 * SECOND).await;
+    // Until they are asked again
+    sleep(121 * SECOND).await;
     let numbers = compactor.round().await.expect("works");
     assert!(numbers.copies_made >= NAMES.len() as u64, "{numbers}");
     scene.check(3).await;

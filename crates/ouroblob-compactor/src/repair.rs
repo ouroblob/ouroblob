@@ -5,6 +5,7 @@ use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Chunk;
 use ouroblob_catalog::ChunkOwner;
 use ouroblob_meta::Cluster;
+use ouroblob_meta::Node;
 use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
 use ouroblob_types::Stopwatch;
@@ -13,6 +14,7 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
+use crate::health::Purpose;
 use crate::known::Known;
 use crate::placement::node_pick;
 use crate::presence::Presence;
@@ -74,30 +76,68 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         kept: &[Offset],
         replicas: usize,
     ) -> Result<Vec<Offset>, Error> {
-        let view = self.view();
-        let mut used: Vec<NodeId> =
-            kept.iter().filter_map(|offset| view.shelves.get(&offset.shelf).copied()).collect();
-        let (mut added, mut data) = (Vec::new(), None);
-        while kept.len() + added.len() < replicas {
-            let Some(node) = node_pick(&view.nodes, &used, None, chunk.length) else { break };
-            let data = match &data {
-                Some(data) => Bytes::clone(data),
-                None => data.insert(self.chunk_fetch(chunk).await?).clone(),
-            };
-            let owner = Bytes::copy_from_slice(owner.as_str().as_bytes());
-            // Also not where one is that is lost, as that shelf may come back
-            let others = chunk.offsets.iter().filter(|offset| !self.is_in_damaged(offset));
-            let others: Vec<_> = others.chain(&added).copied().collect();
-            added.push(self.copy_write(node, owner, data, &others).await?);
-            used.push(node);
+        let used = self.nodes_of(kept);
+        let missing = replicas - kept.len().min(replicas);
+        if missing == 0 || node_pick(&self.good_nodes(), &used, None, chunk.length).is_none() {
+            return Ok(Vec::new());
         }
-        Ok(added)
+        let data = self.chunk_fetch(chunk).await?;
+        let owner = Bytes::copy_from_slice(owner.as_str().as_bytes());
+        // Also not where one is that is lost, as that shelf may come back
+        let others = chunk.offsets.iter().copied().filter(|offset| !self.is_in_damaged(offset));
+        Ok(self.copies_write((owner, data), missing, (used, None), others.collect()).await)
+    }
+
+    /// Returns the nodes that have these copies.
+    pub(crate) fn nodes_of(&self, offsets: &[Offset]) -> Vec<NodeId> {
+        let view = self.view();
+        offsets.iter().filter_map(|offset| view.shelves.get(&offset.shelf).copied()).collect()
+    }
+
+    /// Returns the nodes that can be expected to take new data.
+    pub(crate) fn good_nodes(&self) -> Vec<Node> {
+        let is_good = |node: &&Node| {
+            self.nodes.is_good(node.id, Purpose::Write) && self.nodes.is_good(node.id, Purpose::Read)
+        };
+        self.view().nodes.iter().filter(is_good).cloned().collect()
+    }
+
+    /// Writes up to `count` copies of a chunk, with its owner, each to another node but those
+    /// that are `used`, and returns where they are. It takes the node `first` if it can, and
+    /// goes on with the next one if one fails. None comes to a shelf or node that has one of
+    /// the `others`.
+    pub(crate) async fn copies_write(
+        &self,
+        (owner, data): (Bytes, Bytes),
+        count: usize,
+        (mut used, first): (Vec<NodeId>, Option<NodeId>),
+        mut others: Vec<Offset>,
+    ) -> Vec<Offset> {
+        let (mut added, mut failed) = (Vec::new(), Vec::new());
+        while added.len() < count {
+            let mut nodes = self.good_nodes();
+            nodes.retain(|node| !failed.contains(&node.id));
+            let Some(node) = node_pick(&nodes, &used, first, data.len() as u64) else { break };
+            match self.copy_write(node, owner.clone(), data.clone(), &others).await {
+                Ok(offset) => {
+                    added.push(offset);
+                    others.push(offset);
+                    used.push(node);
+                }
+                Err(error) => {
+                    self.note_problem();
+                    tracing::warn!(%node, %error, "can't write a copy to a node");
+                    failed.push(node);
+                }
+            }
+        }
+        added
     }
 
     /// Writes one more copy of a chunk to a node, and returns where it is. That must be
     /// neither a shelf nor a node that has one of the `others` now, whatever was known when
     /// the node was picked.
-    pub(crate) async fn copy_write(
+    async fn copy_write(
         &self,
         node: NodeId,
         owner: Bytes,

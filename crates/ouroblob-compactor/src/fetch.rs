@@ -10,6 +10,7 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::restored::Way;
+use crate::watched::Watched;
 
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Reads a chunk from the first of its copies that is good, or restores it. It is always
@@ -17,15 +18,12 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// others there now.
     pub(crate) async fn chunk_fetch(&self, chunk: &Chunk) -> Result<Bytes, Error> {
         let mut last = Error::NoCopy;
-        for offset in &chunk.offsets {
-            self.rate.take(chunk.length).await;
-            let read = self.nodes.chunk_read(*offset, chunk.crc32c).await;
-            match read.and_then(|data| check_data(chunk, *offset, data)) {
+        let (good, others): (Vec<_>, Vec<_>) =
+            chunk.offsets.iter().partition(|offset| self.nodes.can_read(offset.shelf));
+        for offset in good {
+            match self.copy_read(&self.nodes, chunk, offset).await {
                 Ok(data) => return Ok(data),
-                Err(error) => {
-                    tracing::debug!(%offset, %error, "can't read a copy");
-                    last = error;
-                }
+                Err(error) => last = error,
             }
         }
         for offset in &chunk.offsets {
@@ -35,7 +33,21 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                 Err(error) => last = error,
             }
         }
+        // Their nodes have failed a moment ago, but nobody else has it
+        for offset in others {
+            match self.copy_read(&self.nodes.patient(), chunk, offset).await {
+                Ok(data) => return Ok(data),
+                Err(error) => last = error,
+            }
+        }
         Err(last)
+    }
+
+    async fn copy_read(&self, nodes: &Watched<N>, chunk: &Chunk, offset: Offset) -> Result<Bytes, Error> {
+        self.rate.take(chunk.length).await;
+        let read = nodes.chunk_read(offset, chunk.crc32c).await;
+        let data = read.and_then(|data| check_data(chunk, offset, data));
+        data.inspect_err(|error| tracing::debug!(%offset, %error, "can't read a copy"))
     }
 
     /// Restores a chunk from the other volumes of its group, if it is in one.
