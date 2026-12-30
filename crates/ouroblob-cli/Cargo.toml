@@ -36,17 +36,23 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 bytes.workspace = true
-compio = { workspace = true, features = ["macros", "time"] }
+compio = { workspace = true, features = ["macros", "net", "time"] }
 crc32c.workspace = true
+fastrand.workspace = true
 grpc-compio.workspace = true
+hmac.workspace = true
+md-5.workspace = true
 ouroblob-catalog.workspace = true
 ouroblob-proto.workspace = true
 ouroblob-sdk.workspace = true
 ouroblob-shelf.workspace = true
+ouroblob-test-history.workspace = true
 ouroblob-test-oxia.workspace = true
 ouroblob-test-s3.workspace = true
 oxia-client.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
+time.workspace = true
 
 [[bench]]
 name = "objects"

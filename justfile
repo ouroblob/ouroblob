@@ -34,6 +34,11 @@ sim-test seeds="32" *args:
 aws-test:
     cargo test -p ouroblob-cli --test s3 -- --ignored
 
+# Let clients write and read while processes are killed and the network fails, for so many
+# seconds. All that they are told must be true. Needs Docker.
+consistency seconds="600":
+    OUROBLOB_CONSISTENCY_SECONDS={{seconds}} cargo test -p ouroblob-cli --test consistency -- --ignored --nocapture
+
 # Run the S3 tests of Ceph against a cluster with a gateway. Needs Docker.
 [positional-arguments]
 s3-tests *args:

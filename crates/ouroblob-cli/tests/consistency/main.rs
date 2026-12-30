@@ -1,0 +1,189 @@
+//! Clients that write, read, list and delete the same objects through several gateways,
+//! while real processes are killed and the network fails. All that the clients were told
+//! must be true. `just consistency` runs it for as long as one wants.
+#![allow(clippy::disallowed_methods, reason = "a test may block its thread")]
+
+mod clients;
+#[path = "../program/process.rs"]
+#[allow(dead_code, reason = "the tests of the program use the rest")]
+mod process;
+mod proxy;
+
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::fs;
+use std::net::TcpListener;
+use std::time::Duration;
+use std::time::Instant;
+
+use compio::time::sleep;
+use futures_util::future::join;
+use futures_util::future::join3;
+use ouroblob_shelf::FileSystem;
+use ouroblob_test_history::Round;
+use ouroblob_test_history::Target;
+use ouroblob_test_history::Workload;
+use ouroblob_test_history::check;
+use rustix::process::Signal;
+
+use crate::clients::ACCESS_KEY;
+use crate::clients::S3Clients;
+use crate::clients::SECRET_KEY;
+use crate::process::Node;
+use crate::proxy::Network;
+use crate::proxy::Proxy;
+
+const NODES: usize = 3;
+const GATEWAYS: usize = 3;
+
+/// A process that is killed and started again.
+struct Restarted {
+    start: Box<dyn Fn() -> Node>,
+    process: RefCell<Node>,
+    /// Between it and Oxia.
+    oxia: Proxy,
+    /// Between the gateways and it, if it is a node.
+    data: Option<Proxy>,
+}
+
+impl Restarted {
+    fn new(oxia: Proxy, data: Option<Proxy>, start: impl Fn() -> Node + 'static) -> Self {
+        Self { process: RefCell::new(start()), start: Box::new(start), oxia, data }
+    }
+
+    /// Lets something happen to it, and waits until it is over.
+    async fn disturb(&self, random: &S3Clients) {
+        let longest = [500, 5000, 20_000][random.below(3) as usize];
+        let signal = |signal| {
+            // It may have ended by itself
+            if self.process.borrow_mut().runs() {
+                self.process.borrow().signal(signal);
+            }
+        };
+        match random.below(7) {
+            0 | 1 => signal(Signal::KILL),
+            2 => signal(Signal::TERM),
+            3 => signal(Signal::STOP),
+            4 => self.oxia.set(Network::Cut),
+            5 => self.oxia.set(Network::Stalled),
+            _ => {
+                let data = self.data.as_ref().unwrap_or(&self.oxia);
+                data.set([Network::Cut, Network::Stalled][random.below(2) as usize]);
+            }
+        }
+        sleep(Duration::from_millis(random.below(longest))).await;
+        signal(Signal::CONT);
+        self.oxia.set(Network::Works);
+        self.data.iter().for_each(|data| data.set(Network::Works));
+        let is_over = Instant::now() + Duration::from_secs(2);
+        while self.process.borrow_mut().runs() && Instant::now() < is_over {
+            sleep(Duration::from_millis(50)).await;
+        }
+        if !self.process.borrow_mut().runs() {
+            *self.process.borrow_mut() = (self.start)();
+        }
+    }
+}
+
+/// Returns an address that nobody listens on.
+fn free_address() -> String {
+    let listener = TcpListener::bind("127.0.0.2:0").expect("a free port");
+    listener.local_addr().expect("its address").to_string()
+}
+
+fn number(name: &str, default: u64) -> u64 {
+    std::env::var(name).map_or(default, |value| value.parse().expect("a number"))
+}
+
+#[compio::test]
+#[ignore = "it takes as long as one wants: `just consistency`"]
+async fn test_all_answers_can_be_true() {
+    let time = Duration::from_secs(number("OUROBLOB_CONSISTENCY_SECONDS", 60));
+    let staleness = Duration::from_millis(number("OUROBLOB_CONSISTENCY_STALENESS_MS", 0));
+    let is_mixed = number("OUROBLOB_CONSISTENCY_MIXED", 0) > 0;
+    let seed = number("OUROBLOB_CONSISTENCY_SEED", fastrand::u64(..));
+    eprintln!("the seed is {seed}, but the processes go their own ways");
+
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temporary directory");
+    if let Err(error) = FileSystem::disk(dir.path()).await {
+        eprintln!("skipped: {error}");
+        return;
+    }
+    let oxia = || Proxy::start(ouroblob_test_oxia::address().to_owned());
+    let section = |oxia: &Proxy| format!("[oxia]\naddress = \"{}\"\nnamespace = \"default\"\n", oxia.address);
+    let start_node = |id| {
+        let shelves = dir.path().join(format!("node{id}"));
+        fs::create_dir_all(shelves.join("disk1")).expect("creates it");
+        let (listen, oxia) = (free_address(), oxia());
+        let data = Proxy::start(listen.clone());
+        let config = format!(
+            "id = {id}\ndir = {shelves:?}\nallow_unmounted = true\n\
+             server = {{ listen = \"{listen}\", advertise = \"{}\", slots = 2 }}\n{}",
+            data.address,
+            section(&oxia)
+        );
+        Restarted::new(oxia, Some(data), move || Node::start(&config))
+    };
+    let nodes: Vec<_> = (1..=NODES).map(start_node).collect();
+    let addresses: Vec<_> = (0..GATEWAYS).map(|_| free_address()).collect();
+    let start_gateway = |address: &String| {
+        let oxia = oxia();
+        let config = format!(
+            "{}[gateway]\nlisten = \"{address}\"\nthreads = 2\n\
+             [[gateway.keys]]\naccess_key = \"{ACCESS_KEY}\"\nsecret_key = \"{SECRET_KEY}\"\n",
+            section(&oxia)
+        );
+        Restarted::new(oxia, None, move || Node::start_gateway(&config))
+    };
+    let gateways: Vec<_> = addresses.iter().map(start_gateway).collect();
+
+    let random = RefCell::new(fastrand::Rng::with_seed(seed));
+    let clients = S3Clients { gateways: addresses, random, versions: RefCell::default() };
+    let workload = Workload::new(clients);
+    let clients = workload.target();
+    let end = Instant::now() + Duration::from_secs(60);
+    while clients.send(0, "PUT", "", &[], &[], Vec::new()).await.is_none_or(|made| made.status != 200) {
+        assert!(Instant::now() < end, "no bucket can be made");
+        sleep(Duration::from_millis(200)).await;
+    }
+
+    let end = Instant::now() + time;
+    let round = Round {
+        gateways: GATEWAYS,
+        clients: 12,
+        requests: 100,
+        objects: 6,
+        is_mixed,
+        pause: Duration::from_millis(400),
+    };
+    let (mut rounds, mut requests, mut answered) = (0, 0, 0);
+    while Instant::now() < end {
+        let is_over = Cell::new(false);
+        let disturb_any = async |some: &[Restarted], calm: u64| {
+            while !is_over.get() {
+                sleep(Duration::from_millis(clients.below(calm))).await;
+                some[clients.below(some.len() as u64) as usize].disturb(clients).await;
+            }
+        };
+        let disturb_oxia = async {
+            while !is_over.get() {
+                sleep(Duration::from_millis(clients.below(60_000))).await;
+                let all = || nodes.iter().chain(&gateways).map(|process| &process.oxia);
+                all().for_each(|oxia| oxia.set(Network::Cut));
+                sleep(Duration::from_millis(clients.below(5000))).await;
+                all().for_each(|oxia| oxia.set(Network::Works));
+            }
+        };
+        let disturb = join3(disturb_any(&nodes, 10_000), disturb_any(&gateways, 5000), disturb_oxia);
+        let (_, events) = join(disturb, workload.round(round, async { is_over.set(true) })).await;
+        rounds += 1;
+        requests += events.len();
+        let is_answered =
+            |event: &&ouroblob_test_history::Event| event.answer != ouroblob_test_history::Answer::Unknown;
+        answered += events.iter().filter(is_answered).count();
+        check(&events, staleness).unwrap_or_else(|wrong| panic!("{wrong}"));
+        eprintln!(
+            "{rounds} rounds, {requests} answers about objects, of which {answered} are known: all right"
+        );
+    }
+}
