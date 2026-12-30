@@ -139,3 +139,7 @@ impl<M: Meta> Ctl<M> {
         }
     }
 }
+
+#[cfg(all(test, compio_sim))]
+#[path = "tests/ctl.rs"]
+mod tests;
