@@ -3,6 +3,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use bytes::Bytes;
+use compio::buf::BufResult;
+use compio::io::AsyncReadAtExt;
 use compio::io::AsyncWriteAtExt;
 use futures_util::lock::Mutex;
 use ouroblob_compactor::Error;
@@ -103,13 +105,20 @@ impl Node {
         Some(left)
     }
 
-    /// Changes some bytes of the first chunk of a volume, as a bad disk does.
+    /// Changes a byte in the data of the first chunk of a volume, as a bad disk does.
     pub async fn rot(&self, volume: VolumeId) {
-        let path = format!("{}/volumes/{volume}.vol", self.dir());
-        let mut file = compio::fs::OpenOptions::new().write(true).open(path).await.expect("opens it");
         // After the header of the volume, and that of the chunk with one CRC
-        file.write_all_at(vec![!0], 4096 + 68).await.0.expect("writes it");
-        file.write_all_at(vec![0], 4096 + 69).await.0.expect("writes it");
+        self.rot_at(volume, 4096 + 68).await;
+    }
+
+    /// Changes a byte of a volume.
+    pub async fn rot_at(&self, volume: VolumeId, position: u64) {
+        let path = format!("{}/volumes/{volume}.vol", self.dir());
+        let options = compio::fs::OpenOptions::new().read(true).write(true).to_owned();
+        let mut file = options.open(path).await.expect("opens it");
+        let BufResult(read, byte) = file.read_exact_at(vec![0], position).await;
+        read.expect("it is there");
+        file.write_all_at(vec![!byte[0]], position).await.0.expect("writes it");
     }
 
     /// Lets the store forget the process.

@@ -122,7 +122,9 @@ impl VolumeWriter for RemoteWriter {
         let Writer::Data(writer) = &mut self.writer else { panic!("it has parity") };
         self.nodes.at(self.volume.shelf).running()?;
         let crc = crc32c::crc32c(&data);
-        self.nodes.call(async { writer.write(owner, data, crc).await.map_err(failed) }).await
+        let written = self.nodes.call(async { writer.write(owner, data, crc).await.map_err(failed) }).await;
+        self.nodes.after.call("chunk", self.volume.shelf).await;
+        written
     }
 
     async fn bytes_write(&mut self, data: Bytes) -> Result<(), Error> {

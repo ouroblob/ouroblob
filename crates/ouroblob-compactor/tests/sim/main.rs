@@ -2,6 +2,7 @@
 //! delete, in the simulator.
 #![cfg(compio_sim)]
 
+mod bad_disk;
 mod client;
 mod free;
 mod group;
