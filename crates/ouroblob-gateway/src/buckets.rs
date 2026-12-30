@@ -174,7 +174,7 @@ fn get_setting(setting: &str, region: &str) -> Result<Answer, S3Error> {
         "location" => {
             // This one has no name
             let region = if region == "us-east-1" { "" } else { region };
-            Xml::text_document("LocationConstraint", region)
+            Xml::document("LocationConstraint", |xml| xml.escape(region))
         }
         "logging" => Xml::document("BucketLoggingStatus", |_| {}),
         "notification" => Xml::document("NotificationConfiguration", |_| {}),
@@ -212,7 +212,7 @@ pub(crate) fn access_control() -> String {
             xml.element("Grant", |xml| {
                 let user =
                     "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"CanonicalUser\"";
-                xml.element_with("Grantee", user, |xml| {
+                xml.nest(&format!("Grantee {user}"), "Grantee", |xml| {
                     xml.text("ID", OWNER);
                     xml.text("DisplayName", OWNER);
                 });

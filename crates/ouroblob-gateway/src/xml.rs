@@ -20,26 +20,17 @@ pub(crate) struct Xml(String);
 impl Xml {
     /// Writes a document whose elements are those of S3.
     pub(crate) fn document(root: &str, fill: impl FnOnce(&mut Self)) -> String {
-        let mut xml = Self::start();
+        let mut xml = Self(DECLARATION.to_owned());
         let tag = format!("{root} xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"");
         xml.nest(&tag, root, fill);
         xml.0
     }
 
-    /// Writes a document with only text.
-    pub(crate) fn text_document(root: &str, text: &str) -> String {
-        Self::document(root, |xml| xml.escape(text))
-    }
-
     /// Writes a document without a namespace, as errors are.
     pub(crate) fn plain_document(root: &str, fill: impl FnOnce(&mut Self)) -> String {
-        let mut xml = Self::start();
+        let mut xml = Self(DECLARATION.to_owned());
         xml.element(root, fill);
         xml.0
-    }
-
-    fn start() -> Self {
-        Self(DECLARATION.to_owned())
     }
 
     /// Writes an element with others in it.
@@ -47,7 +38,9 @@ impl Xml {
         self.nest(name, name, fill);
     }
 
-    fn nest(&mut self, start: &str, name: &str, fill: impl FnOnce(&mut Self)) {
+    /// Writes an element with others in it. `start` is what its start has: the name, and maybe
+    /// attributes.
+    pub(crate) fn nest(&mut self, start: &str, name: &str, fill: impl FnOnce(&mut Self)) {
         self.0 += &format!("<{start}>");
         fill(self);
         self.0 += &format!("</{name}>");
@@ -58,12 +51,8 @@ impl Xml {
         self.element(name, |xml| xml.escape(text));
     }
 
-    /// Writes an element with others in it, and with attributes in its start.
-    pub(crate) fn element_with(&mut self, name: &str, attributes: &str, fill: impl FnOnce(&mut Self)) {
-        self.nest(&format!("{name} {attributes}"), name, fill);
-    }
-
-    fn escape(&mut self, text: impl Display) {
+    /// Writes text into the element that is open.
+    pub(crate) fn escape(&mut self, text: impl Display) {
         write!(Escaped(&mut self.0), "{text}").expect("a string takes everything");
     }
 }
@@ -158,12 +147,16 @@ impl CompletedPart {
 }
 
 /// Reads a document from the body of a request.
-pub(crate) async fn read<T: DeserializeOwned>(payload: Payload<'_>) -> Result<T, S3Error> {
-    parse(&payload.read_all(MAX_LENGTH).await?)
-}
-
-fn parse<T: DeserializeOwned>(document: &[u8]) -> Result<T, S3Error> {
-    quick_xml::de::from_reader(document)
+pub(crate) async fn read<T: DeserializeOwned>(mut payload: Payload<'_>) -> Result<T, S3Error> {
+    if payload.size() > MAX_LENGTH {
+        return Err(S3Error::new(Code::MaxMessageLengthExceeded, "The request is too long."));
+    }
+    let mut document = Vec::new();
+    while let Some(data) = payload.read().await? {
+        document.extend_from_slice(&data);
+    }
+    payload.finish()?;
+    quick_xml::de::from_reader(document.as_slice())
         .map_err(|_| malformed("The XML is not valid, or has the wrong elements."))
 }
 

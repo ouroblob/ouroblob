@@ -123,19 +123,6 @@ impl<'a> Payload<'a> {
         Ok(Digests { md5: md5.into(), checksum })
     }
 
-    /// Reads everything at once, up to a limit, and checks it.
-    pub(crate) async fn read_all(mut self, limit: u64) -> Result<Vec<u8>, S3Error> {
-        if self.size > limit {
-            return Err(S3Error::new(Code::MaxMessageLengthExceeded, "The request is too long."));
-        }
-        let mut all = Vec::new();
-        while let Some(data) = self.read().await? {
-            all.extend_from_slice(&data);
-        }
-        self.finish()?;
-        Ok(all)
-    }
-
     fn take(&mut self, data: Bytes) -> Result<Bytes, S3Error> {
         self.left = self.left.checked_sub(data.len() as u64).ok_or_else(RequestBody::wrong_size)?;
         self.md5.update(&data);
