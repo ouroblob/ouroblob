@@ -12,8 +12,12 @@ use ouroblob_types::Uuid;
 use crate::Chunk;
 use crate::Contents;
 use crate::Error;
+use crate::ObjectRecord;
+use crate::PartRecord;
 use crate::Read;
 use crate::RecordCatalog;
+use crate::Upload;
+use crate::WalkPage;
 use crate::encoding::decode_object;
 use crate::encoding::decode_part;
 use crate::encoding::decode_upload;
@@ -122,6 +126,78 @@ impl<S: Meta + Records> RecordCatalog<S> {
         }
         // Only the one that was read
         Ok(self.store.record_delete(&key, found.stored.version).await?)
+    }
+
+    /// Reads up to `limit` records whose keys start with `all`.
+    async fn walk_page<T>(
+        &self,
+        all: &str,
+        start: Option<&str>,
+        limit: usize,
+        read: impl Fn(&StoredRecord) -> Result<T, Error>,
+    ) -> Result<WalkPage<T>, Error> {
+        let records = self.store.record_scan(start.unwrap_or(all), &key::after(all), limit).await?;
+        let last = records.last().filter(|_| records.len() == limit);
+        let next = last.map(|record| format!("{}\0", record.key));
+        let mut page = WalkPage { found: Vec::with_capacity(records.len()), damaged: Vec::new(), next };
+        for record in &records {
+            match read(record) {
+                Ok(found) => page.found.push(found),
+                Err(error) => page.damaged.push(error),
+            }
+        }
+        Ok(page)
+    }
+
+    pub(crate) async fn object_walk(
+        &self,
+        bucket: Uuid,
+        start: Option<&str>,
+        limit: usize,
+    ) -> Result<WalkPage<(String, ObjectRecord)>, Error> {
+        let all = key::objects(bucket);
+        let read = |stored: &StoredRecord| {
+            Ok((key::decode_name(&stored.key[all.len()..]), decode_object(&stored.key, &stored.value)?))
+        };
+        self.walk_page(&all, start, limit, read).await
+    }
+
+    pub(crate) async fn upload_walk(
+        &self,
+        bucket: Uuid,
+        start: Option<&str>,
+        limit: usize,
+    ) -> Result<WalkPage<Upload>, Error> {
+        let read = |stored: &StoredRecord| {
+            let found = decode_upload(&stored.key, &stored.value)?;
+            let (name, id) = key::parse_upload(bucket, &stored.key)
+                .ok_or_else(|| invalid(&stored.key, "it is not the key of an upload"))?;
+            Ok((key::object(bucket, &name)?, name, id, found))
+        };
+        let WalkPage { found, damaged, next } =
+            self.walk_page(&key::uploads(bucket), start, limit, read).await?;
+        let mut uploads = Vec::with_capacity(found.len());
+        for (object, name, id, found) in found {
+            if self.upload_is_going(&object, id, &found).await? {
+                uploads.push(Upload { name, id, record: found.record });
+            }
+        }
+        Ok(WalkPage { found: uploads, damaged, next })
+    }
+
+    pub(crate) async fn part_walk(
+        &self,
+        upload: Uuid,
+        start: Option<&str>,
+        limit: usize,
+    ) -> Result<WalkPage<(u32, PartRecord)>, Error> {
+        let read = |stored: &StoredRecord| {
+            let last = decode_part(&stored.key, &stored.value)?.versions.pop();
+            let number = key::parse_part(&stored.key).map(|(_, number)| number);
+            let part = number.zip(last.map(|last| last.record));
+            part.ok_or_else(|| invalid(&stored.key, "it has no part"))
+        };
+        self.walk_page(&key::parts(upload), start, limit, read).await
     }
 
     pub(crate) async fn part_chunks(

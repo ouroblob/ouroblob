@@ -51,6 +51,17 @@ pub struct ObjectPage {
     pub next: Option<String>,
 }
 
+/// A part of all records of some kind, for whoever goes through them.
+#[derive(Debug)]
+pub struct WalkPage<T> {
+    /// Those that can be read.
+    pub found: Vec<T>,
+    /// Why others can't be read, which are left out.
+    pub damaged: Vec<Error>,
+    /// Where to go on, if there is more.
+    pub next: Option<String>,
+}
+
 /// The buckets, objects and uploads.
 ///
 /// A change is one write to one record, or several in an order that is safe to
@@ -317,6 +328,44 @@ pub trait Catalog: Groups {
     ///
     /// When a name is not allowed, or the store fails.
     async fn object_drop_empty(&self, bucket: &str, name: &str, min_age: Duration) -> Result<bool, Error>;
+
+    /// Returns up to `limit` objects of the bucket with this id, from where the last page
+    /// says. Unlike [`Self::object_list`], it goes on after a record that can't be read.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    async fn object_walk(
+        &self,
+        bucket: Uuid,
+        start: Option<&str>,
+        limit: usize,
+    ) -> Result<WalkPage<(String, ObjectRecord)>, Error>;
+
+    /// Like [`Self::object_walk`], for the uploads that are neither completed nor aborted.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    async fn upload_walk(
+        &self,
+        bucket: Uuid,
+        start: Option<&str>,
+        limit: usize,
+    ) -> Result<WalkPage<Upload>, Error>;
+
+    /// Like [`Self::object_walk`], for the last record of each part of an upload, with its
+    /// number.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    async fn part_walk(
+        &self,
+        upload: Uuid,
+        start: Option<&str>,
+        limit: usize,
+    ) -> Result<WalkPage<(u32, PartRecord)>, Error>;
 
     /// Returns the chunks of up to `limit` parts, after the part `start_after`, with the
     /// upload and the number of each. These are all parts there are, whoever has them, also

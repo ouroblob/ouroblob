@@ -144,3 +144,37 @@ async fn test_what_is_young_stays_even_if_its_bucket_is_not_in_the_list() {
 async fn test_what_is_old_goes_if_its_bucket_is_not_in_the_list() {
     assert_eq!(left_after_clean(now_ms() - 25 * HOUR_MS).await, [false; 2]);
 }
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_a_walk_leaves_out_what_can_not_be_read() {
+    let catalog = MemoryCatalog::new(MemoryStore::new().connect());
+    object_of_parts(&catalog).await;
+    let bucket = catalog.bucket_get(BUCKET, Read::Fresh).await.expect("works").expect("it is there").id;
+    let upload = catalog.upload_create(BUCKET, NAME, NewUpload::default()).await.expect("starts it");
+    for number in [1, 3] {
+        let part = NewPart { etag: number.to_string(), ..NewPart::default() };
+        catalog.part_commit(BUCKET, NAME, upload, number, part).await.expect("writes it");
+    }
+    let id = Uuid::from_u128(u128::MAX);
+    let object = key::object(bucket, "!").expect("a good name");
+    for key in [object.clone(), key::upload(&object, id), key::part(upload, 2).expect("is fine")] {
+        catalog.store.record_put(&key, vec![255; 9], None).await.expect("works").expect("is new");
+    }
+
+    let mut start = None;
+    let (mut names, mut damaged) = (Vec::new(), 0);
+    loop {
+        let page = catalog.object_walk(bucket, start.as_deref(), 1).await.expect("works");
+        names.extend(page.found.into_iter().map(|(name, _)| name));
+        damaged += page.damaged.len();
+        let Some(next) = page.next else { break };
+        start = Some(next);
+    }
+    assert_eq!((names, damaged), (vec![NAME.to_owned()], 1));
+    let uploads = catalog.upload_walk(bucket, None, 10).await.expect("works");
+    assert_eq!((uploads.found.len(), uploads.found[0].id, uploads.damaged.len()), (1, upload, 1));
+    let parts = catalog.part_walk(upload, None, 10).await.expect("works");
+    let numbers: Vec<_> = parts.found.iter().map(|(number, _)| *number).collect();
+    assert_eq!((numbers, parts.damaged.len()), (vec![1, 3], 1));
+}

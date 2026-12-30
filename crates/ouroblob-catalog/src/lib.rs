@@ -22,6 +22,7 @@ pub use catalog::Catalog;
 pub use catalog::Condition;
 pub use catalog::ObjectPage;
 pub use catalog::Read;
+pub use catalog::WalkPage;
 pub use error::Error;
 pub use group::GroupRecord;
 pub use group::GroupVolume;

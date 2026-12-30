@@ -27,6 +27,7 @@ use crate::Read;
 use crate::RecordCatalog;
 use crate::Upload;
 use crate::UploadRecord;
+use crate::WalkPage;
 
 /// The catalog in Oxia.
 #[cfg(not(compio_sim))]
@@ -171,6 +172,33 @@ impl<S: Meta + Records> Catalog for RecordCatalog<S> {
 
     async fn object_drop_empty(&self, bucket: &str, name: &str, min_age: Duration) -> Result<bool, Error> {
         self.object_drop_empty(bucket, name, min_age).await
+    }
+
+    async fn object_walk(
+        &self,
+        bucket: Uuid,
+        start: Option<&str>,
+        limit: usize,
+    ) -> Result<WalkPage<(String, ObjectRecord)>, Error> {
+        self.object_walk(bucket, start, limit).await
+    }
+
+    async fn upload_walk(
+        &self,
+        bucket: Uuid,
+        start: Option<&str>,
+        limit: usize,
+    ) -> Result<WalkPage<Upload>, Error> {
+        self.upload_walk(bucket, start, limit).await
+    }
+
+    async fn part_walk(
+        &self,
+        upload: Uuid,
+        start: Option<&str>,
+        limit: usize,
+    ) -> Result<WalkPage<(u32, PartRecord)>, Error> {
+        self.part_walk(upload, start, limit).await
     }
 
     async fn part_chunks(

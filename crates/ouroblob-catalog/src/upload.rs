@@ -315,7 +315,12 @@ impl<S: Meta + Records> RecordCatalog<S> {
         found.map(|_| ()).ok_or(Error::NoSuchUpload { upload })
     }
 
-    async fn upload_is_going(&self, object: &str, id: Uuid, found: &StartedUpload) -> Result<bool, Error> {
+    pub(crate) async fn upload_is_going(
+        &self,
+        object: &str,
+        id: Uuid,
+        found: &StartedUpload,
+    ) -> Result<bool, Error> {
         Ok(found.aborted_ms.is_none()
             && (found.completing.is_none() || !self.object_is_from(object, id).await?))
     }
