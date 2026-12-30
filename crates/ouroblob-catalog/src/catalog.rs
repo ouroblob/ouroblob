@@ -3,6 +3,7 @@ use std::time::Duration;
 use ouroblob_types::Offset;
 use ouroblob_types::Uuid;
 
+use crate::Archives;
 use crate::BucketRecord;
 use crate::Chunk;
 use crate::ChunkOwner;
@@ -72,7 +73,7 @@ pub struct WalkPage<T> {
 /// stop at any point. After an error of the store, it may be done all the same. To
 /// commit an object again is a new write then, which replaces whatever is there.
 #[allow(async_fn_in_trait, reason = "it is used on one thread, so its futures need no Send")]
-pub trait Catalog: Groups {
+pub trait Catalog: Archives + Groups {
     /// Creates a bucket. Its number of replicas is what the config of the cluster
     /// says now.
     ///

@@ -49,6 +49,9 @@ macro_rules! catalog_tests {
             test_a_fresh_read_sees_what_others_have_written_before
             test_a_bucket_deleted_during_a_commit_takes_no_object_along
         }
+        crate::catalog::tests::catalog_tests! { @each archive, $store, { $(#[$attr])+ },
+            test_an_archive_is_registered_once
+        }
         crate::catalog::tests::catalog_tests! { @each record_groups, $store, { $(#[$attr])+ },
             test_a_group_is_found_by_each_of_its_volumes
             test_all_groups_are_listed
