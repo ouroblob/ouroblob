@@ -3,10 +3,12 @@
 use std::time::Duration;
 
 use compio::time::sleep;
+use ouroblob_catalog::BucketChange;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::ChunkOwner;
 use ouroblob_catalog::Condition;
 use ouroblob_catalog::Contents;
+use ouroblob_catalog::ExpiryRule;
 use ouroblob_catalog::NewPart;
 use ouroblob_catalog::NewUpload;
 use ouroblob_catalog::Read;
@@ -19,6 +21,7 @@ use crate::client::BUCKET;
 use crate::group::rounds;
 use crate::scene::SECOND;
 use crate::scene::Scene;
+use crate::scene::long;
 use crate::scene::options;
 
 #[compio_sim::test]
@@ -41,6 +44,50 @@ async fn test_an_object_without_any_part_is_deleted() {
     rounds(&compactor, 60).await;
     assert!(scene.client.object_get("broken").await.is_none());
     for name in ["whole", "simple"] {
+        scene.read_once(name, Duration::ZERO).await;
+    }
+}
+
+#[test]
+fn test_what_is_old_is_deleted_by_the_rules_of_its_bucket() {
+    long("what_is_old_is_deleted", what_is_old_is_deleted);
+}
+
+async fn what_is_old_is_deleted() {
+    let scene = Scene::new(3).await;
+    let catalog = &scene.client.catalog;
+    for name in ["logs/simple", "other"] {
+        scene.put(name, Duration::ZERO).await;
+    }
+    scene.upload("logs/parts").await;
+    let start = async |name| catalog.upload_create(BUCKET, name, NewUpload::default()).await.expect("works");
+    let (old, kept) = (start("logs/started").await, start("started").await);
+    let days = Some(1);
+    let prefix = "logs/".to_owned();
+    let rule = ExpiryRule {
+        is_enabled: true,
+        prefix,
+        object_days: days,
+        upload_days: days,
+        ..ExpiryRule::default()
+    };
+    catalog.bucket_configure(BUCKET, BucketChange::Expiry(vec![rule])).await.expect("configures it");
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    let names = async || {
+        let objects = catalog.object_list(BUCKET, "", "", "", 10).await.expect("works").objects;
+        objects.into_iter().map(|(name, _)| name).collect::<Vec<_>>()
+    };
+    rounds(&compactor, 200).await;
+    assert_eq!(names().await.len(), 3, "they are too young");
+
+    sleep(2 * 24 * 60 * 60 * SECOND).await;
+    scene.put("logs/new", Duration::ZERO).await;
+    let numbers = rounds(&compactor, 400).await;
+    assert_eq!(names().await, ["logs/new", "other"]);
+    assert!(catalog.upload_get(BUCKET, "logs/started", old).await.expect("works").is_none());
+    assert!(catalog.upload_get(BUCKET, "started", kept).await.expect("works").is_some());
+    assert!(numbers.iter().any(|numbers| numbers.volumes_freed > 0));
+    for name in ["logs/new", "other"] {
         scene.read_once(name, Duration::ZERO).await;
     }
 }
