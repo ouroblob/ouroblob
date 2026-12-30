@@ -25,7 +25,7 @@ pub(crate) async fn chunk_restore<C: Catalog, K: Cluster>(
     for offset in &chunk.offsets {
         let group = catalog.group_find(offset.shelf, offset.volume, Read::Cached).await;
         if let Ok(Some(group)) = group
-            && let Some(data) = copy_restore(nodes, &group, *offset, chunk.length).await
+            && let Some(data) = copy_restore(nodes, &group, *offset, chunk).await
         {
             return Some(data);
         }
@@ -37,7 +37,7 @@ async fn copy_restore<K: Cluster>(
     nodes: &Nodes<K>,
     group: &GroupRecord,
     offset: Offset,
-    length: u64,
+    chunk: &Chunk,
 ) -> Option<Bytes> {
     let scheme = Scheme::new(group.data.len(), group.parity.len()).ok()?;
     let number = group.number_of(offset.shelf, offset.volume)?;
@@ -47,7 +47,7 @@ async fn copy_restore<K: Cluster>(
     });
     let places = join_all(places).await;
     // Nobody knows how long the owner is that comes after the data
-    let end = offset.position.checked_add(ouroblob_shelf::Chunk::max_size(length))?;
+    let end = offset.position.checked_add(ouroblob_shelf::Chunk::max_size(chunk.length))?;
     let range = offset.position..end.min(group.data.get(number)?.length);
     let others = (0..scheme.volumes()).filter(|other| *other != number);
     for without in iter::once(None).chain(others.map(Some)) {
@@ -59,7 +59,9 @@ async fn copy_restore<K: Cluster>(
         let bytes = restore(&volumes, scheme, number, range.clone()).await.ok()?;
         // If its CRCs are wrong, one of the volumes is damaged, and nobody knows which
         if let Ok(restored) = ouroblob_shelf::Chunk::parse(offset, &bytes.into()) {
-            return restored.data.filter(|data| data.len() as u64 == length);
+            // It may be another one, if a disk was put back to an older state
+            let is_it = restored.len == chunk.length && restored.crc == chunk.crc32c;
+            return restored.data.filter(|_| is_it);
         }
     }
     None
