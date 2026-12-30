@@ -54,8 +54,9 @@ quick-xml = { version = "0.41", features = ["serialize"] }
 rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
 rusty_erasure = "0.4.5"
 serde = { version = "1", features = ["derive"] }
-sha1 = "0.10"
-sha2 = "0.10"
+sha1 = { version = "0.10", features = ["asm"] }
+# Without `asm`, it is six times slower on ARM
+sha2 = { version = "0.10", features = ["asm"] }
 tempfile = "3"
 testcontainers = { version = "0.29.2", default-features = false, features = ["blocking"] }
 thiserror = "2"
