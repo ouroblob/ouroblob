@@ -10,6 +10,7 @@ use crate::ObjectRecord;
 use crate::Read;
 use crate::UploadRecord;
 use crate::catalog::tests::chunk;
+use crate::encoding::Completing;
 use crate::encoding::StartedUpload;
 use crate::encoding::encode_object;
 use crate::encoding::encode_upload;
@@ -143,6 +144,75 @@ async fn test_what_is_young_stays_even_if_its_bucket_is_not_in_the_list() {
 #[cfg_attr(not(compio_sim), compio::test)]
 async fn test_what_is_old_goes_if_its_bucket_is_not_in_the_list() {
     assert_eq!(left_after_clean(now_ms() - 25 * HOUR_MS).await, [false; 2]);
+}
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_an_upload_whose_object_can_not_be_read_is_found_with_the_others() {
+    let catalog = MemoryCatalog::new(MemoryStore::new().connect());
+    let bucket = catalog.bucket_create(BUCKET).await.expect("creates it").id;
+    let object = key::object(bucket, "a").expect("a good name");
+    let record = UploadRecord { created_ms: now_ms(), upload: NewUpload::default() };
+    let completing = Some(Completing { over: None, since_ms: now_ms() });
+    let upload = encode_upload(&StartedUpload { record, completing, aborted_ms: None }, &[]);
+    let id = Uuid::from_u128(6);
+    for (key, value) in [(key::upload(&object, id), upload), (object, vec![255; 9])] {
+        catalog.store.record_put(&key, value, None).await.expect("works").expect("is new");
+    }
+    let next = catalog.upload_create(BUCKET, "b", NewUpload::default()).await.expect("starts it");
+    let page = catalog.upload_walk(bucket, None, 10).await.expect("works");
+    let ids: Vec<_> = page.found.iter().map(|upload| upload.id).collect();
+    assert_eq!((ids, page.damaged.len()), (vec![id, next], 1));
+}
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_buckets_that_can_not_be_read_are_left_out_and_keep_what_they_have() {
+    let catalog = MemoryCatalog::new(MemoryStore::new().connect());
+    object_of_parts(&catalog).await;
+    let key = key::bucket(BUCKET).expect("a good name");
+    let stored = catalog.store.record_get(&key).await.expect("works").expect("it is there");
+    catalog.store.record_put(&key, vec![255; 9], Some(stored.version)).await.expect("works").expect("is it");
+    catalog.bucket_create("zebra").await.expect("creates it");
+    let page = catalog.bucket_walk(None, 10).await.expect("works");
+    let names: Vec<_> = page.found.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!((names, page.damaged.len()), (vec!["zebra"], 1));
+    assert!(catalog.bucket_clean(Duration::ZERO).await.is_err());
+    catalog.part_clean(Duration::ZERO).await.expect("works");
+    assert_eq!(catalog.part_chunks(None, 10).await.expect("works").len(), 2);
+}
+
+/// What belongs to nothing goes all the same.
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_a_record_that_can_not_be_read_does_not_keep_others_from_being_cleaned() {
+    let catalog = MemoryCatalog::new(MemoryStore::new().connect());
+    object_of_parts(&catalog).await;
+    // Of two buckets that are gone, and of an upload that is over
+    let (bucket, upload) = (Uuid::from_u128(5), Uuid::from_u128(6));
+    let old = ObjectRecord {
+        created_ms: 0,
+        ..catalog.object_get(BUCKET, NAME, Read::Fresh).await.expect("works").expect("it is there")
+    };
+    let part =
+        catalog.store.record_scan(key::PARTS, &key::after(key::PARTS), 1).await.expect("works").remove(0);
+    let objects = ["a", "b"].map(|name| key::object(bucket, name).expect("a good name"));
+    let parts = [1, 2].map(|number| key::part(upload, number).expect("is fine"));
+    for (key, value) in [
+        (&objects[0], vec![255; 9]),
+        (&objects[1], encode_object(&old, &[])),
+        (&parts[0], vec![255; 9]),
+        (&parts[1], part.value.to_vec()),
+    ] {
+        catalog.store.record_put(key, value, None).await.expect("works").expect("is new");
+    }
+    assert!(catalog.bucket_clean(Duration::ZERO).await.is_err());
+    assert!(catalog.part_clean(Duration::ZERO).await.is_err());
+    for (key, is_left) in objects.iter().chain(&parts).zip([true, false, true, false]) {
+        let found = catalog.store.record_get(key).await.expect("works");
+        assert_eq!(found.is_some(), is_left, "{key}");
+    }
+    assert!(catalog.object_get(BUCKET, NAME, Read::Fresh).await.expect("works").is_some());
 }
 
 #[cfg_attr(compio_sim, compio_sim::test)]
