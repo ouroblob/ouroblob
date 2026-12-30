@@ -25,7 +25,7 @@ node:
 
 # The gateway, which speaks S3.
 gateway:
-  enabled: false
+  enabled: true
   replicas: 2
   # The keys that clients need. Without them they are random, and stay the same on an
   # upgrade. Or the name of a secret that has them as `access-key` and `secret-key`.
