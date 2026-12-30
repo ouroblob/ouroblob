@@ -2,7 +2,10 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::pin::pin;
@@ -75,6 +78,8 @@ pub struct Ctl<M> {
     failed: RefCell<HashSet<Uuid>>,
     /// What the cluster was told about the node since it was claimed.
     reported: Cell<Option<NodeStats>>,
+    /// Why the last search found nothing.
+    found_nothing: RefCell<Option<String>>,
     /// Whether the cluster state could not be reached the last time.
     away: Cell<bool>,
 }
@@ -82,6 +87,8 @@ pub struct Ctl<M> {
 /// The place of a shelf, whether it could be opened or not.
 #[derive(Debug)]
 struct Slot {
+    /// Whether the last search found its directory.
+    listed: bool,
     /// The kind of its disk, once it was found.
     disk: Option<Disk>,
     /// The file system, once it was found.
@@ -92,7 +99,12 @@ struct Slot {
 
 impl Slot {
     fn new(dir: &Path) -> Self {
-        Self { disk: None, uuid: None, shelf: Err(Arc::new(Error::NotOpen { dir: dir.into() })) }
+        Self {
+            listed: true,
+            disk: None,
+            uuid: None,
+            shelf: Err(Arc::new(Error::NotOpen { dir: dir.into() })),
+        }
     }
 }
 
@@ -123,8 +135,8 @@ impl<M: Meta> Ctl<M> {
         let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let started_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
         let (slots, given_up, failed) = (RefCell::default(), RefCell::default(), RefCell::default());
-        let (reported, away) = (Cell::default(), Cell::default());
-        let ctl = Self { meta, options, started_ms, slots, given_up, failed, reported, away };
+        let (reported, found_nothing, away) = (Cell::default(), RefCell::default(), Cell::default());
+        let ctl = Self { meta, options, started_ms, slots, given_up, failed, reported, found_nothing, away };
         ctl.meta.claim_node(ctl.options.id, ctl.record()).await?;
         ctl.meta.init().await?;
         for dir in ctl.search().await {
@@ -194,38 +206,86 @@ impl<M: Meta> Ctl<M> {
     }
 
     /// Looks for directories, and returns the new ones in the order of their names, so
-    /// that new disks get their ids in that order.
+    /// that new disks get their ids in that order. Lets go of the shelves whose
+    /// directories are gone.
     async fn search(&self) -> Vec<PathBuf> {
-        let mut dirs = match list(&self.options.dir).await {
-            Ok(dirs) => dirs,
+        let (listed, nothing) = match list(&self.options.dir).await {
+            Ok(dirs) if dirs.is_empty() => (BTreeSet::new(), Some("it is empty".to_owned())),
+            Ok(dirs) => (dirs.into_iter().filter(|dir| !is_ignored(dir)).collect(), None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                (BTreeSet::new(), Some(error.to_string()))
+            }
             Err(error) => {
-                tracing::error!(dir = %self.options.dir.display(), %error, "can't look for disks");
+                self.note_nothing(Some(error.to_string()), false);
                 return Vec::new();
             }
         };
+        let all_gone = self.let_go_of_gone(&listed);
+        self.note_nothing(nothing, all_gone);
         let mut slots = self.slots.borrow_mut();
-        dirs.retain(|dir| !is_hidden(dir) && !slots.contains_key(dir));
-        dirs.sort();
-        slots.extend(dirs.iter().map(|dir| (dir.clone(), Slot::new(dir))));
-        dirs
+        let new: Vec<_> = listed.into_iter().filter(|dir| !slots.contains_key(dir)).collect();
+        slots.extend(new.iter().map(|dir| (dir.clone(), Slot::new(dir))));
+        new
+    }
+
+    /// Notes why a search has found nothing, if it hasn't, and logs it once unless
+    /// that has been `logged`.
+    fn note_nothing(&self, reason: Option<String>, logged: bool) {
+        let last = self.found_nothing.replace(reason.clone());
+        if let Some(reason) = reason.filter(|reason| !logged && last.as_ref() != Some(reason)) {
+            tracing::warn!(dir = %self.options.dir.display(), reason, "can't find any disks");
+        }
+    }
+
+    /// Lets go of the shelves whose directories aren't `listed` any more. Returns
+    /// whether that is so for all shelves, and logs only this then.
+    fn let_go_of_gone(&self, listed: &BTreeSet<PathBuf>) -> bool {
+        let mut slots = self.slots.borrow_mut();
+        slots.iter_mut().for_each(|(dir, slot)| slot.listed = listed.contains(dir));
+        let gone = slots.iter().filter(|(_, slot)| !slot.listed && slot.shelf.is_ok());
+        let gone: Vec<_> = gone.map(|(dir, _)| dir.clone()).collect();
+        let all = !gone.is_empty() && slots.values().all(|slot| !slot.listed);
+        drop(slots);
+        if all {
+            let dir = self.options.dir.display();
+            tracing::error!(%dir, "all shelves are gone. Is something mounted over them?");
+        }
+        for dir in gone {
+            let error = Error::Gone { dir: dir.clone() };
+            if !all {
+                tracing::error!(%error, "can't use the shelf");
+            }
+            self.replace(&dir, Err(error));
+        }
+        all
+    }
+
+    /// Forgets a directory that is gone and has no shelf in use. Returns whether
+    /// there is none any more.
+    fn forget(&self, dir: &Path) -> bool {
+        let mut slots = self.slots.borrow_mut();
+        if slots.get(dir).is_some_and(|slot| slot.listed || slot.shelf.is_ok()) {
+            return false;
+        }
+        slots.remove(dir);
+        true
     }
 
     /// Measures a shelf from time to time, or tries again to open it. Each has a
-    /// loop of its own, so that a slow disk holds up nothing else. It ends if there is
-    /// no directory.
+    /// loop of its own, so that a slow disk holds up nothing else. It ends when
+    /// the directory is gone.
     async fn look_after(&self, dir: &Path) {
-        loop {
-            self.report_shelf(dir).await;
-            if !self.slots.borrow().contains_key(dir) {
-                return;
-            }
+        self.report_shelf(dir).await;
+        while !self.forget(dir) {
             let open = self.shelf(dir).is_some();
             compio::time::sleep(if open { MEASURE_EVERY } else { RETRY_EVERY }).await;
             self.drop_given_up();
             match self.shelf(dir) {
                 Some(shelf) => self.measure(dir, &shelf).await,
+                None if self.forget(dir) => return,
                 None => self.open(dir).await,
             }
+            self.report_shelf(dir).await;
         }
     }
 
@@ -353,7 +413,8 @@ impl<M: Meta> Ctl<M> {
         let stats = {
             let slots = self.slots.borrow();
             let usable = |slot: &Slot| Some(slot.shelf.as_ref().ok().filter(|open| open.active)?.stats);
-            add_up(slots.values().filter_map(|slot| Some((slot.disk?, usable(slot)))))
+            let listed = slots.values().filter(|slot| slot.listed);
+            add_up(listed.filter_map(|slot| Some((slot.disk?, usable(slot)))))
         };
         if self.reported.get().is_some_and(|last| !node_changed(&last, &stats)) {
             return;
@@ -443,11 +504,12 @@ impl<M: Meta> Ctl<M> {
         self.dirs().iter().filter_map(|dir| self.shelf(dir)).collect()
     }
 
-    /// Returns the directories of the shelves that can't be used, and why.
+    /// Returns the directories of the shelves that can't be used, and why, but not
+    /// those that are gone.
     pub fn problems(&self) -> Vec<(PathBuf, Arc<Error>)> {
         let problem =
             |(dir, slot): (&PathBuf, &Slot)| Some((dir.clone(), slot.shelf.as_ref().err()?.clone()));
-        self.slots.borrow().iter().filter_map(problem).collect()
+        self.slots.borrow().iter().filter(|(_, slot)| slot.listed).filter_map(problem).collect()
     }
 
     /// Reserves a volume on that kind of disk. Of the shelves that work and have
@@ -490,15 +552,22 @@ impl<M: Meta> Ctl<M> {
 
     /// Notes whether a shelf can be used from now on.
     fn note(&self, dir: &Path, shelf: Result<Open, Error>) {
+        let path = dir.display();
+        match (&shelf, self.slots.borrow().get(dir).map(|slot| &slot.shelf)) {
+            (Ok(open), _) => {
+                tracing::info!(dir = %path, shelf = %open.shelf.info().id, "opened the shelf");
+            }
+            // It is tried again and again
+            (Err(error), Some(Err(last))) if error.to_string() == last.to_string() => {}
+            (Err(error), _) => tracing::error!(dir = %path, %error, "can't use the shelf"),
+        }
+        self.replace(dir, shelf);
+    }
+
+    /// Like [`note`](Self::note), without a word in the log.
+    fn replace(&self, dir: &Path, shelf: Result<Open, Error>) {
         let mut slots = self.slots.borrow_mut();
         let Some(slot) = slots.get_mut(dir) else { return };
-        let dir = dir.display();
-        match (&shelf, &slot.shelf) {
-            (Ok(open), _) => tracing::info!(%dir, shelf = %open.shelf.info().id, "opened the shelf"),
-            // It is tried again and again
-            (Err(error), Err(last)) if error.to_string() == last.to_string() => {}
-            (Err(error), _) => tracing::error!(%dir, %error, "can't use the shelf"),
-        }
         if let Ok(last) = std::mem::replace(&mut slot.shelf, shelf.map_err(Arc::new)) {
             self.given_up.borrow_mut().push(last.shelf);
             self.drop_given_up();
@@ -518,7 +587,8 @@ impl<M: Meta> Ctl<M> {
         let mut slots = self.slots.borrow_mut();
         slots.get_mut(dir).ok_or_else(not_open)?.uuid = None;
         let found = found?;
-        if let Some((other, _)) = slots.iter().find(|(_, slot)| slot.uuid == Some(found.uuid)) {
+        if let Some((other, _)) = slots.iter().find(|(_, slot)| slot.listed && slot.uuid == Some(found.uuid))
+        {
             return Err(Error::SameDisk { dir: dir.into(), other: other.clone() });
         }
         slots.get_mut(dir).ok_or_else(not_open)?.uuid = Some(found.uuid);
@@ -594,9 +664,10 @@ fn open_at<'a>(slots: &'a mut BTreeMap<PathBuf, Slot>, dir: &Path) -> Option<&'a
     slots.get_mut(dir)?.shelf.as_mut().ok()
 }
 
-/// Whether the name starts with a dot.
-fn is_hidden(path: &Path) -> bool {
-    path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
+/// Whether the name starts with a dot, or is what ext4 makes at the root of a disk.
+fn is_ignored(path: &Path) -> bool {
+    let ignored = |name: &OsStr| name.as_encoded_bytes().starts_with(b".") || name == "lost+found";
+    path.file_name().is_some_and(ignored)
 }
 
 #[cfg(all(test, compio_sim))]

@@ -21,6 +21,12 @@ pub enum Error {
         /// The directory of the shelf.
         dir: PathBuf,
     },
+    /// The directory of the shelf isn't there any more.
+    #[error("{} is gone", dir.display())]
+    Gone {
+        /// The directory of the shelf.
+        dir: PathBuf,
+    },
     /// Two shelves of the node are on the same file system.
     #[error("{} is on the same file system as {}", dir.display(), other.display())]
     SameDisk {
