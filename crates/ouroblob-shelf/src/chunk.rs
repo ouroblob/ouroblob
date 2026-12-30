@@ -112,3 +112,7 @@ pub(crate) fn check_blocks(data: &[u8], crcs: &[u8]) -> Result<u32, &'static str
     }
     Ok(all)
 }
+
+#[cfg(test)]
+#[path = "tests/chunk.rs"]
+mod tests;
