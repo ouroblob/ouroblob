@@ -10,6 +10,7 @@ use crate::Upload;
 use crate::Writer;
 use crate::answer;
 use crate::answer::Answer;
+use crate::copy::COPY_SOURCE;
 use crate::encoding::hex;
 use crate::gateway::Call;
 use crate::gateway::Gateway;
@@ -44,6 +45,9 @@ impl<S: Store> Gateway<S> {
         }
         unsupported::check_query(call.query)?;
         match *call.method {
+            Method::PUT if call.headers.contains_key(COPY_SOURCE) => {
+                self.copy_object(bucket, name, &call).await
+            }
             Method::PUT => self.put_object(bucket, name, call).await,
             Method::DELETE => self.delete_object(bucket, name, &call).await,
             _ => Err(method_not_allowed()),

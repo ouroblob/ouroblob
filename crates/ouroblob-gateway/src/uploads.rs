@@ -11,6 +11,7 @@ use crate::StoreError;
 use crate::Upload;
 use crate::answer;
 use crate::answer::Answer;
+use crate::copy::COPY_SOURCE;
 use crate::encoding::hex;
 use crate::encoding::unhex;
 use crate::gateway::Call;
@@ -72,6 +73,9 @@ impl<S: Store> Gateway<S> {
         let number = call.query.get("partNumber").and_then(|number| number.parse().ok());
         let wrong = || S3Error::invalid_argument("The partNumber must be from 1 to 10000.");
         let number = number.filter(|number| (1..=MAX_PART).contains(number)).ok_or_else(wrong)?;
+        if call.headers.contains_key(COPY_SOURCE) {
+            return self.copy_part(upload, number, &call).await;
+        }
         check_size(call.payload.size())?;
         let writer = self.store.upload_writer(upload, number).await?;
         let (Part { etag, .. }, digests) = receive(call.payload, writer).await?;
