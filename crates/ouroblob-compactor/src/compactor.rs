@@ -9,6 +9,7 @@ use compio::time::sleep;
 use compio::time::timeout;
 use futures_util::future::select;
 use ouroblob_catalog::Catalog;
+use ouroblob_catalog::Groups;
 use ouroblob_meta::Claim;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Meta;
@@ -47,7 +48,7 @@ pub struct Compactor<C, M, N> {
     numbers: Cell<Numbers>,
 }
 
-impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
+impl<C: Catalog + Groups, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Makes one that has done nothing yet.
     ///
     /// # Errors
@@ -81,14 +82,21 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         self.numbers.take();
         let view = ClusterView::read(&self.cluster).await?;
         self.shelves.update(&view);
-        self.free_all(&view).await;
-        if let Err(error) = self.repair_all(&view).await {
+        if let Err(error) = self.round_with(&view).await {
             self.note_problem();
-            tracing::warn!(%error, "can't look at the copies of all chunks");
+            tracing::warn!(%error, "a round has stopped early");
         }
         Ok(self.numbers.get())
     }
 
+    async fn round_with(&self, view: &ClusterView) -> Result<(), Error> {
+        let survey = self.survey(view.shelves.keys().copied()).await?;
+        self.free_all(view, &survey).await;
+        self.repair_all(view).await
+    }
+}
+
+impl<C, M, N> Compactor<C, M, N> {
     pub(crate) fn count(&self, change: impl FnOnce(&mut Numbers)) {
         let mut numbers = self.numbers.get();
         change(&mut numbers);
@@ -100,7 +108,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     }
 }
 
-impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
+impl<C: Catalog + Groups, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
     /// Works for as long as no other process does, and waits for it to end if one does.
     /// It can be dropped at any time.
     pub async fn run(&self) {

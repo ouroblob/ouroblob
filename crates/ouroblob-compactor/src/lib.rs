@@ -1,6 +1,5 @@
 //! The compactor of ouroblob: it frees the space of deleted objects, and makes the
 //! copies that are missing.
-#![allow(dead_code, reason = "what uses it is still to come")]
 
 mod cluster_view;
 mod compactor;
@@ -12,6 +11,7 @@ mod grpc_nodes;
 mod grpc_writer;
 mod known;
 mod listed;
+mod look;
 mod node_clients;
 mod nodes;
 mod numbers;

@@ -6,6 +6,15 @@ use ouroblob_types::ShelfId;
 
 use crate::VolumeKey;
 
+/// How much of a volume is used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Usage {
+    pub(crate) chunks: u64,
+    pub(crate) bytes: u64,
+    /// Its part of the data if each chunk is shared by the volumes that have copies.
+    pub(crate) unique: u64,
+}
+
 /// What is known about a volume that nobody writes to any more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Known {
@@ -19,6 +28,8 @@ pub(crate) enum Known {
     Used {
         /// When.
         at: Instant,
+        /// How much.
+        usage: Usage,
     },
     /// It has something that can't be read, so nobody can say what isn't used. Reading it
     /// again doesn't help, but whoever goes through the whole catalog can find out that
@@ -29,6 +40,13 @@ pub(crate) enum Known {
         /// Whether nothing was again when the readers had their time.
         is_unused: bool,
     },
+}
+
+impl Known {
+    /// A volume that was just found to be damaged.
+    pub(crate) fn damaged() -> Self {
+        Self::Damaged { unlisted_since: None, is_unused: false }
+    }
 }
 
 /// What was learned about volumes, so that they aren't read again in each round. It is
@@ -50,6 +68,10 @@ impl KnownVolumes {
 
     pub(crate) fn set(&self, volume: VolumeKey, known: Known) {
         self.0.borrow_mut().insert(volume, known);
+    }
+
+    pub(crate) fn forget(&self, volume: VolumeKey) {
+        self.0.borrow_mut().remove(&volume);
     }
 
     /// Forgets the volumes of a shelf that aren't there any more.
