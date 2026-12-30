@@ -2308,6 +2308,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ouroblob-server"
+version = "0.0.1"
+dependencies = [
+ "futures-util",
+ "grpc-compio",
+ "ouroblob-proto",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "ouroblob-shelf"
 version = "0.0.1"
 dependencies = [

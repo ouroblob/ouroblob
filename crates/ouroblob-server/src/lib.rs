@@ -1,0 +1,10 @@
+//! The service of a node: its clients write chunks to its shelves, and read them.
+
+mod error;
+mod options;
+mod server;
+mod service;
+
+pub use error::Error;
+pub use options::ServerOptions;
+pub use server::Server;
