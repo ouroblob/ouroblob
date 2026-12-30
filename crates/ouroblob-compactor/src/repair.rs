@@ -14,10 +14,10 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
-use crate::health::Purpose;
 use crate::known::Known;
 use crate::placement::node_pick;
 use crate::presence::Presence;
+use crate::watched::Purpose;
 
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Makes the copies that a chunk should have and hasn't, and forgets those that are lost
