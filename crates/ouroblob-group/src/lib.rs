@@ -8,6 +8,7 @@ mod encoder;
 mod error;
 mod field;
 mod mixer;
+mod replica_volumes;
 mod restore;
 mod restorer;
 mod scheme;
@@ -15,6 +16,7 @@ mod volume_source;
 
 pub use encoder::Encoder;
 pub use error::Error;
+pub use replica_volumes::ReplicaVolumes;
 pub use restore::restore;
 pub use restorer::Restorer;
 pub use scheme::Scheme;

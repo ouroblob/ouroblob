@@ -13,7 +13,10 @@ workspace = true
 
 [dependencies]
 bytes.workspace = true
+crc32c.workspace = true
 futures-util = { workspace = true, features = ["std"] }
+grpc-compio.workspace = true
+ouroblob-proto.workspace = true
 rusty_erasure.workspace = true
 thiserror.workspace = true
 

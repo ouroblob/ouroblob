@@ -2332,8 +2332,11 @@ dependencies = [
  "bytes",
  "compio",
  "compio-dst",
+ "crc32c",
  "fastrand",
  "futures-util",
+ "grpc-compio",
+ "ouroblob-proto",
  "rusty_erasure",
  "thiserror 2.0.27",
 ]
