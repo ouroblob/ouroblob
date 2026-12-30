@@ -1,9 +1,14 @@
 //! The buckets, objects and uploads of ouroblob, and where their data is.
 
+mod catalog;
 mod error;
 mod owner;
 mod record;
 
+pub use catalog::Catalog;
+pub use catalog::Condition;
+pub use catalog::ObjectPage;
+pub use catalog::Read;
 pub use error::Error;
 pub use owner::ChunkOwner;
 pub use record::BucketRecord;
