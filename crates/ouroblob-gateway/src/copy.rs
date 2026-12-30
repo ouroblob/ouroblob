@@ -147,3 +147,7 @@ fn source(headers: &HeaderMap) -> Result<(String, String), S3Error> {
 fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).map(|value| value.to_str().unwrap_or_default())
 }
+
+#[cfg(test)]
+#[path = "tests/copy.rs"]
+mod tests;
