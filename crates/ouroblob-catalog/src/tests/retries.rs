@@ -1,5 +1,166 @@
-//! What a commit does when the answer to its write is lost.
+//! What a commit does when the answer to its write is lost. `catalog_tests!` runs it on
+//! each implementation.
 
-#[allow(dead_code, reason = "the tests come next")]
 #[path = "lossy.rs"]
 mod lossy;
+
+use lossy::Lossy;
+use lossy::Lost;
+
+use ouroblob_types::Uuid;
+
+use super::*;
+use crate::Condition;
+use crate::Contents;
+use crate::ObjectRecord;
+use crate::catalog::tests::Store;
+use crate::catalog::tests::chunk;
+use crate::catalog::tests::etag_of;
+use crate::catalog::tests::new_bucket;
+use crate::catalog::tests::object;
+use crate::encoding::decode_object;
+use crate::encoding::encode_object;
+use crate::upload::tests::part;
+use crate::upload::tests::read;
+use crate::upload::tests::start;
+
+const LOST: [Lost; 3] = [Lost::Error, Lost::Away, Lost::Repeated];
+
+/// Commits object 1 and loses the answer, while another process does something.
+async fn commit_and_lose<S: Store>(
+    store: &S,
+    lost: Lost,
+    condition: Condition<'_>,
+    meanwhile: impl AsyncFnOnce(RecordCatalog<S::Records>, String) + 'static,
+) -> (Result<(), Error>, Option<String>) {
+    let (lossy, other) = (Lossy::new(store.records().await), store.join().await);
+    let catalog = RecordCatalog::new(lossy.clone());
+    let bucket = new_bucket(store, &other).await;
+    if condition != Condition::IfNotExists {
+        other.object_commit(&bucket, "a", object(0), Condition::None).await.expect("writes it");
+    }
+    let (process, of) = (other.clone(), bucket.clone());
+    lossy.lose("object:", lost, async move { meanwhile(process, of).await });
+    let result = catalog.object_commit(&bucket, "a", object(1), condition).await;
+    assert!(!lossy.is_waiting());
+    (result.map(|_| ()), etag_of(&other, &bucket, "a", Read::Fresh).await)
+}
+
+const CONDITIONS: [Condition<'static>; 3] =
+    [Condition::None, Condition::IfNotExists, Condition::IfMatch("0")];
+
+fn text(text: &str) -> Option<String> {
+    Some(text.to_owned())
+}
+
+pub(crate) async fn test_a_commit_whose_answer_is_lost_has_worked<S: Store>(store: &S) {
+    for (lost, condition) in LOST.iter().flat_map(|lost| CONDITIONS.map(|condition| (*lost, condition))) {
+        let (result, found) = commit_and_lose(store, lost, condition, async |_, _| {}).await;
+        assert!(result.is_ok(), "{lost:?} {condition:?}: {result:?}");
+        assert_eq!(found, text("1"));
+    }
+}
+
+pub(crate) async fn test_a_commit_never_comes_back_over_a_later_one<S: Store>(store: &S) {
+    for (lost, condition) in LOST.iter().flat_map(|lost| CONDITIONS.map(|condition| (*lost, condition))) {
+        let replace = async |other: RecordCatalog<S::Records>, bucket: String| {
+            let commit = other.object_commit(&bucket, "a", object(2), Condition::IfMatch("1"));
+            commit.await.expect("sees the first one");
+        };
+        let (result, found) = commit_and_lose(store, lost, condition, replace).await;
+        match condition {
+            Condition::None => assert!(result.is_ok(), "{lost:?}: {result:?}"),
+            _ => assert!(matches!(result, Err(Error::Conflict)), "{lost:?} {condition:?}: {result:?}"),
+        }
+        assert_eq!(found, text("2"), "{lost:?} {condition:?}");
+    }
+}
+
+pub(crate) async fn test_a_commit_does_not_bring_back_what_was_deleted<S: Store>(store: &S) {
+    for (lost, condition) in LOST.iter().flat_map(|lost| CONDITIONS.map(|condition| (*lost, condition))) {
+        let delete = async |other: RecordCatalog<S::Records>, bucket: String| {
+            other.object_delete(&bucket, "a", None).await.expect("deletes it");
+        };
+        let (result, found) = commit_and_lose(store, lost, condition, delete).await;
+        match (condition, lost) {
+            (Condition::None, _) => assert!(result.is_ok(), "{lost:?}: {result:?}"),
+            // Nobody can tell whether it was ever there
+            (Condition::IfNotExists, Lost::Error | Lost::Away) => {
+                assert!(matches!(result, Err(Error::Meta(_))))
+            }
+            _ => assert!(matches!(result, Err(Error::Conflict)), "{lost:?} {condition:?}: {result:?}"),
+        }
+        assert_eq!(found, None, "{lost:?} {condition:?}");
+    }
+}
+
+pub(crate) async fn test_an_object_from_an_upload_never_comes_back_either(store: &impl Store) {
+    for (lost, condition) in LOST.iter().flat_map(|lost| CONDITIONS.map(|condition| (*lost, condition))) {
+        // The first call may give up, and then the client completes it again
+        for patience in [Duration::from_secs(10), Duration::ZERO] {
+            let (lossy, other) = (Lossy::new(store.records().await), store.join().await);
+            let catalog = RecordCatalog { patience, ..RecordCatalog::new(lossy.clone()) };
+            let bucket = new_bucket(store, &other).await;
+            if condition != Condition::IfNotExists {
+                other.object_commit(&bucket, "a", object(0), Condition::None).await.expect("writes it");
+            }
+            let upload = start(&other, &bucket, "a", &[(1, 10)]).await;
+            let (process, of) = (store.records().await, bucket.clone());
+            // Its process stops before it cleans up after the object from the upload
+            let replace = async move {
+                let key = format!("object:{of}:a");
+                let found = Records::record_get(&process, &key).await;
+                let found = found.expect("reads it").expect("it is there");
+                let made = decode_object(&key, &found.value).expect("an object");
+                let newer = ObjectRecord {
+                    id: Uuid::new_v4(),
+                    etag: "2".into(),
+                    contents: Contents::Chunks(vec![chunk(2)]),
+                    ..made
+                };
+                let value = encode_object(&newer);
+                let put = Records::record_put(&process, &key, value, Some(found.version));
+                assert!(put.await.expect("works").is_some());
+            };
+            lossy.lose("object:", lost, replace);
+            let parts = [(1, "10".to_owned())];
+            let complete = async || {
+                let etag = "whole".to_owned();
+                catalog.upload_complete(&bucket, "a", upload, &parts, etag, None, condition).await
+            };
+            let mut result = complete().await;
+            assert!(!lossy.is_waiting());
+            if matches!(result, Err(Error::Meta(_))) {
+                result = complete().await;
+            }
+            match condition {
+                Condition::None => assert!(result.is_ok(), "{lost:?}: {result:?}"),
+                _ => assert!(matches!(result, Err(Error::Conflict)), "{lost:?} {condition:?}: {result:?}"),
+            }
+            assert_eq!(read(&other, &bucket, "a").await, Some(vec![chunk(2)]), "{lost:?} {condition:?}");
+            assert_eq!(other.upload_get(&bucket, "a", upload).await.expect("reads it"), None);
+        }
+    }
+}
+
+pub(crate) async fn test_a_part_never_comes_back_over_a_later_one(store: &impl Store) {
+    for lost in LOST {
+        for replaced in [false, true] {
+            let (lossy, other) = (Lossy::new(store.records().await), store.join().await);
+            let catalog = RecordCatalog::new(lossy.clone());
+            let bucket = new_bucket(store, &other).await;
+            let upload = start(&other, &bucket, "a", &[(1, 10)]).await;
+            let (process, of) = (other.clone(), bucket.clone());
+            lossy.lose("part:", lost, async move {
+                if replaced {
+                    process.part_commit(&of, "a", upload, 1, part(12)).await.expect("writes it");
+                }
+            });
+            catalog.part_commit(&bucket, "a", upload, 1, part(11)).await.expect("works");
+            assert!(!lossy.is_waiting());
+            let parts = other.part_list(&bucket, "a", upload, 0, 10).await.expect("lists them");
+            let etags: Vec<_> = parts.into_iter().map(|(_, found)| found.part.etag).collect();
+            assert_eq!(etags, [if replaced { "12" } else { "11" }], "{lost:?}");
+        }
+    }
+}

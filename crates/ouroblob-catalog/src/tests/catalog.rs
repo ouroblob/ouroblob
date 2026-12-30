@@ -63,6 +63,13 @@ macro_rules! catalog_tests {
             test_uploads_are_listed_until_they_end
             test_an_object_has_all_its_parts_whatever_happens_at_once
         }
+        crate::catalog::tests::catalog_tests! { @each record_catalog, $store, { $(#[$attr])+ },
+            test_a_commit_whose_answer_is_lost_has_worked
+            test_a_commit_never_comes_back_over_a_later_one
+            test_a_commit_does_not_bring_back_what_was_deleted
+            test_an_object_from_an_upload_never_comes_back_either
+            test_a_part_never_comes_back_over_a_later_one
+        }
         crate::catalog::tests::catalog_tests! { @each chunk, $store, { $(#[$attr])+ },
             test_a_chunk_is_used_while_its_owner_lists_it
             test_the_copies_of_a_part_can_move
