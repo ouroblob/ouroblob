@@ -1,14 +1,16 @@
 //! Nodes that start on simulated disks, and end at any step of it. The next start
-//! must be able to use every shelf, with the same ids.
+//! must be able to use every shelf, with the same ids and the same data.
 #![cfg(compio_sim)]
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
+use bytes::Bytes;
 use compio_sim::fs::CrashPoint;
 use compio_sim::fs::Disk;
 use compio_sim::fs::DiskImage;
 use compio_sim::fs::power_loss;
+use compio_sim::rand::below;
 use ouroblob_integration::FaultyMeta;
 use ouroblob_integration::node_options;
 use ouroblob_integration::plug;
@@ -18,12 +20,14 @@ use ouroblob_meta::Meta;
 use ouroblob_meta::ShelfState;
 use ouroblob_node::Ctl;
 use ouroblob_node::NodeOptions;
+use ouroblob_shelf::Shelf;
 use ouroblob_types::Disk::Ssd;
 use ouroblob_types::NodeId;
+use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
-/// The disk that is known comes between two new ones.
+/// The disk that has data comes between two new ones.
 const DISKS: [(&str, u128); 3] = [("/new1", 11), ("/known", 7), ("/new2", 12)];
 
 fn options() -> NodeOptions {
@@ -34,6 +38,7 @@ fn options() -> NodeOptions {
 struct Cluster {
     store: MemoryStore,
     ids: BTreeMap<Uuid, ShelfId>,
+    chunks: Vec<(Offset, Bytes)>,
 }
 
 impl Cluster {
@@ -43,9 +48,10 @@ impl Cluster {
         for (dir, uuid) in DISKS {
             plug(dir, uuid).await.expect("the disk works");
         }
-        let mut cluster = Self { store: MemoryStore::new(), ids: BTreeMap::new() };
+        let mut cluster = Self { store: MemoryStore::new(), ids: BTreeMap::new(), chunks: Vec::new() };
         let meta = cluster.connect();
-        Ctl::start(meta.clone(), node_options(1, &[("/known", Ssd)])).await.expect("starts");
+        let ctl = Ctl::start(meta.clone(), node_options(1, &[("/known", Ssd)])).await.expect("starts");
+        cluster.write(&ctl.shelves()[0]).await;
         cluster.note_ids().await;
         assert_eq!(cluster.ids.len(), 1);
         meta.end_session();
@@ -54,6 +60,14 @@ impl Cluster {
 
     fn connect(&self) -> FaultyMeta {
         FaultyMeta::new(self.store.connect())
+    }
+
+    async fn write(&mut self, shelf: &Shelf) {
+        let volume = shelf.new_volume().await.expect("creates it");
+        let data: Bytes = (0..below(10_000)).map(|_| below(256) as u8).collect();
+        let written = volume.write(Bytes::new(), data.clone(), crc32c::crc32c(&data)).await;
+        self.chunks.push((written.expect("writes it"), data));
+        volume.close().await.expect("closes it");
     }
 
     /// Looks up the disks. Once the store has given one an id, it is told to all.
@@ -69,7 +83,7 @@ impl Cluster {
         assert_eq!(different.len(), self.ids.len(), "two disks have the same id: {:?}", self.ids);
     }
 
-    /// Checks that the node has all shelves.
+    /// Checks that the node has all shelves, with all data, and can write more.
     async fn check(&mut self, ctl: &Ctl<FaultyMeta>) {
         assert!(ctl.problems().is_empty(), "{:?}", ctl.problems());
         self.note_ids().await;
@@ -84,17 +98,26 @@ impl Cluster {
             assert_eq!(self.store.shelf_owner(info.id), Some(NodeId::new(1)));
             let record = meta.find_shelf(info.uuid).await.expect("the store works");
             assert_eq!(record.expect("is registered").state, ShelfState::Active);
+            self.write(shelf).await;
+        }
+        for (offset, data) in &self.chunks {
+            let shelf = shelves.iter().find(|shelf| shelf.info().id == offset.shelf).expect("is there");
+            let volume = shelf.open_volume(offset.volume).await.expect("the volume is there");
+            assert_eq!(volume.read(*offset).await.expect("the chunk is there"), data, "{offset}");
         }
     }
 
-    /// Checks that the next process can go on.
+    /// Checks that the next process can go on, also after a power cut.
     async fn check_next_starts(&mut self) {
         self.note_ids().await;
-        let meta = self.connect();
-        let ctl = Ctl::start(meta.clone(), options()).await.expect("starts");
-        self.check(&ctl).await;
-        drop(ctl);
-        meta.end_session();
+        for _ in 0..2 {
+            let meta = self.connect();
+            let ctl = Ctl::start(meta.clone(), options()).await.expect("starts");
+            self.check(&ctl).await;
+            drop(ctl);
+            meta.end_session();
+            power_loss();
+        }
     }
 }
 
