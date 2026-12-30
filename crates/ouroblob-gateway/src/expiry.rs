@@ -191,3 +191,7 @@ fn write_rule(rule: &ExpiryRule, xml: &mut Xml) {
         }
     });
 }
+
+#[cfg(test)]
+#[path = "tests/expiry.rs"]
+mod tests;
