@@ -18,6 +18,7 @@ pub(crate) struct Config {
     #[serde(default)]
     zone: String,
     oxia: Oxia,
+    #[serde(default = "default_dir")]
     dir: PathBuf,
     /// For tests, and to try it out without disks to mount.
     #[serde(default)]
@@ -29,6 +30,10 @@ pub(crate) struct Config {
 struct Oxia {
     address: String,
     namespace: Option<String>,
+}
+
+fn default_dir() -> PathBuf {
+    "/ouroblob".into()
 }
 
 impl Config {

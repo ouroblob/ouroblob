@@ -1,6 +1,6 @@
 use super::*;
 
-const SMALLEST: &str = "id = 1\ndir = \"/data\"\noxia.address = \"oxia:6648\"\n";
+const SMALLEST: &str = "id = 1\noxia.address = \"oxia:6648\"\n";
 
 /// Reads a file with that text. An error must name it.
 fn read(text: &str) -> Result<Config, String> {
@@ -41,6 +41,7 @@ fn test_what_may_be_left_out() {
     let config = read(SMALLEST).expect("reads it");
     assert_eq!(config.oxia().namespace, "ouroblob");
     assert_eq!(config.node().zone, "");
+    assert_eq!(config.node().dir, Path::new("/ouroblob"));
     assert!(!config.node().allow_unmounted);
 }
 
@@ -62,7 +63,6 @@ fn test_what_a_config_must_have() {
     for (right, wrong, reason) in [
         ("id = 1", "", "missing field `id`"),
         ("id = 1", "id = 0", "nonzero"),
-        ("dir = \"/data\"", "", "missing field `dir`"),
         ("oxia.address = \"oxia:6648\"", "", "missing field `oxia`"),
     ] {
         let error = read(&SMALLEST.replace(right, wrong)).expect_err(reason);
