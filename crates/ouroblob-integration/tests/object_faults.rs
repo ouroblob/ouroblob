@@ -1,0 +1,117 @@
+//! Clients that store objects while the nodes, their disks and the network fail. What
+//! was stored must be there whatever happens.
+#![cfg(compio_sim)]
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use compio::runtime::JoinHandle;
+use compio::runtime::spawn;
+use compio::time::sleep;
+use compio_sim::fs::Disk;
+use compio_sim::fs::OpFilter;
+use compio_sim::net;
+use compio_sim::net::Group;
+use compio_sim::rand::below;
+use compio_sim::rand::chance;
+use futures_util::future::join;
+use futures_util::future::join_all;
+use ouroblob_integration::Content;
+use ouroblob_integration::ObjectScene;
+use ouroblob_integration::StorageNode;
+
+const EIO: i32 = 5;
+
+async fn sleep_up_to(ms: u64) {
+    sleep(Duration::from_millis(below(ms))).await;
+}
+
+/// Lets something happen to a node, and waits until it is over.
+async fn disturb(node: &StorageNode) {
+    let machine = node.machine();
+    match below(6) {
+        0 => node.kill(),
+        1 => node.cut_power(),
+        2 => net::reset(Group::outside(), machine),
+        3 => net::partition(Group::outside(), machine),
+        4 => net::add_latency(Group::outside(), machine, Duration::from_millis(below(3000))),
+        _ => Disk::from_machine(machine).fail_at(1 + below(20), EIO, OpFilter::any()),
+    }
+    sleep_up_to(5000).await;
+    if chance(0.5) {
+        node.end_session();
+    }
+    sleep_up_to(10_000).await;
+    net::heal_all();
+    Disk::from_machine(machine).stop_failing();
+    // One that has given up its shelves gets them back only this way
+    node.kill();
+    node.restart();
+}
+
+/// Writes and reads objects until this is dropped.
+fn work(scene: &Rc<ObjectScene>, can_read: bool) -> Vec<JoinHandle<()>> {
+    let forever = |index| {
+        let scene = scene.clone();
+        spawn(async move {
+            loop {
+                sleep_up_to(1000).await;
+                if index < 3 {
+                    // It may fail, but then the object isn't there
+                    let content = if chance(0.01) { Content::large(2) } else { Content::small() };
+                    _ = scene.write(content).await;
+                } else if can_read {
+                    scene.read_any().await.expect("another node has it");
+                }
+            }
+        })
+    };
+    (0..5).map(forever).collect()
+}
+
+#[compio_sim::test]
+async fn test_any_one_node_can_be_gone() {
+    let scene = Rc::new(ObjectScene::start(4, 3).await);
+    let tasks = work(&scene, true);
+    for _ in 0..2 {
+        disturb(&scene.nodes[below(4) as usize]).await;
+        scene.until_ready().await;
+        // Until the client knows it
+        sleep(Duration::from_secs(4)).await;
+    }
+    drop(tasks);
+    scene.check().await;
+    for node in &scene.nodes {
+        node.kill();
+        if chance(0.5) {
+            node.end_session();
+        }
+        scene.check().await;
+        node.restart();
+        scene.until_ready().await;
+        sleep(Duration::from_secs(4)).await;
+    }
+}
+
+#[compio_sim::test]
+async fn test_nothing_is_lost_when_everything_fails() {
+    for replicas in [1, 3] {
+        let scene = Rc::new(ObjectScene::start(3, replicas).await);
+        let tasks = work(&scene, false);
+        for _ in 0..2 {
+            let disturb_all = join_all(scene.nodes.iter().filter(|_| chance(0.7)).map(disturb));
+            let disturb_store = async {
+                sleep_up_to(10_000).await;
+                scene.store.set_away(true);
+                sleep_up_to(5000).await;
+                scene.store.set_away(false);
+            };
+            join(disturb_all, disturb_store).await;
+            sleep_up_to(5000).await;
+        }
+        scene.until_ready().await;
+        drop(tasks);
+        sleep(Duration::from_secs(12)).await;
+        scene.check().await;
+    }
+}
