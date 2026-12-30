@@ -1,6 +1,5 @@
-//! The ignored ones need an Oxia server: `just oxia-test`.
+//! They need Docker, for an Oxia server.
 
-use std::env;
 use std::net::Shutdown;
 use std::net::TcpListener;
 use std::net::TcpStream;
@@ -19,7 +18,7 @@ use crate::meta::tests::meta_tests;
 const SHORT_SESSION: Duration = Duration::from_secs(2);
 
 fn options() -> OxiaOptions {
-    let address = env::var("OUROBLOB_TEST_OXIA").expect("OUROBLOB_TEST_OXIA is the address of a server");
+    let address = ouroblob_test_oxia::address();
     // The only namespace of a standalone server.
     OxiaOptions { namespace: "default".into(), ..OxiaOptions::new(address) }
 }
@@ -83,7 +82,6 @@ impl Cluster for OxiaCluster {
 meta_tests! {
     OxiaCluster::connect().await,
     #[compio::test]
-    #[ignore = "needs an Oxia server"]
 }
 
 #[compio::test]
@@ -115,7 +113,6 @@ async fn outlive_short_sessions(cluster: &OxiaCluster, node: NodeId) {
 }
 
 #[compio::test]
-#[ignore = "needs an Oxia server"]
 async fn test_a_process_whose_session_expired_must_claim_again() {
     let cluster = OxiaCluster::connect().await;
     let owner = connect_with_short_session().await;
@@ -135,7 +132,6 @@ async fn test_a_process_whose_session_expired_must_claim_again() {
 }
 
 #[compio::test]
-#[ignore = "needs an Oxia server"]
 async fn test_a_process_whose_session_expired_leaves_the_new_owner_alone() {
     let cluster = OxiaCluster::connect().await;
     let (old, new) = (connect_with_short_session().await, cluster.join().await);
@@ -153,7 +149,6 @@ async fn test_a_process_whose_session_expired_leaves_the_new_owner_alone() {
 }
 
 #[compio::test]
-#[ignore = "needs an Oxia server"]
 async fn test_an_id_that_was_given_out_but_not_used_is_skipped() {
     let cluster = OxiaCluster::connect().await;
     let meta = cluster.join().await;
@@ -173,7 +168,6 @@ async fn test_an_id_that_was_given_out_but_not_used_is_skipped() {
 }
 
 #[compio::test]
-#[ignore = "needs an Oxia server"]
 async fn test_stats_have_the_session_of_their_claim() {
     let cluster = OxiaCluster::connect().await;
     let owner = cluster.join().await;
@@ -196,7 +190,6 @@ async fn test_stats_have_the_session_of_their_claim() {
 }
 
 #[compio::test]
-#[ignore = "needs an Oxia server"]
 async fn test_a_process_that_lost_claims_closes_and_leaves_the_new_owner_alone() {
     let cluster = OxiaCluster::connect().await;
     let (old, new) = (connect_with_short_session().await, cluster.join().await);
@@ -275,7 +268,6 @@ fn clone(stream: &TcpStream) -> TcpStream {
 }
 
 #[compio::test]
-#[ignore = "needs an Oxia server"]
 async fn test_deleted_claims_are_gone_even_if_the_session_stays() {
     let cluster = OxiaCluster::connect().await;
     let proxy = Proxy::start();
@@ -297,7 +289,6 @@ async fn test_deleted_claims_are_gone_even_if_the_session_stays() {
 }
 
 #[compio::test]
-#[ignore = "needs an Oxia server"]
 async fn test_closing_fails_if_the_claims_stay() {
     let cluster = OxiaCluster::connect().await;
     let proxy = Proxy::start();

@@ -2062,6 +2062,7 @@ dependencies = [
  "compio-dst",
  "compio-sim",
  "futures-util",
+ "ouroblob-test-oxia",
  "ouroblob-types",
  "oxia-client",
  "prost 0.13.5",
