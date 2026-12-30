@@ -91,3 +91,7 @@ impl Cache {
         self.records.clear();
     }
 }
+
+#[cfg(test)]
+#[path = "tests/cache.rs"]
+mod tests;
