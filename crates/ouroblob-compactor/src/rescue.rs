@@ -22,7 +22,8 @@ const ATTEMPTS: u32 = 3;
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Writes anew what is used of the groups that have lost or damaged volumes, first of
-    /// those with the fewest volumes left. One that fails doesn't stop the others.
+    /// those with the fewest volumes left. One that fails doesn't stop the others, and is
+    /// tried again later and later.
     pub(crate) async fn groups_rescue(&self, survey: &mut Survey) {
         let mut groups: Vec<(usize, GroupRecord)> = Vec::new();
         for group in &survey.groups {
@@ -38,11 +39,18 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             if sources.is_empty() {
                 continue;
             }
-            let result = self.group_rescue(survey, &sources).await;
-            if !matches!(result, Ok(true)) {
+            if !self.troubles.may_try(group.id, lost) {
                 self.note_problem();
-                let error = result.err();
-                tracing::error!(group = %group.id, lost, ?error, "can't save all that a group has");
+                continue;
+            }
+            match self.group_rescue(survey, &sources).await {
+                Ok(true) => self.troubles.forget(group.id),
+                failed => {
+                    self.troubles.note(group.id, lost, self.options.repair_interval);
+                    self.note_problem();
+                    let error = failed.err();
+                    tracing::error!(group = %group.id, lost, ?error, "can't save all that a group has");
+                }
             }
         }
     }

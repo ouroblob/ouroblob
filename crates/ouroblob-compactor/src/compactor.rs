@@ -28,6 +28,7 @@ use crate::cluster_view::ClusterView;
 use crate::known::KnownVolumes;
 use crate::presence::Shelves;
 use crate::rate::Rate;
+use crate::trouble::Troubles;
 
 /// How often to look whether this process is still the compactor.
 const CLAIM_EVERY: Duration = Duration::from_secs(5);
@@ -48,7 +49,7 @@ pub struct Compactor<C, M, N> {
     pub(crate) known: KnownVolumes,
     /// The damaged and lost volumes whose used chunks were moved, and when.
     pub(crate) saved: RefCell<HashMap<VolumeKey, Instant>>,
-
+    pub(crate) troubles: Troubles,
     /// When a group could not be made.
     group_failed: Cell<Option<Instant>>,
     /// The nodes that have damaged a new volume of a group, and when.
@@ -82,7 +83,7 @@ impl<C, M, N> Compactor<C, M, N> {
             rate,
             known: KnownVolumes::default(),
             saved: RefCell::default(),
-
+            troubles: Troubles::default(),
             group_failed: Cell::default(),
             distrusted: RefCell::default(),
             view: RefCell::default(),
