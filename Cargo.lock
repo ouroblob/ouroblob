@@ -2248,7 +2248,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "ouroblob-catalog"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "compio",
@@ -2265,7 +2265,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-cli"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "compio",
@@ -2297,7 +2297,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-compactor"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "compio",
@@ -2320,7 +2320,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-gateway"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2351,7 +2351,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-group"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "compio",
@@ -2367,7 +2367,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-integration"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "compio-dst",
@@ -2389,7 +2389,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-meta"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "compio",
@@ -2407,7 +2407,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-node"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "compio",
  "compio-dst",
@@ -2423,7 +2423,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-proto"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "grpc-compio",
@@ -2433,7 +2433,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-sdk"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "compio",
@@ -2454,7 +2454,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-server"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "compio",
@@ -2477,7 +2477,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-shelf"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "compio",
@@ -2495,7 +2495,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-test-oxia"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "testcontainers",
  "uuid",
@@ -2503,11 +2503,11 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-test-s3"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "ouroblob-types"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "crc-fast",
  "thiserror 2.0.27",

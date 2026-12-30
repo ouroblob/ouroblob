@@ -15,7 +15,7 @@ The name joins *ouroboros*, the snake that eats its own tail and an old symbol o
 
 ## Status
 
-Early development. It runs on Linux only. The first version, 0.0.1, stores objects on the disks of several nodes, keeps its state in [Oxia](https://github.com/oxia-db/oxia), and speaks S3.
+Early development. It runs on Linux only. Version 0.1.0 stores objects on the disks of several nodes, keeps its state in [Oxia](https://github.com/oxia-db/oxia), and speaks S3.
 
 ## Try it
 
@@ -152,8 +152,8 @@ The clocks of the nodes and of the compactor must be right, up to some hours. Of
 You need Helm, and Kubernetes 1.30 or later. There is no published image yet, so build one and bring it to your cluster. With [kind](https://kind.sigs.k8s.io), also the volumes are directories of one disk, which the nodes must be told to take:
 
 ```sh
-just image ouroblob:0.0.1
-kind load docker-image ouroblob:0.0.1
+just image ouroblob:0.1.0
+kind load docker-image ouroblob:0.1.0
 helm install ouroblob charts/ouroblob --set node.allowUnmounted=true
 ```
 
