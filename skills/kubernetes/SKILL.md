@@ -25,6 +25,9 @@ Helm takes the latest release, or the one that `--version` names.
 | `node.disks`, `node.diskSize`, `node.storageClass` | The volumes of each node, each a disk with a file system of its own |
 | `node.sync` | Whether [each write is on disk](../disks/SKILL.md#how-safe-a-write-is) before it is confirmed |
 | `cluster.secret` or `cluster.existingSecret` | What the parts of the cluster know each other by. Random if left out |
+| `cluster.tlsSecret` | A secret with certificates, to [encrypt what the parts send each other](../disks/SKILL.md#tls) |
+| `gateway.tlsSecret` | A secret with a certificate, for HTTPS |
+| `gateway.moreKeys` | More keys, which can have [less rights](../s3-gateway/SKILL.md) |
 | `oxia.address`, `oxia.namespace` | An Oxia of yours. The chart starts a small one otherwise, only to try it out |
 
 All of them are in [values.yaml](../../charts/ouroblob/values.yaml). The chart runs three nodes, two gateways and a [compactor](../compactor/SKILL.md).
@@ -44,6 +47,24 @@ That file is [seccomp-io-uring.json](../../charts/ouroblob/files/seccomp-io-urin
 ## Watch it
 
 Each pod shows [metrics](../metrics/SKILL.md) at port 7002, and is ready once it can do its work. With the Prometheus operator, `--set metrics.serviceMonitor.enabled=true` lets Prometheus find them. Add the labels that yours looks for in `metrics.serviceMonitor.labels`.
+
+## Certificates
+
+With [cert-manager](https://cert-manager.io) and an issuer of your own, here `ouroblob-ca`, for a release `ouroblob` in the namespace `default`:
+
+```yaml
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: ouroblob-parts
+spec:
+  secretName: ouroblob-parts   # cluster.tlsSecret
+  issuerRef: {name: ouroblob-ca}
+  dnsNames: ["*.ouroblob-node.default.svc"]
+  usages: [server auth, client auth]
+```
+
+Pods see a new certificate, key or secret a minute or two after it has changed, and need no restart. To begin or end with `cluster.tlsSecret`, scale everything down first.
 
 ## An image of your own
 
