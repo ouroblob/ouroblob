@@ -31,8 +31,13 @@ fn test_a_config_with_everything() {
     .expect("reads it");
     let oxia = OxiaOptions { namespace: "blobs".into(), ..OxiaOptions::new("oxia:6648") };
     assert_eq!(config.oxia(), oxia);
-    let node =
-        NodeOptions { id: NodeId::new(7), zone: "a".into(), dir: "/data".into(), allow_unmounted: true };
+    let node = NodeOptions {
+        id: NodeId::new(7),
+        zone: "a".into(),
+        data_address: String::new(),
+        dir: "/data".into(),
+        allow_unmounted: true,
+    };
     assert_eq!(config.node(), node);
 }
 

@@ -84,6 +84,7 @@ impl Config {
         NodeOptions {
             id: NodeId::new(self.id.get()),
             zone: self.zone.clone(),
+            data_address: String::new(),
             dir: self.dir.clone(),
             allow_unmounted: self.allow_unmounted,
         }

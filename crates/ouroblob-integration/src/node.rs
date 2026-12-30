@@ -65,5 +65,11 @@ async fn sync_names() -> io::Result<()> {
 
 /// The options of a node that has all disks at `/ouroblob`.
 pub fn node_options(id: u64) -> NodeOptions {
-    NodeOptions { id: NodeId::new(id), zone: "a".into(), dir: "/ouroblob".into(), allow_unmounted: false }
+    NodeOptions {
+        id: NodeId::new(id),
+        zone: "a".into(),
+        data_address: String::new(),
+        dir: "/ouroblob".into(),
+        allow_unmounted: false,
+    }
 }

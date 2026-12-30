@@ -788,6 +788,7 @@ impl<M: Meta> Ctl<M> {
     /// What the cluster is told about the node.
     fn record(&self) -> NodeRecord {
         NodeRecord {
+            data_address: self.options.data_address.clone(),
             zone: self.options.zone.clone(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             started_ms: self.started_ms,

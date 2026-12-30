@@ -91,7 +91,13 @@ fn simulated_disk() -> compio_sim::fs::Disk {
 }
 
 fn options() -> NodeOptions {
-    NodeOptions { id: NODE, zone: "a".into(), dir: "/ouroblob".into(), allow_unmounted: false }
+    NodeOptions {
+        id: NODE,
+        zone: "a".into(),
+        data_address: String::new(),
+        dir: "/ouroblob".into(),
+        allow_unmounted: false,
+    }
 }
 
 /// Starts a process. It ends with its session.
