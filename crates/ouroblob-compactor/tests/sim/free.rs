@@ -8,12 +8,14 @@ use compio::time::sleep;
 use compio_sim::rand::below;
 use compio_sim::rand::chance;
 use futures_util::future::join_all;
+use ouroblob_catalog::Groups;
 use ouroblob_catalog::MemoryCatalog;
 use ouroblob_compactor::Compactor;
 use ouroblob_compactor::CompactorOptions;
 use ouroblob_compactor::VolumeKey;
 use ouroblob_meta::MemoryStore;
 
+use crate::nodes::Hook;
 use crate::nodes::RemoteNodes;
 use crate::scene::SECOND;
 use crate::scene::Scene;
@@ -67,9 +69,14 @@ async fn test_nothing_is_freed_while_the_catalog_fails() {
     for node in scene.nodes() {
         node.close().await;
     }
-    // The catalog can only be reached until it is asked for the first chunk
+    // The catalog can only be reached until chunks are listed
     let store = scene.store.connect();
-    let nodes = RemoteNodes { broken: Some(store.clone()), ..scene.client.nodes.clone() };
+    let broken = store.clone();
+    let after = Hook::new(move |call, _| {
+        broken.set_away(call == "chunk_list");
+        Duration::ZERO
+    });
+    let nodes = RemoteNodes { after, ..scene.client.nodes.clone() };
     let catalog = MemoryCatalog::new(store.clone());
     let compactor =
         Compactor::new(catalog, scene.store.connect(), nodes, options()).expect("the times are right");
@@ -104,7 +111,8 @@ async fn trouble(scene: &Scene) {
 
 #[compio_sim::test]
 async fn test_nothing_is_lost_whatever_happens() {
-    let scene = Scene::new(5).await;
+    // Few enough that there can't always be groups
+    let scene = Scene::new(5 + below(4)).await;
     let compactors = scene.spawn_compactors(options(), 0.02);
     let names: Vec<_> = (0..6).map(|index| format!("object{index}")).collect();
     let readers: Vec<_> = names
@@ -133,7 +141,13 @@ async fn test_nothing_is_lost_whatever_happens() {
         sleep(5 * SECOND).await;
         compactor.round().await.expect("works");
     }
-    let used: BTreeSet<_> = scene.check(3).await.into_iter().map(VolumeKey::from).collect();
+    let mut used: BTreeSet<_> = scene.check(3).await.into_iter().map(VolumeKey::from).collect();
+    for group in scene.client.catalog.group_list().await.expect("the store works") {
+        let keys = group.volumes().map(|volume| VolumeKey { shelf: volume.shelf, volume: volume.volume });
+        let keys: Vec<_> = keys.collect();
+        assert!(keys.iter().any(|key| used.contains(key)), "nothing uses {group:?}");
+        used.extend(keys);
+    }
     for node in scene.nodes() {
         node.close().await;
     }

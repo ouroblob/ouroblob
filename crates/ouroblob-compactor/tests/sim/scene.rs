@@ -12,7 +12,9 @@ use compio_sim::rand::below;
 use compio_sim::rand::chance;
 use futures_util::future::select;
 use ouroblob_catalog::Catalog;
+use ouroblob_catalog::Groups;
 use ouroblob_catalog::MemoryCatalog;
+use ouroblob_catalog::Read;
 use ouroblob_compactor::Compactor;
 use ouroblob_compactor::CompactorOptions;
 use ouroblob_meta::MemoryMeta;
@@ -25,6 +27,8 @@ use crate::node::Node;
 use crate::nodes::RemoteNodes;
 
 pub const SECOND: Duration = Duration::from_secs(1);
+
+pub type SimCompactor = Compactor<MemoryCatalog, MemoryMeta, RemoteNodes>;
 
 /// Some nodes, a store, and the objects that must be there.
 #[derive(Debug)]
@@ -44,6 +48,7 @@ pub fn options() -> CompactorOptions {
         min_age: 60 * SECOND,
         max_write_time: 30 * SECOND,
         delete_delay: 20 * SECOND,
+        group_volume: 64 << 10,
         look_again: 30 * SECOND,
         repair_interval: 30 * SECOND,
         repair_after: 30 * SECOND,
@@ -62,7 +67,7 @@ impl Scene {
         catalog.bucket_create(BUCKET).await.expect("creates it");
         let client = Client {
             catalog,
-            nodes: RemoteNodes { nodes: Rc::new(nodes), faults: Rc::default(), broken: None },
+            nodes: RemoteNodes { nodes: Rc::new(nodes), faults: Rc::default(), after: Default::default() },
         };
         Rc::new(Self { store, client, expected: RefCell::default(), writes: Cell::default() })
     }
@@ -72,13 +77,18 @@ impl Scene {
     }
 
     /// Makes a compactor in a process of its own, whose calls to nodes can fail.
-    pub fn compactor(
+    pub fn compactor(&self, options: CompactorOptions, faults: f64) -> (MemoryMeta, SimCompactor) {
+        let nodes = RemoteNodes { faults: Rc::new(Cell::new(faults)), ..self.client.nodes.clone() };
+        self.compactor_with(options, nodes)
+    }
+
+    /// Makes a compactor that reaches the nodes in this way.
+    pub fn compactor_with(
         &self,
         options: CompactorOptions,
-        faults: f64,
-    ) -> (MemoryMeta, Compactor<MemoryCatalog, MemoryMeta, RemoteNodes>) {
+        nodes: RemoteNodes,
+    ) -> (MemoryMeta, SimCompactor) {
         let meta = self.store.connect();
-        let nodes = RemoteNodes { faults: Rc::new(Cell::new(faults)), ..self.client.nodes.clone() };
         (
             meta.clone(),
             Compactor::new(MemoryCatalog::new(meta.clone()), meta, nodes, options)
@@ -176,7 +186,9 @@ impl Scene {
         }
     }
 
-    async fn read_once(&self, name: &str, pause: Duration) {
+    /// Reads an object that must be there, with a pause of up to that long after it was
+    /// looked up.
+    pub async fn read_once(&self, name: &str, pause: Duration) {
         let before = self.expected(name);
         let Some(object) = self.client.object_get(name).await else {
             assert!(before.1.is_none() || self.expected(name) != before, "{name} is lost");
@@ -193,8 +205,13 @@ impl Scene {
         }
     }
 
-    /// Checks that everything is there that should be, on `replicas` nodes each, and
-    /// returns where.
+    pub async fn is_grouped(&self, offset: Offset) -> bool {
+        let group = self.client.catalog.group_find(offset.shelf, offset.volume, Read::Fresh).await;
+        group.expect("the store works").is_some()
+    }
+
+    /// Checks that everything is there that should be, on `replicas` nodes each or in a
+    /// group, and returns where.
     pub async fn check(&self, replicas: usize) -> Vec<Offset> {
         let names: Vec<_> = self.expected.borrow().keys().cloned().collect();
         let mut offsets = Vec::new();
@@ -205,7 +222,8 @@ impl Scene {
                 assert_eq!(object.etag, etag, "{name} is an old one");
             }
             for (owner, chunk) in self.client.chunks(&name, &object).await.expect("nobody deletes it") {
-                assert_eq!(chunk.offsets.len(), replicas, "{owner}: {:?}", chunk.offsets);
+                let count = if self.is_grouped(chunk.offsets[0]).await { 1 } else { replicas };
+                assert_eq!(chunk.offsets.len(), count, "{owner}: {:?}", chunk.offsets);
                 for offset in &chunk.offsets {
                     let read = ouroblob_compactor::Nodes::chunk_read(&self.client.nodes, *offset).await;
                     assert_eq!(read.expect("the copy is there").len() as u64, chunk.length);

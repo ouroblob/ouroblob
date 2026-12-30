@@ -17,7 +17,6 @@ use ouroblob_compactor::VolumeInfo;
 use ouroblob_compactor::VolumeKey;
 use ouroblob_compactor::VolumeKind;
 use ouroblob_compactor::VolumeWriter;
-use ouroblob_meta::MemoryMeta;
 use ouroblob_shelf::DataWriter;
 use ouroblob_shelf::ParityWriter;
 use ouroblob_types::NodeId;
@@ -33,8 +32,31 @@ pub struct RemoteNodes {
     pub nodes: Rc<Vec<Node>>,
     /// How likely it is that a call fails, before or after it was done.
     pub faults: Rc<Cell<f64>>,
-    /// A connection to the store that is lost while chunks are listed.
-    pub broken: Option<MemoryMeta>,
+    /// What else happens after a call is done.
+    pub after: Hook,
+}
+
+/// Is told the name and the shelf of some calls to nodes when they are done. The answer takes as long as
+/// it says.
+#[derive(Clone, Default)]
+pub struct Hook(Option<Rc<dyn Fn(&'static str, ShelfId) -> Duration>>);
+
+impl Hook {
+    pub fn new(hook: impl Fn(&'static str, ShelfId) -> Duration + 'static) -> Self {
+        Self(Some(Rc::new(hook)))
+    }
+
+    async fn call(&self, call: &'static str, shelf: ShelfId) {
+        if let Some(hook) = &self.0 {
+            sleep(hook(call, shelf)).await;
+        }
+    }
+}
+
+impl std::fmt::Debug for Hook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Hook")
+    }
 }
 
 impl RemoteNodes {
@@ -111,13 +133,16 @@ impl VolumeWriter for RemoteWriter {
 
     async fn close(self) -> Result<u64, Error> {
         self.nodes.at(self.volume.shelf).running()?;
+        let is_parity = matches!(self.writer, Writer::Parity(_));
         let close = async {
             match self.writer {
                 Writer::Data(writer) => writer.close().await.map_err(failed),
                 Writer::Parity(writer) => writer.close().await.map_err(failed),
             }
         };
-        self.nodes.call(close).await
+        let closed = self.nodes.call(close).await;
+        self.nodes.after.call(if is_parity { "parity_close" } else { "data_close" }, self.volume.shelf).await;
+        closed
     }
 }
 
@@ -125,14 +150,15 @@ impl Nodes for RemoteNodes {
     type Writer = RemoteWriter;
 
     async fn volume_list(&self, shelf: ShelfId) -> Result<Vec<VolumeInfo>, Error> {
-        self.broken.iter().for_each(|store| store.set_away(false));
-        self.call(self.at(shelf).volumes()).await
+        let volumes = self.call(self.at(shelf).volumes()).await;
+        self.after.call("volume_list", shelf).await;
+        volumes
     }
 
     fn chunk_list(&self, volume: VolumeKey) -> LocalBoxStream<'_, Result<ListedChunk, Error>> {
-        self.broken.iter().for_each(|store| store.set_away(true));
         let listed = async move {
             let chunks = self.call(self.chunks(volume)).await;
+            self.after.call("chunk_list", volume.shelf).await;
             stream::iter(chunks.unwrap_or_else(|error| vec![Err(error)]))
         };
         stream::once(listed).flatten().boxed_local()

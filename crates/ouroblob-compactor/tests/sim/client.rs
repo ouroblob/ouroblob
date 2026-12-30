@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -10,13 +11,22 @@ use ouroblob_catalog::Chunk;
 use ouroblob_catalog::ChunkOwner;
 use ouroblob_catalog::Condition;
 use ouroblob_catalog::Contents;
+use ouroblob_catalog::GroupRecord;
+use ouroblob_catalog::Groups;
 use ouroblob_catalog::MemoryCatalog;
 use ouroblob_catalog::NewObject;
 use ouroblob_catalog::NewPart;
 use ouroblob_catalog::NewUpload;
 use ouroblob_catalog::ObjectRecord;
 use ouroblob_catalog::Read;
+use ouroblob_compactor::Error;
 use ouroblob_compactor::Nodes;
+use ouroblob_compactor::VolumeKey;
+use ouroblob_group::Scheme;
+use ouroblob_group::VolumeSource;
+use ouroblob_group::restore;
+use ouroblob_shelf::VolumeParser;
+use ouroblob_types::Offset;
 
 use crate::nodes::RemoteNodes;
 
@@ -28,6 +38,20 @@ pub const REPLICAS: usize = 3;
 pub struct Client {
     pub catalog: MemoryCatalog,
     pub nodes: RemoteNodes,
+}
+
+struct GroupVolumes<'a> {
+    nodes: &'a RemoteNodes,
+    group: &'a GroupRecord,
+}
+
+impl VolumeSource for GroupVolumes<'_> {
+    type Error = Error;
+
+    async fn read(&self, volume: usize, range: Range<u64>) -> Result<Bytes, Error> {
+        let volume = self.group.volumes().nth(volume).expect("there are so many");
+        self.nodes.volume_read(VolumeKey { shelf: volume.shelf, volume: volume.volume }, range).await
+    }
 }
 
 /// Why an object couldn't be written. Nobody was told that it is there.
@@ -151,12 +175,37 @@ impl Client {
         if found == expected { Ok(()) } else { Err(format!("the etag is {found}, not {expected}")) }
     }
 
+    /// Reads a chunk from the other volumes of its group.
+    async fn chunk_restore(&self, offset: Offset) -> Result<Bytes, String> {
+        let group = self.catalog.group_find(offset.shelf, offset.volume, Read::Fresh).await;
+        let group = group.expect("the store works").ok_or("it is in no group")?;
+        let number = group.number_of(offset.shelf, offset.volume).expect("it was found by it");
+        let source = GroupVolumes { nodes: &self.nodes, group: &group };
+        let scheme = Scheme::new(group.data.len(), group.parity.len()).expect("it was made with it");
+        let length = group.data[number].length;
+        let volume = restore(&source, scheme, number, 0..length).await.map_err(|error| error.to_string())?;
+        let mut parser = VolumeParser::new(offset.shelf, offset.volume, length);
+        parser.push(&volume);
+        while let Some(chunk) = parser.next_chunk().map_err(|error| error.to_string())? {
+            if chunk.offset == offset {
+                return Ok(chunk.data.expect("it always comes with it"));
+            }
+        }
+        Err("it isn't in the volume".to_owned())
+    }
+
     async fn chunk_read(&self, owner: &ChunkOwner, chunk: &Chunk) -> Result<Bytes, String> {
         let mut errors = Vec::new();
         for offset in &chunk.offsets {
             match self.nodes.chunk_read(*offset).await {
                 Ok(data) => return Ok(data),
                 Err(error) => errors.push(error.to_string()),
+            }
+        }
+        for offset in &chunk.offsets {
+            match self.chunk_restore(*offset).await {
+                Ok(data) => return Ok(data),
+                Err(error) => errors.push(error),
             }
         }
         Err(format!("no copy of {owner} at {:?} can be read: {errors:?}", chunk.offsets))
