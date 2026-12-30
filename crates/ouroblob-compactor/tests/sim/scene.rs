@@ -244,7 +244,7 @@ impl Scene {
         for chunk in chunks.chain(parts.into_iter().map(|(.., chunks)| chunks)).flatten() {
             listed.extend(chunk.offsets.into_iter().map(VolumeKey::from));
         }
-        for group in catalog.group_list().await.expect("works") {
+        for group in catalog.group_walk(None, 1000).await.expect("works").found {
             listed.extend(group.volumes().map(|v| VolumeKey { shelf: v.shelf, volume: v.volume }));
         }
         listed.into_iter().filter(|volume| volume.shelf == shelf).collect()
