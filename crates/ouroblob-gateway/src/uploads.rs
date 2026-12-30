@@ -198,8 +198,12 @@ impl<S: Store> Gateway<S> {
             Err(error) if error.code == Code::NoSuchUpload => {
                 // It may be there already, made of the same parts: the client may not have heard
                 // that, and asks again
-                let found = self.store.object_head(&upload.bucket, &upload.name).await.ok();
-                found.filter(|object| Some(&object.etag) == etag.as_ref()).ok_or(error)?
+                match self.store.object_head(&upload.bucket, &upload.name).await {
+                    Ok(object) if Some(&object.etag) == etag.as_ref() => object,
+                    Ok(_) | Err(StoreError::NoObject | StoreError::NoBucket) => return Err(error),
+                    // Nobody knows whether it is there
+                    Err(unknown) => return Err(unknown.into()),
+                }
             }
             made => made?,
         };
