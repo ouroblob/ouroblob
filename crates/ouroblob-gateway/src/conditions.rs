@@ -60,3 +60,7 @@ fn matches(etags: &str, etag: &str) -> bool {
 fn seconds(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
+
+#[cfg(test)]
+#[path = "tests/conditions.rs"]
+mod tests;
