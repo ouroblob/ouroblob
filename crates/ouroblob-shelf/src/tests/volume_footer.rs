@@ -31,3 +31,13 @@ fn test_decode_refuses_damage() {
     }
     assert!(VolumeFooter::decode(&buf[..64]).is_err());
 }
+
+#[test]
+fn test_a_footer_of_parity_says_how_much_there_is() {
+    assert_eq!(FOOTER.kind(), VolumeKind::Data);
+    let footer = VolumeFooter { parity: Some(0x1234), ..FOOTER };
+    let page = footer.encode();
+    assert_eq!((page[10], &page[64..72]), (1, &[0x34, 0x12, 0, 0, 0, 0, 0, 0][..]));
+    let decoded = VolumeFooter::decode(&page).expect("it is whole");
+    assert_eq!((decoded, decoded.kind()), (footer, VolumeKind::Parity));
+}

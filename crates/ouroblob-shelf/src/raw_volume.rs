@@ -127,3 +127,7 @@ impl RawVolume {
         Ok(buf)
     }
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/raw_volume.rs"]
+mod tests;

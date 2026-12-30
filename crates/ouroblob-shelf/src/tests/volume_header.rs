@@ -28,3 +28,11 @@ fn test_decode_refuses_damage_and_other_versions() {
     seal(&mut newer);
     assert_eq!(VolumeHeader::decode(&newer), Err("unknown version"));
 }
+
+#[test]
+fn test_a_volume_with_parity_is_refused_by_who_wants_chunks() {
+    let page = HEADER.encode_for_parity();
+    assert_eq!(VolumeHeader::decode(&page), Err("it has parity, and no chunks"));
+    // What does not know of parity
+    assert_eq!(check(&page, MAGIC, VERSION), Err("unknown version"));
+}
