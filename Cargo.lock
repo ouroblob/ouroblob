@@ -2326,7 +2326,11 @@ dependencies = [
 name = "ouroblob-group"
 version = "0.0.1"
 dependencies = [
+ "bytes",
+ "compio",
+ "compio-dst",
  "fastrand",
+ "futures-util",
  "rusty_erasure",
  "thiserror 2.0.27",
 ]
