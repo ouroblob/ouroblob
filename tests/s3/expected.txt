@@ -6,6 +6,7 @@
 # ceph       Only Ceph does this. The documentation of S3 says otherwise, or nothing.
 # client     Other versions of boto3 don't send what the test wants to send, or don't decode
 #            the answer.
+# lifecycle  Versions, dates and other storage classes, or the test wants days to pass at once.
 # post-form  Forms of browsers can't upload. The tests sign them with version 2, too.
 accounts     test_access_bucket_private_object_private
 accounts     test_access_bucket_private_objectv2_private
@@ -131,7 +132,29 @@ encryption   test_sse_kms_present
 encryption   test_sse_kms_read_declare
 encryption   test_sse_kms_transfer_*
 encryption   test_sse_s3_*
-lifecycle    test_lifecycle_*
+lifecycle    test_lifecycle_cloud_*
+lifecycle    test_lifecycle_deletemarker_*
+lifecycle    test_lifecycle_expiration
+lifecycle    test_lifecycle_expiration_date
+lifecycle    test_lifecycle_expiration_header_*
+lifecycle    test_lifecycle_expiration_newer_noncurrent
+lifecycle    test_lifecycle_expiration_noncur_tags1
+lifecycle    test_lifecycle_expiration_size_*
+lifecycle    test_lifecycle_expiration_tags*
+lifecycle    test_lifecycle_expiration_versioned_tags2
+lifecycle    test_lifecycle_expiration_versioning_enabled
+lifecycle    test_lifecycle_multipart_expiration
+lifecycle    test_lifecycle_noncur_*
+lifecycle    test_lifecycle_plain_null_version_current_transition
+lifecycle    test_lifecycle_set_date
+lifecycle    test_lifecycle_set_deletemarker
+lifecycle    test_lifecycle_set_empty_filter
+lifecycle    test_lifecycle_set_filter
+lifecycle    test_lifecycle_set_invalid_date
+lifecycle    test_lifecycle_set_noncurrent
+lifecycle    test_lifecycle_set_noncurrent_transition
+lifecycle    test_lifecycle_transition
+lifecycle    test_lifecycle_transition_*
 lifecycle    test_lifecyclev2_expiration
 logging      test_bucket_logging_*
 logging      test_put_bucket_logging

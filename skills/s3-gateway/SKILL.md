@@ -42,8 +42,9 @@ Keys and certificates can [change without a restart](../disks/SKILL.md#changes-w
 | | Works | Different from S3, or not there |
 |---|---|---|
 | **Buckets** | create, head, list, delete, location | all keys with the right to see a bucket own it; any region is fine |
-| **Settings of buckets** | CORS. For the others, GET says that nothing is configured | no others can be set: no versioning, policies, lifecycle, website, replication, logging, notifications or tags |
+| **Settings of buckets** | CORS and lifecycle. For the others, GET says that nothing is configured | no others can be set: no versioning, policies, website, replication, logging, notifications or tags |
 | **CORS** | PutBucketCors, GetBucketCors, DeleteBucketCors; `OPTIONS` without a signature; the headers in all answers to a request with `Origin`, also in errors | up to 100 rules and 64 KiB; other gateways may go by the old rules for some milliseconds, or for up to 10 seconds if they lose their connection to Oxia |
+| **Lifecycle** | PutBucketLifecycleConfiguration, GetBucketLifecycleConfiguration, DeleteBucketLifecycle; `Expiration` after days and `AbortIncompleteMultipartUpload`; filters by prefix, tags and size | the [compactor](../compactor/SKILL.md) does it, so one must run; up to 1000 rules and 64 KiB; rules with dates, other storage classes or versions are refused; no `x-amz-expiration` |
 | **Objects** | put, get, head, delete, copy, DeleteObjects, GetObjectAttributes | no append, restore, select, torrent, rename or HTML forms |
 | **Headers of objects** | `Content-Type`, `Cache-Control`, `Content-Disposition`, `Content-Encoding`, `Content-Language`, `Expires`, metadata of the user up to 2 KB, `response-*` in the query | the only storage class is `STANDARD`; no redirects, object lock or encryption with keys |
 | **Tags of objects** | PutObjectTagging, GetObjectTagging, DeleteObjectTagging; `x-amz-tagging` for puts, copies and uploads; `x-amz-tagging-count` | up to 10, as in S3; buckets have none |
