@@ -129,7 +129,9 @@ podAnnotations: {}
 affinity: {}
 
 # For the containers of all pods. This one is that of the container runtime, which
-# often forbids io_uring: the program works without it, but slower. With
-# `{type: Unconfined}` it can use it, if the cluster lets pods have that.
+# often forbids io_uring: the program works without it, but slower, and its log says so. With
+# `{type: Unconfined}` it can use it, but then nothing limits the system calls, and namespaces
+# with the pod security level `baseline` or `restricted` refuse that. files/seccomp-io-uring.json
+# is a way in between, for machines that have it: see skills/kubernetes.
 seccompProfile:
   type: RuntimeDefault
