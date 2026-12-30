@@ -78,7 +78,21 @@ impl<K: Cluster> Nodes for GrpcNodes<K> {
         let mut listed = in_time(client.volume_list(request)).await?.into_inner();
         let mut volumes = Vec::new();
         while let Some(volume) = in_time(listed.message()).await? {
-            volumes.extend(volume_info(&volume).filter(|info| info.key.shelf == shelf));
+            let Some(id) = volume.id.filter(|id| id.shelf == shelf.get()) else { continue };
+            // A kind that isn't known here is of a newer version, or the volume can't be read. It is
+            // there, and must never be deleted
+            let (is_known, kind) = match volume.kind() {
+                replica::VolumeKind::Data => (true, VolumeKind::Data),
+                replica::VolumeKind::Parity => (true, VolumeKind::Parity),
+                replica::VolumeKind::Unset => (false, VolumeKind::Data),
+            };
+            volumes.push(VolumeInfo {
+                key: VolumeKey { shelf, volume: VolumeId::new(id.volume) },
+                kind,
+                length: volume.length,
+                closed_ms: (is_known && volume.closed).then_some(volume.closed_ms),
+                is_abandoned: volume.abandoned,
+            });
         }
         Ok(volumes)
     }
@@ -99,7 +113,7 @@ impl<K: Cluster> Nodes for GrpcNodes<K> {
 
     async fn chunk_read(&self, offset: Offset, crc32c: u32) -> Result<Bytes, Error> {
         let volume = VolumeKey::from(offset);
-        let client = self.clients.users_of(volume).await?;
+        let client = self.clients.users(self.clients.owner(volume).await?).await?;
         let replica::VolumeId { shelf, volume: id } = volume_id(volume);
         let offset = ouroblob_proto::Offset { shelf, volume: id, position: offset.position };
         let request = ReadRequest { offset: Some(offset), crc32c, ..ReadRequest::default() };
@@ -180,22 +194,6 @@ async fn next_chunk(
 
 fn volume_id(volume: VolumeKey) -> replica::VolumeId {
     replica::VolumeId { shelf: volume.shelf.get(), volume: volume.volume.get() }
-}
-
-fn volume_info(volume: &replica::Volume) -> Option<VolumeInfo> {
-    let id = volume.id.as_ref()?;
-    // A kind that isn't known here is of a newer version, or the volume can't be read. It is
-    // there, and must never be deleted
-    let is_known = volume.kind() != replica::VolumeKind::Unset;
-    let kind =
-        if volume.kind() == replica::VolumeKind::Parity { VolumeKind::Parity } else { VolumeKind::Data };
-    Some(VolumeInfo {
-        key: VolumeKey { shelf: ShelfId::new(id.shelf), volume: VolumeId::new(id.volume) },
-        kind,
-        length: volume.length,
-        closed_ms: (is_known && volume.closed).then_some(volume.closed_ms),
-        is_abandoned: volume.abandoned,
-    })
 }
 
 /// How many messages may wait to be sent.
@@ -293,11 +291,6 @@ pub(crate) struct NodeClients<K> {
 impl<K: Cluster> NodeClients<K> {
     pub(crate) fn new(cluster: K) -> Self {
         Self { cluster, channels: RefCell::default() }
-    }
-
-    /// Returns a client of what the node with a volume does for users.
-    pub(crate) async fn users_of(&self, volume: VolumeKey) -> Result<OuroblobClient<Channel>, Error> {
-        self.users(self.owner(volume).await?).await
     }
 
     /// Returns a client of what a node does for users.
