@@ -72,8 +72,10 @@ compactor:
   deleteDelay: ""
   # Volumes of which less is used than this part, from 0 to 1, are emptied.
   maxUsed: ""
-  # How many MiB it reads in a second.
+  # How many MiB it reads from each node in a second, and writes to it.
   maxRate: ""
+  # The same while it repairs what was lost.
+  repairRate: ""
   # How long a disk must be away until its data is copied from others.
   repairAfter: ""
   # How often it reads all old data to find what is damaged.
