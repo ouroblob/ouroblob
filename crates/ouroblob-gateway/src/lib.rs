@@ -1,8 +1,12 @@
 //! The S3 interface of ouroblob: an HTTP server, on top of any [`Store`].
 
+mod memory;
 mod object;
 mod store;
 
+pub use memory::MemoryObjectReader;
+pub use memory::MemoryObjectWriter;
+pub use memory::MemoryStore;
 pub use object::Bucket;
 pub use object::Condition;
 pub use object::Object;
