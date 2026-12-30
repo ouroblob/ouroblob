@@ -24,13 +24,11 @@ use crate::new_chunk::ChunkPlace;
 use crate::new_chunk::NewChunk;
 use crate::volume_footer::VolumeFooter;
 
-/// A batch takes no more chunks once it has this many bytes.
-const BATCH: usize = 16 * 1024 * 1024;
-/// Once so many bytes are not on disk, a sync starts next to the writes.
-const FLUSH_AT: u64 = 8 * 1024 * 1024;
-/// With so many, the next batch waits for it, so a volume never has more than this and one
-/// batch. The system would take far more than a slow disk can write in time, and then stop
-/// all writes for seconds.
+/// The most bytes that a batch has, unless a single chunk is larger.
+const BATCH: u64 = 16 * 1024 * 1024;
+/// The most bytes of a volume that are not on disk, unless a single chunk is larger. The
+/// next chunks wait for a sync. The system would take far more than a slow disk can write in
+/// time, and then stop all writes for seconds. With many volumes, each may have less.
 const MAX_UNSYNCED: u64 = 32 * 1024 * 1024;
 
 type Answer<T> = oneshot::Sender<Result<T, Error>>;
@@ -230,18 +228,23 @@ impl Writer {
         answered.await.unwrap_or_else(|_| Err(self.not_writable("its writer ended")))
     }
 
-    /// Takes the next writes, and leaves out those that nobody waits for.
+    fn max_unsynced(&self) -> u64 {
+        MAX_UNSYNCED.min(self.writing.max_unsynced())
+    }
+
+    /// Takes the next writes that there is room for, and at least one. Leaves out those that
+    /// nobody waits for.
     fn next_batch(&self) -> Option<Batch> {
         let mut state = self.state.borrow_mut();
+        let room = BATCH.min(self.max_unsynced().saturating_sub(state.end - state.synced)) as usize;
         let mut size = 0;
         let mut writes = Vec::new();
-        while size < BATCH
-            && let Some(write) = state.writes.pop_front()
+        state.writes.retain(|write| !write.answer.is_canceled());
+        while let Some(write) =
+            state.writes.pop_front_if(|write| size == 0 || size + write.chunk.size() <= room)
         {
-            if !write.answer.is_canceled() {
-                size += write.chunk.size();
-                writes.push(write);
-            }
+            size += write.chunk.size();
+            writes.push(write);
         }
         if writes.is_empty() {
             return None;
@@ -427,8 +430,11 @@ impl Task {
             loop {
                 let flushed = {
                     let mut state = writer.state.borrow_mut();
-                    let has_room = state.end - state.synced < MAX_UNSYNCED;
-                    if has_room || state.writes.is_empty() {
+                    let unsynced = state.end - state.synced;
+                    let next = state.writes.iter().find(|write| !write.answer.is_canceled());
+                    let has_room =
+                        |next: &Write| unsynced + next.chunk.size() as u64 <= writer.max_unsynced();
+                    if unsynced == 0 || next.is_none_or(has_room) {
                         break;
                     }
                     let (sender, flushed) = oneshot::channel();
@@ -446,7 +452,9 @@ impl Task {
                         let state = writer.state.borrow();
                         // One that somebody waits for comes next, and does the same
                         let is_asked = state.syncs.iter().any(|sync| !sync.is_canceled());
-                        chunks.is_empty() && !is_asked && state.end - state.synced >= FLUSH_AT
+                        // Early enough that the next writes rarely wait
+                        let is_much = state.end - state.synced >= writer.max_unsynced() / 4;
+                        chunks.is_empty() && !is_asked && is_much
                     };
                     if is_due {
                         self.0.start_flush();
