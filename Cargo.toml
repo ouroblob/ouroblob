@@ -5,7 +5,7 @@ members = ["crates/ouroblob-integration", "crates/ouroblob-meta", "crates/ourobl
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.99"
 license = "Apache-2.0"
 repository = "https://github.com/ouroblob/ouroblob"
 
@@ -24,6 +24,7 @@ compio-sim = "0.4.12"
 crc32c = "0.6"
 futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false }
+oxia-client = "0.3.1"
 prost = { version = "0.13", default-features = false, features = ["derive", "std"] }
 rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
 tempfile = "3"

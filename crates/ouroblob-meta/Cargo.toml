@@ -16,6 +16,10 @@ ouroblob-types.workspace = true
 prost.workspace = true
 thiserror.workspace = true
 
+# The client runs on the real compio, so simulated builds go without it.
+[target.'cfg(not(compio_sim))'.dependencies]
+oxia-client.workspace = true
+
 [target.'cfg(not(compio_sim))'.dev-dependencies]
 compio = { workspace = true, features = ["macros"] }
 

@@ -7,12 +7,18 @@ mod error;
 mod key;
 mod memory;
 mod meta;
+#[cfg(not(compio_sim))]
+mod oxia;
 mod record;
 
 pub use error::Error;
 pub use memory::MemoryMeta;
 pub use memory::MemoryStore;
 pub use meta::Meta;
+#[cfg(not(compio_sim))]
+pub use oxia::OxiaMeta;
+#[cfg(not(compio_sim))]
+pub use oxia::OxiaOptions;
 pub use record::NewShelf;
 pub use record::ShelfRecord;
 pub use record::ShelfState;
