@@ -9,6 +9,7 @@ use ouroblob_types::crc32c;
 use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
+use crate::again::again;
 use crate::restored::Way;
 use crate::watched::Watched;
 
@@ -52,7 +53,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
 
     /// Restores a chunk from the other volumes of its group, if it is in one.
     async fn copy_restore(&self, chunk: &Chunk, offset: Offset) -> Result<Option<Bytes>, Error> {
-        let group = self.catalog.group_find(offset.shelf, offset.volume, Read::Fresh).await?;
+        let find = async || self.catalog.group_find(offset.shelf, offset.volume, Read::Fresh).await;
+        let group = again(find).await?;
         let Some(group) = group else { return Ok(None) };
         let Some(number) = group.number_of(offset.shelf, offset.volume) else { return Ok(None) };
         let Some(volume) = group.data.get(number) else { return Ok(None) };

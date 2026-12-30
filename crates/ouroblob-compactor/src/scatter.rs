@@ -14,6 +14,7 @@ use ouroblob_types::Stopwatch;
 use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
+use crate::again::again;
 use crate::group_make::Moves;
 use crate::group_source::Source;
 use crate::group_source::Taken;
@@ -40,7 +41,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
 
     /// Writes the used chunks of these volumes as copies. Returns whether these were all.
     pub(crate) async fn sources_scatter(&self, sources: &mut VecDeque<Source>) -> Result<bool, Error> {
-        let buckets = self.catalog.bucket_list().await?.into_iter();
+        let buckets = again(async || self.catalog.bucket_list().await).await?.into_iter();
         let replicas: HashMap<_, _> =
             buckets.map(|(_, bucket)| (bucket.id, bucket.replicas as usize)).collect();
         let mut are_whole = true;
@@ -91,7 +92,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             return Err(Error::NoRoom);
         }
         // If it isn't so, the chunk was deleted or changed
-        if self.catalog.chunk_replace(&owner, &chunk.offsets, &offsets).await? {
+        if again(async || self.catalog.chunk_replace(&owner, &chunk.offsets, &offsets).await).await? {
             self.count(|numbers| numbers.copies_made += offsets.len() as u64);
         }
         Ok(())

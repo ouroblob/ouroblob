@@ -13,6 +13,7 @@ use crate::Nodes;
 use crate::VolumeInfo;
 use crate::VolumeKey;
 use crate::VolumeKind;
+use crate::again::again;
 use crate::known::Known;
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
@@ -95,7 +96,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Asks again whether a volume is in a group, as whoever has listed the groups may have
     /// missed one.
     async fn volume_is_grouped(&self, volume: VolumeKey) -> Result<bool, Error> {
-        Ok(self.catalog.group_find(volume.shelf, volume.volume, Read::Fresh).await?.is_some())
+        let find = async || self.catalog.group_find(volume.shelf, volume.volume, Read::Fresh).await;
+        Ok(again(find).await?.is_some())
     }
 
     /// Frees parity whose group was never written, or is gone. Nobody reads it.

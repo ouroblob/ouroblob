@@ -1,6 +1,7 @@
 //! The compactor of ouroblob: it frees the space of deleted objects, and makes the
 //! copies that are missing.
 
+mod again;
 mod check;
 mod cluster_view;
 mod compactor;

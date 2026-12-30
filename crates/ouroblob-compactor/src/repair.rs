@@ -14,6 +14,7 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
+use crate::again::again;
 use crate::health::Purpose;
 use crate::known::Known;
 use crate::placement::node_pick;
@@ -46,7 +47,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         }
         self.check_is_new(started)?;
         // If it isn't so, the chunk was deleted or changed
-        if self.catalog.chunk_replace(owner, &chunk.offsets, &kept).await? {
+        if again(async || self.catalog.chunk_replace(owner, &chunk.offsets, &kept).await).await? {
             self.count(|numbers| numbers.copies_made += added.len() as u64);
         }
         Ok(())

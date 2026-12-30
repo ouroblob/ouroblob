@@ -8,6 +8,7 @@ use crate::Error;
 use crate::ListedChunk;
 use crate::Nodes;
 use crate::VolumeKey;
+use crate::again::again;
 use crate::rate::Rate;
 
 /// How many chunks are looked up in the catalog at the same time.
@@ -77,6 +78,6 @@ pub(crate) async fn look_up<C: Catalog>(
         volume,
         reason: format!("nobody knows whose the chunk at {} is", listed.offset),
     })?;
-    let found = catalog.chunk_find(&owner, listed.offset).await?;
+    let found = again(async || catalog.chunk_find(&owner, listed.offset).await).await?;
     Ok(found.map(|chunk| UsedChunk { listed, owner, chunk }))
 }

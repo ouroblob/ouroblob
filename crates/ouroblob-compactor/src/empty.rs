@@ -13,6 +13,7 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeInfo;
+use crate::again::again;
 use crate::placement::node_pick;
 use crate::volume_chunks::UsedChunk;
 use crate::volume_chunks::used_chunks;
@@ -47,7 +48,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             chunk.offsets.iter().map(|offset| if *offset == from { to } else { *offset }).collect();
         self.check_is_new(started)?;
         // If it isn't so, the chunk was deleted or changed: the next look finds out
-        if self.catalog.chunk_replace(&owner, &chunk.offsets, &moved).await? {
+        if again(async || self.catalog.chunk_replace(&owner, &chunk.offsets, &moved).await).await? {
             self.count(|numbers| numbers.bytes_moved += chunk.length);
         }
         Ok(())
