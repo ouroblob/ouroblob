@@ -35,7 +35,10 @@ use crate::survey::Known;
 /// How many records are listed at once.
 const PAGE: usize = 1000;
 /// How many objects are looked at at the same time.
-const OBJECTS: usize = 8;
+const OBJECTS: usize = 64;
+/// How many chunks of a part are repaired at the same time, and how many parts of an object
+/// are looked at.
+const CHUNKS: usize = 8;
 
 /// What to do with the chunks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,17 +178,19 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                         Contents::Parts { .. } if aim == Aim::List => return Ok(()),
                         Contents::Parts { upload, parts } => (*upload, parts),
                     };
-                    let mut has_any = false;
-                    for part in parts {
+                    let looks = parts.iter().map(|part| async move {
                         let get = async || self.catalog.part_get(upload, part, Read::Fresh).await;
                         let found = self.unless_unread(walk, self.again.call(get).await)?;
                         // It is gone if the object is
-                        has_any |= !matches!(found, Some(None));
+                        let is_there = !matches!(found, Some(None));
                         if let Some(Some(record)) = found {
                             let owner = ChunkOwner::part(upload, part.number)?;
                             self.chunks_repair(walk, &owner, &record.part.chunks, record.created_ms).await;
                         }
-                    }
+                        Ok::<_, Error>(is_there)
+                    });
+                    let looks = pin!(stream::iter(looks).buffer_unordered(CHUNKS));
+                    let has_any = looks.try_fold(false, async |any, is_there| Ok(any || is_there)).await?;
                     if has_any || aim != Aim::All {
                         return Ok(());
                     }
@@ -276,9 +281,16 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let margin = u64::try_from(self.options.repair_after.as_millis()).unwrap_or(u64::MAX);
         let written_ms = created_ms.saturating_add(margin);
         let is_meant = |chunk: &&Chunk| walk.aim == Aim::All || self.copies_left(chunk, written_ms) <= 1;
-        for chunk in chunks.iter().filter(|chunk| !is_grouped(chunk) && is_meant(chunk)) {
+        let meant = chunks.iter().filter(|chunk| !is_grouped(chunk) && is_meant(chunk));
+        let repairs = meant.map(|chunk| async move {
+            if self.copies_left(chunk, written_ms) >= walk.replicas
+                && chunk.offsets.len() == self.copies_left(chunk, written_ms)
+            {
+                return;
+            }
+            let _slot = self.chunk_slots.take().await;
             // The next walk begins at once if this ends early
-            if self.copies_left(chunk, written_ms) < walk.replicas && !self.may_go_on(walk).await {
+            if !self.may_go_on(walk).await {
                 return;
             }
             match self.chunk_repair(owner, (chunk, written_ms), walk.replicas).await {
@@ -292,7 +304,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     tracing::warn!(%owner, %error, "can't repair a chunk");
                 }
             }
-        }
+        });
+        stream::iter(repairs).buffer_unordered(CHUNKS).collect::<()>().await;
     }
 }
 
