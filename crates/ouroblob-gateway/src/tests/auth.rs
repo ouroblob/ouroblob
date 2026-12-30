@@ -176,10 +176,9 @@ fn test_presigned_url() {
 
 #[test]
 fn test_spaces_and_repeated_headers() {
-    assert_eq!(without_extra_spaces(b"  a   b c "), b"a b c");
     let mut headers = HeaderMap::new();
     headers.append("x-amz-meta-a", "1".parse().expect("a value"));
-    headers.append("x-amz-meta-a", " 2  3".parse().expect("a value"));
+    headers.append("x-amz-meta-a", "  2   3 ".parse().expect("a value"));
     let hash = |headers: &HeaderMap| {
         hash_request(&Method::GET, "/", &Query::default(), headers, &["x-amz-meta-a"], EMPTY)
     };
