@@ -2377,6 +2377,7 @@ dependencies = [
  "futures-util",
  "grpc-compio",
  "ouroblob-catalog",
+ "ouroblob-compactor",
  "ouroblob-meta",
  "ouroblob-node",
  "ouroblob-proto",

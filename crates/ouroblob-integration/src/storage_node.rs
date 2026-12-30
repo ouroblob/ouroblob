@@ -24,6 +24,8 @@ use crate::node_options;
 use crate::plug;
 
 const PORT: u16 = 7000;
+/// Where it is reached by the compactor, and by readers when others are gone.
+const INTERNAL_PORT: u16 = 7001;
 /// How many disks each node has.
 const DISKS: u64 = 2;
 /// The number of data slots of a node.
@@ -47,6 +49,7 @@ impl StorageNode {
         let options = NodeOptions {
             zone: zone.to_owned(),
             data_address: SocketAddr::new(machine.ip(), PORT).to_string(),
+            replica_address: SocketAddr::new(machine.ip(), INTERNAL_PORT).to_string(),
             ..node_options(id)
         };
         let session = Rc::<RefCell<Option<MemoryMeta>>>::default();
@@ -105,12 +108,13 @@ impl StorageNode {
 /// Runs a node. If anything fails that it needs to start, it tries again.
 async fn run(last: Option<MemoryMeta>, meta: MemoryMeta, options: NodeOptions) {
     let listen = SocketAddr::new([0, 0, 0, 0].into(), PORT);
+    let internal_listen = Some(SocketAddr::new([0, 0, 0, 0].into(), INTERNAL_PORT));
     loop {
         last.iter().for_each(MemoryMeta::end_session);
         if plug_all(options.id.get()).await.is_ok()
             && let Ok(ctl) = Ctl::start(meta.clone(), options.clone()).await
             && let Ok(mut server) =
-                Server::start(ServerOptions { listen, internal_listen: None, slots: SLOTS }).await
+                Server::start(ServerOptions { listen, internal_listen, slots: SLOTS }).await
         {
             select(pin!(ctl.run()), pin!(server.run(&ctl))).await;
         }
