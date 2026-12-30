@@ -77,13 +77,19 @@ impl<S: Store> Gateway<S> {
     }
 
     async fn delete_object(&self, bucket: &str, name: &str, call: &Call<'_>) -> Result<Answer, S3Error> {
-        let conditions = ["if-match", "x-amz-if-match-last-modified-time", "x-amz-if-match-size"];
-        if conditions.iter().any(|condition| call.headers.contains_key(*condition)) {
-            return Err(S3Error::not_implemented("A condition of a delete"));
+        let unknown = ["x-amz-if-match-last-modified-time", "x-amz-if-match-size"];
+        if unknown.iter().any(|condition| call.headers.contains_key(*condition)) {
+            return Err(S3Error::not_implemented("This condition of a delete"));
         }
-        self.store.object_delete(bucket, name).await?;
+        let etag = call.headers.get("if-match").map(|etag| etag.to_str().unwrap_or_default());
+        self.store.object_delete(bucket, name, etag.and_then(etag_to_delete)).await?;
         Ok(answer::empty(StatusCode::NO_CONTENT))
     }
+}
+
+/// Returns the etag that an object must have to be deleted, unless any is fine.
+pub(crate) fn etag_to_delete(etag: &str) -> Option<&str> {
+    (etag != "*").then(|| etag.trim_matches('"'))
 }
 
 /// Fails if one request can't write that much.

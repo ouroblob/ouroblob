@@ -6,6 +6,7 @@ use crate::address::check_name;
 use crate::answer;
 use crate::answer::Answer;
 use crate::gateway::Gateway;
+use crate::objects::etag_to_delete;
 use crate::payload::Payload;
 use crate::s3_error::Code;
 use crate::s3_error::S3Error;
@@ -53,11 +54,12 @@ impl<S: Store> Gateway<S> {
         if object.version_id.as_ref().is_some_and(|version| version != "null") {
             return Err(S3Error::new(Code::NoSuchVersion, "The version does not exist."));
         }
-        if object.etag.is_some() || object.last_modified_time.is_some() || object.size.is_some() {
-            return Err(S3Error::not_implemented("A condition of a delete"));
+        if object.last_modified_time.is_some() || object.size.is_some() {
+            return Err(S3Error::not_implemented("This condition of a delete"));
         }
         check_name(&object.key)?;
-        Ok(self.store.object_delete(bucket, &object.key).await?)
+        let etag = object.etag.as_deref().and_then(etag_to_delete);
+        Ok(self.store.object_delete(bucket, &object.key, etag).await?)
     }
 }
 

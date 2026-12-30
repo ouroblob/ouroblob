@@ -17,8 +17,10 @@ async fn test_many_objects_are_deleted() {
          <Object><Key>kept</Key><Size>1</Size></Object>",
     );
     assert_eq!(answer.body.matches("<Deleted>").count(), 4, "{}", answer.body);
-    let error = "<Error><Key>kept</Key><Code>NotImplemented</Code>";
-    assert!(answer.body.contains(error), "{}", answer.body);
+    for code in ["PreconditionFailed", "NotImplemented"] {
+        let error = format!("<Error><Key>kept</Key><Code>{code}</Code>");
+        assert!(answer.body.contains(&error), "{}", answer.body);
+    }
     let list = client.send("GET", "/bucket", &[], "");
     assert_eq!(list.body.matches("<Key>").count(), 1, "{}", list.body);
     let quiet = delete("<Quiet>true</Quiet><Object><Key>kept</Key></Object>");

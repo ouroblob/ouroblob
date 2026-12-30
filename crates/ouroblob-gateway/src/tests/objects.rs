@@ -99,7 +99,7 @@ async fn test_an_object_is_deleted() {
     let delete = |uri, headers: &[(&str, &str)]| client.send("DELETE", uri, headers, "").status;
     assert_eq!(delete("/bucket/a?tagging", &[]), 501);
     assert_eq!(delete("/bucket/a?versionId=1", &[]), 404);
-    assert_eq!(delete("/bucket/a", &[("if-match", "a")]), 501);
+    assert_eq!(delete("/bucket/a", &[("if-match", "a")]), 412);
     assert_eq!(delete("/bucket/a", &[("x-amz-if-match-size", "1")]), 501);
     assert_eq!(client.send("HEAD", "/bucket/a", &[], "").status, 200);
     for _ in 0..2 {

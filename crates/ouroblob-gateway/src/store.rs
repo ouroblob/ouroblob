@@ -99,8 +99,9 @@ pub trait Store: 'static {
         start_after: Option<&str>,
         limit: usize,
     ) -> Result<ObjectList, StoreError>;
-    /// Removes an object. If there is none, that is fine.
-    async fn object_delete(&self, bucket: &str, name: &str) -> Result<(), StoreError>;
+    /// Removes an object, but only if it has this etag, if one is given. If there is no
+    /// object, that is fine.
+    async fn object_delete(&self, bucket: &str, name: &str, etag: Option<&str>) -> Result<(), StoreError>;
 
     /// Starts an upload in parts, and returns its id. The options have no condition.
     async fn upload_create(
