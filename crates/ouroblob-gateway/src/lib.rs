@@ -3,6 +3,8 @@ mod body;
 #[allow(dead_code, reason = "what uses it is still to come")]
 mod clock;
 #[allow(dead_code, reason = "what uses it is still to come")]
+mod content;
+#[allow(dead_code, reason = "what uses it is still to come")]
 mod encoding;
 mod error;
 mod gateway;
