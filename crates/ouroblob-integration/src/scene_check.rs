@@ -121,6 +121,10 @@ impl Scene {
                 _ => false,
             };
             assert!(expected, "{dir}: missing {}, taken {taken}, but {error}", disk.missing.get());
+            // What it has let go of is free for others
+            let owner = self.store.shelf_owner(id);
+            assert_eq!(owner, taken.then_some(OTHER), "{dir}: missing {}", disk.missing.get());
+            assert_eq!(self.store.shelf_stats(id), None, "{dir}: the stats stay");
             return;
         }
         assert!(problem.is_none(), "{dir}: {problem:?}");
