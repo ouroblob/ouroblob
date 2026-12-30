@@ -17,6 +17,7 @@ mod meta_cache;
 mod oxia;
 mod record;
 mod records;
+mod zones;
 
 pub use clock::now_ms;
 pub use cluster::Cluster;
@@ -53,6 +54,7 @@ pub use record::ShelfStatus;
 pub use records::RecordVersion;
 pub use records::Records;
 pub use records::StoredRecord;
+pub use zones::Zones;
 
 #[cfg(all(test, not(compio_sim)))]
 #[path = "tests/random.rs"]
