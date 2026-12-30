@@ -2388,6 +2388,7 @@ dependencies = [
  "ouroblob-trust",
  "ouroblob-types",
  "oxia-client",
+ "rcgen",
  "rustix",
  "serde",
  "serde_json",

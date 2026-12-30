@@ -1,6 +1,9 @@
 use std::fs;
 
 use compio::runtime::Runtime;
+use rcgen::CertifiedKey;
+use rcgen::KeyPair;
+use rcgen::generate_simple_self_signed;
 
 use super::*;
 
@@ -210,6 +213,30 @@ fn test_other_nodes_are_served_only_with_a_secret() {
         let error = read(&format!("{SMALLEST}{cluster}")).expect_err(cluster);
         assert!(error.contains(reason), "{error}");
     }
+}
+
+#[test]
+fn test_certificates_are_what_is_in_their_files() {
+    let CertifiedKey { cert, signing_key } =
+        generate_simple_self_signed(["node-1".to_owned()]).expect("makes it");
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let tls = |certificate: &str, key: &str| {
+        let [cert_path, key_path] = [("a.crt", certificate), ("a.key", key)].map(|(name, text)| {
+            let path = temp.path().join(name);
+            fs::write(&path, text).expect("writes it");
+            format!("\"${{file:{}}}\"", path.display())
+        });
+        format!("{SMALLEST}[cluster.tls]\nca = {cert_path}\ncertificate = {cert_path}\nkey = {key_path}\n")
+    };
+    let (cert, key) = (cert.pem(), signing_key.serialize_pem());
+    let config = read(&tls(&cert, &key)).expect("reads it");
+    assert!(config.trust().expect("they belong together").server_tls().is_some());
+    let config = read(&tls(&cert, &KeyPair::generate().expect("a key").serialize_pem())).expect("reads it");
+    let error = config.trust().expect_err("it is another key").to_string();
+    assert!(error.contains("wrong certificates"), "{error}");
+    let error = read(&tls("/a.crt", &key)).expect_err("it is a path");
+    assert!(error.contains("such as `${file:/path}`"), "{error}");
+    assert!(read(SMALLEST).expect("reads it").trust().expect("it is right").server_tls().is_none());
 }
 
 #[test]
