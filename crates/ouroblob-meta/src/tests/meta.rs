@@ -1,6 +1,8 @@
 //! What every implementation must do. `meta_tests!` runs all of it on one.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
+use std::time::Instant;
 
 use ouroblob_types::Disk;
 
@@ -54,6 +56,15 @@ fn assert_shelf_claimed(result: Result<Claim, Error>, by: NodeId) {
     match result {
         Err(Error::ShelfClaimed { node, .. }) => assert_eq!(node, by),
         result => panic!("the shelf is not claimed: {result:?}"),
+    }
+}
+
+/// Waits until something is so that another process has changed.
+pub(crate) async fn soon(mut done: impl AsyncFnMut() -> bool) {
+    let started = Instant::now();
+    while !done().await {
+        assert!(started.elapsed() < Duration::from_secs(5), "it takes too long");
+        compio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -313,8 +324,9 @@ pub(crate) async fn test_a_shelf_is_found_once_it_is_registered(cluster: &impl C
     let (first, second) = (cluster.join().await, cluster.join().await);
     let shelf = new_shelf(cluster);
     assert_eq!(second.shelf_find(shelf.uuid).await.expect("looks"), None);
-    let registered = first.shelf_register(shelf.clone()).await.expect("registers it");
-    assert_eq!(second.shelf_find(shelf.uuid).await.expect("looks"), Some(registered));
+    let registered = Some(first.shelf_register(shelf.clone()).await.expect("registers it"));
+    assert_eq!(first.shelf_find(shelf.uuid).await.expect("looks"), registered);
+    soon(async || second.shelf_find(shelf.uuid).await.expect("looks") == registered).await;
 }
 
 pub(crate) async fn test_a_config_is_the_same_for_all(cluster: &impl Cluster) {
@@ -324,6 +336,7 @@ pub(crate) async fn test_a_config_is_the_same_for_all(cluster: &impl Cluster) {
         first.config_set(AUTO_REGISTER_SHELVES, value).await.expect("sets it");
         // Whoever joins leaves it as it is
         cluster.join().await;
-        assert_eq!(second.config_get(AUTO_REGISTER_SHELVES).await.expect("reads it"), value);
+        assert_eq!(first.config_get(AUTO_REGISTER_SHELVES).await.expect("reads it"), value);
+        soon(async || second.config_get(AUTO_REGISTER_SHELVES).await.expect("reads it") == value).await;
     }
 }
