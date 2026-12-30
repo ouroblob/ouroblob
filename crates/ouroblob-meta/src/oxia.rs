@@ -459,6 +459,10 @@ impl Records for OxiaMeta {
         self.get_cached(key).await
     }
 
+    fn record_forget(&self, key: &str) {
+        self.cache.borrow_mut().forget(key);
+    }
+
     async fn record_put(
         &self,
         key: &str,

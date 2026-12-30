@@ -84,6 +84,10 @@ impl<S: Records> Records for Lossy<S> {
         self.store.record_get_cached(key).await
     }
 
+    fn record_forget(&self, key: &str) {
+        self.store.record_forget(key);
+    }
+
     async fn record_put(
         &self,
         key: &str,

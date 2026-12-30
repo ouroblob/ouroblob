@@ -72,11 +72,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
     ) -> Result<Option<ObjectRecord>, Error> {
         key::check_name(name)?;
         let end = Instant::now() + self.patience;
-        let bucket = self.until(end, async || self.bucket_known(bucket).await).await?;
-        let key = key::object(bucket.id, name)?;
-        if object.owner.is_some_and(|owner| owner.as_str() != key) {
-            return Err(Error::NoSuchBucket { bucket: bucket.name.to_owned() });
-        }
+        let owner = object.owner;
         let object = ObjectRecord {
             id: Uuid::new_v4(),
             created_ms: now_ms(),
@@ -87,7 +83,16 @@ impl<S: Meta + Records> RecordCatalog<S> {
             metadata: object.metadata,
             contents: Contents::Chunks(object.chunks),
         };
-        match self.object_place(bucket, &key, &object, condition, None, end).await? {
+        let place = async |bucket: BucketRef<'_>| {
+            let key = key::object(bucket.id, name)?;
+            if owner.as_ref().is_some_and(|owner| owner.as_str() != key) {
+                return Err(Error::NoSuchBucket { bucket: bucket.name.to_owned() });
+            }
+            let placed = self.object_place(bucket, &key, &object, condition, None, end).await?;
+            Ok((key, placed))
+        };
+        let (key, placed) = self.bucket_write(bucket, end, place).await?;
+        match placed {
             Placed::There(_, Some(replaced)) => {
                 self.object_clean(&key, &replaced.object).await;
                 Ok(Some(replaced.object))

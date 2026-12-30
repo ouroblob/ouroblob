@@ -51,19 +51,26 @@ impl<S: Meta + Records> RecordCatalog<S> {
     ) -> Result<Uuid, Error> {
         let id = Uuid::new_v4();
         key::check_name(name)?;
-        let bucket = self.bucket_known(bucket).await?;
-        let key = key::upload(&key::object(bucket.id, name)?, id);
         let record = UploadRecord { created_ms: now_ms(), upload };
+        let value = encode_upload(&StartedUpload { record, completing: None, aborted_ms: None });
+        let end = Instant::now() + self.patience;
+        let create = async |bucket: BucketRef<'_>| self.upload_create_in(bucket, name, id, &value).await;
+        self.bucket_write(bucket, end, create).await?;
+        Ok(id)
+    }
+
+    async fn upload_create_in(
+        &self,
+        bucket: BucketRef<'_>,
+        name: &str,
+        id: Uuid,
+        value: &[u8],
+    ) -> Result<(), Error> {
+        let key = key::upload(&key::object(bucket.id, name)?, id);
         // If it is there, then it is from our own write, whose reply was lost
-        self.store
-            .record_put(
-                &key,
-                encode_upload(&StartedUpload { record, completing: None, aborted_ms: None }),
-                None,
-            )
-            .await?;
+        self.store.record_put(&key, value.to_vec(), None).await?;
         if self.bucket_hold(bucket).await? {
-            return Ok(id);
+            return Ok(());
         }
         self.record_remove(&key).await?;
         Err(Error::NoSuchBucket { bucket: bucket.name.to_owned() })

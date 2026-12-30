@@ -41,6 +41,10 @@ pub trait Records {
     /// When it isn't remembered and the store fails.
     async fn record_get_cached(&self, key: &str) -> Result<Option<Bytes>, Error>;
 
+    /// Forgets what this process remembers of a record, for whoever has found out that it is
+    /// wrong.
+    fn record_forget(&self, key: &str);
+
     /// Writes a record that has the version `expected`, or isn't there. Returns its
     /// new version, or nothing if that isn't so.
     ///

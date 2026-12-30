@@ -5,6 +5,8 @@
 //! still the same. Whoever writes an object looks at the bucket after that, and
 //! takes back what the record says. So one of the two always sees the other.
 
+use std::time::Instant;
+
 use ouroblob_meta::BUCKET_REPLICAS;
 use ouroblob_meta::Meta;
 use ouroblob_meta::Records;
@@ -115,6 +117,24 @@ impl<S: Meta + Records> RecordCatalog<S> {
     pub(crate) async fn bucket_known<'a>(&self, name: &'a str) -> Result<BucketRef<'a>, Error> {
         let found = self.bucket_ref(name, Read::Cached).await?;
         found.ok_or_else(|| Error::NoSuchBucket { bucket: name.to_owned() })
+    }
+
+    /// Writes something into the bucket that this process remembers. If that says that the
+    /// bucket is gone, then it writes into the one that there is now, if there is one.
+    pub(crate) async fn bucket_write<T>(
+        &self,
+        name: &str,
+        end: Instant,
+        write: impl AsyncFn(BucketRef<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let known = self.until(end, async || self.bucket_known(name).await).await?;
+        let gone = match write(known).await {
+            Err(gone @ Error::NoSuchBucket { .. }) => gone,
+            result => return result,
+        };
+        self.store.record_forget(&key::bucket(name)?);
+        let now = self.until(end, async || self.bucket_known(name).await).await?;
+        if now.id == known.id { Err(gone) } else { write(now).await }
     }
 
     /// Looks for something in the bucket that this process remembers, and if it isn't

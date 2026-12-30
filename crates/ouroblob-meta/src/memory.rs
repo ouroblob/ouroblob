@@ -383,6 +383,10 @@ impl Records for MemoryMeta {
         Ok(self.record_get(key).await?.map(|record| record.value))
     }
 
+    fn record_forget(&self, _: &str) {
+        // It always asks the store
+    }
+
     async fn record_put(
         &self,
         key: &str,
