@@ -42,7 +42,8 @@ esac
 container=ouroblob-perf-warp-$$
 trap 'docker rm --force "$container" > /dev/null 2>&1 || true' EXIT
 name=$workload-$size-$concurrency
-docker run --rm --name "$container" --network host --user "$(id -u):$(id -g)" \
+# When a server can't keep up, the last requests may take forever
+timeout "${PERF_TIMEOUT:-3m}" docker run --rm --name "$container" --network host --user "$(id -u):$(id -g)" \
     --volume "$dir:/results" --env WARP_HOST --env WARP_TLS --env WARP_REGION \
     --env WARP_ACCESS_KEY --env WARP_SECRET_KEY --env WARP_SESSION_TOKEN "$image" \
     "$kind" --no-color --bucket "$PERF_BUCKET" --concurrent "$concurrency" \

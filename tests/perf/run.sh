@@ -94,7 +94,8 @@ measure() {
             for many in "${concurrency[@]}"; do
                 fits "$target" "$size" "$many" || continue
                 load=$(cut -d ' ' -f 1 /proc/loadavg)
-                "$here/workload.sh" "$workload" "$size" "$many" "$work" | record
+                "$here/workload.sh" "$workload" "$size" "$many" "$work" | record ||
+                    echo "$target: $workload of $size, $many at once, has failed" >&2
                 rm -f "$work"/*.csv.zst
             done
             stop_server
