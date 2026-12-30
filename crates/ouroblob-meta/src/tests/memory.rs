@@ -17,10 +17,6 @@ impl Cluster for MemoryCluster {
         self.store.connect()
     }
 
-    async fn leave(&self, meta: MemoryMeta) {
-        meta.end_session();
-    }
-
     async fn shelf(&self, id: ShelfId) -> Option<ShelfRecord> {
         let state = self.store.lock();
         state.records.iter().find_map(|(key, record)| {

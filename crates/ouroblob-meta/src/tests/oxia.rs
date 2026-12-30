@@ -36,10 +36,6 @@ impl Cluster for OxiaCluster {
         OxiaMeta::connect(options()).await.expect("connects")
     }
 
-    async fn leave(&self, meta: OxiaMeta) {
-        meta.close().await.expect("closes");
-    }
-
     async fn shelf(&self, id: ShelfId) -> Option<ShelfRecord> {
         let found = self.reader.client.get(key::digits(id.get())).use_index(SHELF_ID_INDEX).await;
         let found = match found {

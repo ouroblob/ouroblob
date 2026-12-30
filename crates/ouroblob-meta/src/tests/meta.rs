@@ -17,9 +17,6 @@ pub(crate) trait Cluster {
     /// Starts a process.
     async fn join(&self) -> Self::Meta;
 
-    /// Ends a process, and with it its session.
-    async fn leave(&self, meta: Self::Meta);
-
     /// Reads a shelf by its id.
     async fn shelf(&self, id: ShelfId) -> Option<ShelfRecord>;
 
@@ -71,7 +68,7 @@ macro_rules! meta_tests {
             test_a_claimed_shelf_is_refused_to_others
             test_a_claimed_node_is_refused_to_others
             test_one_of_two_that_race_for_a_claim_wins
-            test_claims_go_away_with_the_session_of_their_owner
+            test_claims_go_away_when_their_owner_gives_them_up
             test_stats_are_reported_by_the_owner_only
             test_a_shelf_is_found_once_it_is_registered
             test_a_setting_is_the_same_for_all
@@ -96,7 +93,7 @@ pub(crate) async fn test_a_shelf_keeps_its_id_and_what_was_registered(cluster: &
     assert_ne!(registered.id.get(), 0);
     assert_ne!(registered.created_ms, 0);
     assert_eq!((registered.state, &registered.shelf), (ShelfState::Registered, &shelf));
-    cluster.leave(first).await;
+    first.close().await.expect("closes");
 
     let second = cluster.join().await;
     let moved = NewShelf { zone: "b".into(), device: "sdb".into(), ..shelf };
@@ -206,7 +203,7 @@ pub(crate) async fn test_one_of_two_that_race_for_a_claim_wins(cluster: &impl Cl
     }
 }
 
-pub(crate) async fn test_claims_go_away_with_the_session_of_their_owner(cluster: &impl Cluster) {
+pub(crate) async fn test_claims_go_away_when_their_owner_gives_them_up(cluster: &impl Cluster) {
     let (owner, other) = (cluster.join().await, cluster.join().await);
     let (node, other_node) = (new_node(cluster), new_node(cluster));
     let registered = owner.register_shelf(new_shelf(cluster)).await.expect("registers it");
@@ -216,7 +213,7 @@ pub(crate) async fn test_claims_go_away_with_the_session_of_their_owner(cluster:
     }
     owner.report_node(node, node_stats(1)).await.expect("has it");
     owner.report_shelf(registered.id, shelf_stats(1)).await.expect("has it");
-    cluster.leave(owner).await;
+    owner.close().await.expect("closes");
 
     assert_eq!(cluster.node(node).await, None);
     assert_eq!(cluster.stats(node, registered.id).await, (None, None));
