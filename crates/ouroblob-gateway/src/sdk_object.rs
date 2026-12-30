@@ -85,6 +85,8 @@ impl From<Error> for StoreError {
                 CatalogError::NoSuchBucket { .. } => Self::NoBucket,
                 CatalogError::BucketExists { .. } => Self::BucketExists,
                 CatalogError::BucketNotEmpty { .. } => Self::BucketNotEmpty,
+                // Only an etag can't be that of nothing
+                CatalogError::ConditionFailed { found: None } => Self::NoObject,
                 CatalogError::ConditionFailed { .. } => Self::ConditionFailed,
                 CatalogError::NoSuchUpload { .. } => Self::NoUpload,
                 CatalogError::InvalidPart { .. } => Self::NoPart,
