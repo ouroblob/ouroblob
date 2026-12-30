@@ -115,3 +115,24 @@ async fn test_a_client_may_ask_before_it_sends_a_body() {
     assert!(answer.body.starts_with("HTTP/1.1 200 OK"), "{}", answer.body);
     assert_eq!(client.send("GET", "/bucket/a", &[], "").body, "123");
 }
+
+#[compio::test]
+async fn test_a_checksum_comes_back_if_the_client_wants_it() {
+    let client = client().await;
+    client.send("PUT", "/bucket/a", &[("x-amz-checksum-crc32", "y/Q5Jg==")], "123456789");
+    let wanted = ("x-amz-checksum-mode", "ENABLED");
+    for method in ["GET", "HEAD"] {
+        let answer = client.send(method, "/bucket/a", &[wanted], "");
+        assert_eq!(answer.header("x-amz-checksum-crc32"), Some("y/Q5Jg=="));
+        assert_eq!(answer.header("x-amz-checksum-type"), Some("FULL_OBJECT"));
+        for headers in [&[][..], &[wanted, ("range", "bytes=0-7")]] {
+            let answer = client.send(method, "/bucket/a", headers, "");
+            assert_eq!(answer.header("x-amz-checksum-crc32"), None);
+        }
+    }
+    let part = client.send("GET", "/bucket/a?partNumber=1", &[wanted], "");
+    assert_eq!(part.header("x-amz-checksum-crc32"), Some("y/Q5Jg=="));
+    let wanted = [("x-amz-object-attributes", "Checksum")];
+    let attributes = client.send("GET", "/bucket/a?attributes", &wanted, "");
+    assert_eq!(attributes.text("ChecksumCRC32"), Some("y/Q5Jg=="));
+}
