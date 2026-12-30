@@ -23,6 +23,7 @@ hmac.workspace = true
 httpdate.workspace = true
 hyper.workspace = true
 md-5.workspace = true
+ouroblob-sdk.workspace = true
 percent-encoding.workspace = true
 quick-xml.workspace = true
 rustix = { workspace = true, features = ["net"] }

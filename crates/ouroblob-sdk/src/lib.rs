@@ -36,6 +36,8 @@ pub use options::Condition;
 pub use options::ReaderOptions;
 pub use options::UploadOptions;
 pub use options::WriterOptions;
+pub use ouroblob_catalog::Error as CatalogError;
 pub use ouroblob_catalog::Headers;
+pub use ouroblob_meta::Error as MetaError;
 pub use ouroblob_types::Uuid;
 pub use part_writer::PartWriter;

@@ -27,6 +27,8 @@ mod options;
 mod payload;
 mod request_body;
 mod s3_error;
+#[allow(dead_code, reason = "what uses it is still to come")]
+mod sdk_object;
 mod server;
 mod signature;
 mod store;
