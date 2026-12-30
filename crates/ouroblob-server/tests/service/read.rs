@@ -39,7 +39,7 @@ async fn read(client: &OuroblobClient<Channel>, request: ReadRequest) -> Result<
 #[compio::test]
 async fn test_a_chunk_is_read_in_pieces() {
     let Some(node) = Node::start(2).await else { return };
-    let volume = node.ctl.shelves()[0].new_volume().await.expect("creates it");
+    let volume = node.ctl.shelves()[0].volume_create().await.expect("creates it");
     let data = data(2 * MIB + 5);
     let offset = write(&volume, &data).await;
     let client = node.client().await;
