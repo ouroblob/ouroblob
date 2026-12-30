@@ -69,5 +69,5 @@ Pods see a new certificate, key or secret a minute or two after it has changed, 
 ## Rules
 
 - **The secret of the cluster:** who knows it can delete data. The chart makes one, and keeps it on an upgrade. [How to change it](../disks/SKILL.md#the-secret-of-the-cluster): give both as `cluster.secret` and `cluster.oldSecret`. Tools that render the chart without asking the cluster, such as Argo CD, would make a new one each time: set `cluster.existingSecret` there.
-- **Port 7001:** a `NetworkPolicy` lets only the pods of the release in, but not every network of Kubernetes enforces those.
+- **Ports 7000 and 7001:** a `NetworkPolicy` lets only the pods of the release reach the nodes. Not every network of Kubernetes enforces those: check that yours does, or use `cluster.tlsSecret`, as [port 7000 has no secret](../disks/SKILL.md#the-secret-of-the-cluster). `node.openDataPort` opens it for programs that use the SDK.
 - **Uninstalling** keeps the volumes of the nodes and of Oxia. They only work together: delete all of them or none.

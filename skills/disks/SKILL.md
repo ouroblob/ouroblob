@@ -31,7 +31,9 @@ secret = "${CLUSTER_SECRET}"         # or "${file:/etc/ouroblob/secret}"
 
 ## The secret of the cluster
 
-Who knows it can delete data. All nodes, gateways and compactors have the same `[cluster]`. Make one of 32 characters or more, with `openssl rand -hex 32`.
+**Port 7000 has no secret: whoever reaches it can write chunks, and read those whose place and checksum they know, so use [`[cluster.tls]`](#tls), or let only the gateways and compactors reach it, by a firewall or a network policy.**
+
+The secret is for port 7001. Who knows it can delete data. All nodes, gateways and compactors have the same `[cluster]`. Make one of 32 characters or more, with `openssl rand -hex 32`.
 
 It is never sent. Each call to `internal_listen` proves that the caller knows it, counts once, and only for that node. The answer proves that the node knows it, too. Clocks must be right, up to 5 minutes. Without TLS, whoever is between two machines can still read and change what they send.
 
@@ -39,7 +41,6 @@ Without a secret, a node with `internal_listen` doesn't start. `insecure_interna
 
 - **To change it:** set `secret` to the new one and `old_secret` to the one from before, in one part after the other. Both count. Remove `old_secret` once all have the new one.
 - **From a version without one:** data isn't repaired or restored while some parts have no secret. With `insecure_internal = true` beside the secret, for as long as that takes, it is.
-- **Port 7000** asks for no secret: without TLS, whoever reaches it can write chunks, and read those whose place and checksum they know. Keep users away from both ports.
 
 ## TLS
 
