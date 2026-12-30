@@ -90,8 +90,8 @@ fn options() -> NodeOptions {
     NodeOptions { id: NODE, zone: "a".into(), dir: "/ouroblob".into() }
 }
 
-/// Starts a process that has these disks. It ends with its session.
-async fn start(store: &MemoryStore, _disks: &[u32]) -> (MemoryMeta, Ctl<MemoryMeta>) {
+/// Starts a process. It ends with its session.
+async fn start(store: &MemoryStore) -> (MemoryMeta, Ctl<MemoryMeta>) {
     let meta = store.connect();
     let ctl = Ctl::start(meta.clone(), options()).await.expect("starts");
     (meta, ctl)
@@ -113,7 +113,7 @@ async fn test_new_disks_are_registered_opened_and_claimed() {
     let store = MemoryStore::new();
     plug(1).await;
     plug(2).await;
-    let (_, ctl) = start(&store, &[1, 2]).await;
+    let (_, ctl) = start(&store).await;
     assert_eq!(ids(&ctl), [1, 2]);
     assert_eq!(ctl.problems().len(), 0);
 
@@ -132,7 +132,7 @@ async fn test_a_disk_keeps_its_id_wherever_it_is() {
     let store = MemoryStore::new();
     plug(1).await;
     plug(2).await;
-    let (meta, ctl) = start(&store, &[1, 2]).await;
+    let (meta, ctl) = start(&store).await;
     let volume = ctl.shelves()[1].new_volume().await.expect("creates one").id();
     drop(ctl);
     meta.end_session();
@@ -141,7 +141,7 @@ async fn test_a_disk_keeps_its_id_wherever_it_is() {
     unplug(2).await;
     plug_as(1, 2).await;
     plug_as(2, 1).await;
-    let (_, ctl) = start(&store, &[1, 2]).await;
+    let (_, ctl) = start(&store).await;
     assert_eq!(ids(&ctl), [2, 1]);
     ctl.shelves()[0].open_volume(volume).await.expect("came with its disk");
 }
@@ -162,7 +162,7 @@ async fn test_a_registration_that_was_cut_off_is_finished() {
     let record = store.connect().register_shelf(shelf).await.expect("registers it");
     assert_eq!(record.state, ShelfState::Registered);
 
-    let (meta, ctl) = start(&store, &[1]).await;
+    let (meta, ctl) = start(&store).await;
     assert_eq!(ids(&ctl), [record.id.get()]);
     let record = meta.find_shelf(record.shelf.uuid).await.expect("reads it").expect("is there");
     assert_eq!(record.state, ShelfState::Active);
@@ -172,12 +172,12 @@ async fn test_a_registration_that_was_cut_off_is_finished() {
 async fn test_a_node_is_refused_until_the_last_process_has_ended() {
     let store = MemoryStore::new();
     plug(1).await;
-    let (last, ctl) = start(&store, &[1]).await;
+    let (last, ctl) = start(&store).await;
     drop(ctl);
     let error = Ctl::start(store.connect(), options()).await.expect_err("the id is taken");
     assert!(matches!(error, Error::Meta(ouroblob_meta::Error::NodeClaimed { .. })), "{error}");
     last.end_session();
-    assert_eq!(ids(&start(&store, &[1]).await.1), [1]);
+    assert_eq!(ids(&start(&store).await.1), [1]);
 }
 
 #[compio_sim::test]
@@ -185,7 +185,7 @@ async fn test_a_disk_that_is_missing_doesnt_stop_the_others() {
     let store = MemoryStore::new();
     create_directory(1).await;
     plug(2).await;
-    let (_, ctl) = start(&store, &[1, 2]).await;
+    let (_, ctl) = start(&store).await;
     assert_eq!(ids(&ctl), [1]);
     let (dir, error) = only_problem(&ctl);
     assert_eq!(dir, PathBuf::from("/ouroblob/disk1"));
@@ -206,7 +206,7 @@ async fn refused(store: &MemoryStore) -> Arc<Error> {
 async fn test_a_disk_that_another_node_has_is_refused() {
     let store = MemoryStore::new();
     plug(1).await;
-    let _first = start(&store, &[1]).await;
+    let _first = start(&store).await;
     let error = refused(&store).await;
     let Error::Meta(ouroblob_meta::Error::ShelfClaimed { node, .. }) = *error else { panic!("{error}") };
     assert_eq!(node, NODE);
@@ -217,7 +217,7 @@ async fn test_only_the_first_of_two_directories_on_one_disk_is_used() {
     let store = MemoryStore::new();
     plug_as(1, 7).await;
     plug_as(2, 7).await;
-    let (_, ctl) = start(&store, &[1, 2]).await;
+    let (_, ctl) = start(&store).await;
     assert_eq!(ids(&ctl), [1]);
     let (dir, error) = only_problem(&ctl);
     let Error::SameDisk { other, .. } = &*error else { panic!("{error}") };
@@ -240,7 +240,7 @@ async fn test_an_unknown_disk_is_left_alone_if_the_cluster_says_so() {
 async fn test_a_removed_disk_is_refused() {
     let store = MemoryStore::new();
     plug(1).await;
-    let (meta, _) = start(&store, &[1]).await;
+    let (meta, _) = start(&store).await;
     meta.end_session();
     meta.set_shelf_state(Uuid::from_u128(1), ShelfState::Active, ShelfState::Removed)
         .await
@@ -253,7 +253,7 @@ async fn test_a_removed_disk_is_refused() {
 async fn test_a_disk_that_lost_its_data_is_refused() {
     let store = MemoryStore::new();
     plug(1).await;
-    let (meta, _) = start(&store, &[1]).await;
+    let (meta, _) = start(&store).await;
     meta.end_session();
     wipe(1).await;
     let error = refused(&store).await;
@@ -265,7 +265,7 @@ async fn test_a_disk_with_data_of_another_cluster_is_refused() {
     let first = MemoryStore::new();
     plug(1).await;
     plug(2).await;
-    let (_, ctl) = start(&first, &[1, 2]).await;
+    let (_, ctl) = start(&first).await;
     for shelf in ctl.shelves() {
         shelf.new_volume().await.expect("creates one");
     }
@@ -297,7 +297,7 @@ async fn start_with_disks(disks: &[u32]) -> Ctl<MemoryMeta> {
     for number in disks {
         plug(*number).await;
     }
-    start(&MemoryStore::new(), disks).await.1
+    start(&MemoryStore::new()).await.1
 }
 
 #[compio_sim::test]
@@ -336,7 +336,7 @@ async fn test_a_volume_goes_where_the_others_leave_room_for_it() {
 async fn test_a_volume_needs_the_right_kind_of_disk() {
     plug(1).await;
     plug_disk(2, 2, "hdd").await;
-    let ctl = start(&MemoryStore::new(), &[1, 2]).await.1;
+    let ctl = start(&MemoryStore::new()).await.1;
     let mut reserved = Vec::new();
     assert_eq!(reserve(&ctl, &mut reserved, 3), [1, 1, 1]);
     assert_eq!(ctl.reserve(Disk::Hdd).expect("has one").shelf().info().id.get(), 2);
@@ -349,7 +349,7 @@ async fn test_a_disk_keeps_the_kind_it_was_registered_with() {
     // The last one says nothing that makes sense
     for kind in ["", "hdd", "tape"] {
         plug_disk(1, 1, kind).await;
-        let (meta, ctl) = start(&store, &[1]).await;
+        let (meta, ctl) = start(&store).await;
         assert_eq!(reserve(&ctl, &mut Vec::new(), 1), [1], "{kind:?}");
         assert_no_shelf(&ctl, Disk::Hdd);
         meta.end_session();
@@ -360,7 +360,7 @@ async fn test_a_disk_keeps_the_kind_it_was_registered_with() {
 async fn test_a_new_disk_is_refused_while_nobody_knows_its_kind() {
     let store = MemoryStore::new();
     plug_disk(1, 1, "tape").await;
-    let process = run_as_it_is(&store, &[1]).await;
+    let process = run_as_it_is(&store).await;
     let (_, error) = only_problem(&process.ctl);
     assert!(matches!(*error, Error::Shelf(ouroblob_shelf::Error::UnknownDisk { .. })), "{error}");
     sleep(SOON).await;
@@ -389,12 +389,12 @@ async fn test_no_volume_goes_to_a_disk_that_fails() {
 async fn test_no_volume_goes_to_a_shelf_that_is_being_emptied() {
     let store = MemoryStore::new();
     plug(1).await;
-    let (meta, _) = start(&store, &[1]).await;
+    let (meta, _) = start(&store).await;
     meta.set_shelf_state(Uuid::from_u128(1), ShelfState::Active, ShelfState::Draining)
         .await
         .expect("changes it");
     meta.end_session();
-    let (meta, ctl) = start(&store, &[1]).await;
+    let (meta, ctl) = start(&store).await;
     assert_eq!(ids(&ctl), [1]);
     assert_no_shelf(&ctl, Disk::Ssd);
     let record = meta.find_shelf(Uuid::from_u128(1)).await.expect("reads it").expect("is there");
@@ -412,12 +412,12 @@ async fn run(store: &MemoryStore, disks: &[u32]) -> Process {
     for number in disks {
         plug(*number).await;
     }
-    run_as_it_is(store, disks).await
+    run_as_it_is(store).await
 }
 
 /// Like [`run`], but some disks may be missing.
-async fn run_as_it_is(store: &MemoryStore, disks: &[u32]) -> Process {
-    let (meta, ctl) = start(store, disks).await;
+async fn run_as_it_is(store: &MemoryStore) -> Process {
+    let (meta, ctl) = start(store).await;
     let ctl = Rc::new(ctl);
     let task = compio::runtime::spawn({
         let ctl = ctl.clone();
@@ -498,7 +498,7 @@ async fn test_a_disk_is_used_as_soon_as_it_is_there() {
     let store = MemoryStore::new();
     create_directory(1).await;
     plug(2).await;
-    let process = run_as_it_is(&store, &[1, 2]).await;
+    let process = run_as_it_is(&store).await;
     sleep(SOON * 3).await;
     assert_eq!(ids(&process.ctl), [1]);
     plug(1).await;
@@ -583,7 +583,7 @@ async fn test_a_slow_disk_holds_up_neither_the_others_nor_the_claims() {
     create_directory(2).await;
     plug(3).await;
     // The second one is slow while it is tried again, the first one while it is measured
-    let process = run_as_it_is(&store, &[1, 2, 3]).await;
+    let process = run_as_it_is(&store).await;
     for dir in ["/ouroblob/disk1", "/ouroblob/disk2.uuid"] {
         simulated_disk().pause_at(1, Duration::from_secs(600), OpFilter::any().under(dir));
     }
@@ -606,7 +606,7 @@ async fn test_a_node_tells_how_much_room_it_has() {
     plug(1).await;
     create_directory(2).await;
     // The second one is missing, and nobody knows its kind
-    let process = run_as_it_is(&store, &[1, 2]).await;
+    let process = run_as_it_is(&store).await;
     sleep(Duration::from_millis(1)).await;
     let empty = 1 << 40;
     assert_reported(&store, 1, ShelfStatus::Online, empty);
