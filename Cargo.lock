@@ -2307,6 +2307,7 @@ dependencies = [
  "compio-dst",
  "compio-sim",
  "crc32c",
+ "fastrand",
  "futures-channel",
  "futures-util",
  "grpc-compio",

@@ -12,6 +12,7 @@ use bytes::Bytes;
 use compio::time::timeout;
 use futures_util::StreamExt;
 use futures_util::TryStreamExt;
+use futures_util::future::join_all;
 use futures_util::future::try_join_all;
 use futures_util::stream;
 use futures_util::stream::LocalBoxStream;
@@ -39,7 +40,6 @@ use crate::VolumeInfo;
 use crate::VolumeKey;
 use crate::VolumeKind;
 use crate::VolumeWriter;
-use crate::compactor::Rate;
 use crate::free::OVERHEAD;
 use crate::free::UsedChunk;
 use crate::repair::check_data;
@@ -126,7 +126,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Finds another node for each volume of a new group, which get about so many bytes, if
     /// there are enough with room. One whose disk has damaged a new volume isn't used for a
     /// while.
-    pub(crate) fn group_begin(&self, scheme: Scheme, limit: u64) -> Option<GroupWriter<'_, Watched<N>>> {
+    pub(crate) fn group_begin(&self, scheme: Scheme, limit: u64) -> Option<GroupWriter<'_, N>> {
         let mut distrusted = self.distrusted.borrow_mut();
         distrusted.retain(|_, at| at.elapsed() < DISTRUST);
         // A node that others can't reach takes no whole volumes
@@ -135,7 +135,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let nodes: Vec<_> = self.good_nodes().iter().filter(is_fit).cloned().collect();
         let mut places = Vec::new();
         while places.len() < scheme.volumes() {
-            places.push(node_pick(&nodes, &places, None, limit)?);
+            places.push(node_pick(&nodes, &places, None, limit, &self.nodes.rates)?);
         }
         let (data, written) = (Vec::new(), Vec::new());
         Some(GroupWriter { nodes: &self.nodes, scheme, places, limit, open: None, data, written })
@@ -146,7 +146,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// there, and nodes that have failed are not taken again for a while.
     pub(crate) async fn group_make(
         &self,
-        mut writer: GroupWriter<'_, Watched<N>>,
+        mut writer: GroupWriter<'_, N>,
         sources: &mut VecDeque<Source>,
     ) -> Result<bool, Error> {
         let mut done = Vec::<(Source, Moves)>::new();
@@ -190,7 +190,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
 
             if !moved.is_empty() {
-                let group = writer.finish(&self.rate).await?;
+                let group = writer.finish().await?;
                 // One with a hole would be worse than the copies
                 let check = |volume: &GroupVolume| {
                     self.nodes.volume_read(VolumeKey { shelf: volume.shelf, volume: volume.volume }, 0..1)
@@ -368,15 +368,14 @@ const CHUNK_MEMORY: usize = 400;
 
 /// Writes the volumes of a new group, each to another node. Until the catalog knows the
 /// group, nobody uses them, and they are deleted like all unused volumes.
-#[derive(Debug)]
 pub(crate) struct GroupWriter<'a, N: Nodes> {
-    nodes: &'a N,
+    nodes: &'a Watched<N>,
     scheme: Scheme,
     /// A node for each volume, in the order of their numbers.
     places: Vec<NodeId>,
     /// About how many bytes a volume with data gets.
     limit: u64,
-    open: Option<OpenVolume<N::Writer>>,
+    open: Option<OpenVolume<<Watched<N> as Nodes>::Writer>>,
     /// The volumes with data that are closed.
     data: Vec<GroupVolume>,
     /// What must be in them.
@@ -425,7 +424,7 @@ impl<N: Nodes> GroupWriter<'_, N> {
     }
 
     /// Writes what is missing of the group. It is there and on disk when this returns.
-    pub(crate) async fn finish(mut self, rate: &Rate) -> Result<GroupRecord, Error> {
+    pub(crate) async fn finish(mut self) -> Result<GroupRecord, Error> {
         self.volume_close().await?;
         // A small group may have volumes without chunks
         while self.data.len() < self.scheme.data() {
@@ -446,7 +445,7 @@ impl<N: Nodes> GroupWriter<'_, N> {
         let mut start = 0;
         while start < length {
             let end = length.min(start + PIECE);
-            rate.take((end - start) * self.data.len() as u64).await;
+            join_all(self.data.iter().map(|volume| self.nodes.take(volume.shelf, end - start))).await;
             let read = |volume: &GroupVolume| self.nodes.volume_read(key(volume), start..end);
             let data = try_join_all(self.data.iter().map(read)).await?;
             for (number, volume) in self.data.iter().enumerate() {

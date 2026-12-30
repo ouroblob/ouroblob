@@ -1,5 +1,6 @@
 //! Calls to nodes that don't take long. Nodes that fail are left alone for a while.
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -8,6 +9,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use bytes::Bytes;
+use compio::time::sleep;
 use compio::time::timeout;
 use futures_util::StreamExt;
 use futures_util::stream;
@@ -15,6 +17,7 @@ use futures_util::stream::LocalBoxStream;
 use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
+use ouroblob_types::Uuid;
 
 use crate::Error;
 use crate::ListedChunk;
@@ -33,6 +36,57 @@ const CHUNK: Duration = Duration::from_secs(30);
 /// on a volume after as long.
 const LONG: Duration = Duration::from_secs(55);
 
+/// Keeps what is read from each node, and written to it, below a number of bytes per second.
+#[derive(Debug)]
+pub(crate) struct Rates {
+    ordinary: u64,
+    repair: u64,
+    /// Whether to go as fast as repairs may.
+    pub(crate) is_repair: Cell<bool>,
+    /// When all that was taken so far has had its time.
+    done: RefCell<HashMap<NodeId, Instant>>,
+    rng: RefCell<fastrand::Rng>,
+}
+
+impl Rates {
+    pub(crate) fn new(ordinary: u64, repair: u64) -> Self {
+        let (is_repair, done) = Default::default();
+        let rng = RefCell::new(fastrand::Rng::with_seed(Uuid::new_v4().as_u128() as u64));
+        Self { ordinary: ordinary.max(1), repair: repair.max(1), is_repair, done, rng }
+    }
+
+    /// Chooses one of these nodes for new data. One with a higher number is more likely, in
+    /// proportion, but of two such choices it takes the node with less to do.
+    pub(crate) fn choose(&self, nodes: &[(NodeId, u64)]) -> Option<NodeId> {
+        let choose = || {
+            let sum = nodes.iter().map(|(_, weight)| weight).sum::<u64>();
+            let mut at = self.rng.borrow_mut().u64(0..sum.max(1));
+            nodes.iter().find(|(_, weight)| {
+                let is_here = at < *weight;
+                at = at.saturating_sub(*weight);
+                is_here
+            })
+        };
+        let done = self.done.borrow();
+        let wait = |node: NodeId| {
+            done.get(&node).map_or(Duration::ZERO, |done| done.saturating_duration_since(Instant::now()))
+        };
+        let (first, second) = (choose()?.0, choose()?.0);
+        Some(if wait(second) < wait(first) { second } else { first })
+    }
+
+    /// Returns how long to wait until as many bytes may be read or written, after those that
+    /// were taken before.
+    pub(crate) fn take(&self, node: NodeId, bytes: u64) -> Duration {
+        let now = Instant::now();
+        let mut done = self.done.borrow_mut();
+        let per_second = if self.is_repair.get() { self.repair } else { self.ordinary };
+        let start = done.get(&node).map_or(now, |done| now.max(*done));
+        done.insert(node, start + Duration::from_secs_f64(bytes as f64 / per_second as f64));
+        start - now
+    }
+}
+
 /// The nodes, of which those are left alone for a while that fail.
 ///
 /// Each call is on the heap: over the network it is a future of about 25 KiB, which would be
@@ -41,6 +95,7 @@ const LONG: Duration = Duration::from_secs(55);
 pub(crate) struct Watched<N> {
     nodes: Rc<N>,
     health: Rc<Health>,
+    pub(crate) rates: Rc<Rates>,
     view: Rc<RefCell<Rc<ClusterView>>>,
     /// Whether to ask also those that have failed a moment ago.
     is_patient: bool,
@@ -49,14 +104,23 @@ pub(crate) struct Watched<N> {
 impl<N> Clone for Watched<N> {
     fn clone(&self) -> Self {
         let (nodes, health, view) = (self.nodes.clone(), self.health.clone(), self.view.clone());
-        Self { nodes, health, view, is_patient: self.is_patient }
+        Self { nodes, health, rates: self.rates.clone(), view, is_patient: self.is_patient }
     }
 }
 
 impl<N> Watched<N> {
     /// Finds the node of a shelf in `view`.
-    pub(crate) fn new(nodes: N, view: Rc<RefCell<Rc<ClusterView>>>) -> Self {
-        Self { nodes: Rc::new(nodes), health: Rc::default(), view, is_patient: false }
+    pub(crate) fn new(nodes: N, view: Rc<RefCell<Rc<ClusterView>>>, rates: Rates) -> Self {
+        let (nodes, health) = (Rc::new(nodes), Rc::default());
+        Self { nodes, health, rates: Rc::new(rates), view, is_patient: false }
+    }
+
+    /// Waits until as many bytes may be read from a shelf.
+    pub(crate) async fn take(&self, shelf: ShelfId, bytes: u64) {
+        let wait = self.owner(shelf).map_or(Duration::ZERO, |node| self.rates.take(node, bytes));
+        if !wait.is_zero() {
+            sleep(wait).await;
+        }
     }
 
     /// Asks also nodes that have failed a moment ago, for what nobody else can tell.
@@ -162,6 +226,10 @@ impl<N: Nodes> Nodes for Watched<N> {
     }
 
     async fn chunk_write(&self, node: NodeId, owner: Bytes, data: Bytes) -> Result<Offset, Error> {
+        let wait = self.rates.take(node, data.len() as u64);
+        if !wait.is_zero() {
+            sleep(wait).await;
+        }
         let write = Box::pin(self.nodes.chunk_write(node, owner, data));
         self.call(Some(node), Purpose::Write, CHUNK, write).await
     }
@@ -178,7 +246,8 @@ impl<N: Nodes> Nodes for Watched<N> {
             // All that was written for the group is lost
             self.health.note(node, Purpose::Write, Outcome::Costly);
         }
-        Ok(WatchedWriter { writer: writer?, node, health: self.health.clone() })
+        let (health, rates) = (self.health.clone(), self.rates.clone());
+        Ok(WatchedWriter { writer: writer?, node, health, rates })
     }
 
     async fn volume_read(&self, volume: VolumeKey, range: Range<u64>) -> Result<Bytes, Error> {
@@ -187,12 +256,15 @@ impl<N: Nodes> Nodes for Watched<N> {
     }
 }
 
-/// Writes a volume to a node, which is left alone for a while if that fails.
+/// Writes a volume to a node, which is left alone for a while if that fails. It never waits,
+/// as the node gives up on a volume that gets nothing for a while. But whoever reads from the
+/// node next waits longer.
 #[derive(Debug)]
 pub(crate) struct WatchedWriter<W> {
     writer: W,
     node: NodeId,
     health: Rc<Health>,
+    rates: Rc<Rates>,
 }
 
 impl<W> WatchedWriter<W> {
@@ -214,11 +286,13 @@ impl<W: VolumeWriter> VolumeWriter for WatchedWriter<W> {
     }
 
     async fn chunk_write(&mut self, owner: Bytes, data: Bytes) -> Result<Offset, Error> {
+        self.rates.take(self.node, data.len() as u64);
         let written = in_time(LONG, Box::pin(self.writer.chunk_write(owner, data))).await;
         Self::note(&self.health, self.node, written)
     }
 
     async fn bytes_write(&mut self, data: Bytes) -> Result<(), Error> {
+        self.rates.take(self.node, data.len() as u64);
         let written = in_time(LONG, Box::pin(self.writer.bytes_write(data))).await;
         Self::note(&self.health, self.node, written)
     }

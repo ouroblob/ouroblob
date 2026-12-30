@@ -151,7 +151,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 let from = listed.offset;
                 let others: Vec<_> = chunk.offsets.iter().copied().filter(|offset| *offset != from).collect();
                 let nodes = (self.nodes_of(&others), self.view().shelves.get(&from.shelf).copied());
-                node_pick(&self.good_nodes(), &nodes.0, nodes.1, chunk.length).ok_or(Error::NoRoom)?;
+                node_pick(&self.good_nodes(), &nodes.0, nodes.1, chunk.length, &self.nodes.rates)
+                    .ok_or(Error::NoRoom)?;
 
                 let data = self.chunk_fetch(&chunk).await?;
                 let started = Stopwatch::start();
@@ -326,7 +327,7 @@ impl<C: Catalog, M, N: Nodes> Compactor<C, M, N> {
         let paced = self.nodes.chunk_list(volume).then(move |listed| async move {
             if let Ok(ListedChunk { length, owner, .. }) = &listed {
                 // The node leaves out most of a large one
-                self.rate.take((*length).min(READ_AHEAD) + owner.len() as u64).await;
+                self.nodes.take(volume.shelf, (*length).min(READ_AHEAD) + owner.len() as u64).await;
             }
             listed
         });

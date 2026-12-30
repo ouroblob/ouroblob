@@ -2,7 +2,6 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -17,6 +16,7 @@ use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 
 use crate::Compactor;
+use crate::watched::Rates;
 
 /// The nodes and shelves as they were at some time.
 #[derive(Clone, Debug, Default)]
@@ -113,22 +113,25 @@ pub(crate) fn free_bytes(node: &Node) -> u64 {
 
 /// Picks a node for `bytes` more, of what has copies on `used`, or nothing if none has
 /// room. It takes `preferred` if it can, and then a node in a zone with as few copies as
-/// possible, and there the one with the most room.
+/// possible. Of those, one with more room is more likely.
 pub(crate) fn node_pick(
     nodes: &[Node],
     used: &[NodeId],
     preferred: Option<NodeId>,
     bytes: u64,
+    rates: &Rates,
 ) -> Option<NodeId> {
     let in_zone =
         |zone: &str| nodes.iter().filter(|node| used.contains(&node.id) && node.record.zone == zone).count();
     let usable = nodes.iter().filter(|node| {
         !used.contains(&node.id) && !node.record.data_address.is_empty() && free_bytes(node) > RESERVE + bytes
     });
-    let rank = |node: &&Node| {
-        (Some(node.id) != preferred, in_zone(&node.record.zone), Reverse(free_bytes(node)), node.id)
-    };
-    usable.min_by_key(rank).map(|node| node.id)
+    let rank = |node: &Node| (Some(node.id) != preferred, in_zone(&node.record.zone));
+    let mut ranked: Vec<_> = usable.map(|node| (rank(node), node)).collect();
+    let best = ranked.iter().map(|(rank, _)| *rank).min()?;
+    ranked.retain(|(rank, _)| *rank == best);
+    let room = |node: &Node| (free_bytes(node) - RESERVE) >> 20;
+    rates.choose(&ranked.iter().map(|(_, node)| (node.id, room(node).max(1))).collect::<Vec<_>>())
 }
 
 #[cfg(test)]
