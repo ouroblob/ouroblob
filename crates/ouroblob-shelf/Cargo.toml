@@ -1,0 +1,19 @@
+[package]
+name = "ouroblob-shelf"
+description = "The shelf of ouroblob: a directory of volumes"
+readme = "README.md"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(not(compio_sim))'.dependencies]
+compio.workspace = true
+
+[target.'cfg(compio_sim)'.dependencies]
+compio-dst.workspace = true

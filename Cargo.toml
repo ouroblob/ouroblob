@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ouroblob-types"]
+members = ["crates/ouroblob-shelf", "crates/ouroblob-types"]
 
 [workspace.package]
 version = "0.0.1"
@@ -12,12 +12,19 @@ repository = "https://github.com/ouroblob/ouroblob"
 # Every dependency is declared here once, when a crate first uses it, and
 # members inherit it with `{ workspace = true }`.
 [workspace.dependencies]
+ouroblob-types = { path = "crates/ouroblob-types" }
+
+compio = { version = "0.19.2", default-features = false, features = ["runtime", "io-uring", "polling", "fs", "io"] }
+# Simulated builds (`--cfg compio_sim`) only: compio with the hooks that
+# compio-sim needs. It keeps the library name `compio`.
+compio-dst = { version = "=0.19.2-dst.5", default-features = false, features = ["runtime", "io-uring", "polling", "fs", "io"] }
 thiserror = "2"
 uuid = "1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(compio_sim)"] }
 
 [workspace.lints.clippy]
 dbg_macro = "warn"
