@@ -17,6 +17,7 @@ use ouroblob_proto::MAX_FRAME;
 use ouroblob_proto::MAX_MESSAGE;
 use ouroblob_proto::ouroblob_client::OuroblobClient;
 use ouroblob_proto::replica::replica_client::ReplicaClient;
+use ouroblob_trust::Trust;
 use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
@@ -50,7 +51,9 @@ pub(crate) struct Nodes<K> {
     is_from: Cell<Option<Stopwatch>>,
     connections: RefCell<BTreeMap<String, Connection>>,
     /// Those that are only used to restore chunks.
-    replicas: RefCell<BTreeMap<String, ReplicaClient<Channel>>>,
+    replicas: RefCell<BTreeMap<(NodeId, String), ReplicaClient<Channel>>>,
+    /// How it knows that they belong to the cluster, and they that it does.
+    trust: RefCell<Trust>,
     /// Those that have failed or were late a moment ago.
     failures: RefCell<BTreeMap<NodeId, Failure>>,
     rng: RefCell<fastrand::Rng>,
@@ -163,9 +166,16 @@ impl<K: Cluster> Nodes<K> {
             is_from: Cell::default(),
             connections: RefCell::default(),
             replicas: RefCell::default(),
+            trust: RefCell::default(),
             failures: RefCell::default(),
             rng: RefCell::new(fastrand::Rng::with_seed(seed)),
         }
+    }
+
+    /// Trusts the nodes that this trusts, instead of all.
+    pub(crate) fn set_trust(&self, trust: Trust) {
+        self.trust.replace(trust);
+        self.replicas.borrow_mut().clear();
     }
 
     /// Asks for the nodes again if that was a while ago. It goes on with those it knows
@@ -193,8 +203,9 @@ impl<K: Cluster> Nodes<K> {
         self.is_from.set(Some(began));
         let is_known = |address: &str| list.iter().any(|node| node.record.data_address == address);
         self.connections.borrow_mut().retain(|address, _| is_known(address));
-        let is_known = |address: &str| list.iter().any(|node| node.record.replica_address == address);
-        self.replicas.borrow_mut().retain(|address, _| is_known(address));
+        self.replicas.borrow_mut().retain(|(id, address), _| {
+            list.iter().any(|node| node.id == *id && node.record.replica_address == *address)
+        });
         self.list.replace(list);
         self.problem.take();
         self.listed.set(Some(Instant::now()));
@@ -284,11 +295,14 @@ impl<K: Cluster> Nodes<K> {
         let list = self.list.borrow();
         let address = &list.iter().find(|node| node.id == owner)?.record.replica_address;
         let mut replicas = self.replicas.borrow_mut();
-        if !replicas.contains_key(address) {
-            let client = ReplicaClient::new(channel(address)?).max_decoding_message_size(MAX_MESSAGE);
-            replicas.insert(address.clone(), client);
+        let key = (owner, address.clone());
+        if let Some(client) = replicas.get(&key) {
+            return Some(client.clone());
         }
-        replicas.get(address).cloned()
+        let channel = channel(address)?.interceptor(self.trust.borrow().caller(owner));
+        let client = ReplicaClient::new(channel).max_decoding_message_size(MAX_MESSAGE);
+        replicas.insert(key, client.clone());
+        Some(client)
     }
 
     /// Notes that a call to a node went wrong. The next one makes a new connection.

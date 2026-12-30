@@ -36,6 +36,7 @@ use ouroblob_proto::replica::chunk::Result as Found;
 use ouroblob_proto::replica::replica_client::ReplicaClient;
 use ouroblob_proto::replica::volume_write_request::Part;
 use ouroblob_proto::replica::volume_write_response::Part as Answer;
+use ouroblob_trust::Trust;
 use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
@@ -61,6 +62,11 @@ impl<K: Cluster> GrpcNodes<K> {
     /// Makes one that connects to a node when it is needed first.
     pub fn new(cluster: K) -> Self {
         Self { clients: NodeClients::new(cluster) }
+    }
+
+    /// Proves to the nodes that it belongs to the cluster, and has them prove it, too.
+    pub fn with_trust(self, trust: Trust) -> Self {
+        Self { clients: NodeClients { trust, ..self.clients } }
     }
 }
 
@@ -283,11 +289,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) struct NodeClients<K> {
     cluster: K,
     channels: RefCell<HashMap<String, Channel>>,
+    trust: Trust,
 }
 
 impl<K: Cluster> NodeClients<K> {
     pub(crate) fn new(cluster: K) -> Self {
-        Self { cluster, channels: RefCell::default() }
+        Self { cluster, channels: RefCell::default(), trust: Trust::default() }
     }
 
     /// Returns a client of what a node does for users.
@@ -304,6 +311,7 @@ impl<K: Cluster> NodeClients<K> {
     /// Returns a client of what a node does for others.
     pub(crate) async fn replica(&self, node: NodeId) -> Result<ReplicaClient<Channel>, Error> {
         let channel = self.channel(&self.record(node).await?.replica_address)?;
+        let channel = channel.interceptor(self.trust.caller(node));
         Ok(ReplicaClient::new(channel).max_decoding_message_size(MAX_MESSAGE))
     }
 

@@ -6,6 +6,7 @@ use ouroblob_catalog::NewUpload;
 use ouroblob_catalog::ObjectRecord;
 use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
+use ouroblob_trust::Trust;
 use ouroblob_types::Uuid;
 
 use crate::Bucket;
@@ -56,6 +57,13 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
     /// client has a default one for itself.
     pub fn with_buffers(self, buffers: BufferBudget) -> Self {
         Self { buffers, ..self }
+    }
+
+    /// Proves to the nodes that it belongs to the cluster, and has them prove it, too. That is
+    /// needed to restore what is lost. It counts for all clones.
+    pub fn with_trust(self, trust: Trust) -> Self {
+        self.nodes.set_trust(trust);
+        self
     }
 
     /// Creates a bucket.
