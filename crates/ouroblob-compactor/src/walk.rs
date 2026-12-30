@@ -13,12 +13,14 @@ use futures_util::StreamExt;
 use futures_util::TryStreamExt;
 use futures_util::future::select;
 use futures_util::stream;
+use ouroblob_catalog::BucketRecord;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Chunk;
 use ouroblob_catalog::ChunkOwner;
 use ouroblob_catalog::Contents;
 use ouroblob_catalog::Error as CatalogError;
 use ouroblob_catalog::Read;
+use ouroblob_catalog::WalkPage;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::CompactorStats;
 use ouroblob_meta::Error as MetaError;
@@ -137,7 +139,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
         }
 
-        for (bucket, record) in self.again.call(async || self.catalog.bucket_list().await).await? {
+        let buckets = self.all_buckets().await?;
+        if !buckets.damaged.is_empty() {
+            is_complete.set(false);
+        }
+        for (bucket, record) in buckets.found {
             let walk = Walk {
                 aim,
                 lost,
@@ -252,7 +258,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         // anything
         if aim != Aim::LastCopies && is_complete.get() {
             for (shelf, is_listed) in listed.shelves.into_inner() {
-                let is_grouped = self.survey.borrow().grouped.keys().any(|volume| volume.shelf == shelf);
+                let is_grouped = {
+                    let survey = self.survey.borrow();
+                    survey.has_unread_groups || survey.grouped.keys().any(|volume| volume.shelf == shelf)
+                };
                 let leaving = settled[&shelf];
                 // Its node may have written to it in the meantime
                 if is_listed || is_grouped || !self.is_settled(shelf, &leaving).await {
@@ -306,6 +315,25 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             // Nobody can read it
             None => volume.is_abandoned && leaving.since.elapsed() >= age,
         })
+    }
+
+    /// Returns all buckets that can be read. What is in the others is left alone.
+    pub(crate) async fn all_buckets(&self) -> Result<WalkPage<(String, BucketRecord)>, Error> {
+        let mut all = WalkPage { found: Vec::new(), damaged: Vec::new(), next: None };
+        loop {
+            let walk = async || self.catalog.bucket_walk(all.next.as_deref(), PAGE).await;
+            let page = self.again.call(walk).await?;
+            for error in &page.damaged {
+                self.note_problem();
+                tracing::error!(%error, "can't read a bucket, so nobody looks after its data");
+            }
+            all.found.extend(page.found);
+            all.damaged.extend(page.damaged);
+            all.next = page.next;
+            if all.next.is_none() {
+                return Ok(all);
+            }
+        }
     }
 
     /// Notes that a record can't be read. The others are still looked at.

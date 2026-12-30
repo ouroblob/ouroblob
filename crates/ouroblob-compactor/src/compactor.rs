@@ -157,15 +157,17 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
             // What has lost copies goes first, and again before each thing that takes a while
             self.step().await;
             self.free_all().await;
-            let scheme = self.scheme().await?;
-            let sources = self.groups_look(scheme.is_some()).await;
+            // What it says about groups may be unreadable, which is no reason to do nothing else
+            let scheme = self.scheme().await;
+            let sources = self.groups_look(matches!(scheme, Ok(Some(_)))).await;
             // What a group leaves that fails takes space until it is old
             let may_make = self.group_failed.get().is_none_or(|(at, wait)| at.elapsed() >= wait);
             let made = match scheme {
-                Some(scheme) if may_make => self.groups_make(scheme, sources).await,
-                Some(_) => Ok(()),
+                Ok(Some(scheme)) if may_make => self.groups_make(scheme, sources).await,
+                Ok(Some(_)) => Ok(()),
                 // There should be no groups any more
-                None => self.groups_scatter(sources).await,
+                Ok(None) => self.groups_scatter(sources).await,
+                Err(error) => Err(error),
             };
             if let Err(error) = made {
                 // Nodes of a newer version write what nobody here can check, and will go on so
