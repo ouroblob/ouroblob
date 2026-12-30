@@ -59,3 +59,14 @@ async fn test_a_process_that_lost_its_session_must_claim_again() {
     assert_eq!(claim, Claim::New);
     owner.node_report(node, NodeStats::default()).await.expect("has it again");
 }
+
+#[test]
+fn test_connecting_writes_the_defaults_of_the_config() {
+    let store = MemoryStore::new();
+    store.connect();
+    let key = AUTO_REGISTER_SHELVES.key();
+    assert_eq!(store.lock().value(&key), Some("true".as_bytes()));
+    store.lock().put(key.clone(), "false".into(), None);
+    store.connect();
+    assert_eq!(store.lock().value(&key), Some("false".as_bytes()));
+}

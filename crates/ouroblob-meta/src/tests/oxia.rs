@@ -85,6 +85,13 @@ meta_tests! {
 }
 
 #[compio::test]
+async fn test_connecting_writes_the_defaults_of_the_config() {
+    let cluster = OxiaCluster::connect().await;
+    let found = cluster.reader.get(&AUTO_REGISTER_SHELVES.key()).await.expect("reads it");
+    assert!(found.is_some());
+}
+
+#[compio::test]
 async fn test_an_address_where_nobody_listens_is_an_error_at_once() {
     // Not a free port that was just given back: another test may take it
     let started = Instant::now();
