@@ -35,6 +35,8 @@ use crate::Nodes;
 use crate::VolumeKey;
 use crate::VolumeList;
 use crate::free::PAUSE_EVERY;
+use crate::spread::MAX_MISPLACED;
+use crate::spread::Misplaced;
 use crate::survey::Known;
 use crate::view::Leaving;
 use crate::view::Presence;
@@ -72,6 +74,10 @@ struct Walk<'a> {
     /// How many could not be repaired, and how many records not be read.
     failed: &'a Cell<u64>,
     unread: &'a Cell<u64>,
+    /// How many have copies that should be in another zone.
+    misplaced: &'a Cell<u64>,
+    /// The zones that have nodes.
+    zones: &'a BTreeSet<String>,
     bucket: &'a str,
     /// How many copies its chunks should have.
     replicas: usize,
@@ -116,6 +122,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         }
         let (is_complete, short) = (Cell::new(true), Cell::new(0));
         let (failed, unread) = (Cell::new(0), Cell::new(0));
+        let misplaced = Cell::new(0);
+        let zones = self.view().nodes.iter().map(|node| node.record.zone.clone()).collect();
+        if aim == Aim::All {
+            self.misplaced.take();
+        }
 
         // Notes the chunks of all parts. A list of uploads leaves out those that somebody has
         // begun to complete, and may go on with
@@ -152,6 +163,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 short: &short,
                 failed: &failed,
                 unread: &unread,
+                misplaced: &misplaced,
+                zones: &zones,
                 bucket: &bucket,
                 replicas: record.replicas as usize,
             };
@@ -253,6 +266,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             if let Err(error) = self.cluster.compactor_report(stats).await {
                 tracing::debug!(%error, "can't tell how the copies are");
             }
+        }
+        if misplaced.get() > 0 {
+            let chunks = misplaced.get();
+            tracing::info!(chunks, "some chunks have too many copies in one zone, and move slowly");
         }
         // Notes what was found out about damaged volumes. A record that can't be read may list
         // anything
@@ -393,6 +410,21 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             if self.copies_left(chunk, written_ms) >= walk.replicas
                 && chunk.offsets.len() == self.copies_left(chunk, written_ms)
             {
+                // All are there. But some may be in a zone with two more than another one has
+                let view = self.view();
+                let in_zone = |zone: &str| {
+                    chunk.offsets.iter().filter(|offset| view.zones.get(offset.shelf) == Some(zone)).count()
+                };
+                let crowded =
+                    chunk.offsets.iter().filter_map(|offset| view.zones.get(offset.shelf)).map(in_zone);
+                let most = crowded.max().unwrap_or_default();
+                if walk.aim == Aim::All && walk.zones.iter().any(|zone| in_zone(zone) + 2 <= most) {
+                    walk.misplaced.set(walk.misplaced.get() + 1);
+                    let mut misplaced = self.misplaced.borrow_mut();
+                    if misplaced.len() < MAX_MISPLACED {
+                        misplaced.push(Misplaced { owner: owner.clone(), chunk: chunk.clone(), written_ms });
+                    }
+                }
                 return;
             }
             let _slot = self.chunk_slots.take().await;

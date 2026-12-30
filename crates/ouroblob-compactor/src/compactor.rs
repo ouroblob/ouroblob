@@ -32,6 +32,7 @@ use crate::VolumeKey;
 use crate::groups::MAX_WAIT;
 use crate::groups::Troubles;
 use crate::repair::Mended;
+use crate::spread::Misplaced;
 use crate::survey::KnownVolumes;
 use crate::survey::Survey;
 use crate::view::ClusterView;
@@ -88,6 +89,8 @@ pub struct Compactor<C, M, N> {
     pub(crate) group_slots: Slots,
     /// Only one looks for what goes first, and all others wait until that is done.
     pub(crate) stepping: Mutex<()>,
+    /// The chunks whose copies should be in other zones, as the last look at all has found them.
+    pub(crate) misplaced: RefCell<Vec<Misplaced>>,
     /// What was done in this round, and since it has started.
     numbers: Cell<Numbers>,
     totals: Cell<Numbers>,
@@ -134,6 +137,7 @@ impl<C, M, N> Compactor<C, M, N> {
             chunk_slots: Slots::new(options.max_memory / 4 / CHUNK_MEMORY),
             group_slots: Slots::new(options.max_memory / 4 * 3 / GROUP_MEMORY),
             stepping: Mutex::default(),
+            misplaced: RefCell::default(),
             numbers: Cell::default(),
             totals: Cell::default(),
             found: Cell::default(),
@@ -179,6 +183,7 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
             }
             // What fills no group stays as copies
             self.empty_all().await;
+            self.copies_spread().await;
             self.check_all().await;
             Ok::<_, Error>(())
         };
