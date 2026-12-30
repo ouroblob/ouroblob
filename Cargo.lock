@@ -2226,9 +2226,12 @@ version = "0.0.1"
 dependencies = [
  "bytes",
  "compio",
+ "cyper-core",
+ "futures-channel",
  "futures-util",
  "hyper",
  "thiserror 2.0.27",
+ "tracing",
 ]
 
 [[package]]

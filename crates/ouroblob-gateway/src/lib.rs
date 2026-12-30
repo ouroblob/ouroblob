@@ -8,8 +8,9 @@ mod memory;
 mod object;
 mod options;
 mod store;
-#[allow(dead_code, reason = "the server that uses it is still to come")]
 mod stream;
+#[allow(dead_code, reason = "the server that uses it is still to come")]
+mod worker;
 
 pub use error::Error;
 pub use memory::MemoryObjectReader;
