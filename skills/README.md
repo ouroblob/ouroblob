@@ -13,6 +13,7 @@ Each skill is a folder with a `SKILL.md`: a short guide for one task, readable h
 | [compactor](compactor/SKILL.md) | Free the space of deleted objects, and repair lost data |
 | [metrics](metrics/SKILL.md) | See how a cluster is, and what to alert on |
 | [upgrading](upgrading/SKILL.md) | Bring a cluster to a newer version while it works |
+| [daily-check](daily-check/SKILL.md) | See whether all copies are there, and what was repaired |
 
 ## Work on it
 

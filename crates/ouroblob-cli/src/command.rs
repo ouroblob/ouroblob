@@ -8,6 +8,7 @@ use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 
 use crate::banner;
+use crate::check;
 use crate::compactor;
 use crate::compactor_config::CompactorConfig;
 use crate::config::Config;
@@ -37,6 +38,9 @@ Usage:
                                       way back. Stop everything older first: this sees
                                       nodes and the compactor that works, but no
                                       gateways, other compactors and programs with the SDK
+  ouroblob check <config file>        Tell what the last daily check has found on each
+                                      shelf. It fails if copies are bad and not replaced
+                                      yet. It reads only `[oxia]` of any config file
   ouroblob --help                     Print this help
   ouroblob --version                  Print the version
 
@@ -61,6 +65,7 @@ pub(crate) enum Command {
     Shelves { config: PathBuf, task: Task },
     Status { config: PathBuf, is_json: bool },
     FinishUpgrade { config: PathBuf },
+    Check { config: PathBuf },
 }
 
 impl Command {
@@ -100,6 +105,7 @@ impl Command {
                 };
                 Ok(Self::Shelves { config: config.into(), task })
             }
+            [check, config] if check == "check" => Ok(Self::Check { config: config.into() }),
             _ => Err(Error::Arguments),
         }
     }
@@ -141,6 +147,12 @@ impl Command {
             Self::FinishUpgrade { config } => {
                 logs::init()?;
                 print(&upgrade::finish(&runtime()?, &config)?)
+            }
+            Self::Check { config } => {
+                logs::init()?;
+                let (told, is_bad) = check::run(&runtime()?, &config)?;
+                print(&told)?;
+                if is_bad { Err(Error::BadCopies) } else { Ok(()) }
             }
         }
     }
