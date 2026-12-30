@@ -21,6 +21,7 @@ mod new_chunk;
 mod new_file;
 mod parity_writer;
 mod piece_writer;
+mod raw_volume;
 mod shelf;
 mod shelf_meta;
 mod shelf_uuid;
@@ -38,6 +39,7 @@ pub use error::Error;
 #[cfg(not(compio_sim))]
 pub use file_system::FileSystem;
 pub use parity_writer::ParityWriter;
+pub use raw_volume::RawVolume;
 pub use shelf::Load;
 pub use shelf::Reservation;
 pub use shelf::Shelf;

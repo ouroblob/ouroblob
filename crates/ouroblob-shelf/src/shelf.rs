@@ -9,6 +9,7 @@ use std::time::Duration;
 use compio::fs::File;
 use compio::fs::OpenOptions;
 use ouroblob_types::Disk;
+use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
@@ -16,6 +17,7 @@ use ouroblob_types::VolumeId;
 use crate::clock::ms_since_1970;
 use crate::clock::now_ms;
 use crate::data_writer::DataWriter;
+use crate::direct;
 use crate::directory::Directory;
 use crate::error::Error;
 use crate::health::Health;
@@ -24,6 +26,7 @@ use crate::lock::LOCK;
 use crate::lock::Lock;
 use crate::new_file::NewFile;
 use crate::parity_writer::ParityWriter;
+use crate::raw_volume::RawVolume;
 use crate::shelf_meta::ShelfMeta;
 use crate::shelf_uuid;
 use crate::shelf_uuid::NEW_UUID;
@@ -416,6 +419,22 @@ impl Shelf {
         let info = &self.0.info;
         let (file, path) = self.open_file(id).await?;
         Volume::open(file, path, info.id, info.uuid, id).await
+    }
+
+    /// Opens a volume to read its bytes as they are, past the page cache of the system.
+    ///
+    /// # Errors
+    ///
+    /// When the shelf has no such volume, it may still be written to, or it can't be read.
+    pub async fn volume_open_raw(&self, id: VolumeId) -> Result<RawVolume, Error> {
+        let (cached, path) = self.open_file(id).await?;
+        let (len, footer) = Volume::inspect(&cached, self.0.info.uuid, id).await.map_err(Error::io(&path))?;
+        if footer.is_none() && self.is_new(id) {
+            return Err(Error::NotClosed { dir: self.0.dir.path().into(), id });
+        }
+        let file = direct::open(&self.0.volumes, &volume_name(id), OpenOptions::new().read(true)).await?;
+        let start = Offset { shelf: self.0.info.id, volume: id, position: 0 };
+        RawVolume::open(file, &cached, path, start, len, footer).await
     }
 
     /// Returns the ids of all volumes, sorted, without those in the trash. This is quicker
