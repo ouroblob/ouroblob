@@ -39,6 +39,7 @@ fn test_wrong_configs() {
         ("max_used = 1.1", "from 0 to 1"),
         ("max_used = nan", "from 0 to 1"),
         ("max_rate = 0", "nonzero"),
+        ("cluster.secret = \"short\"", "32 characters or more"),
         ("max_age = \"1d\"", "unknown field"),
     ] {
         let error = read(text).expect_err(text);

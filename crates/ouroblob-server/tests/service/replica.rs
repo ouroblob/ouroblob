@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Duration;
 
@@ -29,6 +30,10 @@ use ouroblob_proto::replica::chunk::Result as Found;
 use ouroblob_proto::replica::replica_client::ReplicaClient;
 use ouroblob_proto::replica::volume_write_request::Part;
 use ouroblob_proto::replica::volume_write_response::Part as Answer;
+use ouroblob_server::Server;
+use ouroblob_server::ServerOptions;
+use ouroblob_trust::Trust;
+use ouroblob_types::NodeId;
 
 use crate::node::Node;
 
@@ -290,4 +295,29 @@ async fn test_what_a_newer_version_has_written_is_told_from_damage() {
     assert_eq!((listed.kind(), listed.closed, listed.abandoned), (VolumeKind::Unset, true, false));
     assert_eq!(chunks(&client, id).await.expect_err("nobody knows it").code(), Code::Unimplemented);
     node.stop().await;
+}
+
+#[compio::test]
+async fn test_only_those_who_know_the_secret_are_served() {
+    let Some(node) = Node::start(1).await else { return };
+    let request = VolumeListRequest { shelf: node.ctl.shelves()[0].info().id.get() };
+    node.replica_client().await.volume_list(request).await.expect("it knows the secret");
+    let refused = node.stranger().await.volume_list(request).await.expect_err("it doesn't");
+    assert_eq!(refused.code(), Code::Unauthenticated);
+    node.stop().await;
+}
+
+#[compio::test]
+async fn test_without_a_secret_nobody_is_served() {
+    let any = "127.0.0.1:0".parse().expect("an address");
+    let options = ServerOptions {
+        listen: any,
+        slots: NonZeroUsize::MIN,
+        internal_listen: Some(any),
+        sync: false,
+        max_waiting: 64 << 20,
+    };
+    let error =
+        Server::start(options, NodeId::new(1), Trust::default()).await.expect_err("anyone could call it");
+    assert!(matches!(error, ouroblob_server::Error::NoSecret), "{error}");
 }
