@@ -22,6 +22,7 @@ ouroblob-catalog.workspace = true
 ouroblob-compactor.workspace = true
 ouroblob-gateway.workspace = true
 ouroblob-meta.workspace = true
+ouroblob-metrics.workspace = true
 ouroblob-node.workspace = true
 ouroblob-sdk.workspace = true
 ouroblob-server.workspace = true

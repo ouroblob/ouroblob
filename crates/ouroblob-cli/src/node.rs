@@ -1,4 +1,5 @@
 use std::pin::pin;
+use std::rc::Rc;
 use std::time::Duration;
 
 use compio::runtime::Runtime;
@@ -7,6 +8,7 @@ use futures_util::future::select;
 use ouroblob_meta::Meta;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
+use ouroblob_metrics::Page;
 use ouroblob_node::Ctl;
 use ouroblob_node::NodeOptions;
 use ouroblob_server::Server;
@@ -15,6 +17,7 @@ use ouroblob_server::ServerOptions;
 use crate::config::Config;
 use crate::error::Error;
 use crate::logs;
+use crate::metrics::Shown;
 use crate::stop::stop_signal;
 use crate::wait::unless_stopped;
 use crate::wait::until_free;
@@ -29,13 +32,16 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// Runs a node until a signal stops it. An error is why it can't go on.
 pub(crate) fn run(config: &Config) -> Result<(), Error> {
     let runtime = Runtime::new().map_err(Error::Runtime)?;
-    runtime.block_on(logs::write_while(run_node(config.oxia(), config.node(), config.server())))
+    let shown = Shown::new();
+    let node = run_node(config.oxia(), config.node(), config.server(), &shown);
+    runtime.block_on(logs::write_while(shown.serve_while(config.metrics(), node)))
 }
 
 async fn run_node(
     oxia: OxiaOptions,
     options: NodeOptions,
     listener: Option<ServerOptions>,
+    shown: &Shown,
 ) -> Result<(), Error> {
     let mut stop = pin!(stop_signal());
     let claimed_for = oxia.session_timeout + SESSION_GRACE;
@@ -44,7 +50,7 @@ async fn run_node(
     // Always with the same connection, as one attempt may leave claims to the next
     let start = until_possible(claimed_for, async || Ctl::start(meta.clone(), options.clone()).await);
     let ctl = match unless_stopped(stop.as_mut(), start).await {
-        Ok(Some(ctl)) => ctl,
+        Ok(Some(ctl)) => Rc::new(ctl),
         stopped => {
             give_up_claims(&meta).await;
             return stopped.map(drop);
@@ -60,6 +66,12 @@ async fn run_node(
             server = Some(Server::start(listener).await?);
             tracing::info!(address = options.data_address, slots = listener.slots, "serves its users");
         }
+        let (of_page, of_ready) = (ctl.clone(), ctl.clone());
+        let write = move |page: &mut Page| {
+            of_page.metrics(page);
+            ouroblob_server::metrics(page);
+        };
+        shown.set(write, move || of_ready.ready());
         tracing::info!(node = %options.id, "the node runs");
         let Some(server) = &mut server else { return Err::<(), Error>(ctl.run().await.into()) };
         match select(pin!(ctl.run()), pin!(server.run(&ctl))).await {
@@ -68,6 +80,7 @@ async fn run_node(
         }
     };
     let result = unless_stopped(stop, run).await;
+    shown.stop();
     if let Some(server) = server
         && let Err(error) = server.stop(&ctl).await
     {

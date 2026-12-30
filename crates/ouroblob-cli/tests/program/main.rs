@@ -6,6 +6,7 @@ mod arguments;
 mod client;
 mod compactor;
 mod gateway;
+mod metrics;
 mod node;
 mod oxia;
 mod process;

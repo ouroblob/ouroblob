@@ -13,6 +13,7 @@ use serde::Deserialize;
 use crate::config_file;
 use crate::config_file::Oxia;
 use crate::error::Error;
+use crate::metrics::Metrics;
 
 /// The config file of a gateway.
 #[derive(Debug, Deserialize)]
@@ -23,6 +24,8 @@ pub(crate) struct GatewayConfig {
     zone: String,
     oxia: Oxia,
     gateway: Gateway,
+    /// Where to ask how it is, if anyone may.
+    metrics: Option<Metrics>,
 }
 
 /// How users reach the gateway.
@@ -57,6 +60,10 @@ impl std::fmt::Debug for Key {
 impl GatewayConfig {
     pub(crate) fn read(path: &Path) -> Result<Self, Error> {
         config_file::read(path, |config: &Self| config.gateway.check())
+    }
+
+    pub(crate) fn metrics(&self) -> Option<Metrics> {
+        self.metrics
     }
 
     /// How to reach the cluster state.

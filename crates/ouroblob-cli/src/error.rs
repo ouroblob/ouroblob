@@ -1,4 +1,5 @@
 use std::io;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use tracing_subscriber::filter::ParseError;
@@ -45,6 +46,9 @@ pub(crate) enum Error {
     /// Something can't be done with a shelf.
     #[error("{0}")]
     Shelf(String),
+    /// Nobody can ask how the program is.
+    #[error("can't listen at {address} for the metrics: {source}")]
+    Metrics { address: SocketAddr, source: io::Error },
     /// The output can't be written.
     #[error("can't write the output: {0}")]
     Output(#[source] io::Error),

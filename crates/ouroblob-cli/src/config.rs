@@ -16,6 +16,7 @@ use serde::Deserialize;
 use crate::config_file;
 use crate::config_file::Oxia;
 use crate::error::Error;
+use crate::metrics::Metrics;
 
 /// The most memory for chunks that wait for the disks. A slow one needs 8 seconds for it.
 const MAX_WAITING: u64 = 1 << 30;
@@ -38,6 +39,8 @@ pub(crate) struct Config {
     allow_unmounted: bool,
     /// Without it, the node only takes care of its disks.
     server: Option<Listener>,
+    /// Where to ask how it is, if anyone may.
+    metrics: Option<Metrics>,
 }
 
 /// How users reach the node.
@@ -105,6 +108,10 @@ impl Config {
             }
             _ => Ok(()),
         }
+    }
+
+    pub(crate) fn metrics(&self) -> Option<Metrics> {
+        self.metrics
     }
 
     /// How to reach the cluster state.
