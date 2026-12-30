@@ -1,3 +1,6 @@
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -6,6 +9,7 @@ use ::oxia::GetResult;
 use ::oxia::OxiaClient;
 use ::oxia::OxiaError;
 use compio::net::TcpStream;
+use futures_util::future::join_all;
 use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
@@ -66,6 +70,8 @@ pub struct OxiaMeta {
     /// new for each connection, so it tells our own claims from others.
     identity: String,
     session_timeout: Duration,
+    /// The keys that this process may have claimed. Some can be lost since.
+    claims: Rc<RefCell<BTreeSet<String>>>,
 }
 
 impl OxiaMeta {
@@ -85,7 +91,8 @@ impl OxiaMeta {
             .build()
             .await
             .map_err(store)?;
-        Ok(Self { client, identity, session_timeout: options.session_timeout })
+        let claims = Rc::default();
+        Ok(Self { client, identity, session_timeout: options.session_timeout, claims })
     }
 
     async fn get(&self, key: &str) -> Result<Option<GetResult>, Error> {
@@ -143,6 +150,8 @@ impl OxiaMeta {
                 // If ours is there later, then it is from the write below
                 None => claim = Claim::New,
             }
+            // First, since it may be written even if we never get to know
+            self.claims.borrow_mut().insert(key.to_owned());
             let put = self.client.put(key, value.clone()).ephemeral().expected_record_not_exists();
             match put.await {
                 Ok(_) => return Ok(Ok(claim)),
@@ -175,6 +184,38 @@ impl OxiaMeta {
             Err(OxiaError::SessionExpired) => Err(Error::NotClaimed { key: claim }),
             Err(error) => Err(store(error)),
         }
+    }
+
+    /// Deletes all claims of this process, and their stats. One that fails
+    /// doesn't keep the others.
+    async fn release_all(&self) -> Result<(), Error> {
+        let claims: Vec<_> = self.claims.borrow().iter().cloned().collect();
+        join_all(claims.iter().map(|claim| self.release(claim))).await.into_iter().collect()
+    }
+
+    async fn release(&self, claim: &str) -> Result<(), Error> {
+        // The stats first, so that there are none without a claim
+        self.delete_ours(&key::stats(claim), claim).await?;
+        self.delete_ours(claim, claim).await?;
+        self.claims.borrow_mut().remove(claim);
+        Ok(())
+    }
+
+    /// Deletes a record on the shard of the key `beside`, unless it is gone or
+    /// another process has written it.
+    async fn delete_ours(&self, key: &str, beside: &str) -> Result<(), Error> {
+        while let Some(record) = self.get_beside(key, beside).await?
+            && self.is_ours(&record)
+        {
+            let delete = self.client.delete(key).partition_key(beside);
+            match delete.expected_version_id(record.version.version_id).await {
+                Ok(()) | Err(OxiaError::KeyNotFound) => break,
+                // It has changed since, so it may not be ours any more
+                Err(OxiaError::UnexpectedVersionId) => {}
+                Err(error) => return Err(store(error)),
+            }
+        }
+        Ok(())
     }
 }
 
@@ -278,7 +319,12 @@ impl Meta for OxiaMeta {
     }
 
     async fn close(&self) -> Result<(), Error> {
-        self.client.close().await.map_err(store)
+        // The client only logs it when it can't end a session, and then the claims
+        // would stay
+        let released = self.release_all().await;
+        // Even then, since it would keep them alive
+        let closed = self.client.close().await.map_err(store);
+        released.and(closed)
     }
 }
 

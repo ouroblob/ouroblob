@@ -1033,6 +1033,7 @@ dependencies = [
  "compio",
  "compio-dst",
  "compio-sim",
+ "futures-util",
  "ouroblob-types",
  "oxia-client",
  "prost",
