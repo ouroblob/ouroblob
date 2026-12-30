@@ -4,8 +4,10 @@ use std::os::unix::fs::FileExt;
 use super::*;
 use crate::chunk::BLOCK;
 use crate::chunk::MAX_DATA;
+use crate::chunk::MAX_OWNER;
 use crate::chunk::chunk_size;
 use crate::format::PAGE;
+use crate::format::u16_at;
 use crate::volume_footer::VolumeFooter;
 
 const SHELF: ShelfId = ShelfId::new(1);
@@ -44,9 +46,29 @@ fn data(len: usize) -> Bytes {
     (0..len).map(|at| (at % 251 + at / BLOCK) as u8).collect()
 }
 
+fn at(position: u64) -> Offset {
+    Offset { shelf: SHELF, volume: ID, position }
+}
+
 async fn write(volume: &Volume, data: &Bytes) -> Offset {
     let crc = crc32c::crc32c(data);
     volume.write(Bytes::from_static(b"owner"), data.clone(), crc).await.expect("writes it")
+}
+
+/// Writes all at the same time, in a task each.
+async fn write_together(volume: &Rc<Volume>, all: &[Bytes]) -> Vec<Offset> {
+    let tasks: Vec<_> = all
+        .iter()
+        .map(|data| {
+            let (volume, data) = (volume.clone(), data.clone());
+            compio::runtime::spawn(async move { write(&volume, &data).await })
+        })
+        .collect();
+    let mut offsets = Vec::new();
+    for task in tasks {
+        offsets.push(task.await.expect("doesn't panic"));
+    }
+    offsets
 }
 
 fn take(volume: Rc<Volume>) -> Volume {
@@ -172,4 +194,80 @@ async fn test_a_range_ignores_damage_elsewhere() {
         assert!(matches!(error, Error::Damaged { .. }), "{error}");
     }
     assert!(matches!(volume.read(offset).await, Err(Error::Damaged { .. })));
+}
+
+#[compio::test]
+async fn test_writes_at_the_same_time_share_a_batch() {
+    let (fixture, volume) = Fixture::new().await;
+    let all: Vec<_> = (0..50).map(|n| data(n * 100)).collect();
+    let mut batches = vec![write_together(&volume, &all).await];
+    batches.push(write_together(&volume, &all).await);
+
+    let bytes = fixture.bytes();
+    assert!(bytes.len().is_multiple_of(PAGE));
+    let mut end = PAGE as u64;
+    for offsets in batches {
+        let mut position = end.next_multiple_of(PAGE as u64);
+        for (index, (offset, data)) in offsets.iter().zip(&all).enumerate() {
+            assert_eq!(offset.position, position, "there is no space between chunks");
+            assert_eq!(u16_at(&bytes, position as usize + 4) == 1, index == 0, "flag of chunk {index}");
+            assert_eq!(volume.read(*offset).await.expect("reads it"), data);
+            position += chunk_size(data.len(), 5) as u64;
+        }
+        end = position;
+    }
+}
+
+#[compio::test]
+async fn test_large_writes_at_the_same_time() {
+    let (_fixture, volume) = Fixture::new().await;
+    let all = vec![data(MAX_DATA); 5];
+    let offsets = write_together(&volume, &all).await;
+    // Two fill a batch
+    assert_eq!(offsets.iter().filter(|offset| offset.position.is_multiple_of(4096)).count(), 3);
+    for offset in offsets {
+        assert_eq!(volume.read(offset).await.expect("reads it"), all[0]);
+    }
+}
+
+#[compio::test]
+async fn test_wrong_arguments_are_refused() {
+    let (fixture, volume) = Fixture::new().await;
+    let longest_owner = Bytes::from(vec![1; MAX_OWNER]);
+    for (owner, data, crc) in [
+        (Bytes::from(vec![1; MAX_OWNER + 1]), Bytes::new(), 0),
+        (Bytes::new(), data(MAX_DATA + 1), crc32c::crc32c(&data(MAX_DATA + 1))),
+        (Bytes::new(), data(BLOCK + 1), crc32c::crc32c(&data(BLOCK + 1)) ^ 1),
+        (Bytes::new(), Bytes::new(), 1),
+    ] {
+        let error = volume.write(owner, data, crc).await.expect_err("is wrong");
+        assert!(matches!(error, Error::InvalidArgument { .. }), "{error}");
+    }
+    assert_eq!(fixture.bytes().len(), PAGE, "nothing was written");
+    let offset = volume.write(longest_owner, data(1), crc32c::crc32c(&data(1))).await.expect("still works");
+    assert_eq!(volume.read(offset).await.expect("reads it"), data(1));
+
+    for other in [Offset { shelf: ShelfId::new(2), ..offset }, Offset { volume: VolumeId::new(4), ..offset }]
+    {
+        let error = volume.read(other).await.expect_err("is elsewhere");
+        assert!(matches!(error, Error::InvalidArgument { .. }), "{error}");
+    }
+}
+
+#[compio::test]
+async fn test_an_offset_without_a_chunk() {
+    let (fixture, volume) = Fixture::new().await;
+    let offset = write(&volume, &data(5120)).await;
+    let end = volume.len();
+    take(volume).close().await.expect("closes it");
+    let reader = fixture.open().await;
+    for position in (0..end + 2 * PAGE as u64).chain([1 << 40, i64::MAX as u64, u64::MAX - 7, u64::MAX]) {
+        if position == offset.position {
+            continue;
+        }
+        for result in [reader.read(at(position)).await, reader.read_range(at(position), 0..0).await] {
+            let error = result.expect_err("no chunk starts there");
+            assert!(matches!(error, Error::NoChunk { .. }), "at {position}: {error}");
+        }
+    }
 }
