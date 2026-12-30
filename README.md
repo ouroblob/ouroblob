@@ -124,7 +124,7 @@ There can be many gateways, as they keep nothing themselves. They have no TLS, s
 
 ## Free the space of deleted objects
 
-Deleting an object leaves its data on the disks. A compactor frees that space, makes copies that are missing, and puts old data into groups: four volumes with data and two with parity, each on another node, from which any two lost ones are restored. That takes half as much space as three copies. With fewer than six nodes, there are only copies.
+Deleting an object leaves its data on the disks. A compactor frees that space, makes copies that are missing, and puts old data into groups: four volumes with data and two with parity, each on another node, from which any two lost ones are restored. That takes half as much space as three copies. With fewer than six nodes, there are only copies. A bucket with four or more copies loses some protection: in a group its data survives the loss of two disks, and not of three or more.
 
 ```sh
 cat > compactor.toml <<EOF
