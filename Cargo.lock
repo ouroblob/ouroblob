@@ -2313,7 +2313,9 @@ name = "ouroblob-server"
 version = "0.0.1"
 dependencies = [
  "bytes",
+ "compio",
  "crc32c",
+ "futures-channel",
  "futures-util",
  "grpc-compio",
  "lru",
@@ -2322,6 +2324,7 @@ dependencies = [
  "ouroblob-proto",
  "ouroblob-shelf",
  "ouroblob-types",
+ "tempfile",
  "thiserror 2.0.27",
 ]
 

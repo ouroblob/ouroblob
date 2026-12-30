@@ -23,3 +23,10 @@ ouroblob-proto.workspace = true
 ouroblob-shelf.workspace = true
 ouroblob-types.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+futures-channel.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(not(compio_sim))'.dev-dependencies]
+compio = { workspace = true, features = ["macros", "time"] }

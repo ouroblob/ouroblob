@@ -1,0 +1,70 @@
+use std::pin::pin;
+use std::rc::Rc;
+
+use compio::runtime::JoinHandle;
+use futures_channel::oneshot;
+use futures_util::future::select;
+use grpc_compio::client::Channel;
+use ouroblob_meta::MemoryMeta;
+use ouroblob_meta::MemoryStore;
+use ouroblob_node::Ctl;
+use ouroblob_node::NodeOptions;
+use ouroblob_proto::ouroblob_client::OuroblobClient;
+use ouroblob_server::Server;
+use ouroblob_server::ServerOptions;
+use ouroblob_types::NodeId;
+use tempfile::TempDir;
+
+/// A node with one shelf, in this process.
+pub struct Node {
+    pub ctl: Rc<Ctl<MemoryMeta>>,
+    address: String,
+    stop: oneshot::Sender<()>,
+    server: JoinHandle<()>,
+    _dir: TempDir,
+}
+
+impl Node {
+    /// Starts a node, unless its file system has no UUID, as in some containers.
+    pub async fn start(slots: usize) -> Option<Self> {
+        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temporary directory");
+        std::fs::create_dir(dir.path().join("disk1")).expect("creates it");
+        let options = NodeOptions {
+            id: NodeId::new(1),
+            zone: String::new(),
+            data_address: String::new(),
+            dir: dir.path().into(),
+            allow_unmounted: true,
+        };
+        let ctl = Rc::new(Ctl::start(MemoryStore::new().connect(), options).await.expect("starts"));
+        if ctl.shelves().is_empty() {
+            eprintln!("skipped: {:?}", ctl.problems());
+            return None;
+        }
+        let options = ServerOptions {
+            listen: "127.0.0.1:0".parse().expect("an address"),
+            slots: slots.try_into().expect("at least one"),
+        };
+        let mut server = Server::start(options).await.expect("starts");
+        let address = format!("http://{}", server.address());
+        let (stop, stopped) = oneshot::channel::<()>();
+        let run_on = ctl.clone();
+        let server = compio::runtime::spawn(async move {
+            select(pin!(server.run(&run_on)), stopped).await;
+            server.stop().await.expect("no slot has failed");
+        });
+        Some(Self { ctl, address, stop, server, _dir: dir })
+    }
+
+    /// Connects a client.
+    pub async fn client(&self) -> OuroblobClient<Channel> {
+        OuroblobClient::connect(self.address.clone()).await.expect("connects")
+    }
+
+    /// Stops the node, which must let go of its shelf.
+    pub async fn stop(self) {
+        self.stop.send(()).expect("it runs");
+        self.server.await.expect("doesn't panic");
+        self.ctl.stop().await.expect("the store works");
+    }
+}
