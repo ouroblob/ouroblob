@@ -1,5 +1,7 @@
 use super::*;
+use crate::AccessKey;
 use crate::client::Client;
+use crate::memory::MemoryStore;
 
 #[compio::test]
 async fn test_only_signed_requests_get_in() {
@@ -92,4 +94,98 @@ async fn test_requests_are_counted_by_what_they_are_about() {
     for ((line, least), before) in lines.into_iter().zip(before) {
         assert!(value(line) >= before + least, "{line}: {before}, {}", value(line));
     }
+}
+
+/// Starts gateways with one store, whose only keys have these rights: whether they can only
+/// read, and the buckets.
+async fn start_with_rights<const N: usize>(rights: [(bool, Option<&[&str]>); N]) -> [Client; N] {
+    let store = MemoryStore::new();
+    let clients = rights.map(|(read_only, buckets)| {
+        let store = store.clone();
+        Client::start_on(
+            async move || Ok(store.clone()),
+            move |options| {
+                options.keys[0].read_only = read_only;
+                options.keys[0].buckets =
+                    buckets.map(|names| names.iter().map(ToString::to_string).collect());
+            },
+        )
+    });
+    let clients = futures_util::future::join_all(clients).await;
+    clients.try_into().ok().expect("one for each")
+}
+
+#[compio::test]
+async fn test_a_key_that_can_only_read() {
+    let [full, reader] = start_with_rights([(false, None), (true, None)]).await;
+    assert_eq!(full.send("PUT", "/bucket", &[], "").status, 200);
+    assert_eq!(full.send("PUT", "/bucket/a", &[], "data").status, 200);
+    let created = full.send("POST", "/bucket/b?uploads", &[], "");
+    let upload = format!("/bucket/b?uploadId={}", created.text("UploadId").expect("it has one"));
+    for uri in ["/", "/bucket", "/bucket?location", "/bucket?uploads", "/bucket/a", &upload] {
+        assert_eq!(reader.send("GET", uri, &[], "").status, 200, "{uri}");
+    }
+    assert_eq!(reader.send("HEAD", "/bucket/a", &[], "").status, 200);
+    for (method, uri) in [
+        ("PUT", "/bucket"),
+        ("PUT", "/other"),
+        ("DELETE", "/bucket"),
+        ("POST", "/bucket?delete"),
+        ("PUT", "/bucket/a"),
+        ("PUT", "/bucket/a?acl"),
+        ("DELETE", "/bucket/a"),
+        ("POST", "/bucket/a?uploads"),
+        ("PUT", &format!("{upload}&partNumber=1")),
+        ("POST", &upload),
+        ("DELETE", &upload),
+    ] {
+        assert_eq!(reader.send(method, uri, &[], "").error(), (403, "AccessDenied"), "{method} {uri}");
+    }
+    let copy = [("x-amz-copy-source", "/bucket/a")];
+    assert_eq!(reader.send("PUT", "/bucket/c", &copy, "").error(), (403, "AccessDenied"));
+    assert_eq!(full.send("GET", "/bucket/a", &[], "").body, "data");
+}
+
+#[compio::test]
+async fn test_a_key_for_some_buckets() {
+    let rights = [(false, None), (false, Some(&["one", "logs-*"][..])), (false, Some(&[][..]))];
+    let [full, some, none] = start_with_rights(rights).await;
+    for bucket in ["one", "one-more", "logs-1", "logs", "my-logs-1"] {
+        assert_eq!(full.send("PUT", &format!("/{bucket}"), &[], "").status, 200);
+        assert_eq!(full.send("PUT", &format!("/{bucket}/a"), &[], "data").status, 200);
+    }
+    // It doesn't hear of the others
+    let list = some.send("GET", "/", &[], "").body;
+    let names: Vec<_> = list.split("<Name>").skip(1).filter_map(|rest| rest.split('<').next()).collect();
+    assert_eq!(names, ["logs-1", "one"]);
+    assert!(!none.send("GET", "/", &[], "").body.contains("<Name>"));
+    for (bucket, status) in
+        [("one", 200), ("logs-1", 200), ("one-more", 403), ("logs", 403), ("missing", 403)]
+    {
+        assert_eq!(some.send("GET", &format!("/{bucket}"), &[], "").status, status, "{bucket}");
+        assert_eq!(some.send("GET", "/a", &[("host", &format!("{bucket}.s3.test"))], "").status, status);
+        assert_eq!(some.send("PUT", &format!("/{bucket}/b"), &[], "b").status, status, "{bucket}");
+        assert_eq!(none.send("GET", &format!("/{bucket}/a"), &[], "").error(), (403, "AccessDenied"));
+        // What it copies must be its own, too
+        let copy = format!("{bucket}/a");
+        let copied = some.send("PUT", "/one/copy", &[("x-amz-copy-source", &copy)], "");
+        assert_eq!(copied.status, status, "{bucket}");
+    }
+    assert_eq!(some.send("PUT", "/logs-2", &[], "").status, 200);
+    assert_eq!(some.send("PUT", "/new", &[], "").error(), (403, "AccessDenied"));
+    assert_eq!(some.send("DELETE", "/one-more", &[], "").error(), (403, "AccessDenied"));
+    let copy = [("x-amz-copy-source", "one-more/a")];
+    let created = some.send("POST", "/one/b?uploads", &[], "");
+    let upload = created.text("UploadId").expect("it has one");
+    let part = some.send("PUT", &format!("/one/b?partNumber=1&uploadId={upload}"), &copy, "");
+    assert_eq!(part.error(), (403, "AccessDenied"));
+}
+
+#[test]
+fn test_names_of_buckets_with_a_star() {
+    let allows = |pattern: &str, bucket| {
+        AccessKey { buckets: Some(vec![pattern.to_owned()]), ..AccessKey::new("a", "b") }.allows(bucket)
+    };
+    assert!(["*", "abab", "ab*", "*ab", "ab*ab", "a*b"].iter().all(|pattern| allows(pattern, "abab")));
+    assert!(!["", "aba", "b*", "*a", "aba*bab"].iter().any(|pattern| allows(pattern, "abab")));
 }
