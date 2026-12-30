@@ -12,10 +12,15 @@ use rustix::process::Signal;
 
 use crate::process::Node;
 
-/// Starts a node, in the only namespace of a standalone server.
+/// Starts a node that needs no mounted disks.
 fn start(id: u64, dir: &Path) -> Node {
+    start_with(id, dir, "allow_unmounted = true")
+}
+
+/// Starts a node, in the only namespace of a standalone server.
+fn start_with(id: u64, dir: &Path, more: &str) -> Node {
     let oxia = format!("{{ address = \"{}\", namespace = \"default\" }}", address());
-    Node::start(&format!("id = {id}\noxia = {oxia}\ndir = {dir:?}\nallow_unmounted = true\n"))
+    Node::start(&format!("id = {id}\noxia = {oxia}\ndir = {dir:?}\n{more}\n"))
 }
 
 /// Which of the keys are in Oxia.
@@ -29,6 +34,13 @@ async fn present<const N: usize>(client: &OxiaClient, keys: [&str; N]) -> [bool;
         };
     }
     present
+}
+
+/// The id of the shelf that a node opens next.
+fn opened(node: &Node, dir: &str) -> u64 {
+    let opened = node.wait_for("opened the shelf");
+    assert!(opened.contains(dir), "{opened}");
+    opened.rsplit_once("shelf=").expect("the id").1.parse().expect("a number")
 }
 
 /// The only test with a shelf, as the disk can be that of one node at a time.
@@ -46,8 +58,7 @@ async fn test_a_disk_keeps_its_id_and_is_free_after_a_clean_stop() {
     let mut last = None;
     for _ in 0..2 {
         let mut node = start(1, temp.path());
-        let opened = node.wait_for("opened the shelf");
-        let id = opened.rsplit_once("shelf=").expect("the id").1.parse::<u64>().expect("a number");
+        let id = opened(&node, "disk1");
         assert_eq!(*last.get_or_insert(id), id);
         node.wait_for("the node runs");
 
@@ -58,6 +69,25 @@ async fn test_a_disk_keeps_its_id_and_is_free_after_a_clean_stop() {
         assert_eq!(node.exit().code(), Some(0));
         assert_eq!(present(&client, keys).await, [true, false, false]);
     }
+
+    // It can also move while a node runs, and that must let go of it for that
+    let node = start(1, temp.path());
+    assert_eq!(Some(opened(&node, "disk1")), last);
+    std::fs::rename(temp.path().join("disk1"), temp.path().join("disk2")).expect("moves it");
+    node.wait_for("gone");
+    assert_eq!(Some(opened(&node, "disk2")), last);
+}
+
+#[test]
+fn test_a_directory_without_a_disk_is_left_alone() {
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let node = start_with(3, temp.path(), "");
+    node.wait_for("it is empty");
+    node.wait_for("the node runs");
+    let dir = temp.path().join("disk1");
+    std::fs::create_dir(&dir).expect("creates it");
+    node.wait_for("disk1 is not a mount point. Is its disk mounted?");
+    assert_eq!(std::fs::read_dir(dir).expect("lists it").count(), 0);
 }
 
 #[test]
