@@ -26,6 +26,10 @@ service Replica {
   // them. Those of one with parity are what was written to it, without what its file
   // has around it, and they are checked. Behind the end there are zeros.
   rpc VolumeRead(VolumeReadRequest) returns (stream VolumeReadResponse);
+
+  // Compares chunks with what they should be, by the checksums in their headers. It
+  // doesn't read their data, and leaves most of the time of the disk to others.
+  rpc ChunkCheck(ChunkCheckRequest) returns (ChunkCheckResponse);
 }
 
 message VolumeId {
@@ -145,4 +149,38 @@ message VolumeReadRequest {
 message VolumeReadResponse {
   bytes data = 1;
   fixed32 crc32c = 2;
+}
+
+message ChunkCheckRequest {
+  uint64 shelf = 1;
+  // Up to 1024.
+  repeated ExpectedChunk chunks = 2;
+}
+
+message ExpectedChunk {
+  uint64 volume = 1;
+  uint64 position = 2;
+  // That of its data.
+  fixed32 crc32c = 3;
+}
+
+message ChunkCheckResponse {
+  // In the order of the chunks. A node stops after some seconds, and says that it has
+  // not checked the others.
+  repeated ChunkState states = 1;
+}
+
+enum ChunkState {
+  // Nobody knows. Ask again.
+  CHUNK_STATE_NOT_CHECKED = 0;
+  // Its header is what it should be.
+  CHUNK_STATE_SAME = 1;
+  // Its header is damaged.
+  CHUNK_STATE_DAMAGED = 2;
+  // Another chunk is there.
+  CHUNK_STATE_OTHER = 3;
+  // No chunk begins there, or the volume is gone. The disk of the shelf works.
+  CHUNK_STATE_MISSING = 4;
+  // The disk can't read it.
+  CHUNK_STATE_UNREADABLE = 5;
 }

@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use std::time::Instant;
 
+use compio::time::sleep;
 use compio::time::timeout;
 use futures_channel::mpsc;
 use futures_channel::mpsc::UnboundedSender;
@@ -31,8 +32,12 @@ use ouroblob_metrics::Calls;
 use ouroblob_metrics::Counter;
 use ouroblob_proto::replica;
 use ouroblob_proto::replica::Chunk;
+use ouroblob_proto::replica::ChunkCheckRequest;
+use ouroblob_proto::replica::ChunkCheckResponse;
 use ouroblob_proto::replica::ChunkInfo;
 use ouroblob_proto::replica::ChunkListRequest;
+use ouroblob_proto::replica::ChunkState;
+use ouroblob_proto::replica::ExpectedChunk;
 use ouroblob_proto::replica::VolumeDeleteRequest;
 use ouroblob_proto::replica::VolumeDeleteResponse;
 use ouroblob_proto::replica::VolumeListRequest;
@@ -49,7 +54,9 @@ use ouroblob_shelf::Error;
 use ouroblob_shelf::ParityWriter;
 use ouroblob_shelf::Reservation;
 use ouroblob_shelf::Shelf;
+use ouroblob_shelf::Volume;
 use ouroblob_shelf::VolumeKind;
+use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
@@ -70,6 +77,12 @@ const READ_AT_ONCE: usize = 4;
 /// How long a client may take for its next message. Its volume keeps space, and its shelf
 /// open.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// The most chunks that are checked for one call.
+const MAX_CHECKS: usize = 1024;
+/// How long a call checks chunks.
+const CHECK_FOR: Duration = Duration::from_secs(5);
+/// How much longer than each look at a chunk the disk is left to others after it.
+const REST_FACTOR: u32 = 3;
 
 /// The volumes that others have written, the pieces of volumes that they have read, and the
 /// volumes that they have deleted.
@@ -424,6 +437,60 @@ impl Replica for ReplicaService {
             }
         };
         Ok(Response::new(stream::iter(pieces).map(read).buffered(READ_AT_ONCE).boxed_local()))
+    }
+
+    async fn chunk_check(
+        &self,
+        request: Request<ChunkCheckRequest>,
+    ) -> Result<Response<ChunkCheckResponse>, Status> {
+        let ChunkCheckRequest { shelf: id, chunks } = request.into_inner();
+        if chunks.len() > MAX_CHECKS {
+            return Err(Status::invalid_argument(format!("only {MAX_CHECKS} chunks can be checked at once")));
+        }
+        let (id, slot) = (ShelfId::new(id), self.slot.local());
+        let shelf = slot.shelf(id)?;
+        let mut states = vec![ChunkState::NotChecked; chunks.len()];
+        // In their order on the disk
+        let mut order: Vec<_> = (0..chunks.len()).collect();
+        order.sort_unstable_by_key(|index| (chunks[*index].volume, chunks[*index].position));
+        let started = Instant::now();
+        let state = |error: &Error| match error {
+            Error::OtherChunk { .. } => ChunkState::Other,
+            Error::Damaged { .. } | Error::Invalid { .. } => ChunkState::Damaged,
+            Error::NoVolume { .. } | Error::NoChunk { .. } => ChunkState::Missing,
+            // Whoever knows more has to look at it
+            Error::Newer { .. } => ChunkState::NotChecked,
+            _ => ChunkState::Unreadable,
+        };
+        let mut open: Option<(u64, Result<Volume, ChunkState>)> = None;
+        for index in order {
+            if started.elapsed() >= CHECK_FOR {
+                break;
+            }
+            let ExpectedChunk { volume, position, crc32c } = chunks[index];
+            let began = Instant::now();
+            let volume = match open.take() {
+                Some((id, last)) if id == volume => last,
+                _ => shelf.volume_open(VolumeId::new(volume)).await.map_err(|error| state(&error)),
+            };
+            states[index] = match &volume {
+                Ok(volume) => {
+                    let offset = Offset { shelf: id, volume: volume.id(), position };
+                    // None of its data, so it reads only what comes before
+                    let read = volume.read_expected(offset, crc32c, Some(0..0)).await;
+                    read.map_or_else(|error| state(&error), |_| ChunkState::Same)
+                }
+                Err(state) => *state,
+            };
+            open = Some((chunks[index].volume, volume));
+            sleep(REST_FACTOR * began.elapsed()).await;
+        }
+        // A disk that is pulled out just now doesn't mean that anything is gone
+        if states.contains(&ChunkState::Missing) {
+            shelf.stats().await.map_err(|error| status(&error))?;
+        }
+        slot.check_shelf(id, shelf.info().uuid)?;
+        Ok(Response::new(ChunkCheckResponse { states: states.into_iter().map(i32::from).collect() }))
     }
 }
 
