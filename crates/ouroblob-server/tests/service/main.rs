@@ -3,6 +3,7 @@
 #![allow(clippy::disallowed_methods, reason = "a test may block its thread")]
 
 mod node;
+mod random;
 mod read;
 mod replica;
 mod write;
