@@ -50,6 +50,7 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
 
+use crate::slot::NodeShelves;
 use crate::slot::stopping;
 
 /// How many volumes are looked at, at the same time.
@@ -108,11 +109,10 @@ impl ReplicaSlot {
 }
 
 impl Mailbox for ReplicaSlot {
-    /// All shelves that the node has now.
-    type Message = Vec<Shelf>;
+    type Message = NodeShelves;
 
-    async fn on_message(&self, _slot: &SlotContext<Self>, shelves: Vec<Shelf>) {
-        self.shelves.replace(shelves.into_iter().map(|shelf| (shelf.info().id, shelf)).collect());
+    async fn on_message(&self, _slot: &SlotContext<Self>, shelves: NodeShelves) {
+        self.shelves.replace(shelves.all.into_iter().map(|shelf| (shelf.info().id, shelf)).collect());
     }
 
     /// Whoever writes a volume may take long.

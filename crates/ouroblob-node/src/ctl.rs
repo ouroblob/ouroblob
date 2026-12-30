@@ -95,7 +95,7 @@ pub struct Ctl<M> {
     found_nothing: RefCell<Option<String>>,
     /// Whether the cluster state could not be reached the last time.
     away: Cell<bool>,
-    /// Whether [`shelves`](Self::shelves) has changed.
+    /// Whether [`shelves`](Self::shelves) or [`shelves_closed`](Self::shelves_closed) has changed.
     changed: Cell<bool>,
     /// Who waits for that.
     waiter: AtomicWaker,
@@ -445,6 +445,8 @@ impl<M: Meta> Ctl<M> {
         let Some(open) = open_at(&mut slots, dir) else { return };
         if open.active != active {
             tracing::info!(%shelf, active, "the state of the shelf has changed");
+            self.changed.set(true);
+            self.waiter.wake();
         }
         (open.active, open.checked) = (active, true);
     }
@@ -652,8 +654,16 @@ impl<M: Meta> Ctl<M> {
         self.dirs().iter().filter_map(|dir| self.shelf(dir)).collect()
     }
 
-    /// Waits until [`shelves`](Self::shelves) has changed since this returned the last
-    /// time. Only one can wait at a time.
+    /// Returns those of the [`shelves`](Self::shelves) that get no new data, as they are being
+    /// emptied.
+    pub fn shelves_closed(&self) -> Vec<Uuid> {
+        let slots = self.slots.borrow();
+        let open = slots.values().filter_map(|slot| slot.shelf.as_ref().ok());
+        open.filter(|open| !open.active).map(|open| open.shelf.info().uuid).collect()
+    }
+
+    /// Waits until [`shelves`](Self::shelves) or [`shelves_closed`](Self::shelves_closed) has
+    /// changed since this returned the last time. Only one can wait at a time.
     pub async fn shelves_changed(&self) {
         poll_fn(|context| {
             self.waiter.register(context.waker());

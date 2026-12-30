@@ -24,6 +24,7 @@ use crate::replica::PlaceRequest;
 use crate::replica::ReplicaService;
 use crate::replica::ReplicaSlot;
 use crate::slot::DataSlot;
+use crate::slot::NodeShelves;
 use crate::slot::Service;
 use crate::slot::VolumeRequest;
 
@@ -169,7 +170,8 @@ impl Server {
         let boxes: Vec<_> = data.chain(replica).collect();
         let tell = async {
             loop {
-                let shelves = ctl.shelves();
+                let closed = ctl.shelves_closed().into_iter().collect();
+                let shelves = NodeShelves { all: ctl.shelves(), closed };
                 // One that has stopped needs none
                 join_all(boxes.iter().map(|slot| slot.mail(shelves.clone()))).await;
                 ctl.shelves_changed().await;
