@@ -19,10 +19,10 @@ pub(crate) async fn measure(shelf: &Shelf) -> Result<ShelfStats, ouroblob_shelf:
     let stats = shelf.stats().await?;
     let status = if shelf.failing() {
         ShelfStatus::Failing
-    } else if has_room(stats.free_bytes, shelf.writing()) {
-        ShelfStatus::Online
-    } else {
+    } else if shelf.full() || !has_room(stats.free_bytes, shelf.writing()) {
         ShelfStatus::Full
+    } else {
+        ShelfStatus::Online
     };
     Ok(ShelfStats {
         status,

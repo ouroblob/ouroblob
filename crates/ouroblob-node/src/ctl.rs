@@ -325,8 +325,8 @@ impl<M: Meta> Ctl<M> {
             .filter_map(|(_, slot)| slot.shelf.as_ref().ok())
             .filter(|open| open.active && open.stats.status != ShelfStatus::Failing)
             .map(|open| &open.shelf)
-            // Both may be different from when it was measured
-            .filter(|shelf| !shelf.failing())
+            // All of this may be different from when it was measured
+            .filter(|shelf| !shelf.failing() && !shelf.full())
             .filter_map(|shelf| Some((shelf, shelf.free_bytes().ok()?)))
             .filter(|(shelf, free_bytes)| has_room(*free_bytes, shelf.writing()))
             .min_by_key(|(shelf, free_bytes)| (shelf.writing(), Reverse(*free_bytes)))
