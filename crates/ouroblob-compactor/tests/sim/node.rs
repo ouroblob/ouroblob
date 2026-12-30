@@ -121,6 +121,13 @@ impl Node {
         file.write_all_at(vec![!byte[0]], position).await.0.expect("writes it");
     }
 
+    /// Gives up the claim of the shelf, as if it was not there yet. The node still writes to
+    /// it.
+    pub async fn release_shelf(&self) {
+        let session = self.session.borrow().clone().expect("it was started");
+        session.shelf_release(self.shelf_id()).await.expect("the store works");
+    }
+
     /// Lets the store forget the process.
     pub fn end_session(&self) {
         if let Some(session) = self.session.take() {

@@ -89,3 +89,27 @@ async fn test_a_lost_copy_is_remembered_as_long_as_there_is_no_other_node() {
     node.start().await;
     scene.check(3).await;
 }
+
+#[compio_sim::test]
+async fn test_no_shelf_gets_two_copies_when_it_comes_back() {
+    let scene = scene(3, &[]).await;
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    compactor.round().await.expect("works");
+    let node = &scene.nodes()[0];
+    node.kill();
+    node.end_session();
+    for _ in 0..8 {
+        compactor.round().await.expect("works");
+        sleep(5 * SECOND).await;
+    }
+    // Now its shelf counts as lost, and the node is there before the shelf is
+    node.start().await;
+    node.release_shelf().await;
+    sleep(31 * SECOND).await;
+    let numbers = compactor.round().await.expect("works");
+    assert!(numbers.problems > 0 && numbers.copies_made == 0, "{numbers}");
+    node.kill();
+    node.end_session();
+    node.start().await;
+    scene.check(3).await;
+}
