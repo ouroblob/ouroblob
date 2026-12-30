@@ -100,3 +100,31 @@ async fn test_a_store_that_cannot_be_opened_is_an_error() {
     let error = Server::start(options(2), store).await.expect_err("it has no store");
     assert_eq!(error.to_string(), "can't open the store: the store is busy or away: no answer");
 }
+
+#[compio::test]
+async fn test_a_request_that_runs_may_end_when_it_stops() {
+    let server = start(options(1)).await;
+    let mut stream = connect(&server);
+    // The server waits for the end of the headers, or of the body once it answers
+    let request = "PUT /bucket/a HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\n\r\n12";
+    stream.write_all(request.as_bytes()).expect("sends");
+    std::thread::sleep(Duration::from_millis(100));
+    let client = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        stream.write_all(b"34").expect("it is still open");
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).expect("it is closed at the end");
+        answer
+    });
+    server.stop().await;
+    let answer = client.join().expect("it hears an answer");
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+}
+
+#[compio::test]
+async fn test_a_client_that_asks_first_sends_no_body_in_vain() {
+    let server = start(options(1)).await;
+    let request = "PUT /bucket/a HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nExpect: 100-continue\r\n\r\n";
+    let answer = ask(&mut connect(&server), request, "</Error>");
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+}

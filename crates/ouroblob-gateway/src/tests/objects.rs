@@ -106,3 +106,12 @@ async fn test_an_object_is_deleted() {
     }
     assert_eq!(client.send("HEAD", "/bucket/a", &[], "").status, 404);
 }
+
+#[compio::test]
+async fn test_a_client_may_ask_before_it_sends_a_body() {
+    let client = client().await;
+    let answer = client.send("PUT", "/bucket/a", &[("expect", "100-continue")], "123");
+    assert_eq!(answer.status, 100);
+    assert!(answer.body.starts_with("HTTP/1.1 200 OK"), "{}", answer.body);
+    assert_eq!(client.send("GET", "/bucket/a", &[], "").body, "123");
+}
