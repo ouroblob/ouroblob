@@ -36,6 +36,8 @@ pub(crate) struct Nodes<K> {
     zone: String,
     list: RefCell<Vec<Node>>,
     listed: Cell<Option<Instant>>,
+    /// Why the list can't be read, since it was read last.
+    problem: RefCell<Option<String>>,
     connections: RefCell<HashMap<String, OuroblobClient<Channel>>>,
     /// Those that are only used to restore chunks.
     replicas: RefCell<HashMap<String, ReplicaClient<Channel>>>,
@@ -79,6 +81,7 @@ impl<K: Cluster> Nodes<K> {
             zone,
             list: RefCell::default(),
             listed: Cell::default(),
+            problem: RefCell::default(),
             connections: RefCell::default(),
             replicas: RefCell::default(),
             failures: RefCell::default(),
@@ -99,13 +102,21 @@ impl<K: Cluster> Nodes<K> {
         let list = match self.cluster.node_list().await {
             Ok(list) => list,
             Err(error) if is_first => return Err(error),
-            Err(_) => return Ok(()),
+            Err(error) => {
+                // Once, as it asks again every few seconds
+                let reason = Some(error.to_string());
+                if self.problem.replace(reason.clone()) != reason {
+                    tracing::warn!(%error, "goes on with the nodes that it knows, as it can't list them");
+                }
+                return Ok(());
+            }
         };
         let is_known = |address: &str| list.iter().any(|node| node.record.data_address == address);
         self.connections.borrow_mut().retain(|address, _| is_known(address));
         let is_known = |address: &str| list.iter().any(|node| node.record.replica_address == address);
         self.replicas.borrow_mut().retain(|address, _| is_known(address));
         self.list.replace(list);
+        self.problem.take();
         self.listed.set(Some(Instant::now()));
         Ok(())
     }
