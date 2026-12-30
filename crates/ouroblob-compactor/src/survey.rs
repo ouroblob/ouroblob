@@ -20,6 +20,7 @@ use crate::Error;
 use crate::Nodes;
 use crate::VolumeInfo;
 use crate::VolumeKey;
+use crate::VolumeList;
 
 /// The volumes and groups as they were at some time, and the groups that were made since.
 #[derive(Clone, Debug, Default)]
@@ -80,7 +81,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         let mut survey = Survey { began_ms: now_ms(), ..Survey::default() };
         for shelf in self.view().shelves.keys().copied() {
             match self.nodes.volume_list(shelf).await {
-                Ok(volumes) => {
+                Ok(VolumeList { volumes, .. }) => {
                     for volume in volumes.iter().filter(|volume| volume.is_abandoned) {
                         survey.abandoned.insert(volume.key);
                         if volume.closed_ms.is_none() {

@@ -22,9 +22,9 @@ use ouroblob_types::Uuid;
 use crate::Error;
 use crate::ListedChunk;
 use crate::Nodes;
-use crate::VolumeInfo;
 use crate::VolumeKey;
 use crate::VolumeKind;
+use crate::VolumeList;
 use crate::VolumeWriter;
 use crate::view::ClusterView;
 
@@ -212,7 +212,7 @@ impl<N: Nodes> Watched<N> {
 impl<N: Nodes> Nodes for Watched<N> {
     type Writer = WatchedWriter<N::Writer>;
 
-    async fn volume_list(&self, shelf: ShelfId) -> Result<Vec<VolumeInfo>, Error> {
+    async fn volume_list(&self, shelf: ShelfId) -> Result<VolumeList, Error> {
         self.call(self.owner(shelf), Purpose::Read, LONG, Box::pin(self.nodes.volume_list(shelf))).await
     }
 

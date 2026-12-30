@@ -30,6 +30,7 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
+use crate::VolumeList;
 use crate::free::PAUSE_EVERY;
 use crate::survey::Known;
 use crate::view::Leaving;
@@ -269,19 +270,19 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Whether whatever was written to a shelf that should become empty is so old that no new
     /// record can list it, and nothing more will be written to it.
     async fn is_settled(&self, shelf: ShelfId, leaving: &Leaving) -> bool {
-        let most = self.options.max_write_time;
-        // Its node may not know yet
-        if leaving.since.elapsed() < self.options.settle_time {
-            return false;
-        }
+        let age = self.options.min_age;
+        // Clients that can't reach the store either may still write to it for a moment
         if self.shelves.presence(shelf) != Presence::Here {
-            return self.shelves.is_away_for(shelf, most);
+            return self.shelves.is_away_for(shelf, age);
         }
-        let Ok(volumes) = self.nodes.volume_list(shelf).await else { return false };
+        // Its node must know that it gets nothing more
+        let Ok(VolumeList { volumes, is_closed: true }) = self.nodes.volume_list(shelf).await else {
+            return false;
+        };
         volumes.iter().all(|volume| match volume.closed_ms {
             Some(closed_ms) => self.is_old(closed_ms),
             // Nobody can read it
-            None => volume.is_abandoned && leaving.since.elapsed() >= most,
+            None => volume.is_abandoned && leaving.since.elapsed() >= age,
         })
     }
 
