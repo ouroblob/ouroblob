@@ -80,3 +80,21 @@ fn test_the_secret_is_never_shown() {
         read(&SMALLEST.replace("secret_key = \"b\"", "secret = \"hidden\"")).expect_err("it is wrong");
     assert!(error.contains("line 7: unknown field `secret`") && !error.contains("hidden"), "{error}");
 }
+
+#[test]
+fn test_a_certificate_for_clients() {
+    assert_eq!(read(SMALLEST).expect("reads it").server().certificate, None);
+    let with_tls = SMALLEST.replace(
+        "[gateway]",
+        "[gateway]\ntls = { certificate = \"-----BEGIN a\", key = \"-----BEGIN hidden\" }",
+    );
+    let config = read(&with_tls).expect("reads it");
+    assert!(!format!("{config:?}").contains("hidden"), "{config:?}");
+    let certificate = config.server().certificate.expect("there is one");
+    assert_eq!(
+        (&*certificate.certificate, &*certificate.key),
+        (&b"-----BEGIN a"[..], &b"-----BEGIN hidden"[..])
+    );
+    let error = read(&with_tls.replace("-----BEGIN a", "/a.crt")).expect_err("it is a path");
+    assert!(error.contains("such as `${file:/path}`"), "{error}");
+}
