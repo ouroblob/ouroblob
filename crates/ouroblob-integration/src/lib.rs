@@ -28,6 +28,8 @@ pub use node::node_options;
 #[cfg(compio_sim)]
 pub use node::plug;
 #[cfg(compio_sim)]
+pub use node::plug_unknown;
+#[cfg(compio_sim)]
 pub use node::unplug;
 #[cfg(compio_sim)]
 pub use node_process::NodeProcess;

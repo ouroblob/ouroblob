@@ -121,6 +121,10 @@ async fn break_something(scene: &Scene, node: &NodeProcess) {
                 sometimes!(hangs, "a disk hangs");
             }
         }
+        11 if !disk.is_missing() && chance(0.5) => {
+            disk.cover().await;
+            sometimes!(disk.is_missing(), "another disk is mounted over one");
+        }
         11 => {
             disk.set_missing(!disk.is_missing()).await;
             sometimes!(disk.is_missing(), "a disk is missing");

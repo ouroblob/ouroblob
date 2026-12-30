@@ -13,6 +13,7 @@ use ouroblob_types::ShelfId;
 
 use crate::RemoteMeta;
 use crate::plug;
+use crate::plug_unknown;
 use crate::unplug;
 
 /// A node has dealt with everything that happened when this has passed: it
@@ -34,6 +35,8 @@ pub struct SceneDisk {
     pub number: u64,
     /// Whether it is unplugged.
     pub(crate) missing: Cell<bool>,
+    /// Whether another disk is where it was.
+    pub(crate) covered: Cell<bool>,
     /// The other node that has claimed its shelf.
     pub other: RefCell<Option<MemoryMeta>>,
     /// Whether the node has a reason to give it up.
@@ -65,6 +68,7 @@ impl SceneDisk {
             kind,
             number,
             missing: Cell::default(),
+            covered: Cell::default(),
             other: RefCell::default(),
             taken: Cell::default(),
             known: Cell::default(),
@@ -93,7 +97,22 @@ impl SceneDisk {
         let done = if missing { unplug(self.dir, self.number.into()).await } else { plugged().await };
         done.expect("the disk works");
         self.missing.set(missing);
+        self.covered.set(false);
         self.disturb(Duration::ZERO);
+    }
+
+    /// Puts a disk in its place that the node can't use. Nothing may be written to
+    /// that one, or this one can't come back.
+    ///
+    /// # Panics
+    ///
+    /// When the simulated disk fails.
+    pub async fn cover(&self) {
+        self.set_missing(true).await;
+        if self.missing.get() {
+            plug_unknown(self.dir, u128::from(self.number) + 100).await.expect("the disk works");
+            self.covered.set(true);
+        }
     }
 
     /// Makes the operation number `nth` from now on in its directory fail.

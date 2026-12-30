@@ -94,7 +94,8 @@ impl Scene {
             assert!(!disk.is_used(ctl), "{dir} is used: missing {}, taken {taken}", disk.missing.get());
             let (_, error) = problem.unwrap_or_else(|| panic!("{dir} is no problem"));
             let expected = match &*error {
-                Error::NotMounted { .. } => disk.missing.get(),
+                Error::NotMounted { .. } => disk.missing.get() && !disk.covered.get(),
+                Error::Shelf(ouroblob_shelf::Error::UnknownDisk { .. }) => disk.covered.get(),
                 Error::Meta(ouroblob_meta::Error::ShelfClaimed { node, .. }) => {
                     !disk.missing.get() && *node == OTHER
                 }

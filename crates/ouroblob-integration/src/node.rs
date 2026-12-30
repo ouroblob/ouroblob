@@ -22,9 +22,23 @@ pub async fn plug(dir: &str, uuid: u128, disk: Disk) -> io::Result<()> {
         compio::fs::remove_dir(dir).await?;
         compio::fs::rename(away, dir).await?;
     }
-    let kind = if disk == Disk::Hdd { " hdd" } else { "" };
+    tell(dir, uuid, if disk == Disk::Hdd { "hdd" } else { "ssd" }).await
+}
+
+/// Puts another disk at `dir`, which must be empty. No node can use it, as nobody
+/// knows what kind of disk it is.
+///
+/// # Errors
+///
+/// When the simulated disk fails.
+pub async fn plug_unknown(dir: &str, uuid: u128) -> io::Result<()> {
+    tell(dir, uuid, "unknown").await
+}
+
+/// Writes what a node finds out about the disk at `dir`.
+async fn tell(dir: &str, uuid: u128, kind: &str) -> io::Result<()> {
     let mut file = File::create(format!("{dir}.uuid")).await?;
-    file.write_all_at(format!("{}{kind}", Uuid::from_u128(uuid)), 0).await.0?;
+    file.write_all_at(format!("{} {kind}", Uuid::from_u128(uuid)), 0).await.0?;
     file.sync_all().await?;
     sync_names().await
 }
