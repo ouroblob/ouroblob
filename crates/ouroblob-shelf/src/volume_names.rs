@@ -27,6 +27,8 @@ const BLOCK: u64 = 16;
 /// Few, so that simulations write the list more often.
 #[cfg(compio_sim)]
 const BLOCK: u64 = 3;
+/// More than any list allows. Each number is looked for when the shelf is opened.
+const MAX_BLOCK: u64 = 1 << 16;
 /// How many files are looked at in parallel.
 const LOOKS: usize = 64;
 
@@ -245,7 +247,8 @@ impl VolumeList {
         let count = usize::try_from(u64_at(buf, 32)).ok().filter(|count| *count <= whole.len());
         let open = whole.split_off(count.ok_or("wrong number of volumes")?);
         let (next, limit) = (u64_at(buf, 16), u64_at(buf, 24));
-        if next > limit || whole.iter().chain(&open).any(|number| *number >= next) {
+        if next > limit || limit - next > MAX_BLOCK || whole.iter().chain(&open).any(|number| *number >= next)
+        {
             return Err("impossible numbers of volumes");
         }
         Ok(Self { next, limit, whole, open })

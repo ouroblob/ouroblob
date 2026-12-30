@@ -30,6 +30,7 @@ fn test_a_damaged_list_is_refused() {
 fn test_impossible_numbers_are_refused() {
     let wrong = [
         VolumeList { next: 13, ..list() },
+        VolumeList { limit: u64::MAX, ..list() },
         VolumeList { whole: vec![9], ..list() },
         VolumeList { open: vec![9], ..list() },
     ];
