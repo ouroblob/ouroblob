@@ -13,6 +13,7 @@ use compio_sim::net::Group;
 use compio_sim::rand::below;
 use futures_util::future::join_all;
 use ouroblob_catalog::Catalog;
+use ouroblob_catalog::Checks;
 use ouroblob_catalog::Contents;
 use ouroblob_catalog::MemoryCatalog;
 use ouroblob_catalog::Read;
@@ -127,10 +128,17 @@ async fn test_the_compactor_makes_the_copies_that_never_come() {
     let meta = scene.store.connect();
     let options = CompactorOptions { settle_time: Duration::ZERO, ..CompactorOptions::default() };
     let catalog = MemoryCatalog::new(meta.clone());
-    let compactor = Compactor::new(catalog, meta.clone(), GrpcNodes::new(meta).with_trust(trust()), options);
+    let nodes = GrpcNodes::new(meta.clone()).with_trust(trust());
+    let compactor = Compactor::new(catalog, meta.clone(), nodes, options);
     compactor.expect("the times are right").round().await.expect("works");
     assert_eq!(copies(&scene, "a0").await, [3]);
     assert!(copies(&scene, "large").await.iter().all(|copies| *copies == 3));
+    // The nodes have compared them with the catalog, too
+    let checks = MemoryCatalog::new(meta).check_list().await.expect("works");
+    assert!(checks.values().map(|check| check.compared).sum::<u64>() >= 3 * 20);
+    for check in checks.values() {
+        assert_eq!((check.skipped, check.damaged, check.other, check.missing), (0, 0, 0, 0), "{check:?}");
+    }
 }
 
 #[compio_sim::test]
