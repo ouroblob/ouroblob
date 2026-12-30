@@ -7,7 +7,6 @@ use std::time::Instant;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::GroupRecord;
 use ouroblob_catalog::GroupVolume;
-use ouroblob_catalog::Groups;
 use ouroblob_meta::Cluster;
 
 use crate::Compactor;
@@ -29,7 +28,7 @@ enum State {
     Lost,
 }
 
-impl<C: Catalog + Groups, M: Cluster, N: Nodes> Compactor<C, M, N> {
+impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Deletes the groups that nothing uses, and returns the volumes of which the used
     /// chunks should go into new groups: first those of groups with the fewest volumes left.
     pub(crate) async fn groups_look(&self, survey: &Survey) -> VecDeque<Source> {

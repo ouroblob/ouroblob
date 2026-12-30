@@ -10,7 +10,6 @@ use compio::time::sleep;
 use compio::time::timeout;
 use futures_util::future::select;
 use ouroblob_catalog::Catalog;
-use ouroblob_catalog::Groups;
 use ouroblob_group::Scheme;
 use ouroblob_meta::Claim;
 use ouroblob_meta::Cluster;
@@ -85,7 +84,7 @@ impl<C, M, N> Compactor<C, M, N> {
     }
 }
 
-impl<C: Catalog + Groups, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
+impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
     /// Goes through everything once, and returns what it has done.
     ///
     /// # Errors
@@ -143,7 +142,7 @@ impl<C, M, N> Compactor<C, M, N> {
     }
 }
 
-impl<C: Catalog + Groups, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
+impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
     /// Works for as long as no other process does, and waits for it to end if one does.
     /// It can be dropped at any time.
     pub async fn run(&self) {

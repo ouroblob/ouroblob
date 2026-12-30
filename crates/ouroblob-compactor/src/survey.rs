@@ -3,7 +3,6 @@ use std::collections::HashMap;
 
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::GroupRecord;
-use ouroblob_catalog::Groups;
 use ouroblob_meta::Cluster;
 use ouroblob_types::ShelfId;
 
@@ -33,7 +32,7 @@ impl Survey {
     }
 }
 
-impl<C: Catalog + Groups, M: Cluster, N: Nodes> Compactor<C, M, N> {
+impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Finds out which volumes and groups there are. A shelf that fails is left out, but
     /// without the groups nothing can be done.
     pub(crate) async fn survey(&self, shelves: impl Iterator<Item = ShelfId>) -> Result<Survey, Error> {

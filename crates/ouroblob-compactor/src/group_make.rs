@@ -11,7 +11,6 @@ use futures_util::stream;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::ChunkOwner;
 use ouroblob_catalog::GroupVolume;
-use ouroblob_catalog::Groups;
 use ouroblob_group::Scheme;
 use ouroblob_meta::Cluster;
 use ouroblob_types::NodeId;
@@ -42,7 +41,7 @@ struct Moved {
     new: Offset,
 }
 
-impl<C: Catalog + Groups, M: Cluster, N: Nodes> Compactor<C, M, N> {
+impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Makes groups of the sources and of the old volumes that are in none, as long as
     /// there is enough for a full one, or something is urgent.
     pub(crate) async fn groups_make(

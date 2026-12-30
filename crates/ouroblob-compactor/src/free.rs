@@ -3,7 +3,6 @@
 use std::time::Instant;
 
 use ouroblob_catalog::Catalog;
-use ouroblob_catalog::Groups;
 use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
 
@@ -17,7 +16,7 @@ use crate::cluster_view::ClusterView;
 use crate::known::Known;
 use crate::survey::Survey;
 
-impl<C: Catalog + Groups, M: Cluster, N: Nodes> Compactor<C, M, N> {
+impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Frees what it can of the volumes that are in no group. One that fails doesn't stop
     /// the others.
     pub(crate) async fn free_all(&self, survey: &Survey) {
