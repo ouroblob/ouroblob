@@ -68,7 +68,6 @@ impl<N: Nodes> VolumeSource for GroupVolumes<'_, N> {
 pub(crate) struct RestoredChunk {
     pub(crate) chunk: Option<Chunk>,
     /// How much it takes in the volume, if its header was found.
-    #[allow(dead_code, reason = "what uses it is still to come")]
     pub(crate) size: Option<u64>,
 }
 

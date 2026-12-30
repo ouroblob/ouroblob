@@ -14,10 +14,12 @@ use crate::Error;
 use crate::Nodes;
 use crate::VolumeInfo;
 use crate::VolumeKey;
+use crate::group_source::Restored;
 use crate::group_source::Source;
 use crate::known::Known;
 use crate::known::Usage;
 use crate::presence::Presence;
+use crate::restored::Way;
 use crate::survey::Survey;
 
 /// The length of a volume without chunks.
@@ -46,7 +48,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                     self.note_problem();
                     tracing::warn!(group = %group.id, %error, "can't delete a group");
                 }
-            } else if lost > 0 {
+            } else if lost > 0 || self.has_damaged(group) {
                 damaged.push((lost, self.group_sources(group, &states, true)));
             } else {
                 sources.extend(self.group_sources(group, &states, false));
@@ -56,12 +58,22 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         damaged.into_iter().flat_map(|(_, sources)| sources).chain(sources).collect()
     }
 
+    /// Whether a volume with data of a group can't be read as a whole, but may have something
+    /// that is used.
+    fn has_damaged(&self, group: &GroupRecord) -> bool {
+        let is_damaged =
+            |volume| matches!(self.known.get(key(volume)), Some(Known::Damaged { is_unused: false, .. }));
+        group.data.iter().any(is_damaged)
+    }
+
     fn volume_state(&self, survey: &Survey, volume: &GroupVolume) -> State {
         let key = key(volume);
         match (self.shelves.presence(volume.shelf), survey.volumes.get(&volume.shelf)) {
             (Presence::Lost, _) => State::Lost,
+            // Those of a group are always closed, so one that isn't has lost its footer
             (Presence::Here, Some(volumes)) => {
-                volumes.get(&key).map_or(State::Lost, |info| State::Here(*info))
+                let volume = volumes.get(&key).filter(|volume| volume.closed_ms.is_some());
+                volume.map_or(State::Lost, |volume| State::Here(*volume))
             }
             _ => State::Away,
         }
@@ -150,10 +162,16 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             };
             all.bytes += usage.bytes;
             all.all += usage.all;
-            if !matches!(state, State::Away) && !self.is_saved(key) {
-                let lost_from = is_lost.then(|| (group.clone(), number));
-                sources.push(Source { volume: key, bytes: usage.unique, is_urgent, lost_from });
+            if matches!(state, State::Away) || self.is_saved(key) {
+                continue;
             }
+            let way = match self.known.get(key) {
+                _ if is_lost => Some(Way::Others),
+                Some(Known::Damaged { .. }) => Some(Way::Direct),
+                _ => None,
+            };
+            let restored = way.map(|way| Restored { group: group.clone(), number, way });
+            sources.push(Source { volume: key, bytes: usage.unique, is_urgent, restored });
         }
         if is_urgent || all.is_little(self.options.max_used) { sources } else { Vec::new() }
     }

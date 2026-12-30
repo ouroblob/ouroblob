@@ -16,6 +16,7 @@ use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
 use crate::fetch::check_data;
+use crate::restored::Way;
 use crate::volume_chunks::UsedChunk;
 use crate::volume_chunks::look_up;
 use crate::volume_chunks::used_chunks;
@@ -31,8 +32,18 @@ pub(crate) struct Source {
     pub(crate) bytes: u64,
     /// Whether it must not wait until there is enough data for a full group.
     pub(crate) is_urgent: bool,
-    /// The group that it is restored from, and its number there, if it is lost.
-    pub(crate) lost_from: Option<(GroupRecord, usize)>,
+    /// How its bytes are found if it is lost or damaged.
+    pub(crate) restored: Option<Restored>,
+}
+
+/// A volume of a group that nobody can go through as usual.
+#[derive(Clone, Debug)]
+pub(crate) struct Restored {
+    pub(crate) group: GroupRecord,
+    /// The number of the volume in the group.
+    pub(crate) number: usize,
+    /// The way to try first.
+    pub(crate) way: Way,
 }
 
 /// The copies of the chunks that a new group has already.
@@ -47,7 +58,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         source: &'a Source,
         taken: &'a Taken,
     ) -> LocalBoxStream<'a, Result<(UsedChunk, Bytes), Error>> {
-        let Some((group, number)) = &source.lost_from else {
+        let Some(Restored { group, number, way }) = &source.restored else {
             let chunks = used_chunks(&self.catalog, &self.nodes, &self.rate, source.volume);
             let new = chunks.filter_map(async |used| used.map(|used| take(taken, used)).transpose());
             let read = move |used: Result<UsedChunk, Error>| async move {
@@ -67,7 +78,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             };
             Ok(Some((used, data)))
         };
-        let used = self.chunks_restore(group, *number).map(look).buffered(READS);
+        let used = self.chunks_restore(group, *number, *way).map(look).buffered(READS);
         let new = used.filter_map(async |used| {
             used.map(|used| used.and_then(|(used, data)| Some((take(taken, used)?, data)))).transpose()
         });

@@ -92,7 +92,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                 Known::Damaged { is_unused: false, .. } if !self.is_saved(volume.key) => 0,
                 _ => return None,
             };
-            Some(Source { volume: volume.key, bytes, is_urgent: false, lost_from: None })
+            Some(Source { volume: volume.key, bytes, is_urgent: false, restored: None })
         });
         sources.collect()
     }
