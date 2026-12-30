@@ -99,6 +99,8 @@ struct Slot {
     disk: Option<Disk>,
     /// The file system, once it was found.
     uuid: Option<Uuid>,
+    /// The shelf that is in use or about to be opened.
+    id: Option<ShelfId>,
     /// Open and claimed, or why not.
     shelf: Result<Open, Arc<Error>>,
 }
@@ -109,6 +111,7 @@ impl Slot {
             listed: true,
             disk: None,
             uuid: None,
+            id: None,
             shelf: Err(Arc::new(Error::NotOpen { dir: dir.into() })),
         }
     }
@@ -266,6 +269,7 @@ impl<M: Meta> Ctl<M> {
             slot.listed = listed.contains(dir);
             // Its disk may be at another directory now
             slot.uuid = slot.uuid.filter(|_| slot.listed);
+            slot.id = slot.id.filter(|_| slot.listed);
         }
         let gone = slots.iter().filter(|(_, slot)| !slot.listed && slot.shelf.is_ok());
         let gone: Vec<_> = gone.map(|(dir, _)| dir.clone()).collect();
@@ -662,6 +666,7 @@ impl<M: Meta> Ctl<M> {
     fn replace(&self, dir: &Path, shelf: Result<Open, Error>) {
         let mut slots = self.slots.borrow_mut();
         let Some(slot) = slots.get_mut(dir) else { return };
+        slot.id = shelf.as_ref().ok().map(|open| open.shelf.info().id);
         if let Ok(last) = std::mem::replace(&mut slot.shelf, shelf.map_err(Arc::new)) {
             self.given_up.borrow_mut().push(last);
             self.drop_given_up();
@@ -723,6 +728,7 @@ impl<M: Meta> Ctl<M> {
             // Somebody still writes to it
             return Err(ouroblob_shelf::Error::Locked { dir: dir.into() }.into());
         }
+        self.take_id(dir, id)?;
         // Later its data must be there: an empty disk would hide that it's lost
         let new = record.state == ShelfState::Registered;
         let opened = ouroblob_shelf::ShelfOptions { id, uuid, disk, create: new };
@@ -739,6 +745,17 @@ impl<M: Meta> Ctl<M> {
         let claim = self.need_claim(id).await;
         self.meta.shelf_claim(id, self.options.id).await?;
         Ok(Open { shelf, claim, active: record.state != ShelfState::Draining, stats, reported: None })
+    }
+
+    /// Notes which shelf is about to be opened, unless another disk has the same id.
+    fn take_id(&self, dir: &Path, id: ShelfId) -> Result<(), Error> {
+        let mut slots = self.slots.borrow_mut();
+        let used = slots.iter().any(|(other, slot)| other != dir && slot.id == Some(id));
+        if used || self.given_up.borrow().iter().any(|open| open.shelf.info().id == id) {
+            return Err(Error::SameShelf { shelf: id, dir: dir.into() });
+        }
+        slots.get_mut(dir).ok_or_else(|| Error::NotOpen { dir: dir.into() })?.id = Some(id);
+        Ok(())
     }
 
     /// Registers the disk at `dir`, if it has no shelf yet and the config allows it.

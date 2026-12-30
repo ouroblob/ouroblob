@@ -65,6 +65,15 @@ pub enum Error {
         /// The UUID of its file system.
         uuid: Uuid,
     },
+    /// The cluster gave the id of a shelf that the node uses to another disk as well, as
+    /// when it has lost its data.
+    #[error("{} can't be shelf {shelf}, as another disk is. Has the cluster lost its data?", dir.display())]
+    SameShelf {
+        /// The shelf.
+        shelf: ShelfId,
+        /// The directory of the disk that is refused.
+        dir: PathBuf,
+    },
     /// The disk has a shelf that isn't registered. If the cluster gave its id out again,
     /// the data of two shelves would get mixed up.
     #[error(
