@@ -1,8 +1,11 @@
 use std::iter;
 
 use bytes::Bytes;
+use futures_util::future::Either;
+use futures_util::future::select;
 use futures_util::stream;
 use futures_util::stream::LocalBoxStream;
+use futures_util::stream::Stream;
 use futures_util::stream::StreamExt;
 use grpc_compio::Request;
 use grpc_compio::Response;
@@ -19,6 +22,8 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::VolumeId;
 
 use crate::slot::DataSlot;
+use crate::slot::Stopped;
+use crate::slot_writer::stopping;
 
 /// The most data that a message has when a chunk is read.
 const PIECE: usize = 1 << 20;
@@ -45,8 +50,10 @@ impl Ouroblob for Service {
         &self,
         request: Request<Streaming<WriteRequest>>,
     ) -> Result<Response<Self::WriteStream>, Status> {
-        let writer = self.slot.local().writer.clone();
-        let acks = request.into_inner().map(move |chunk| {
+        let slot = self.slot.local();
+        let writer = slot.writer.clone();
+        let chunks = until_stopped(request.into_inner(), slot.stopped());
+        let acks = chunks.map(move |chunk| {
             let writer = writer.clone();
             async move {
                 let Offset { shelf, volume, position } = writer.write(chunk?).await?;
@@ -70,6 +77,21 @@ impl Ouroblob for Service {
         let data = self.slot.local().reader.read(offset, start, length).await?;
         Ok(Response::new(stream::iter(pieces(data)).map(Ok).boxed_local()))
     }
+}
+
+/// Returns the chunks of a stream until it ends, or the slot stops, which is an error
+/// after those that were received.
+fn until_stopped(
+    chunks: Streaming<WriteRequest>,
+    stopped: Stopped,
+) -> impl Stream<Item = Result<WriteRequest, Status>> {
+    stream::unfold(Some((chunks, stopped)), async |state| {
+        let (mut chunks, mut stopped) = state?;
+        match select(&mut stopped, chunks.next()).await {
+            Either::Left(_) => Some((Err(stopping()), None)),
+            Either::Right((chunk, _)) => Some((chunk?, Some((chunks, stopped)))),
+        }
+    })
 }
 
 /// Cuts data into messages, each with its CRC.

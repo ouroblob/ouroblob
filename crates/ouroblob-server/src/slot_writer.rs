@@ -165,6 +165,6 @@ impl SlotWriter {
 }
 
 /// What a client is told when the node goes away.
-fn stopping() -> Status {
+pub(crate) fn stopping() -> Status {
     Status::unavailable("the node stops")
 }
