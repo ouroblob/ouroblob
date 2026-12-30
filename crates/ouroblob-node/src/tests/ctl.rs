@@ -639,6 +639,27 @@ async fn test_a_shelf_is_let_go_when_another_disk_is_mounted_over_it() {
 }
 
 #[compio_sim::test]
+async fn test_nothing_is_written_to_a_file_system_without_a_uuid_that_covers_a_shelf() {
+    let store = MemoryStore::new();
+    let process = run(&store, &[1, 2]).await;
+    unplug(1).await;
+    create_directory(1).await;
+    compio::fs::write(dir(1).join("probe"), "mine").await.0.expect("writes it");
+    compio::fs::write(dir(1).with_extension("uuid"), "none").await.0.expect("writes it");
+    let before = writes();
+    sleep(MEASURED).await;
+    assert_eq!(ids(&process.ctl), [2]);
+    let error = only_problem(&process.ctl).1;
+    assert!(matches!(*error, Error::OtherDisk { shelf, .. } if shelf.get() == 1), "{error}");
+    sleep(MEASURED).await;
+    let error = only_problem(&process.ctl).1;
+    assert!(matches!(*error, Error::Shelf(ouroblob_shelf::Error::NoUuid { .. })), "{error}");
+    assert_eq!(writes(), before, "something was written");
+    let content = compio::fs::read(dir(1).join("probe")).await.expect("is still there");
+    assert_eq!(content, b"mine");
+}
+
+#[compio_sim::test]
 async fn test_a_shelf_is_let_go_when_its_disk_is_unmounted() {
     let store = MemoryStore::new();
     for has_uuid in [true, false] {
