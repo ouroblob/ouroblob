@@ -21,6 +21,12 @@ pub enum Error {
         /// The id.
         node: NodeId,
     },
+    /// This process hasn't claimed the node or shelf, or has lost it since.
+    #[error("{key} is not claimed by this process")]
+    NotClaimed {
+        /// The key of the claim.
+        key: String,
+    },
     /// No shelf is registered with the uuid.
     #[error("no shelf is registered as {uuid}")]
     UnknownShelf {

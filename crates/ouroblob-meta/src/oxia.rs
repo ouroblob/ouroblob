@@ -13,8 +13,10 @@ use crate::Error;
 use crate::Meta;
 use crate::NewShelf;
 use crate::NodeRecord;
+use crate::NodeStats;
 use crate::ShelfRecord;
 use crate::ShelfState;
+use crate::ShelfStats;
 use crate::clock::now_ms;
 use crate::encoding;
 use crate::key;
@@ -149,6 +151,21 @@ impl OxiaMeta {
             }
         }
     }
+
+    /// Writes stats next to a claim of this process.
+    async fn report(&self, claim: String, value: Vec<u8>) -> Result<(), Error> {
+        match self.get(&claim).await? {
+            Some(record) if self.is_ours(&record) => {}
+            _ => return Err(Error::NotClaimed { key: claim }),
+        }
+        // Whatever is there is older: nobody else writes it without the claim
+        match self.client.put(key::stats(&claim), value).ephemeral().await {
+            Ok(_) => Ok(()),
+            // The claim goes away with the session, if it hasn't already
+            Err(OxiaError::SessionExpired) => Err(Error::NotClaimed { key: claim }),
+            Err(error) => Err(store(error)),
+        }
+    }
 }
 
 impl Meta for OxiaMeta {
@@ -222,6 +239,14 @@ impl Meta for OxiaMeta {
             None => Ok(()),
             Some(_) => Err(Error::NodeClaimed { node }),
         }
+    }
+
+    async fn report_shelf(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error> {
+        self.report(key::shelf_online(shelf), encoding::encode_shelf_stats(stats)).await
+    }
+
+    async fn report_node(&self, node: NodeId, stats: NodeStats) -> Result<(), Error> {
+        self.report(key::node_online(node), encoding::encode_node_stats(stats)).await
     }
 }
 

@@ -12,8 +12,10 @@ use crate::Error;
 use crate::Meta;
 use crate::NewShelf;
 use crate::NodeRecord;
+use crate::NodeStats;
 use crate::ShelfRecord;
 use crate::ShelfState;
+use crate::ShelfStats;
 use crate::clock::now_ms;
 use crate::encoding;
 use crate::key;
@@ -97,6 +99,18 @@ impl MemoryMeta {
             }
         }
     }
+
+    /// Writes stats next to a claim of this process.
+    fn report(&self, claim: String, value: Vec<u8>) -> Result<(), Error> {
+        let mut state = self.store.lock();
+        match state.records.get(&claim) {
+            Some(record) if record.session == Some(self.session) => {
+                state.put(key::stats(&claim), value, Some(self.session));
+                Ok(())
+            }
+            _ => Err(Error::NotClaimed { key: claim }),
+        }
+    }
 }
 
 impl Meta for MemoryMeta {
@@ -142,6 +156,14 @@ impl Meta for MemoryMeta {
     async fn claim_node(&self, node: NodeId, record: NodeRecord) -> Result<(), Error> {
         self.claim(key::node_online(node), encoding::encode_node(record))
             .map_err(|_| Error::NodeClaimed { node })
+    }
+
+    async fn report_shelf(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error> {
+        self.report(key::shelf_online(shelf), encoding::encode_shelf_stats(stats))
+    }
+
+    async fn report_node(&self, node: NodeId, stats: NodeStats) -> Result<(), Error> {
+        self.report(key::node_online(node), encoding::encode_node_stats(stats))
     }
 }
 

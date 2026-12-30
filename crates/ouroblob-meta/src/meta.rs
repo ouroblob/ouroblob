@@ -5,8 +5,10 @@ use ouroblob_types::Uuid;
 use crate::Error;
 use crate::NewShelf;
 use crate::NodeRecord;
+use crate::NodeStats;
 use crate::ShelfRecord;
 use crate::ShelfState;
+use crate::ShelfStats;
 
 /// The cluster state, as a node sees it.
 ///
@@ -53,6 +55,22 @@ pub trait Meta {
     ///
     /// When another process has claimed the id, or the store fails.
     async fn claim_node(&self, node: NodeId, record: NodeRecord) -> Result<(), Error>;
+
+    /// Says how a shelf is doing that this process has claimed. It goes away
+    /// with the claim.
+    ///
+    /// # Errors
+    ///
+    /// When this process doesn't have the shelf (any more), or the store fails.
+    async fn report_shelf(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error>;
+
+    /// Says how much room the node has that this process has claimed. It goes
+    /// away with the claim.
+    ///
+    /// # Errors
+    ///
+    /// When this process doesn't have the node (any more), or the store fails.
+    async fn report_node(&self, node: NodeId, stats: NodeStats) -> Result<(), Error>;
 }
 
 #[cfg(test)]
