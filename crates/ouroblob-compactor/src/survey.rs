@@ -30,7 +30,7 @@ pub(crate) struct Survey {
     /// Those that nobody has ended properly.
     pub(crate) abandoned: BTreeSet<VolumeKey>,
     /// Those that got copies since, and may not be in the lists.
-    written: HashSet<VolumeKey>,
+    pub(crate) written: HashSet<VolumeKey>,
     /// Those of the shelves that could be asked.
     pub(crate) volumes: BTreeMap<ShelfId, BTreeMap<VolumeKey, VolumeInfo>>,
     pub(crate) groups: BTreeMap<Uuid, Rc<GroupRecord>>,
@@ -84,11 +84,6 @@ impl Survey {
     /// disk, so any of them can be missing in it, and nothing in it may tell.
     pub(crate) fn is_abandoned(&self, volume: VolumeKey) -> bool {
         self.abandoned.contains(&volume)
-    }
-
-    /// Notes that a volume has got a copy, so that it is there.
-    pub(crate) fn note_written(&mut self, volume: VolumeKey) {
-        self.written.insert(volume);
     }
 
     /// Whether the volume of a copy isn't on its shelf any more, though that is there. A

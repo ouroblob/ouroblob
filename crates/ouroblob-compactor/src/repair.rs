@@ -128,8 +128,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
 
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Makes the copies that a chunk should have and hasn't, and forgets those that are lost
-    /// or in volumes that are damaged or abandoned once there are enough others. `written_ms` is the time of the
-    /// record. Returns whether there are enough now.
+    /// or in volumes that are damaged or abandoned once there are enough others. `written_ms`
+    /// is the time of the record. Returns whether there are enough now.
     pub(crate) async fn chunk_repair(
         &self,
         owner: &ChunkOwner,
@@ -142,9 +142,15 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             return Ok(true);
         }
         let started = Stopwatch::start();
-        // Also not where one is that is lost, as that shelf may come back
-        let others = chunk.offsets.iter().copied().filter(|offset| !self.is_broken(offset, written_ms));
-        let added = self.copies_add(owner, chunk, (&kept, others.collect()), replicas).await?;
+        let mut added = Vec::new();
+        let (used, missing) = (self.nodes_of(&kept), replicas.saturating_sub(kept.len()));
+        if missing > 0 && node_pick(&self.good_nodes(), &used, None, chunk.length).is_some() {
+            let data = self.chunk_fetch(chunk).await?;
+            let owner = Bytes::copy_from_slice(owner.as_str().as_bytes());
+            // Also not where one is that is lost, as that shelf may come back
+            let others = chunk.offsets.iter().copied().filter(|offset| !self.is_broken(offset, written_ms));
+            added = self.copies_write((owner, data), missing, (used, None), others.collect()).await;
+        }
         kept.extend(&added);
         let is_enough = kept.len() >= replicas;
         if !is_enough {
@@ -183,25 +189,6 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             || survey.is_gone(volume, written_ms)
     }
 
-    /// Writes more copies of a chunk next to those that are `kept`, as far as there are
-    /// nodes for them, and returns where they are. None comes to where one of the `others` is.
-    async fn copies_add(
-        &self,
-        owner: &ChunkOwner,
-        chunk: &Chunk,
-        (kept, others): (&[Offset], Vec<Offset>),
-        replicas: usize,
-    ) -> Result<Vec<Offset>, Error> {
-        let used = self.nodes_of(kept);
-        let missing = replicas - kept.len().min(replicas);
-        if missing == 0 || node_pick(&self.good_nodes(), &used, None, chunk.length).is_none() {
-            return Ok(Vec::new());
-        }
-        let data = self.chunk_fetch(chunk).await?;
-        let owner = Bytes::copy_from_slice(owner.as_str().as_bytes());
-        Ok(self.copies_write((owner, data), missing, (used, None), others).await)
-    }
-
     /// Returns the nodes that have these copies.
     pub(crate) fn nodes_of(&self, offsets: &[Offset]) -> Vec<NodeId> {
         let view = self.view();
@@ -232,7 +219,19 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             let mut nodes = self.good_nodes();
             nodes.retain(|node| !failed.contains(&node.id));
             let Some(node) = node_pick(&nodes, &used, first, data.len() as u64) else { break };
-            match self.copy_write(node, owner.clone(), data.clone(), &others).await {
+            let write = async {
+                let offset = self.nodes.chunk_write(node, owner.clone(), data.clone()).await?;
+                self.survey.borrow_mut().written.insert(offset.into());
+                // Whatever was known when the node was picked
+                for other in &others {
+                    let owner = self.cluster.shelf_owner(other.shelf).await.map_err(Error::Cluster)?;
+                    if other.shelf == offset.shelf || owner == Some(node) {
+                        return Err(Error::SamePlace { offset });
+                    }
+                }
+                Ok(offset)
+            };
+            match write.await {
                 Ok(offset) => {
                     added.push(offset);
                     others.push(offset);
@@ -246,27 +245,6 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             }
         }
         added
-    }
-
-    /// Writes one more copy of a chunk to a node, and returns where it is. That must be
-    /// neither a shelf nor a node that has one of the `others` now, whatever was known when
-    /// the node was picked.
-    async fn copy_write(
-        &self,
-        node: NodeId,
-        owner: Bytes,
-        data: Bytes,
-        others: &[Offset],
-    ) -> Result<Offset, Error> {
-        let offset = self.nodes.chunk_write(node, owner, data).await?;
-        self.survey.borrow_mut().note_written(offset.into());
-        for other in others {
-            let owner = self.cluster.shelf_owner(other.shelf).await.map_err(Error::Cluster)?;
-            if other.shelf == offset.shelf || owner == Some(node) {
-                return Err(Error::SamePlace { offset });
-            }
-        }
-        Ok(offset)
     }
 }
 
