@@ -199,17 +199,16 @@ impl<S: Meta + Records> RecordCatalog<S> {
         upload: Uuid,
         is_old: impl Fn(u64) -> bool,
     ) -> Result<Option<Option<ObjectRecord>>, Error> {
-        // The upload first: it only goes away once the object is there
-        let started = self.upload_find(object, upload).await?;
-        let object = self.object_find(object).await?.map(|found| found.object);
-        if let Some((started, stored)) = started {
-            if !started.completing.is_some_and(|completing| is_old(completing.since_ms)) {
+        if let Some((started, stored)) = self.upload_find(object, upload).await? {
+            let since_ms = started.aborted_ms.or(started.completing.map(|completing| completing.since_ms));
+            // If it has changed, then somebody completes it again
+            if !since_ms.is_some_and(is_old) || !self.store.record_delete(&stored.key, stored.version).await?
+            {
                 return Ok(None);
             }
-            // Whoever completes it has stopped before the end
-            self.record_remove(&stored.key).await?;
         }
-        Ok(Some(object))
+        // Only after that: an object may still have come before
+        Ok(Some(self.object_find(object).await?.map(|found| found.object)))
     }
 
     /// Deletes what a part of an upload that is over has, without what the object

@@ -7,6 +7,8 @@ use ouroblob_meta::RecordVersion;
 use ouroblob_meta::Records;
 use ouroblob_meta::StoredRecord;
 use ouroblob_meta::now_ms;
+use ouroblob_types::MAX_WRITE_TIME;
+use ouroblob_types::Stopwatch;
 use ouroblob_types::Uuid;
 
 use crate::Condition;
@@ -25,6 +27,16 @@ use crate::key;
 pub(crate) struct FoundObject {
     pub(crate) object: ObjectRecord,
     pub(crate) stored: StoredRecord,
+}
+
+/// An object that is made from an upload.
+#[derive(Debug)]
+pub(crate) struct FirstTry {
+    /// The object that the first try to complete the upload has found, if there was one.
+    pub(crate) over: Option<Uuid>,
+    /// Since when this try says that it completes the upload. Once that is too long ago,
+    /// the upload may be cleaned up.
+    pub(crate) watch: Stopwatch,
 }
 
 /// What has become of an object that was to be written.
@@ -127,14 +139,14 @@ impl<S: Meta + Records> RecordCatalog<S> {
     /// Until `end`, it tries again while the store fails, and it can't know then what
     /// its earlier tries have done. So it writes only as long as nobody has changed the
     /// object since the first one, and the condition fails only by what was there
-    /// before that. `first` is what the first try has found, if that was in another call.
+    /// before that. `first` is for an object from an upload.
     pub(crate) async fn object_place(
         &self,
         bucket: &str,
         key: &str,
         object: &ObjectRecord,
         condition: Condition<'_>,
-        first: Option<Option<Uuid>>,
+        first: Option<&FirstTry>,
         end: Instant,
     ) -> Result<Placed, Error> {
         let value = encode_object(object);
@@ -158,10 +170,13 @@ impl<S: Meta + Records> RecordCatalog<S> {
                     return Err(Error::NoSuchUpload { upload });
                 }
             }
-            if first.is_some_and(|first| first != id(&current)) {
+            if first.is_some_and(|first| first.over != id(&current)) {
                 break condition.overtaken()?;
             }
             condition.check(current.as_ref())?;
+            if first.is_some_and(|first| first.watch.elapsed() >= MAX_WRITE_TIME) {
+                return Err(Error::TooSlow);
+            }
             let expected = current.as_ref().map(|found| found.stored.version);
             let put = self.store.record_put(key, value.clone(), expected).await;
             if let Ok(Some(version)) = put {

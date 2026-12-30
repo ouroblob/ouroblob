@@ -18,6 +18,7 @@ use ouroblob_meta::Meta;
 use ouroblob_meta::Records;
 use ouroblob_meta::StoredRecord;
 use ouroblob_meta::now_ms;
+use ouroblob_types::Stopwatch;
 use ouroblob_types::Uuid;
 
 use crate::Condition;
@@ -35,6 +36,7 @@ use crate::encoding::StartedUpload;
 use crate::encoding::decode_upload;
 use crate::encoding::encode_upload;
 use crate::key;
+use crate::object::FirstTry;
 use crate::object::Placed;
 use crate::record_catalog::PAGE;
 
@@ -170,6 +172,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
     ) -> Result<Option<ObjectRecord>, Error> {
         let end = Instant::now() + self.patience;
         let parts = self.until(end, async || self.upload_seal(key, upload, parts).await).await?;
+        let watch = Stopwatch::start();
         let mark = async || self.upload_mark(key, upload, condition).await;
         let (NewUpload { headers, metadata }, completing) = self.until(end, mark).await?;
         let object = ObjectRecord {
@@ -182,7 +185,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
             metadata,
             contents: Contents::Parts { upload, parts },
         };
-        let first = Some(completing.over);
+        let first = Some(&FirstTry { over: completing.over, watch });
         let replaced = match self.object_place(bucket, key, &object, condition, first, end).await {
             Ok(Placed::There(version, replaced)) => {
                 // Only after writing the object: if the upload is gone, then another
@@ -294,25 +297,32 @@ impl<S: Meta + Records> RecordCatalog<S> {
     }
 
     /// Says that an object is being made from an upload, if the condition is met by what
-    /// is there. If somebody has said that before, that stays.
+    /// is there. If somebody has said that before, only the time changes, so that nobody
+    /// cleans the upload up now.
     async fn upload_mark(
         &self,
         object: &str,
         upload: Uuid,
         condition: Condition<'_>,
     ) -> Result<(NewUpload, Completing), Error> {
+        let since_ms = now_ms();
         loop {
             let found = self.upload_find(object, upload).await?;
             let found = found.filter(|(found, _)| found.aborted_ms.is_none());
             let (mut found, stored) = found.ok_or(Error::NoSuchUpload { upload })?;
-            if let Some(completing) = found.completing {
-                return Ok((found.record.upload, completing));
-            }
-            let current = self.object_find(object).await?;
-            condition.check(current.as_ref())?;
-            let over = current.map(|current| current.object.id);
-            found.completing = Some(Completing { over, since_ms: now_ms() });
-            // Read it again, whoever has written it
+            let over = match found.completing {
+                // It was our own write and its reply was lost, or somebody was faster
+                Some(completing) if completing.since_ms >= since_ms => {
+                    return Ok((found.record.upload, completing));
+                }
+                Some(completing) => completing.over,
+                None => {
+                    let current = self.object_find(object).await?;
+                    condition.check(current.as_ref())?;
+                    current.map(|current| current.object.id)
+                }
+            };
+            found.completing = Some(Completing { over, since_ms });
             self.store.record_put(&stored.key, encode_upload(&found), Some(stored.version)).await?;
         }
     }

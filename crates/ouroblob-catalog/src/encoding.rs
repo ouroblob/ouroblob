@@ -157,7 +157,7 @@ pub(crate) struct Completing {
     /// The object that was there and is to be replaced, if there was one. Once another
     /// one is there, the object from the upload may have been there before that.
     pub(crate) over: Option<Uuid>,
-    /// When it began, in milliseconds since 1970.
+    /// When the last try began, in milliseconds since 1970.
     pub(crate) since_ms: u64,
 }
 
