@@ -101,3 +101,20 @@ fn test_a_node_that_is_late_three_times_counts_as_silent() {
     assert_eq!(nodes.health(late), Health::Silent);
     assert_eq!(nodes.pick(&[], &[]).expect("there is another one").id, NodeId::new(2));
 }
+
+#[test]
+fn test_two_zones_share_three_copies() {
+    let nodes =
+        [node(1, "a", GIB), node(2, "a", GIB), node(3, "a", GIB), node(4, "b", GIB), node(5, "b", GIB)];
+    let is_shared = |set: &BTreeSet<u64>| (1..=2).contains(&set.iter().filter(|id| **id > 3).count());
+    assert!(picks(&nodes, 3, &[]).iter().all(is_shared));
+}
+
+#[test]
+fn test_the_place_of_a_node_that_has_failed_goes_to_its_zone() {
+    let nodes = new(&[node(1, "a", GIB), node(2, "a", GIB), node(3, "b", 9 * GIB), node(4, "b", 9 * GIB)]);
+    let (failed, copy) = (NodeId::new(1), NodeId::new(3));
+    for _ in 0..100 {
+        assert_eq!(nodes.pick(&[copy], &[failed, copy]).expect("there is one").id, NodeId::new(2));
+    }
+}
