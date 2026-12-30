@@ -403,9 +403,10 @@ async fn test_a_shelf_that_another_node_has_taken_is_not_used_any_more() {
     assert_eq!(store.shelf_owner(ShelfId::new(1)), Some(other));
 }
 
-/// How the shelf at that place in the options was when it was last measured.
+/// How the shelf at that place was when it was last measured.
 fn measured(process: &Process, index: usize) -> ShelfStats {
-    process.ctl.slots.borrow()[index].shelf.as_ref().expect("is open").stats
+    let slots = process.ctl.slots.borrow();
+    slots.values().nth(index).expect("is there").shelf.as_ref().expect("is open").stats
 }
 
 #[compio_sim::test]
