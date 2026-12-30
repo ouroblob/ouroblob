@@ -1,0 +1,5 @@
+# Only what the program is built from
+*
+!Cargo.lock
+!Cargo.toml
+!crates
