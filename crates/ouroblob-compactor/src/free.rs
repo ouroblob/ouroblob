@@ -3,18 +3,21 @@
 use std::time::Instant;
 
 use ouroblob_catalog::Catalog;
+use ouroblob_catalog::Groups;
+use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
 
 use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeInfo;
+use crate::VolumeKey;
 use crate::VolumeKind;
 use crate::cluster_view::ClusterView;
 use crate::known::Known;
 use crate::survey::Survey;
 
-impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
+impl<C: Catalog + Groups, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Frees what it can of the volumes that are in no group. One that fails doesn't stop
     /// the others.
     pub(crate) async fn free_all(&self, view: &ClusterView, survey: &Survey) {
@@ -37,6 +40,11 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Does the next step to free an old volume. An error leaves it as it is.
     async fn volume_free(&self, view: &ClusterView, volume: &VolumeInfo) -> Result<(), Error> {
         if self.volume_is_over(volume).await {
+            // The others of a group may need it, whatever is in it
+            let VolumeKey { shelf, volume: id } = volume.key;
+            if self.catalog.group_find(shelf, id, Read::Fresh).await?.is_some() {
+                return Ok(());
+            }
             return self.volume_delete(volume).await;
         }
         let is_little = |bytes: u64| (bytes as f64) < self.options.max_used * volume.length as f64;

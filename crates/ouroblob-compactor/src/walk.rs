@@ -18,8 +18,10 @@ use ouroblob_meta::now_ms;
 use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
+use crate::VolumeKey;
 use crate::cluster_view::ClusterView;
 use crate::listed::ListedVolumes;
+use crate::survey::Survey;
 
 /// How many records are listed at once.
 const PAGE: usize = 1000;
@@ -28,6 +30,7 @@ const PAGE: usize = 1000;
 #[derive(Clone, Copy, Debug)]
 struct Walk<'a> {
     view: &'a ClusterView,
+    survey: &'a Survey,
     listed: &'a ListedVolumes,
     bucket: &'a str,
     /// How many copies its chunks should have.
@@ -37,7 +40,7 @@ struct Walk<'a> {
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Looks at the copies of all chunks if that was a while ago or more shelves are gone,
     /// and repairs them. Also deletes the parts that belong to nothing.
-    pub(crate) async fn repair_all(&self, view: &ClusterView) -> Result<(), Error> {
+    pub(crate) async fn repair_all(&self, view: &ClusterView, survey: &Survey) -> Result<(), Error> {
         let (now, lost) = (Instant::now(), self.shelves.lost());
         let is_done = |(at, known): &(Instant, BTreeSet<_>)| {
             at.elapsed() < self.options.repair_interval && lost.is_subset(known)
@@ -48,7 +51,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         self.catalog.part_clean(self.options.min_age).await?;
         let listed = ListedVolumes::new(self.known.damaged());
         for (bucket, record) in self.catalog.bucket_list().await? {
-            let walk = Walk { view, listed: &listed, bucket: &bucket, replicas: record.replicas as usize };
+            let walk =
+                Walk { view, survey, listed: &listed, bucket: &bucket, replicas: record.replicas as usize };
             // First, as an upload can become an object in the meantime
             self.uploads_repair(walk).await?;
             self.objects_repair(walk).await?;
@@ -140,7 +144,11 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         if !self.is_settled(created_ms) {
             return;
         }
-        for chunk in chunks {
+        // Those in groups are restored, so they need no copies
+        let is_grouped = |chunk: &&Chunk| {
+            chunk.offsets.iter().any(|offset| walk.survey.grouped.contains_key(&VolumeKey::from(*offset)))
+        };
+        for chunk in chunks.iter().filter(|chunk| !is_grouped(chunk)) {
             if let Err(error) = self.chunk_repair(walk.view, owner, chunk, walk.replicas).await {
                 self.note_problem();
                 tracing::warn!(%owner, %error, "can't repair a chunk");

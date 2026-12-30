@@ -11,8 +11,11 @@ use compio::time::timeout;
 use futures_util::future::select;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Groups;
+use ouroblob_group::Scheme;
 use ouroblob_meta::Claim;
 use ouroblob_meta::Cluster;
+use ouroblob_meta::GROUP_DATA;
+use ouroblob_meta::GROUP_PARITY;
 use ouroblob_meta::Meta;
 use ouroblob_types::ShelfId;
 
@@ -97,9 +100,26 @@ impl<C: Catalog + Groups, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
     }
 
     async fn round_with(&self, view: &ClusterView) -> Result<(), Error> {
-        let survey = self.survey(view.shelves.keys().copied()).await?;
+        let mut survey = self.survey(view.shelves.keys().copied()).await?;
+        let sources = self.groups_look(&survey).await;
+        if let Some(scheme) = self.scheme().await?
+            && let Err(error) = self.groups_make(view, &mut survey, scheme, sources).await
+        {
+            self.note_problem();
+            tracing::warn!(%error, "can't make a group");
+        }
         self.free_all(view, &survey).await;
-        self.repair_all(view).await
+        self.repair_all(view, &survey).await
+    }
+
+    /// Returns what the config says about groups, if there should be any.
+    async fn scheme(&self) -> Result<Option<Scheme>, Error> {
+        let data = self.cluster.config_get(GROUP_DATA).await.map_err(Error::Cluster)?;
+        let parity = self.cluster.config_get(GROUP_PARITY).await.map_err(Error::Cluster)?;
+        if parity == 0 {
+            return Ok(None);
+        }
+        Ok(Some(Scheme::new(data.get() as usize, parity as usize)?))
     }
 }
 
