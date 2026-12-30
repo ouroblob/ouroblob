@@ -2281,6 +2281,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ouroblob-group"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "ouroblob-integration"
 version = "0.0.1"
 dependencies = [
