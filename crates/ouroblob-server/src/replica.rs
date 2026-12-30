@@ -1,0 +1,391 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::future::ready;
+use std::iter;
+use std::mem;
+use std::pin::pin;
+use std::rc::Rc;
+use std::time::Duration;
+
+use compio::time::timeout;
+use futures_channel::mpsc;
+use futures_channel::mpsc::UnboundedSender;
+use futures_channel::oneshot;
+use futures_util::SinkExt;
+use futures_util::future::Either;
+use futures_util::future::FutureExt;
+use futures_util::future::Shared;
+use futures_util::future::select;
+use futures_util::stream;
+use futures_util::stream::LocalBoxStream;
+use futures_util::stream::StreamExt;
+use grpc_compio::Request;
+use grpc_compio::Response;
+use grpc_compio::Status;
+use grpc_compio::codec::Streaming;
+use grpc_compio::server::Mailbox;
+use grpc_compio::server::SlotContext;
+use ouroblob_proto::replica;
+use ouroblob_proto::replica::Chunk;
+use ouroblob_proto::replica::ChunkInfo;
+use ouroblob_proto::replica::ChunkListRequest;
+use ouroblob_proto::replica::VolumeDeleteRequest;
+use ouroblob_proto::replica::VolumeDeleteResponse;
+use ouroblob_proto::replica::VolumeListRequest;
+use ouroblob_proto::replica::VolumeReadRequest;
+use ouroblob_proto::replica::VolumeReadResponse;
+use ouroblob_proto::replica::VolumeWriteRequest;
+use ouroblob_proto::replica::VolumeWriteResponse;
+use ouroblob_proto::replica::chunk::Result as Found;
+use ouroblob_proto::replica::replica_server::Replica;
+use ouroblob_proto::replica::volume_write_request::Part;
+use ouroblob_proto::replica::volume_write_response::Part as Answer;
+use ouroblob_shelf::DataWriter;
+use ouroblob_shelf::Error;
+use ouroblob_shelf::ParityWriter;
+use ouroblob_shelf::Reservation;
+use ouroblob_shelf::Shelf;
+use ouroblob_shelf::VolumeKind;
+use ouroblob_types::ShelfId;
+use ouroblob_types::Uuid;
+use ouroblob_types::VolumeId;
+
+use crate::slot::stopping;
+
+/// How many volumes are looked at, at the same time.
+const VOLUMES: usize = 16;
+/// How many chunks are found before the client takes them.
+const CHUNKS: usize = 64;
+/// The most bytes of a volume that a message has. It is a multiple of what a volume checks at
+/// once.
+const PIECE: u64 = 1 << 20;
+/// How many pieces are read at the same time.
+const READS: usize = 4;
+/// How long a client may take for its next message. Its volume keeps space, and its shelf
+/// open.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// Asks the node for a shelf that gets a whole volume.
+#[derive(Debug)]
+pub(crate) struct PlaceRequest {
+    /// About how large it will be.
+    pub(crate) len: u64,
+    /// The shelves that must not have it.
+    pub(crate) avoid: Vec<ShelfId>,
+    /// Where the answer goes.
+    pub(crate) answer: oneshot::Sender<Result<Reservation, ouroblob_node::Error>>,
+}
+
+/// What the calls of other nodes share.
+#[derive(Debug)]
+pub(crate) struct ReplicaSlot {
+    node: UnboundedSender<PlaceRequest>,
+    shelves: RefCell<HashMap<ShelfId, Shelf>>,
+    stop: RefCell<Option<oneshot::Sender<()>>>,
+    /// Is done once the slot stops.
+    stopped: Shared<oneshot::Receiver<()>>,
+}
+
+impl ReplicaSlot {
+    pub(crate) fn new(node: UnboundedSender<PlaceRequest>) -> Self {
+        let (stop, stopped) = oneshot::channel();
+        Self { node, shelves: RefCell::default(), stop: RefCell::new(Some(stop)), stopped: stopped.shared() }
+    }
+
+    /// Returns a shelf that a caller has asked for.
+    fn shelf(&self, id: ShelfId) -> Result<Shelf, Status> {
+        let shelf = self.shelves.borrow().get(&id).cloned();
+        shelf.ok_or_else(|| Status::failed_precondition(format!("shelf {id} is not on this node")))
+    }
+
+    /// Fails if the node has let go of a shelf, also if another one has its id now.
+    fn check_shelf(&self, id: ShelfId, uuid: Uuid) -> Result<(), Status> {
+        match self.shelves.borrow().get(&id) {
+            Some(shelf) if shelf.info().uuid == uuid => Ok(()),
+            _ => Err(Status::unavailable(format!("shelf {id} went away"))),
+        }
+    }
+}
+
+impl Mailbox for ReplicaSlot {
+    /// All shelves that the node has now.
+    type Message = Vec<Shelf>;
+
+    async fn on_message(&self, _slot: &SlotContext<Self>, shelves: Vec<Shelf>) {
+        self.shelves.replace(shelves.into_iter().map(|shelf| (shelf.info().id, shelf)).collect());
+    }
+
+    /// Whoever writes a volume may take long.
+    async fn on_shutdown(&self, _slot: &SlotContext<Self>) {
+        self.stop.take();
+    }
+}
+
+/// What a node does for the others.
+#[derive(Debug)]
+pub(crate) struct ReplicaService {
+    pub(crate) slot: SlotContext<ReplicaSlot>,
+}
+
+impl ReplicaService {
+    /// Returns the shelf that has a volume.
+    fn find(&self, id: Option<replica::VolumeId>) -> Result<(Shelf, VolumeId), Status> {
+        let id = id.ok_or_else(|| Status::invalid_argument("the id is missing"))?;
+        Ok((self.slot.local().shelf(ShelfId::new(id.shelf))?, VolumeId::new(id.volume)))
+    }
+}
+
+/// How far the writing of a volume is.
+#[allow(clippy::large_enum_variant, reason = "there is only one for each call")]
+enum State {
+    /// Nothing has come yet.
+    New,
+    /// With the shelf that has the volume, and its UUID.
+    Open(ShelfId, Uuid, Writer),
+    /// The last part has come.
+    Ended,
+}
+
+enum Writer {
+    Data(DataWriter),
+    Parity(ParityWriter),
+}
+
+impl Replica for ReplicaService {
+    type VolumeListStream = LocalBoxStream<'static, Result<replica::Volume, Status>>;
+
+    async fn volume_list(
+        &self,
+        request: Request<VolumeListRequest>,
+    ) -> Result<Response<Self::VolumeListStream>, Status> {
+        let shelf = self.slot.local().shelf(ShelfId::new(request.into_inner().shelf))?;
+        let ids = shelf.volume_ids();
+        let look_at = move |id: VolumeId| {
+            let shelf = shelf.clone();
+            async move {
+                let place = Some(replica::VolumeId { shelf: shelf.info().id.get(), volume: id.get() });
+                let mut found = shelf.volume_info(id).await;
+                if let Ok(info) = &found
+                    && info.kind == VolumeKind::Data
+                    && !info.in_use
+                    // Without its header, no chunk can be read
+                    && let Err(error) = shelf.volume_open(id).await
+                {
+                    found = Err(error);
+                }
+                match found {
+                    Ok(info) => {
+                        let kind = match info.kind {
+                            VolumeKind::Data => replica::VolumeKind::Data,
+                            VolumeKind::Parity => replica::VolumeKind::Parity,
+                        };
+                        let closed = !info.in_use;
+                        let closed_ms = if closed { info.closed_ms } else { 0 };
+                        let (kind, length, abandoned) = (kind.into(), info.len, closed && !info.closed);
+                        Some(Ok(replica::Volume { id: place, kind, length, closed, closed_ms, abandoned }))
+                    }
+                    // Deleted in the meantime
+                    Err(Error::NoVolume { .. }) => None,
+                    Err(error) => {
+                        // The others must be found all the same. Nobody knows what this one has,
+                        // or since when, but it must not look as if it were in use
+                        tracing::warn!(%error, "can't look at volume {id}");
+                        let unknown = replica::Volume::default();
+                        Some(Ok(replica::Volume { id: place, closed: true, abandoned: true, ..unknown }))
+                    }
+                }
+            }
+        };
+        let volumes = stream::iter(ids).map(look_at).buffered(VOLUMES).filter_map(ready);
+        Ok(Response::new(volumes.boxed_local()))
+    }
+
+    type ChunkListStream = LocalBoxStream<'static, Result<Chunk, Status>>;
+
+    async fn chunk_list(
+        &self,
+        request: Request<ChunkListRequest>,
+    ) -> Result<Response<Self::ChunkListStream>, Status> {
+        let (shelf, id) = self.find(request.into_inner().id)?;
+        let info = shelf.volume_info(id).await.map_err(|error| status(&error))?;
+        if info.in_use {
+            return Err(Status::failed_precondition("the volume may still be written to"));
+        }
+        if info.kind == VolumeKind::Parity {
+            return Err(Status::failed_precondition("the volume has parity, and no chunks"));
+        }
+        let volume = shelf.volume_open(id).await.map_err(|error| status(&error))?;
+        let (mut sender, found) = mpsc::channel(CHUNKS);
+        let send = async move {
+            let mut chunks = volume.chunks().await;
+            while let Some(chunk) = chunks.next().await {
+                let found = match chunk {
+                    Ok(chunk) => Found::Chunk(ChunkInfo {
+                        position: chunk.offset.position,
+                        length: u32::try_from(chunk.len).expect("no chunk is so long"),
+                        owner: chunk.owner,
+                    }),
+                    Err(error) => Found::Damaged(error.to_string()),
+                };
+                if sender.send(Ok(Chunk { result: Some(found) })).await.is_err() {
+                    return;
+                }
+            }
+        };
+        // It goes on only while somebody asks for the chunks
+        let send = send.into_stream().filter_map(|()| ready(None));
+        Ok(Response::new(stream::select(found, send).boxed_local()))
+    }
+
+    async fn volume_delete(
+        &self,
+        request: Request<VolumeDeleteRequest>,
+    ) -> Result<Response<VolumeDeleteResponse>, Status> {
+        let (shelf, id) = self.find(request.into_inner().id)?;
+        match shelf.volume_delete(id).await {
+            Ok(()) | Err(Error::NoVolume { .. }) => Ok(Response::new(VolumeDeleteResponse {})),
+            Err(error) => Err(status(&error)),
+        }
+    }
+
+    type VolumeWriteStream = LocalBoxStream<'static, Result<VolumeWriteResponse, Status>>;
+
+    /// If the stream is dropped before the end, or fails, nothing stays of the volume.
+    async fn volume_write(
+        &self,
+        request: Request<Streaming<VolumeWriteRequest>>,
+    ) -> Result<Response<Self::VolumeWriteStream>, Status> {
+        let write = Some((self.slot.clone(), request.into_inner(), State::New));
+        let answers = stream::unfold(write, async |write| {
+            let (slot, mut parts, mut state) = write?;
+            // Takes parts until there is something to answer
+            let answer = async {
+                let slot = slot.local();
+                loop {
+                    let part = {
+                        let part = pin!(timeout(PATIENCE, parts.message()));
+                        match select(slot.stopped.clone(), part).await {
+                            Either::Left(_) => return Err(stopping()),
+                            Either::Right((part, _)) => part,
+                        }
+                    };
+                    let part =
+                        part.map_err(|_| Status::deadline_exceeded("nothing has come for a minute"))??;
+                    let part =
+                        part.ok_or_else(|| Status::aborted("the stream has ended before the volume"))?;
+                    if let State::Open(shelf, uuid, _) = state {
+                        slot.check_shelf(shelf, uuid)?;
+                    }
+                    let part = part.part;
+                    let part =
+                        part.ok_or_else(|| Status::invalid_argument("a part is empty, or not known here"))?;
+                    match (&mut state, part) {
+                        (State::New, Part::Start(start)) => {
+                            let kind = start.kind();
+                            if kind == replica::VolumeKind::Unset {
+                                return Err(Status::invalid_argument("the kind of the volume is missing"));
+                            }
+                            let place = {
+                                let avoid = start.avoid_shelves.into_iter().map(ShelfId::new).collect();
+                                let (answer, answered) = oneshot::channel();
+                                let place = PlaceRequest { len: start.length, avoid, answer };
+                                slot.node.unbounded_send(place).map_err(|_| stopping())?;
+                                let place = answered.await.map_err(|_| stopping())?;
+                                place.map_err(|error| Status::resource_exhausted(error.to_string()))?
+                            };
+                            let (shelf, uuid) = (place.shelf().info().id, place.shelf().info().uuid);
+                            let (writer, volume) = match kind {
+                                replica::VolumeKind::Parity => {
+                                    let writer =
+                                        place.parity_writer().await.map_err(|error| status(&error))?;
+                                    let id = writer.id();
+                                    (Writer::Parity(writer), id)
+                                }
+                                _ => {
+                                    let writer = place.data_writer().await.map_err(|error| status(&error))?;
+                                    let id = writer.id();
+                                    (Writer::Data(writer), id)
+                                }
+                            };
+                            state = State::Open(shelf, uuid, writer);
+                            let id = replica::VolumeId { shelf: shelf.get(), volume: volume.get() };
+                            return Ok(Answer::Start(id));
+                        }
+                        (State::Open(_, _, Writer::Data(writer)), Part::Chunk(chunk)) => {
+                            let offset = writer.write(chunk.owner, chunk.data, chunk.crc32c).await;
+                            return Ok(Answer::Position(offset.map_err(|error| status(&error))?.position));
+                        }
+                        (State::Open(_, _, Writer::Parity(writer)), Part::Bytes(bytes)) => {
+                            if crc32c::crc32c(&bytes.data) != bytes.crc32c {
+                                return Err(Status::invalid_argument("the bytes don't match their CRC"));
+                            }
+                            writer.write(&bytes.data).await.map_err(|error| status(&error))?;
+                        }
+                        (State::Open(..), Part::End(_)) => {
+                            let State::Open(shelf, uuid, writer) = mem::replace(&mut state, State::Ended)
+                            else {
+                                return Err(Status::internal("no volume is open"));
+                            };
+                            let closed = match writer {
+                                Writer::Data(writer) => writer.close().await,
+                                Writer::Parity(writer) => writer.close().await,
+                            };
+                            let length = closed.map_err(|error| status(&error))?;
+                            // Nobody finds it there otherwise
+                            slot.check_shelf(shelf, uuid)?;
+                            return Ok(Answer::ClosedLength(length));
+                        }
+                        _ => return Err(Status::invalid_argument("this part doesn't belong here")),
+                    }
+                }
+            };
+            match answer.await {
+                Ok(answer) => {
+                    let is_last = matches!(answer, Answer::ClosedLength(_));
+                    let next = (!is_last).then_some((slot, parts, state));
+                    Some((Ok(VolumeWriteResponse { part: Some(answer) }), next))
+                }
+                Err(status) => Some((Err(status), None)),
+            }
+        });
+        Ok(Response::new(answers.boxed_local()))
+    }
+
+    type VolumeReadStream = LocalBoxStream<'static, Result<VolumeReadResponse, Status>>;
+
+    async fn volume_read(
+        &self,
+        request: Request<VolumeReadRequest>,
+    ) -> Result<Response<Self::VolumeReadStream>, Status> {
+        let VolumeReadRequest { id, mut start, length } = request.into_inner();
+        let (shelf, id) = self.find(id)?;
+        let end = start.checked_add(length).ok_or_else(|| Status::out_of_range("the range is too long"))?;
+        let volume = Rc::new(shelf.volume_open_raw(id).await.map_err(|error| status(&error))?);
+        // They end at multiples of a piece, so that nothing is read twice
+        let pieces = iter::from_fn(move || {
+            let from = start;
+            start = (from / PIECE + 1).saturating_mul(PIECE).min(end);
+            (from < end).then_some(from..start)
+        });
+        let read = move |piece| {
+            let volume = volume.clone();
+            async move {
+                let data = volume.read(piece).await.map_err(|error| status(&error))?;
+                Ok(VolumeReadResponse { crc32c: crc32c::crc32c(&data), data })
+            }
+        };
+        Ok(Response::new(stream::iter(pieces).map(read).buffered(READS).boxed_local()))
+    }
+}
+
+/// What another node is told when something fails.
+fn status(error: &Error) -> Status {
+    let reason = error.to_string();
+    match error {
+        Error::NoVolume { .. } => Status::not_found(reason),
+        Error::NotClosed { .. } => Status::failed_precondition(reason),
+        Error::Damaged { .. } | Error::Invalid { .. } => Status::data_loss(reason),
+        Error::InvalidArgument { .. } => Status::invalid_argument(reason),
+        _ => Status::unavailable(reason),
+    }
+}

@@ -1,43 +1,149 @@
+use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::convert::Infallible;
+use std::iter;
+use std::num::NonZeroUsize;
 use std::rc::Rc;
+use std::time::Duration;
+use std::time::Instant;
 
+use bytes::Bytes;
+use compio::runtime::JoinHandle;
+use compio::time::sleep;
+use futures_channel::mpsc;
 use futures_channel::mpsc::UnboundedSender;
 use futures_channel::oneshot;
+use futures_util::future::Either;
 use futures_util::future::FutureExt;
 use futures_util::future::Shared;
+use futures_util::future::select;
+use futures_util::stream;
+use futures_util::stream::LocalBoxStream;
+use futures_util::stream::StreamExt;
+use grpc_compio::Code;
+use grpc_compio::Request;
+use grpc_compio::Response;
+use grpc_compio::Status;
+use grpc_compio::codec::Streaming;
 use grpc_compio::server::Mailbox;
 use grpc_compio::server::SlotContext;
+use lru::LruCache;
+use ouroblob_proto::ReadRequest;
+use ouroblob_proto::ReadResponse;
+use ouroblob_proto::WriteAck;
+use ouroblob_proto::WriteRequest;
+use ouroblob_proto::ouroblob_server::Ouroblob;
+use ouroblob_shelf::Error;
+use ouroblob_shelf::Reservation;
 use ouroblob_shelf::Shelf;
+use ouroblob_shelf::Volume;
+use ouroblob_types::Offset;
+use ouroblob_types::ShelfId;
+use ouroblob_types::Uuid;
+use ouroblob_types::VolumeId;
+use ouroblob_types::crc32c;
 
-use crate::slot_reader::SlotReader;
-use crate::slot_writer::SlotWriter;
-use crate::slot_writer::VolumeRequest;
+/// Asks the node for a volume, and is where the answer goes.
+pub(crate) type VolumeRequest = oneshot::Sender<Result<Reservation, ouroblob_node::Error>>;
 
-/// Is done once the slot stops.
-pub(crate) type Stopped = Shared<oneshot::Receiver<()>>;
+/// The most data that a message has when a chunk is read.
+const PIECE: usize = 1 << 20;
+/// How many chunks of a stream are written at the same time. The next ones wait at the
+/// client.
+const CHUNKS: usize = 8;
+/// How many volumes may fail a chunk before its client is told.
+const ATTEMPTS: u32 = 2;
+/// How long to wait between two syncs of what was confirmed without one. The system alone
+/// promises no end.
+const FLUSH_EVERY: Duration = Duration::from_secs(5);
+/// How often to look whether the volume is old.
+const LOOK_EVERY: Duration = Duration::from_secs(60);
+/// About the most that a volume gets.
+const FULL: u64 = 256 << 20;
+/// Leaves room for the chunks that come while the next volume is opened.
+const NEARLY_FULL: u64 = 192 << 20;
+/// How long a volume takes chunks once it has some. Only a closed volume can be
+/// compacted.
+const MAX_AGE: Duration = Duration::from_secs(60 * 60);
+/// The volumes that stay open to be read: those that were read last.
+const OPEN_VOLUMES: NonZeroUsize = NonZeroUsize::new(64).expect("it isn't zero");
 
 /// What the calls on a slot share.
 #[derive(Debug)]
 pub(crate) struct DataSlot {
-    pub(crate) reader: SlotReader,
-    pub(crate) writer: Rc<SlotWriter>,
+    reader: SlotReader,
+    writer: Rc<SlotWriter>,
     stop: RefCell<Option<oneshot::Sender<()>>>,
-    stopped: Stopped,
+    /// Is done once the slot stops.
+    stopped: Shared<oneshot::Receiver<()>>,
 }
 
 impl DataSlot {
-    pub(crate) fn new(node: UnboundedSender<VolumeRequest>, sync: bool) -> Self {
-        let (stop, stopped) = oneshot::channel();
-        Self {
-            reader: SlotReader::new(),
-            writer: SlotWriter::new(node, sync),
-            stop: RefCell::new(Some(stop)),
-            stopped: stopped.shared(),
-        }
-    }
+    /// Starts what a slot does all the time. `sync` says whether all chunks are on disk before
+    /// they are confirmed, and not only those that ask for it.
+    pub(crate) fn new(slot: &SlotContext, node: UnboundedSender<VolumeRequest>, sync: bool) -> Self {
+        let (closer, volumes) = mpsc::unbounded();
+        // Closes the volumes that get no more chunks, while the others go on
+        let close = volumes.for_each_concurrent(None, async |volume: Volume| {
+            let id = volume.id();
+            match volume.close().await {
+                // Whoever wrote to it knows why
+                Ok(()) | Err(Error::NotWritable { .. }) => {}
+                // It stays without an end, so that others know that something may be missing
+                Err(error) => {
+                    tracing::error!(volume = %id, %error, "the disk may have lost chunks of the volume");
+                }
+            }
+        });
+        let writer = Rc::new(SlotWriter {
+            node,
+            sync,
+            volume: RefCell::default(),
+            opening: RefCell::default(),
+            shelves: RefCell::default(),
+            gone: RefCell::default(),
+            closer: RefCell::new(Some((closer, compio::runtime::spawn(close)))),
+        });
 
-    pub(crate) fn stopped(&self) -> Stopped {
-        self.stopped.clone()
+        // The volume is closed when it is old, also if no more chunks come. Those that are being
+        // written to it still finish, and later ones get the next volume.
+        let old = writer.clone();
+        slot.spawn::<_, Infallible>(async move {
+            loop {
+                sleep(LOOK_EVERY).await;
+                old.volume.borrow_mut().take_if(|open| {
+                    if open.volume().len() == open.empty_len {
+                        return false;
+                    }
+                    // Looking from time to time also counts those whose writers have given up
+                    let since = open.has_chunks_since.get().unwrap_or_else(Instant::now);
+                    open.has_chunks_since.set(Some(since));
+                    since.elapsed() >= MAX_AGE
+                });
+            }
+        });
+
+        // What was written is put on disk from time to time, so that only the last seconds can
+        // be lost with the power. No write waits for it.
+        let flushed = writer.clone();
+        slot.spawn::<_, Infallible>(async move {
+            loop {
+                sleep(FLUSH_EVERY).await;
+                // One that is full or old by then is synced as it is closed
+                let open = flushed.volume.borrow().clone();
+                if let Some(open) = open
+                    && let Err(error) = open.volume().flush().await
+                {
+                    let reason = error.to_string();
+                    flushed.give_up(&open, "the disk may have lost chunks of the volume", &reason);
+                }
+            }
+        });
+
+        let (stop, stopped) = oneshot::channel();
+        Self { reader: SlotReader::new(), writer, stop: RefCell::new(Some(stop)), stopped: stopped.shared() }
     }
 }
 
@@ -46,7 +152,13 @@ impl Mailbox for DataSlot {
     type Message = Vec<Shelf>;
 
     async fn on_message(&self, _slot: &SlotContext<Self>, shelves: Vec<Shelf>) {
-        self.writer.set_shelves(&shelves);
+        // Nothing more is written to the shelves that the node had, unless they are among these
+        let disks: HashSet<_> = shelves.iter().map(|shelf| shelf.info().uuid).collect();
+        let mut gone = self.writer.gone.borrow_mut();
+        gone.extend(self.writer.shelves.replace(disks.clone()));
+        gone.retain(|shelf| !disks.contains(shelf));
+        self.writer.volume.borrow_mut().take_if(|open| gone.contains(&open.shelf));
+        drop(gone);
         self.reader.set_shelves(shelves);
     }
 
@@ -55,7 +167,335 @@ impl Mailbox for DataSlot {
         self.stop.take();
     }
 
+    /// Closes all volumes, once nobody writes any more.
     async fn stop(&self, _slot: &SlotContext<Self>) {
-        self.writer.close().await;
+        let opening = self.writer.opening.borrow().clone();
+        if let Some(opening) = opening {
+            // If it fails, there is nothing to close
+            let _ = opening.await;
+        }
+        self.writer.volume.take();
+        let closer = self.writer.closer.take();
+        if let Some((volumes, task)) = closer {
+            // The task ends once all are closed, also those that somebody still uses
+            drop(volumes);
+            // It can only be cancelled with the slot
+            let _ = task.await;
+        }
     }
 }
+
+/// What a slot does for the clients that are connected to it.
+#[derive(Debug)]
+pub(crate) struct Service {
+    pub(crate) slot: SlotContext<DataSlot>,
+}
+
+impl Ouroblob for Service {
+    type WriteStream = LocalBoxStream<'static, Result<WriteAck, Status>>;
+
+    async fn write(
+        &self,
+        request: Request<Streaming<WriteRequest>>,
+    ) -> Result<Response<Self::WriteStream>, Status> {
+        let slot = self.slot.local();
+        let writer = slot.writer.clone();
+        // They end with the stream, or with an error once the slot stops
+        let state = Some((request.into_inner(), slot.stopped.clone()));
+        let chunks = stream::unfold(state, async |state| {
+            let (mut chunks, mut stopped) = state?;
+            match select(&mut stopped, chunks.next()).await {
+                Either::Left(_) => Some((Err(stopping()), None)),
+                Either::Right((chunk, _)) => Some((chunk?, Some((chunks, stopped)))),
+            }
+        });
+        let acks = chunks.map(move |chunk| {
+            let writer = writer.clone();
+            async move {
+                let Offset { shelf, volume, position } = writer.write(chunk?).await?;
+                let offset = ouroblob_proto::Offset { shelf: shelf.get(), volume: volume.get(), position };
+                Ok(WriteAck { offset: Some(offset) })
+            }
+        });
+        Ok(Response::new(acks.buffered(CHUNKS).boxed_local()))
+    }
+
+    type ReadStream = LocalBoxStream<'static, Result<ReadResponse, Status>>;
+
+    async fn read(&self, request: Request<ReadRequest>) -> Result<Response<Self::ReadStream>, Status> {
+        let ReadRequest { offset, start, length, crc32c: crc } = request.into_inner();
+        let offset = offset.ok_or_else(|| Status::invalid_argument("the offset is missing"))?;
+        let offset = Offset {
+            shelf: ShelfId::new(offset.shelf),
+            volume: VolumeId::new(offset.volume),
+            position: offset.position,
+        };
+        let mut data = self.slot.local().reader.read(offset, crc, start, length).await?;
+        let pieces = iter::from_fn(move || {
+            let piece = data.split_to(data.len().min(PIECE));
+            (!piece.is_empty()).then(|| Ok(ReadResponse { crc32c: crc32c(&piece), data: piece }))
+        });
+        Ok(Response::new(stream::iter(pieces).boxed_local()))
+    }
+}
+
+/// Writes the chunks of all streams of a slot to one volume, and gets the next one
+/// before it is full.
+#[derive(Debug)]
+struct SlotWriter {
+    node: UnboundedSender<VolumeRequest>,
+    sync: bool,
+    /// The volume that chunks go to. Nothing here is borrowed across an await.
+    volume: RefCell<Option<Rc<OpenVolume>>>,
+    /// Tells when the next volume is there, while it is being opened.
+    opening: RefCell<Option<Opening>>,
+    /// The disks of the shelves that the node has. Their ids can come back with others if
+    /// the cluster has lost its data.
+    shelves: RefCell<HashSet<Uuid>>,
+    /// Those that it had, and has let go of.
+    gone: RefCell<HashSet<Uuid>>,
+    /// Where volumes go to be closed, and the task that does it. None once the slot stops.
+    closer: RefCell<Option<(UnboundedSender<Volume>, JoinHandle<()>)>>,
+}
+
+type Opening = Shared<oneshot::Receiver<Result<(), Status>>>;
+
+impl SlotWriter {
+    /// Takes a volume away that has failed. Only the first who finds out tells it.
+    fn give_up(&self, volume: &Rc<OpenVolume>, what: &str, reason: &str) {
+        if self.volume.borrow_mut().take_if(|current| Rc::ptr_eq(current, volume)).is_some() {
+            tracing::error!(error = reason, "{what}");
+        }
+    }
+
+    /// Writes a chunk. The system has it when this returns, and it is on disk if it should
+    /// be. If the volume fails, it goes to another one.
+    async fn write(self: &Rc<Self>, mut chunk: WriteRequest) -> Result<Offset, Status> {
+        chunk.sync |= self.sync;
+        let bytes = (chunk.data.len() + chunk.owner.len()) as u64;
+        let mut failures = 0;
+        loop {
+            let has_room = |open: &&Rc<OpenVolume>| open.volume().len() + open.waiting.get() + bytes <= FULL;
+            let open = self.volume.borrow().as_ref().filter(has_room).cloned();
+            let Some(open) = open else {
+                self.open_next().await.map_err(|_| stopping())??;
+                continue;
+            };
+            if open.volume().len() >= NEARLY_FULL {
+                // Everyone goes there once it is ready. Without it, this one goes on.
+                drop(self.open_next());
+            }
+            let written = {
+                let _waiting = Waiting::new(&open, bytes);
+                let WriteRequest { data, owner, crc32c, sync } = chunk.clone();
+                // One that should be on disk shares the sync with others that are written at
+                // the same time
+                match sync {
+                    true => open.volume().write_synced(owner, data, crc32c).await,
+                    false => open.volume().write(owner, data, crc32c).await,
+                }
+            };
+            let reason = match written {
+                // Nobody finds it there any more
+                Ok(_) if self.gone.borrow().contains(&open.shelf) => "the shelf went away".to_owned(),
+                Ok(offset) => return Ok(offset),
+                Err(error @ Error::InvalidArgument { .. }) => {
+                    return Err(Status::invalid_argument(error.to_string()));
+                }
+                Err(error) => error.to_string(),
+            };
+            self.give_up(&open, "can't write to the volume", &reason);
+            failures += 1;
+            if failures == ATTEMPTS {
+                return Err(Status::unavailable(reason));
+            }
+        }
+    }
+
+    /// Opens the next volume, unless that goes on already. Nobody can cancel it.
+    fn open_next(self: &Rc<Self>) -> Opening {
+        let mut opening = self.opening.borrow_mut();
+        if let Some(opening) = &*opening {
+            return opening.clone();
+        }
+        let (done, opened) = oneshot::channel();
+        let writer = self.clone();
+        let open = async move {
+            let mut result = writer.open().await;
+            // The disk failed, so the node picks another one now if it has one
+            if result.as_ref().is_err_and(|status| status.code() == Code::Unavailable) {
+                result = writer.open().await;
+            }
+            writer.opening.take();
+            let result = result.map(|volume| {
+                writer.volume.replace(Some(Rc::new(volume)));
+            });
+            // Whoever needed it may be gone
+            let _ = done.send(result);
+        };
+        compio::runtime::spawn(open).detach();
+        opening.insert(opened.shared()).clone()
+    }
+
+    async fn open(&self) -> Result<OpenVolume, Status> {
+        let (request, answer) = oneshot::channel();
+        self.node.unbounded_send(request).map_err(|_| stopping())?;
+        let reservation = answer.await.map_err(|_| stopping())?;
+        let reservation = reservation.map_err(|error| Status::resource_exhausted(error.to_string()))?;
+        let (id, shelf) = (reservation.shelf().info().id, reservation.shelf().info().uuid);
+        let volume = reservation.volume_create().await.map_err(|error| {
+            tracing::error!(%error, "can't create a volume");
+            Status::unavailable(error.to_string())
+        })?;
+        if self.gone.borrow().contains(&shelf) {
+            return Err(Status::unavailable(format!("shelf {id} went away")));
+        }
+        let closer = self.closer.borrow().as_ref().map(|(volumes, _)| volumes.clone());
+        Ok(OpenVolume {
+            shelf,
+            empty_len: volume.len(),
+            volume: Some(volume),
+            closer: closer.ok_or_else(stopping)?,
+            waiting: Cell::default(),
+            has_chunks_since: Cell::default(),
+        })
+    }
+}
+
+/// A volume that takes the chunks of a slot. It is closed once nobody uses it any more.
+#[derive(Debug)]
+struct OpenVolume {
+    /// The UUID of its shelf.
+    shelf: Uuid,
+    /// It is there until this is dropped.
+    volume: Option<Volume>,
+    /// Where it goes then.
+    closer: UnboundedSender<Volume>,
+    /// The bytes of the chunks that are not confirmed yet.
+    waiting: Cell<u64>,
+    /// Its length without any chunk.
+    empty_len: u64,
+    /// When it was first seen with chunks.
+    has_chunks_since: Cell<Option<Instant>>,
+}
+
+impl OpenVolume {
+    fn volume(&self) -> &Volume {
+        self.volume.as_ref().expect("only the drop takes it")
+    }
+}
+
+impl Drop for OpenVolume {
+    fn drop(&mut self) {
+        if let Some(volume) = self.volume.take() {
+            // The closer goes away only with the slot
+            let _ = self.closer.unbounded_send(volume);
+        }
+    }
+}
+
+/// Counts a chunk as waiting until it is dropped, also if nobody waits for it any
+/// more.
+struct Waiting<'a> {
+    volume: &'a OpenVolume,
+    bytes: u64,
+}
+
+impl<'a> Waiting<'a> {
+    fn new(volume: &'a OpenVolume, bytes: u64) -> Self {
+        volume.waiting.update(|waiting| waiting + bytes);
+        Self { volume, bytes }
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.volume.waiting.update(|waiting| waiting - self.bytes);
+    }
+}
+
+/// Reads the chunks of all shelves of the node, for the calls on one slot.
+#[derive(Debug)]
+struct SlotReader {
+    shelves: RefCell<HashMap<ShelfId, Shelf>>,
+    /// By the UUID of their shelf: another one can have its id if the cluster has lost its
+    /// data.
+    volumes: RefCell<LruCache<(Uuid, VolumeId), Rc<Volume>>>,
+}
+
+impl SlotReader {
+    fn new() -> Self {
+        Self { shelves: RefCell::default(), volumes: LruCache::new(OPEN_VOLUMES).into() }
+    }
+
+    /// Uses these shelves from now on, and lets go of all others.
+    fn set_shelves(&self, shelves: Vec<Shelf>) {
+        let shelves: HashMap<_, _> = shelves.into_iter().map(|shelf| (shelf.info().id, shelf)).collect();
+        let mut volumes = self.volumes.borrow_mut();
+        let is_gone = |uuid: Uuid| shelves.values().all(|shelf: &Shelf| shelf.info().uuid != uuid);
+        let gone = volumes.iter().map(|(key, _)| *key).filter(|(uuid, _)| is_gone(*uuid));
+        for key in gone.collect::<Vec<_>>() {
+            volumes.pop(&key);
+        }
+        self.shelves.replace(shelves);
+    }
+
+    /// Reads `length` bytes of a chunk from `start` on, or all up to its end if that is
+    /// 0. The chunk must have this CRC: after a disk was copied or put back, another one
+    /// can be there.
+    async fn read(&self, offset: Offset, crc: u32, start: u64, length: u64) -> Result<Bytes, Status> {
+        let volume = {
+            let Offset { shelf: id, volume, .. } = offset;
+            let shelf = self.shelves.borrow().get(&id).cloned();
+            let shelf = shelf
+                .ok_or_else(|| Status::failed_precondition(format!("shelf {id} is not on this node")))?;
+            let uuid = shelf.info().uuid;
+            let open = self.volumes.borrow_mut().get(&(uuid, volume)).cloned();
+            match open {
+                Some(open) => open,
+                None => {
+                    let open = shelf.volume_open(volume).await.map_err(|error| read_status(&error))?;
+                    let open = Rc::new(open);
+                    // The node may have let go of the shelf in the meantime
+                    if self.shelves.borrow().get(&id).is_some_and(|shelf| shelf.info().uuid == uuid) {
+                        self.volumes.borrow_mut().put((uuid, volume), open.clone());
+                    }
+                    open
+                }
+            }
+        };
+        let outside = || Status::out_of_range("the range is not in the chunk");
+        if length > 0 {
+            let end = start.checked_add(length).ok_or_else(outside)?;
+            let read = volume.read_expected(offset, crc, Some(start..end)).await;
+            return read.map_err(|error| read_status(&error));
+        }
+        // Only the chunk itself says where it ends
+        let mut data = volume.read_expected(offset, crc, None).await.map_err(|error| read_status(&error))?;
+        let start = usize::try_from(start).ok().filter(|start| *start <= data.len()).ok_or_else(outside)?;
+        Ok(data.split_off(start))
+    }
+}
+
+/// What a client is told when the node goes away.
+pub(crate) fn stopping() -> Status {
+    Status::unavailable("the node stops")
+}
+
+/// What a client is told when a read fails.
+fn read_status(error: &Error) -> Status {
+    let reason = error.to_string();
+    match error {
+        Error::NoVolume { .. } | Error::NoChunk { .. } | Error::OtherChunk { .. } => {
+            Status::not_found(reason)
+        }
+        Error::Damaged { .. } | Error::Invalid { .. } => Status::data_loss(reason),
+        // The offset is of this volume, so only the range can be wrong
+        Error::InvalidArgument { .. } => Status::out_of_range(reason),
+        _ => Status::unavailable(reason),
+    }
+}
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/slot.rs"]
+mod tests;

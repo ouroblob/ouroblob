@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::time::Duration;
 
@@ -16,22 +17,49 @@ use ouroblob_node::Ctl;
 use ouroblob_proto::MAX_FRAME;
 use ouroblob_proto::MAX_MESSAGE;
 use ouroblob_proto::ouroblob_server::OuroblobServer;
+use ouroblob_proto::replica::replica_server::ReplicaServer;
 use ouroblob_types::Disk;
 
-use crate::Error;
-use crate::ServerOptions;
-use crate::replica_slot::ReplicaSlot;
-use crate::replica_slots;
-use crate::replica_slots::ReplicaSlots;
-use crate::service::Service;
+use crate::replica::PlaceRequest;
+use crate::replica::ReplicaService;
+use crate::replica::ReplicaSlot;
 use crate::slot::DataSlot;
-use crate::slot_writer::VolumeRequest;
+use crate::slot::Service;
+use crate::slot::VolumeRequest;
 
 /// How long the calls have to end when the node stops, and then the volumes to be
 /// closed.
 const GRACE: Duration = Duration::from_secs(10);
 /// How long a client may be silent before it is asked whether it is still there.
 const KEEPALIVE: Duration = Duration::from_secs(60);
+
+/// How a node serves its clients.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServerOptions {
+    /// Where it listens. Port 0 is one that is free.
+    pub listen: SocketAddr,
+    /// The number of data slots, each of which has a thread to itself.
+    pub slots: NonZeroUsize,
+    /// Where it listens for other nodes, if it does.
+    pub internal_listen: Option<SocketAddr>,
+    /// Whether every chunk is on disk before it is confirmed. If not, the system has it
+    /// then, and it is synced within about 5 seconds: only a power cut can lose it. Those
+    /// that ask for it are on disk in any case.
+    pub sync: bool,
+}
+
+/// Why a node can't serve its clients.
+#[must_use]
+#[non_exhaustive]
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The slots can't start, or one of them has failed.
+    #[error("can't serve the clients: {0}")]
+    Slots(#[from] grpc_compio::transport::Error),
+    /// The slots have ended without an error, but nobody has stopped them.
+    #[error("the data slots have ended")]
+    Ended,
+}
 
 /// The data slots of a node. Each is a thread that accepts connections of its own,
 /// and serves all calls on them.
@@ -43,7 +71,16 @@ pub struct Server {
     count: u32,
     address: SocketAddr,
     /// None if it doesn't serve other nodes.
-    replicas: Option<ReplicaSlots>,
+    replicas: Option<Replicas>,
+}
+
+/// The thread that serves other nodes, so that moving whole volumes doesn't slow down
+/// the users.
+#[derive(Debug)]
+struct Replicas {
+    slots: SlotsHandle<ReplicaSlot>,
+    requests: UnboundedReceiver<PlaceRequest>,
+    address: SocketAddr,
 }
 
 impl Server {
@@ -56,14 +93,9 @@ impl Server {
     pub async fn start(options: ServerOptions) -> Result<Self, Error> {
         let (node, requests) = mpsc::unbounded();
         let slots = Slots::new("data", options.slots.get())
-            .mailbox(move |slot| {
-                let data = DataSlot::new(node.clone(), options.sync);
-                slot.spawn(data.writer.clone().close_old());
-                slot.spawn(data.writer.clone().flush());
-                data
-            })
+            .mailbox(move |slot| DataSlot::new(&slot, node.clone(), options.sync))
             .add_server(move |slot| {
-                let service = OuroblobServer::new(Service::new(slot)).max_decoding_message_size(MAX_MESSAGE);
+                let service = OuroblobServer::new(Service { slot }).max_decoding_message_size(MAX_MESSAGE);
                 grpc_compio::server::Server::builder()
                     .listen(options.listen)
                     .http2_keepalive_interval(KEEPALIVE)
@@ -73,7 +105,22 @@ impl Server {
             .serve();
         slots.ready().await?;
         let replicas = match options.internal_listen {
-            Some(listen) => Some(ReplicaSlots::start(listen, KEEPALIVE).await?),
+            Some(listen) => {
+                let (node, requests) = mpsc::unbounded();
+                let slots = Slots::new("replica", 1)
+                    .mailbox(move |_| ReplicaSlot::new(node.clone()))
+                    .add_server(move |slot| {
+                        let service = ReplicaServer::new(ReplicaService { slot });
+                        grpc_compio::server::Server::builder()
+                            .listen(listen)
+                            .http2_keepalive_interval(KEEPALIVE)
+                            .add_service(service.max_decoding_message_size(MAX_MESSAGE))
+                    })
+                    .serve();
+                slots.ready().await?;
+                let address = *slots.local_addrs().first().expect("it has a server");
+                Some(Replicas { slots, requests, address })
+            }
             None => None,
         };
         let address = *slots.local_addrs().first().expect("it has a server");
@@ -109,7 +156,7 @@ impl Server {
     pub async fn stop<M: Meta>(mut self, ctl: &Ctl<M>) -> Result<(), Error> {
         self.slots.shutdown_with_grace(GRACE);
         if let Some(replicas) = &self.replicas {
-            replicas.handle.shutdown_with_grace(GRACE);
+            replicas.slots.shutdown_with_grace(GRACE);
         }
         self.until_ended(ctl).await
     }
@@ -118,7 +165,8 @@ impl Server {
     /// ended.
     async fn until_ended<M: Meta>(&mut self, ctl: &Ctl<M>) -> Result<(), Error> {
         let data = (0..self.count).map(|slot| self.slots.mailbox(slot));
-        let boxes: Vec<_> = data.chain(self.replicas.as_ref().map(ReplicaSlots::mailbox)).collect();
+        let replica = self.replicas.as_ref().map(|replicas| replicas.slots.mailbox(0));
+        let boxes: Vec<_> = data.chain(replica).collect();
         let tell = async {
             loop {
                 let shelves = ctl.shelves();
@@ -133,37 +181,36 @@ impl Server {
             let _ = request.send(reservation);
         });
         let (replicas, places) = match &mut self.replicas {
-            Some(replicas) => (Some(&mut replicas.handle), Some(&mut replicas.requests)),
+            Some(replicas) => (Some(&mut replicas.slots), Some(&mut replicas.requests)),
             None => (None, None),
         };
         let answer_replicas = async {
-            if let Some(places) = places {
-                replica_slots::answer(places, ctl).await;
+            let Some(places) = places else { return };
+            while let Some(PlaceRequest { len, avoid, answer }) = places.next().await {
+                let reserve = |disk| ctl.reserve_elsewhere(disk, len, &avoid);
+                // Nobody may need it any more
+                let _ = answer.send(reserve(Disk::Ssd).or_else(|_| reserve(Disk::Hdd)));
             }
         };
-        let ended = pin!(both_ended(&mut self.slots, replicas));
+        let data = &mut self.slots;
+        let ended = pin!(async {
+            let Some(replicas) = replicas else { return Ok(data.await?) };
+            // If those of one service end, so do the others
+            let (first, second) = match select(data, replicas).await {
+                Either::Left((ended, replicas)) => {
+                    replicas.shutdown_with_grace(GRACE);
+                    (ended, replicas.await)
+                }
+                Either::Right((ended, data)) => {
+                    data.shutdown_with_grace(GRACE);
+                    (ended, data.await)
+                }
+            };
+            Ok(first.and(second)?)
+        });
         match select(ended, pin!(join3(tell, answer, answer_replicas))).await {
             Either::Left((ended, _)) => ended,
             Either::Right(((never, (), ()), _)) => never,
         }
     }
-}
-
-/// Waits until all slots have ended. If those of one service end, so do the others.
-async fn both_ended(
-    data: &mut SlotsHandle<DataSlot>,
-    replicas: Option<&mut SlotsHandle<ReplicaSlot>>,
-) -> Result<(), Error> {
-    let Some(replicas) = replicas else { return Ok(data.await?) };
-    let (first, second) = match select(data, replicas).await {
-        Either::Left((ended, replicas)) => {
-            replicas.shutdown_with_grace(GRACE);
-            (ended, replicas.await)
-        }
-        Either::Right((ended, data)) => {
-            data.shutdown_with_grace(GRACE);
-            (ended, data.await)
-        }
-    };
-    Ok(first.and(second)?)
 }
