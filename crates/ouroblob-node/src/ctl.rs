@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::cmp::Reverse;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -9,15 +10,22 @@ use ouroblob_meta::Meta;
 use ouroblob_meta::NewShelf;
 use ouroblob_meta::NodeRecord;
 use ouroblob_meta::ShelfState;
+use ouroblob_meta::ShelfStats;
+use ouroblob_meta::ShelfStatus;
+use ouroblob_shelf::Reservation;
 use ouroblob_shelf::Shelf;
+use ouroblob_types::Disk;
 use ouroblob_types::Uuid;
 
 use crate::Error;
 use crate::NodeOptions;
 use crate::ShelfOptions;
 use crate::probe::probe;
+use crate::stats::has_room;
+use crate::stats::measure;
 
-/// Controls the shelves of a node: opens them, and keeps the cluster informed.
+/// Controls the shelves of a node: opens them, decides where new volumes go, and
+/// keeps the cluster informed.
 ///
 /// It has one thread to itself, and hands clones of the shelves to those that
 /// read and write.
@@ -36,7 +44,17 @@ struct Slot {
     /// The file system, once it was found.
     uuid: Option<Uuid>,
     /// Open and claimed, or why not.
-    shelf: Result<Shelf, Arc<Error>>,
+    shelf: Result<Open, Arc<Error>>,
+}
+
+/// A shelf that is open and claimed.
+#[derive(Debug)]
+struct Open {
+    shelf: Shelf,
+    /// Whether it may get new volumes: not while it is being emptied.
+    active: bool,
+    /// How it was when it was last measured.
+    stats: ShelfStats,
 }
 
 impl<M: Meta> Ctl<M> {
@@ -69,28 +87,57 @@ impl<M: Meta> Ctl<M> {
 
     /// Returns the shelves that can be used.
     pub fn shelves(&self) -> Vec<Shelf> {
-        self.slots.borrow().iter().filter_map(|slot| slot.shelf.clone().ok()).collect()
+        let slots = self.slots.borrow();
+        slots.iter().filter_map(|slot| Some(slot.shelf.as_ref().ok()?.shelf.clone())).collect()
     }
 
     /// Returns the directories of the shelves that can't be used, and why.
     pub fn problems(&self) -> Vec<(PathBuf, Arc<Error>)> {
         let slots = self.slots.borrow();
         let shelves = self.options.shelves.iter().zip(slots.iter());
-        shelves.filter_map(|(options, slot)| Some((options.dir.clone(), slot.shelf.clone().err()?))).collect()
+        let problem = |(options, slot): (&ShelfOptions, &Slot)| {
+            Some((options.dir.clone(), slot.shelf.as_ref().err()?.clone()))
+        };
+        shelves.filter_map(problem).collect()
+    }
+
+    /// Reserves a volume on that kind of disk. Of the shelves that work and have
+    /// room, it takes the one with the fewest volumes being written, and among
+    /// those the one with the most free space.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such shelf.
+    pub fn reserve(&self, disk: Disk) -> Result<Reservation, Error> {
+        let slots = self.slots.borrow();
+        let shelves = self.options.shelves.iter().zip(slots.iter());
+        shelves
+            .filter(|(options, _)| options.disk == disk)
+            .filter_map(|(_, slot)| slot.shelf.as_ref().ok())
+            .filter(|open| open.active && open.stats.status != ShelfStatus::Failing)
+            .map(|open| &open.shelf)
+            // Both may be different from when it was measured
+            .filter(|shelf| !shelf.failing())
+            .filter_map(|shelf| Some((shelf, shelf.free_bytes().ok()?)))
+            .filter(|(shelf, free_bytes)| has_room(*free_bytes, shelf.writing()))
+            .min_by_key(|(shelf, free_bytes)| (shelf.writing(), Reverse(*free_bytes)))
+            .map(|(shelf, _)| shelf.reserve())
+            .ok_or(Error::NoShelf { disk })
     }
 
     /// Opens a shelf, and notes whether it can be used.
     async fn open(&self, index: usize) {
         let options = &self.options.shelves[index];
-        let shelf = match self.find(index).await {
+        let opened = match self.find(index).await {
             Ok(found) => self.open_found(options, found).await,
             Err(error) => Err(error),
         };
-        match &shelf {
-            Ok(shelf) => tracing::info!(dir = %options.dir.display(), shelf = %shelf.info().id, "opened"),
-            Err(error) => tracing::error!(dir = %options.dir.display(), %error, "can't use the shelf"),
+        let dir = options.dir.display();
+        match &opened {
+            Ok(open) => tracing::info!(%dir, shelf = %open.shelf.info().id, "opened the shelf"),
+            Err(error) => tracing::error!(%dir, %error, "can't use the shelf"),
         }
-        self.slots.borrow_mut()[index].shelf = shelf.map_err(Arc::new);
+        self.slots.borrow_mut()[index].shelf = opened.map_err(Arc::new);
     }
 
     /// Finds the file system of a shelf, which no other shelf may be on.
@@ -111,7 +158,7 @@ impl<M: Meta> Ctl<M> {
 
     /// Registers, opens and claims a shelf. A crash at any point is fine: the
     /// next start goes on from there.
-    async fn open_found(&self, options: &ShelfOptions, found: NewShelf) -> Result<Shelf, Error> {
+    async fn open_found(&self, options: &ShelfOptions, found: NewShelf) -> Result<Open, Error> {
         let uuid = found.uuid;
         let record = match self.meta.find_shelf(uuid).await? {
             Some(record) => record,
@@ -143,8 +190,9 @@ impl<M: Meta> Ctl<M> {
             }
             self.meta.set_shelf_state(uuid, ShelfState::Active).await?;
         }
+        let stats = measure(&shelf).await?;
         self.meta.claim_shelf(id, self.options.id).await?;
-        Ok(shelf)
+        Ok(Open { shelf, active: record.state != ShelfState::Draining, stats })
     }
 
     /// What the cluster is told about the node.

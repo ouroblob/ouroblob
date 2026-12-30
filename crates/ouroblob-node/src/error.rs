@@ -54,6 +54,12 @@ pub enum Error {
         /// The shelf.
         shelf: ShelfId,
     },
+    /// No shelf can take a new volume.
+    #[error("no {disk} takes new data")]
+    NoShelf {
+        /// The kind of disk that was asked for.
+        disk: Disk,
+    },
     /// The shelf has volumes, but the cluster has just met it.
     #[error("{} has the volumes of another cluster", dir.display())]
     Foreign {

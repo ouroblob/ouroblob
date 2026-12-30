@@ -5,6 +5,7 @@ mod ctl;
 mod error;
 mod options;
 mod probe;
+mod stats;
 
 pub use ctl::Ctl;
 pub use error::Error;
