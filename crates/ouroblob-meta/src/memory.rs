@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::collections::HashSet;
 use std::future::poll_fn;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -55,6 +56,8 @@ struct State {
     /// How many writes there were.
     writes: i64,
     away: bool,
+    /// The sessions that can't reach the store.
+    away_sessions: HashSet<u64>,
     /// The next fault, and how many writes of [`Records`] go well before it.
     fault: Option<(usize, WriteFault)>,
 }
@@ -144,10 +147,6 @@ impl MemoryStore {
         state.value(key).map(|value| decode(key, value).expect("this module has encoded it"))
     }
 
-    fn check(&self) -> Result<(), Error> {
-        if self.lock().away { Err(away()) } else { Ok(()) }
-    }
-
     fn lock(&self) -> MutexGuard<'_, State> {
         // Every change is a single insert or removal, so a panic elsewhere
         // leaves nothing half done.
@@ -200,6 +199,23 @@ impl MemoryMeta {
         self.store.lock().records.retain(|_, record| record.session != Some(self.session));
     }
 
+    /// Makes every operation of this process fail, or work again, as when only this one
+    /// can't reach the store.
+    pub fn set_away(&self, away: bool) {
+        let mut state = self.store.lock();
+        if away {
+            state.away_sessions.insert(self.session);
+        } else {
+            state.away_sessions.remove(&self.session);
+        }
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        let state = self.store.lock();
+        let is_away = state.away || state.away_sessions.contains(&self.session);
+        if is_away { Err(away()) } else { Ok(()) }
+    }
+
     /// Writes a record that goes away with the session. Returns the value of
     /// the other process instead, if one has the key.
     fn claim(&self, key: String, value: Vec<u8>) -> Result<Claim, Vec<u8>> {
@@ -229,7 +245,7 @@ impl MemoryMeta {
 
 impl Meta for MemoryMeta {
     async fn shelf_register(&self, shelf: NewShelf) -> Result<ShelfRecord, Error> {
-        self.store.check()?;
+        self.check()?;
         let mut state = self.store.lock();
         let key = key::shelf(shelf.uuid);
         if let Some(value) = state.value(&key) {
@@ -243,14 +259,14 @@ impl Meta for MemoryMeta {
     }
 
     async fn shelf_find(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error> {
-        self.store.check()?;
+        self.check()?;
         let state = self.store.lock();
         let key = key::shelf(uuid);
         state.value(&key).map(|value| encoding::decode_shelf(&key, uuid, value)).transpose()
     }
 
     async fn shelf_set_state(&self, uuid: Uuid, from: ShelfState, to: ShelfState) -> Result<(), Error> {
-        self.store.check()?;
+        self.check()?;
         let mut store = self.store.lock();
         let key = key::shelf(uuid);
         let value = store.value(&key).ok_or(Error::UnknownShelf { uuid })?;
@@ -266,7 +282,7 @@ impl Meta for MemoryMeta {
     }
 
     async fn shelf_claim(&self, shelf: ShelfId, node: NodeId) -> Result<Claim, Error> {
-        self.store.check()?;
+        self.check()?;
         let key = key::shelf_online(shelf);
         match self.claim(key.clone(), encoding::encode_shelf_online(node)) {
             Ok(claim) => Ok(claim),
@@ -278,12 +294,12 @@ impl Meta for MemoryMeta {
     }
 
     async fn shelf_report(&self, shelf: ShelfId, stats: ShelfStats) -> Result<(), Error> {
-        self.store.check()?;
+        self.check()?;
         self.report(key::shelf_online(shelf), encoding::encode_shelf_stats(stats))
     }
 
     async fn shelf_release(&self, shelf: ShelfId) -> Result<(), Error> {
-        self.store.check()?;
+        self.check()?;
         let claim = key::shelf_online(shelf);
         let mut state = self.store.lock();
         for key in [key::stats(&claim), claim] {
@@ -295,34 +311,34 @@ impl Meta for MemoryMeta {
     }
 
     async fn node_claim(&self, node: NodeId, record: NodeRecord) -> Result<Claim, Error> {
-        self.store.check()?;
+        self.check()?;
         self.claim(key::node_online(node), encoding::encode_node(record))
             .map_err(|_| Error::NodeClaimed { node })
     }
 
     async fn node_report(&self, node: NodeId, stats: NodeStats) -> Result<(), Error> {
-        self.store.check()?;
+        self.check()?;
         self.report(key::node_online(node), encoding::encode_node_stats(stats))
     }
 
     async fn compactor_claim(&self) -> Result<Claim, Error> {
-        self.store.check()?;
+        self.check()?;
         self.claim(key::COMPACTOR.to_owned(), Vec::new()).map_err(|_| Error::CompactorClaimed)
     }
 
     async fn config_get<T: ConfigValue>(&self, key: ConfigKey<T>) -> Result<T, Error> {
-        self.store.check()?;
+        self.check()?;
         key.decode(self.store.lock().value(&key.key()))
     }
 
     async fn config_set<T: ConfigValue>(&self, key: ConfigKey<T>, value: T) -> Result<(), Error> {
-        self.store.check()?;
+        self.check()?;
         self.store.lock().put(key.key(), value.to_string().into_bytes(), None);
         Ok(())
     }
 
     async fn close(&self) -> Result<(), Error> {
-        self.store.check()?;
+        self.check()?;
         self.end_session();
         Ok(())
     }
@@ -335,7 +351,7 @@ impl Cluster for MemoryMeta {
     }
 
     async fn shelf_owner(&self, shelf: ShelfId) -> Result<Option<NodeId>, Error> {
-        self.store.check()?;
+        self.check()?;
         Ok(self.store.shelf_owner(shelf))
     }
 
@@ -348,7 +364,7 @@ impl Cluster for MemoryMeta {
 impl Records for MemoryMeta {
     async fn record_get(&self, key: &str) -> Result<Option<StoredRecord>, Error> {
         wait_a_turn().await;
-        self.store.check()?;
+        self.check()?;
         Ok(self.store.lock().stored(key))
     }
 
@@ -363,7 +379,7 @@ impl Records for MemoryMeta {
         expected: Option<RecordVersion>,
     ) -> Result<Option<RecordVersion>, Error> {
         wait_a_turn().await;
-        self.store.check()?;
+        self.check()?;
         let mut state = self.store.lock();
         let fault = state.next_fault();
         if fault == Some(WriteFault::Away) {
@@ -376,7 +392,7 @@ impl Records for MemoryMeta {
 
     async fn record_delete(&self, key: &str, expected: RecordVersion) -> Result<bool, Error> {
         wait_a_turn().await;
-        self.store.check()?;
+        self.check()?;
         let mut state = self.store.lock();
         let fault = state.next_fault();
         if fault == Some(WriteFault::Away) {
@@ -391,7 +407,7 @@ impl Records for MemoryMeta {
 
     async fn record_scan(&self, start: &str, end: &str, limit: usize) -> Result<Vec<StoredRecord>, Error> {
         wait_a_turn().await;
-        self.store.check()?;
+        self.check()?;
         let state = self.store.lock();
         let from_start = state.records.range(start.to_owned()..);
         let in_range = from_start.take_while(|(key, _)| key.as_str() < end).take(limit);
