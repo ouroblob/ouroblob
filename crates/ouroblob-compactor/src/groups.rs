@@ -62,9 +62,11 @@ enum State {
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Deletes the groups that nothing uses, and returns the volumes of those that are hardly
-    /// used, or are small if that `can_grow`. Their chunks should go into new groups.
-    pub(crate) async fn groups_look(&self, can_grow: bool) -> VecDeque<Source> {
+    /// used, or are small or have too many volumes in one zone, if there can be better ones.
+    /// Their chunks should go into new groups.
+    pub(crate) async fn groups_look(&self, scheme: Option<Scheme>) -> VecDeque<Source> {
         let groups = self.survey.borrow().all_groups();
+        let can_outlive_zone = scheme.is_some_and(|scheme| self.can_outlive_zone(scheme));
         let looks = groups.iter().map(|group| async move {
             self.step().await;
             if !self.survey.borrow().groups.contains_key(&group.id)
@@ -76,10 +78,16 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 return Vec::new();
             }
 
+            let is_here = self.group_states(group).iter().all(|state| matches!(state, State::Here(_)));
+            let shelves = group.volumes().map(|volume| volume.shelf);
+            if can_outlive_zone && is_here && !self.view().zones.is_safe(shelves, group.data.len()) {
+                let mut sources = self.group_sources(group, true);
+                sources.iter_mut().for_each(|source| source.must_move = true);
+                return sources;
+            }
+
             // Whether it is old, and has so little that it should be part of a larger one
-            let mut is_small = can_grow
-                && self.is_old(group.created_ms)
-                && self.group_states(group).iter().all(|state| matches!(state, State::Here(_)));
+            let mut is_small = scheme.is_some() && is_here && self.is_old(group.created_ms);
             let (mut chunks, mut bytes) = (0, 0);
             for volume in &group.data {
                 match self.known.get(key(volume)) {
@@ -241,7 +249,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 _ => None,
             };
             let restored = way.map(|way| Restored { group: group.clone(), number, way });
-            sources.push(Source { volume: key, bytes: usage.unique, largest: usage.largest, restored });
+            let Usage { unique: bytes, largest, .. } = usage;
+            sources.push(Source { volume: key, bytes, largest, restored, must_move: false });
         }
         if is_wanted || all.is_little(self.options.max_used) { sources } else { Vec::new() }
     }
@@ -300,16 +309,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                         let scheme = self.scheme().await?;
                         let mut is_whole = true;
                         while !left.is_empty() {
-                            // Volumes that are large enough for all that is left, although none can
-                            // be filled to the last byte. If it is little, they are smaller rather
-                            // than empty
                             let writer = scheme.and_then(|scheme| {
-                                let bytes: u64 = left.iter().map(|source| source.bytes).sum();
-                                let largest = left.iter().map(|source| source.largest).max();
-                                let share = bytes.div_ceil(scheme.data() as u64);
-                                let limit = share + share / 20 + largest.unwrap_or_default();
-                                let most = self.options.group_volume;
-                                self.group_begin(scheme, limit.clamp(most / 256, 2 * most), false)
+                                self.group_begin(scheme, self.limit_for(scheme, &left), false)
                             });
                             is_whole &= match writer {
                                 Some(writer) => {
