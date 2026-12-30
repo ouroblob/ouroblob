@@ -23,7 +23,9 @@ hmac.workspace = true
 hyper.workspace = true
 md-5.workspace = true
 percent-encoding.workspace = true
+quick-xml.workspace = true
 rustix = { workspace = true, features = ["net"] }
+serde.workspace = true
 sha1.workspace = true
 sha2.workspace = true
 thiserror.workspace = true

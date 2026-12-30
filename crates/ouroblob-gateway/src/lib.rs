@@ -1,23 +1,16 @@
 //! The S3 interface of ouroblob: an HTTP server, on top of any [`Store`].
+
 mod address;
-#[allow(dead_code, reason = "what uses it is still to come")]
 mod answer;
 mod auth;
 mod body;
-#[allow(dead_code, reason = "what uses it is still to come")]
+mod buckets;
 mod checksum;
-#[allow(dead_code, reason = "what uses it is still to come")]
 mod chunks;
-#[cfg(test)]
-#[path = "tests/client.rs"]
-mod client;
-#[allow(dead_code, reason = "what uses it is still to come")]
 mod clock;
-#[allow(dead_code, reason = "what uses it is still to come")]
 mod content;
 mod encoding;
 mod error;
-#[allow(dead_code, reason = "what uses it is still to come")]
 mod gateway;
 mod memory;
 mod object;
@@ -31,9 +24,10 @@ mod server;
 mod signature;
 mod store;
 mod stream;
+mod unsupported;
 mod worker;
-#[allow(dead_code, reason = "what uses it is still to come")]
 mod xml;
+mod xml_request;
 
 pub use error::Error;
 pub use memory::MemoryObjectReader;
@@ -61,3 +55,7 @@ pub use store::ObjectWriter;
 pub use store::PartWriter;
 pub use store::Store;
 pub use store::StoreError;
+
+#[cfg(test)]
+#[path = "tests/client.rs"]
+mod client;

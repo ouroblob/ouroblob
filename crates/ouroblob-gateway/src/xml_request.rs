@@ -1,0 +1,28 @@
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+use crate::payload::Payload;
+use crate::s3_error::Code;
+use crate::s3_error::S3Error;
+
+/// The longest document that a client can send: enough for all parts of an upload, each
+/// with a checksum.
+const MAX_LENGTH: u64 = 4 << 20;
+
+/// Where a new bucket should be. Anywhere is fine.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct CreateBucketConfiguration {}
+
+/// Reads a document from the body of a request.
+pub(crate) async fn read<T: DeserializeOwned>(payload: Payload<'_>) -> Result<T, S3Error> {
+    parse(&payload.read_all(MAX_LENGTH).await?)
+}
+
+fn parse<T: DeserializeOwned>(document: &[u8]) -> Result<T, S3Error> {
+    quick_xml::de::from_reader(document)
+        .map_err(|_| malformed("The XML is not valid, or has the wrong elements."))
+}
+
+pub(crate) fn malformed(message: &'static str) -> S3Error {
+    S3Error::new(Code::MalformedXML, message)
+}

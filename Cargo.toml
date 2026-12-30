@@ -42,6 +42,7 @@ md-5 = "0.10"
 oxia-client = "0.3.1"
 percent-encoding = "2"
 prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
+quick-xml = { version = "0.41", features = ["serialize"] }
 rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
 serde = { version = "1", features = ["derive"] }
 sha1 = "0.10"

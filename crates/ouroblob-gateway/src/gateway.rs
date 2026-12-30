@@ -42,7 +42,7 @@ impl Settings {
 
 /// Answers the requests of one thread.
 pub(crate) struct Gateway<S> {
-    store: S,
+    pub(crate) store: S,
     settings: Arc<Settings>,
 }
 
@@ -102,10 +102,10 @@ impl<S: Store> Gateway<S> {
     }
 
     async fn route(&self, address: Address<'_>, call: Call<'_>) -> Result<Answer, S3Error> {
-        let _ = (&self.store, call.region, &call.payload);
         match address {
-            Address::Service => Err(method_not_allowed()),
-            Address::Bucket(_) | Address::Object(..) => Err(S3Error::not_implemented("This request")),
+            Address::Service => self.service_call(call).await,
+            Address::Bucket(bucket) => self.bucket_call(bucket, call).await,
+            Address::Object(..) => Err(S3Error::not_implemented("This request")),
         }
     }
 }
