@@ -1,0 +1,187 @@
+use std::cell::RefCell;
+
+use compio_sim::fs::CrashPoint;
+use compio_sim::fs::Disk;
+use compio_sim::fs::DiskOp;
+use compio_sim::fs::OpFilter;
+use compio_sim::rand::below;
+
+use super::*;
+use crate::directory;
+use crate::format::PAGE;
+
+const SHELF: ShelfId = ShelfId::new(1);
+const UUID: Uuid = Uuid::from_u128(7);
+const ID: VolumeId = VolumeId::new(3);
+
+/// A chunk whose write returned.
+#[derive(Clone)]
+struct Written {
+    offset: Offset,
+    data: Bytes,
+    synced: bool,
+}
+
+#[derive(Default)]
+struct Log {
+    chunks: RefCell<Vec<Written>>,
+}
+
+impl Log {
+    /// Writes a chunk that no other one looks like.
+    async fn write(&self, volume: &Volume, size: usize) -> Result<(), Error> {
+        let data: Bytes = (0..size).map(|_| below(256) as u8).collect();
+        let offset = volume.write(Bytes::from_static(b"owner"), data.clone(), crc32c::crc32c(&data)).await?;
+        self.chunks.borrow_mut().push(Written { offset, data, synced: false });
+        Ok(())
+    }
+
+    async fn sync(&self, volume: &Volume) -> Result<(), Error> {
+        let before = self.chunks.borrow().len();
+        volume.sync().await?;
+        self.synced(before);
+        Ok(())
+    }
+
+    fn synced(&self, count: usize) {
+        for chunk in &mut self.chunks.borrow_mut()[..count] {
+            chunk.synced = true;
+        }
+    }
+
+    /// Every chunk is there or gives an error, and `all` or the synced ones
+    /// have to be there.
+    async fn check(&self, volume: &Volume, all: bool) {
+        let chunks = self.chunks.borrow().clone();
+        for Written { offset, data, synced } in chunks {
+            match volume.read(offset).await {
+                Ok(read) => assert_eq!(read, data, "wrong data at {offset}"),
+                Err(error) => assert!(!synced && !all, "lost: {error}"),
+            }
+            let end = data.len() as u64;
+            match volume.read_range(offset, end / 2..end).await {
+                Ok(read) => assert_eq!(read, data[data.len() / 2..], "wrong data at {offset}"),
+                Err(error) => assert!(!synced && !all, "lost: {error}"),
+            }
+        }
+    }
+}
+
+async fn create(path: &str) -> Result<Volume, Error> {
+    let header = VolumeHeader { shelf: UUID, id: ID, created_ms: 1 };
+    let volume = Volume::create(path.into(), SHELF, header).await?;
+    directory::sync(Path::new("/")).await.map_err(Error::io("/"))?;
+    Ok(volume)
+}
+
+async fn open(path: &str) -> Result<Volume, Error> {
+    Volume::open(path.into(), SHELF, UUID, ID).await
+}
+
+/// Several tasks write and sync, and then the volume is closed.
+async fn work(path: &str, log: &Rc<Log>) -> Result<(), Error> {
+    let volume = Rc::new(create(path).await?);
+    let tasks: Vec<_> = [100, 5000, 70_000]
+        .into_iter()
+        .map(|size| {
+            let (volume, log) = (volume.clone(), log.clone());
+            compio::runtime::spawn(async move {
+                for round in 0..3 {
+                    log.write(&volume, size + round).await?;
+                    if round != 1 {
+                        log.sync(&volume).await?;
+                    }
+                }
+                Ok::<_, Error>(())
+            })
+        })
+        .collect();
+    let mut results = Vec::new();
+    for task in tasks {
+        results.push(task.await.expect("doesn't panic"));
+    }
+    if results.iter().any(Result::is_err) {
+        let error = volume.write(Bytes::new(), Bytes::new(), 0).await.expect_err("a write or sync failed");
+        assert!(matches!(error, Error::NotWritable { .. }), "{error}");
+        let error = volume.sync().await.expect_err("a write or sync failed");
+        assert!(matches!(error, Error::NotWritable { .. }), "{error}");
+    }
+    for result in results {
+        result?;
+    }
+    // Nobody syncs these, so that only the closing puts them on disk
+    for size in [10, 9000] {
+        log.write(&volume, size).await?;
+    }
+    let count = log.chunks.borrow().len();
+    Rc::into_inner(volume).expect("no task has it any more").close().await?;
+    log.synced(count);
+    Ok(())
+}
+
+/// Every write is of whole pages, right after the one before.
+fn assert_no_page_is_written_twice(disk: Disk, path: &str) {
+    let mut end = 0;
+    for write in disk.trace(path).iter().filter(|entry| entry.kind == DiskOp::Write) {
+        let (offset, len) =
+            (write.offset.expect("a write has it"), write.len.expect("a write has it") as u64);
+        assert_eq!(offset, end, "{write:?}");
+        assert!(len > 0 && len.is_multiple_of(PAGE as u64), "{write:?}");
+        end = offset + len;
+    }
+}
+
+/// The operations of `work`, which differ a little from run to run.
+async fn count_ops(disk: Disk, path: &str) -> u64 {
+    let filter = OpFilter::any().under(path);
+    let before = disk.ops(&filter);
+    let log = Rc::default();
+    work(path, &log).await.expect("nothing fails");
+    let ops = disk.ops(&filter) - before;
+    assert_no_page_is_written_twice(disk, path);
+    log.check(&open(path).await.expect("opens it"), true).await;
+    ops
+}
+
+#[compio_sim::test]
+async fn test_a_power_cut_loses_no_synced_chunk() {
+    let disk = Disk::current();
+    let ops = count_ops(disk, "/counted").await;
+    assert!(ops > 10, "only {ops} operations to cut");
+
+    let mut cuts = 0;
+    for n in 1..=ops {
+        for point in [CrashPoint::Before, CrashPoint::After] {
+            let path = format!("/{n}-{point:?}");
+            let log = Rc::default();
+            disk.crash_at(n, point, OpFilter::any().under(&path));
+            let result = work(&path, &log).await;
+            if disk.is_crashed() {
+                cuts += 1;
+                disk.restart();
+            } else {
+                // It needed fewer operations this time
+                disk.stop_failing();
+                disk.power_loss();
+            }
+            assert_no_page_is_written_twice(disk, &path);
+
+            let volume = match open(&path).await {
+                Ok(volume) => volume,
+                Err(error) => {
+                    assert!(log.chunks.borrow().is_empty(), "lost the volume: {error}");
+                    continue;
+                }
+            };
+            log.check(&volume, false).await;
+            let (len, closed) = Volume::inspect(Path::new(&path), UUID, ID).await.expect("inspects it");
+            assert_eq!(len, volume.len());
+            assert!(closed || result.is_err(), "lost the footer");
+            if closed {
+                // Nothing before a footer is missing
+                log.check(&volume, true).await;
+            }
+        }
+    }
+    assert!(cuts >= ops, "only {cuts} cuts");
+}

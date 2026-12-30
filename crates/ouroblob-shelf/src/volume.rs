@@ -177,3 +177,7 @@ impl Volume {
 #[cfg(all(test, not(compio_sim)))]
 #[path = "tests/volume.rs"]
 mod tests;
+
+#[cfg(all(test, compio_sim))]
+#[path = "tests/volume_sim.rs"]
+mod sim_tests;
