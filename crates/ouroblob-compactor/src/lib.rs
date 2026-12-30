@@ -10,7 +10,6 @@ mod group_source;
 mod group_writer;
 mod groups;
 mod grpc_nodes;
-mod listed;
 mod nodes;
 mod repair;
 mod rescue;
