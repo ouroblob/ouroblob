@@ -1,0 +1,71 @@
+use super::*;
+
+/// What this version knows of a record.
+#[derive(Clone, PartialEq, Message)]
+struct Known {
+    #[prost(string, tag = "1")]
+    name: String,
+    #[prost(bool, tag = "2")]
+    is_done: bool,
+    #[prost(message, repeated, tag = "3")]
+    parts: Vec<Empty>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct Empty {}
+
+/// The same record in a newer version.
+#[derive(Clone, PartialEq, Message)]
+struct Newer {
+    #[prost(string, tag = "1")]
+    name: String,
+    #[prost(bool, tag = "2")]
+    is_done: bool,
+    #[prost(message, repeated, tag = "3")]
+    parts: Vec<Empty>,
+    #[prost(string, repeated, tag = "4")]
+    tags: Vec<String>,
+    #[prost(fixed32, tag = "15")]
+    crc: u32,
+    #[prost(double, tag = "16")]
+    part: f64,
+    #[prost(uint32, tag = "100")]
+    format: u32,
+}
+
+fn newer(format: u32) -> Newer {
+    let tags = vec!["a".into(), String::new()];
+    Newer { name: "n".into(), is_done: false, parts: vec![Empty {}; 2], tags, crc: 7, part: 0.5, format }
+}
+
+#[test]
+fn test_what_a_newer_version_has_written_stays() {
+    for format in [0, 1] {
+        let old = newer(format).encode_to_vec();
+        let known: Known = read_record("a", &old).expect("reads it");
+        let changed = Known { name: "other".into(), is_done: true, parts: vec![Empty {}] };
+        assert_eq!((known.name.as_str(), known.parts.len()), ("n", 2));
+        let value = keep_unknown::<Known>(changed.encode_to_vec(), &old);
+        let expected = Newer { name: "other".into(), is_done: true, parts: vec![Empty {}], ..newer(format) };
+        assert_eq!(Newer::decode(&*value).expect("it is whole"), expected);
+        // Also the second time
+        let value = keep_unknown::<Known>(known.encode_to_vec(), &value);
+        assert_eq!(Newer::decode(&*value).expect("it is whole"), newer(format));
+    }
+    let known = Known { name: "n".into(), is_done: true, parts: vec![Empty {}] }.encode_to_vec();
+    assert_eq!(keep_unknown::<Known>(Vec::new(), &known), b"");
+    assert_eq!(keep_unknown::<Known>(known.clone(), b""), known);
+}
+
+#[test]
+fn test_a_record_with_a_higher_format_is_refused() {
+    for format in [2, u32::MAX] {
+        let error = read_record::<Known>("a", &newer(format).encode_to_vec()).expect_err("it is newer");
+        assert!(matches!(&error, Error::Invalid { key, .. } if key == "a"), "{error}");
+        assert!(error.to_string().contains("knows only 1"), "{error}");
+    }
+    // Something else than a number
+    let text = b"\xa2\x06\x01a";
+    let _ = read_record::<Known>("a", text).expect_err("nobody knows what that is");
+    let _ = read_record::<Known>("a", b"\x0a\x05a").expect_err("it is cut off");
+}

@@ -74,3 +74,7 @@ impl<'a> Iterator for Fields<'a> {
         Some((number, field))
     }
 }
+
+#[cfg(test)]
+#[path = "tests/format.rs"]
+mod tests;
