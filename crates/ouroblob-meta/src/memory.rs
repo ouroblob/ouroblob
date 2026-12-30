@@ -8,11 +8,14 @@ use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
+use crate::AUTO_REGISTER_SHELVES;
 use crate::Error;
 use crate::Meta;
 use crate::NewShelf;
 use crate::NodeRecord;
 use crate::NodeStats;
+use crate::Setting;
+use crate::SettingValue;
 use crate::ShelfRecord;
 use crate::ShelfState;
 use crate::ShelfStats;
@@ -164,6 +167,24 @@ impl Meta for MemoryMeta {
 
     async fn report_node(&self, node: NodeId, stats: NodeStats) -> Result<(), Error> {
         self.report(key::node_online(node), encoding::encode_node_stats(stats))
+    }
+
+    async fn setting<T: SettingValue>(&self, setting: Setting<T>) -> Result<T, Error> {
+        setting.decode(self.store.lock().value(&setting.key()))
+    }
+
+    async fn init(&self) -> Result<(), Error> {
+        let mut state = self.store.lock();
+        let setting = AUTO_REGISTER_SHELVES;
+        if state.value(&setting.key()).is_none() {
+            state.put(setting.key(), setting.encode_default().into_bytes(), None);
+        }
+        Ok(())
+    }
+
+    async fn set_setting<T: SettingValue>(&self, setting: Setting<T>, value: T) -> Result<(), Error> {
+        self.store.lock().put(setting.key(), value.to_string().into_bytes(), None);
+        Ok(())
     }
 }
 

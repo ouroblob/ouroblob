@@ -6,6 +6,8 @@ use crate::Error;
 use crate::NewShelf;
 use crate::NodeRecord;
 use crate::NodeStats;
+use crate::Setting;
+use crate::SettingValue;
 use crate::ShelfRecord;
 use crate::ShelfState;
 use crate::ShelfStats;
@@ -71,6 +73,28 @@ pub trait Meta {
     ///
     /// When this process doesn't have the node (any more), or the store fails.
     async fn report_node(&self, node: NodeId, stats: NodeStats) -> Result<(), Error>;
+
+    /// Returns a setting of the cluster, or its default if nobody has set it.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails, or the value has the wrong form.
+    async fn setting<T: SettingValue>(&self, setting: Setting<T>) -> Result<T, Error>;
+
+    /// Writes the default of every setting that nobody has set, so that people
+    /// can see and change it. Doing it again changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    async fn init(&self) -> Result<(), Error>;
+
+    /// Changes a setting for the whole cluster.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    async fn set_setting<T: SettingValue>(&self, setting: Setting<T>, value: T) -> Result<(), Error>;
 }
 
 #[cfg(test)]

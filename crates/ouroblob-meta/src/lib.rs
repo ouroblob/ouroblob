@@ -10,6 +10,7 @@ mod meta;
 #[cfg(not(compio_sim))]
 mod oxia;
 mod record;
+mod setting;
 
 pub use error::Error;
 pub use memory::MemoryMeta;
@@ -27,3 +28,6 @@ pub use record::ShelfRecord;
 pub use record::ShelfState;
 pub use record::ShelfStats;
 pub use record::ShelfStatus;
+pub use setting::AUTO_REGISTER_SHELVES;
+pub use setting::Setting;
+pub use setting::SettingValue;

@@ -28,6 +28,11 @@ pub(crate) fn stats(claim: &str) -> String {
     format!("{claim}:stats")
 }
 
+/// Holds the value of a setting, as text.
+pub(crate) fn setting(name: &str) -> String {
+    format!("config:{name}")
+}
+
 /// Writes an id with 20 digits, as many as the largest one has.
 pub(crate) fn digits(id: u64) -> String {
     format!("{id:020}")

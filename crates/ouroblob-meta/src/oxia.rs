@@ -9,11 +9,14 @@ use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
+use crate::AUTO_REGISTER_SHELVES;
 use crate::Error;
 use crate::Meta;
 use crate::NewShelf;
 use crate::NodeRecord;
 use crate::NodeStats;
+use crate::Setting;
+use crate::SettingValue;
 use crate::ShelfRecord;
 use crate::ShelfState;
 use crate::ShelfStats;
@@ -247,6 +250,26 @@ impl Meta for OxiaMeta {
 
     async fn report_node(&self, node: NodeId, stats: NodeStats) -> Result<(), Error> {
         self.report(key::node_online(node), encoding::encode_node_stats(stats)).await
+    }
+
+    async fn setting<T: SettingValue>(&self, setting: Setting<T>) -> Result<T, Error> {
+        let found = self.get(&setting.key()).await?;
+        setting.decode(found.as_ref().map(value))
+    }
+
+    async fn init(&self) -> Result<(), Error> {
+        let setting = AUTO_REGISTER_SHELVES;
+        let put = self.client.put(setting.key(), setting.encode_default()).expected_record_not_exists();
+        match put.await {
+            // Somebody has set it already
+            Ok(_) | Err(OxiaError::UnexpectedVersionId) => Ok(()),
+            Err(error) => Err(store(error)),
+        }
+    }
+
+    async fn set_setting<T: SettingValue>(&self, setting: Setting<T>, value: T) -> Result<(), Error> {
+        self.client.put(setting.key(), value.to_string()).await.map_err(store)?;
+        Ok(())
     }
 }
 
