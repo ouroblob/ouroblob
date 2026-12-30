@@ -144,13 +144,19 @@ impl<S: Meta + Records> RecordCatalog<S> {
             let deleted = self.store.record_delete(&key, found.stored.version).await?;
             current = if deleted { None } else { self.object_find(&key).await? };
             match &current {
-                // Our own delete may have done it, and its reply was lost
+                // Our own delete may have done it, and its reply was lost. If only one can be
+                // told that it did, then nobody knows which
                 None => {
                     self.object_clean(&key, &found.object).await;
+                    if !deleted && etag.is_some() {
+                        return Err(Error::Conflict);
+                    }
                     return Ok(Some(found.object));
                 }
                 // Only its chunks have moved
                 Some(now) if now.object.id == found.object.id => {}
+                // Whoever has replaced it may have found this etag too, and only one can
+                Some(_) if etag.is_some() => return Err(Error::Conflict),
                 // It was replaced, which counts as if it had been deleted before
                 Some(_) => return Ok(None),
             }

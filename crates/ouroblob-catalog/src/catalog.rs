@@ -140,6 +140,8 @@ pub trait Catalog: Groups {
     /// # Errors
     ///
     /// When the object has another etag, a name is not allowed, or the store fails.
+    /// [`Error::Conflict`] when there is an etag, and somebody else has replaced or deleted
+    /// the object at the same moment.
     async fn object_delete(
         &self,
         bucket: &str,
