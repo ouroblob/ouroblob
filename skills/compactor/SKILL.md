@@ -9,7 +9,7 @@ Deleting an object leaves its data on the disks. A compactor
 
 - frees that space,
 - deletes objects and uploads that are too old by the lifecycle rules of their bucket,
-- makes copies that are missing or damaged,
+- makes copies that are missing or damaged, which it looks for [once a day](../daily-check/SKILL.md),
 - puts old data into groups: four volumes with data and two with parity, each on another node, from which any two lost ones are restored. That takes half as much space as three copies.
 
 With fewer than six nodes there are only copies.

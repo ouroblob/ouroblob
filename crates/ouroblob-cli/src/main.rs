@@ -3,6 +3,7 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods, reason = "a test may block its thread"))]
 
 mod banner;
+mod check;
 mod command;
 mod compactor;
 mod compactor_config;

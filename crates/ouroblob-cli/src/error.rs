@@ -64,6 +64,9 @@ pub(crate) enum Error {
     /// The catalog can't be read.
     #[error("can't read the catalog: {0}")]
     Catalog(#[source] ouroblob_catalog::Error),
+    /// The check has found something.
+    #[error("some copies are bad and not replaced yet: the log of the compactor says why")]
+    BadCopies,
     /// The output can't be written.
     #[error("can't write the output: {0}")]
     Output(#[source] io::Error),
