@@ -139,8 +139,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
         }
         // All are looked at for the second time only once that can be the last one
+        let Some(waiting) = waiting.into_iter().collect::<Option<Vec<_>>>() else { return false };
         for volume in waiting {
-            let Some(volume) = volume else { return false };
             if !self.volume_is_over(volume).await {
                 return false;
             }
