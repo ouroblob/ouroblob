@@ -13,8 +13,12 @@ use crate::BucketRecord;
 use crate::Chunk;
 use crate::Contents;
 use crate::Error;
+use crate::NewPart;
+use crate::NewUpload;
 use crate::ObjectRecord;
+use crate::PartRecord;
 use crate::PartRef;
+use crate::UploadRecord;
 
 #[derive(Clone, PartialEq, Message)]
 struct StoredBucket {
@@ -79,12 +83,83 @@ struct StoredPartRef {
     etag: String,
 }
 
+#[derive(Clone, PartialEq, Message)]
+struct StoredUpload {
+    #[prost(uint64, tag = "1")]
+    created_ms: u64,
+    #[prost(btree_map = "string, string", tag = "2")]
+    headers: BTreeMap<String, String>,
+    #[prost(btree_map = "string, string", tag = "3")]
+    metadata: BTreeMap<String, String>,
+    /// Empty if nobody completes it.
+    #[prost(bytes = "vec", tag = "4")]
+    completing: Vec<u8>,
+    #[prost(uint64, tag = "5")]
+    completing_ms: u64,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct StoredPart {
+    #[prost(string, tag = "1")]
+    object: String,
+    #[prost(message, repeated, tag = "2")]
+    versions: Vec<StoredPartVersion>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct StoredPartVersion {
+    #[prost(uint64, tag = "1")]
+    created_ms: u64,
+    #[prost(uint64, tag = "2")]
+    size: u64,
+    #[prost(string, tag = "3")]
+    etag: String,
+    #[prost(message, repeated, tag = "4")]
+    chunks: Vec<StoredChunk>,
+    #[prost(bool, tag = "5")]
+    sealed: bool,
+}
+
 /// All that the record of a bucket has.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Bucket {
     pub(crate) record: BucketRecord,
     /// Whether somebody is about to delete it, unless something is written into it.
     pub(crate) deleting: bool,
+}
+
+/// All that the record of an upload has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StartedUpload {
+    pub(crate) record: UploadRecord,
+    /// Set while an object is made from it. For all others, the upload is over then.
+    pub(crate) completing: Option<Completing>,
+}
+
+/// Who completes an upload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Completing {
+    /// The object that is being made.
+    pub(crate) object: Uuid,
+    /// Since when, in milliseconds since 1970.
+    pub(crate) since_ms: u64,
+}
+
+/// All that the record of a part has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Part {
+    /// The key of the object that it is for.
+    pub(crate) object: String,
+    /// The last one is that of the upload. Those before it are sealed.
+    pub(crate) versions: Vec<PartVersion>,
+}
+
+/// What was written under the number of a part at one time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PartVersion {
+    pub(crate) record: PartRecord,
+    /// Whether an object may refer to it, so that it isn't replaced any more.
+    pub(crate) sealed: bool,
 }
 
 fn invalid(key: &str, reason: impl Into<String>) -> Error {
@@ -190,4 +265,45 @@ pub(crate) fn decode_object(key: &str, value: &[u8]) -> Result<ObjectRecord, Err
         metadata: object.metadata,
         contents,
     })
+}
+
+pub(crate) fn encode_upload(upload: &StartedUpload) -> Vec<u8> {
+    let UploadRecord { created_ms, upload: NewUpload { headers, metadata } } = upload.record.clone();
+    let (completing, completing_ms) = upload
+        .completing
+        .map(|completing| (completing.object.into(), completing.since_ms))
+        .unwrap_or_default();
+    StoredUpload { created_ms, headers, metadata, completing, completing_ms }.encode_to_vec()
+}
+
+pub(crate) fn decode_upload(key: &str, value: &[u8]) -> Result<StartedUpload, Error> {
+    let upload: StoredUpload = decode(key, value)?;
+    let since_ms = upload.completing_ms;
+    let completing = optional_id(key, &upload.completing)?.map(|object| Completing { object, since_ms });
+    let new = NewUpload { headers: upload.headers, metadata: upload.metadata };
+    Ok(StartedUpload { record: UploadRecord { created_ms: upload.created_ms, upload: new }, completing })
+}
+
+pub(crate) fn encode_part(part: &Part) -> Vec<u8> {
+    let version = |PartVersion { record, sealed }: &PartVersion| StoredPartVersion {
+        created_ms: record.created_ms,
+        size: record.part.size,
+        etag: record.part.etag.clone(),
+        chunks: from_chunks(&record.part.chunks),
+        sealed: *sealed,
+    };
+    let versions = part.versions.iter().map(version).collect();
+    StoredPart { object: part.object.clone(), versions }.encode_to_vec()
+}
+
+pub(crate) fn decode_part(key: &str, value: &[u8]) -> Result<Part, Error> {
+    let StoredPart { object, versions } = decode(key, value)?;
+    let version = |version: StoredPartVersion| PartVersion {
+        record: PartRecord {
+            created_ms: version.created_ms,
+            part: NewPart { size: version.size, etag: version.etag, chunks: to_chunks(version.chunks) },
+        },
+        sealed: version.sealed,
+    };
+    Ok(Part { object, versions: versions.into_iter().map(version).collect() })
 }
