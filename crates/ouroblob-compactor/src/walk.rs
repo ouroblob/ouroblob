@@ -28,8 +28,8 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
+use crate::free::PAUSE_EVERY;
 use crate::listed::ListedVolumes;
-use crate::pause::PAUSE_EVERY;
 
 /// How many records are listed at once.
 const PAGE: usize = 1000;

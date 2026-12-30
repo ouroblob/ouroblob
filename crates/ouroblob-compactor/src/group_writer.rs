@@ -21,8 +21,8 @@ use crate::VolumeKey;
 use crate::VolumeKind;
 use crate::VolumeWriter;
 use crate::compactor::Rate;
+use crate::free::OVERHEAD;
 use crate::restored::PIECE;
-use crate::volume_chunks::OVERHEAD;
 
 /// How long a volume waits for its next chunk. A node gives up after 60 seconds.
 const IDLE: Duration = Duration::from_secs(20);

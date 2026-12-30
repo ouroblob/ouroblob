@@ -16,8 +16,8 @@ use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
 use crate::fetch::check_data;
+use crate::free::UsedChunk;
 use crate::restored::Way;
-use crate::volume_chunks::UsedChunk;
 
 /// How many chunks are read at the same time.
 const READS: usize = 8;

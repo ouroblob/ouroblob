@@ -3,7 +3,6 @@
 
 mod check;
 mod compactor;
-mod empty;
 mod error;
 mod fetch;
 mod free;
@@ -13,10 +12,8 @@ mod group_writer;
 mod groups;
 mod grpc_nodes;
 mod listed;
-mod look;
 mod mend;
 mod nodes;
-mod pause;
 mod repair;
 mod rescue;
 mod restoration;
@@ -25,7 +22,6 @@ mod scatter;
 mod survey;
 mod trouble;
 mod view;
-mod volume_chunks;
 mod walk;
 mod watched;
 
