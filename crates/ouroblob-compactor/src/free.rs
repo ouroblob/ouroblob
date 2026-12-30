@@ -206,13 +206,25 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         if !self.nodes.can_read(volume.key.shelf) {
             return false;
         }
-        let usage = match self.volume_look(volume.key).await {
-            Ok(usage) => usage,
-            Err(error) => {
-                self.note_unknown(volume, &error);
-                return false;
+        self.count(|numbers| numbers.volumes_read += 1);
+        let mut usage = Usage::default();
+        let mut chunks = pin!(self.all_chunks(volume.key));
+        while let Some(chunk) = chunks.next().await {
+            let (size, used) = match chunk {
+                Ok(chunk) => chunk,
+                Err(error) => {
+                    self.note_unknown(volume, &error);
+                    return false;
+                }
+            };
+            usage.all += size;
+            if let Some(used) = used {
+                usage.chunks += 1;
+                usage.bytes += size;
+                usage.unique += size / used.chunk.offsets.len().max(1) as u64;
+                usage.largest = usage.largest.max(size);
             }
-        };
+        }
         let now = Instant::now();
         if usage.chunks > 0 {
             self.known.set(volume.key, Known::Used { at: now, usage });
@@ -229,7 +241,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     pub(crate) fn note_unknown(&self, volume: &VolumeInfo, error: &Error) {
         match error {
             Error::Damaged { .. } => self.known.set(volume.key, Known::damaged()),
-            _ if error.may_pass() => {}
+            // It may work already in the next round
+            Error::Catalog(_) | Error::Cluster(_) | Error::Node(_) | Error::Away(_) | Error::Group(_) => {}
             _ => {
                 let usage = Usage::unknown(volume.length);
                 self.known.set(volume.key, Known::Used { at: Instant::now(), usage });
@@ -237,24 +250,6 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         }
         self.note_problem();
         tracing::warn!(volume = %volume.key, %error, "a volume stays, as nobody can tell what is used");
-    }
-
-    /// Finds out how much of a volume is used.
-    async fn volume_look(&self, volume: VolumeKey) -> Result<Usage, Error> {
-        self.count(|numbers| numbers.volumes_read += 1);
-        let mut chunks = pin!(self.all_chunks(volume));
-        let mut usage = Usage::default();
-        while let Some(chunk) = chunks.next().await {
-            let (size, used) = chunk?;
-            usage.all += size;
-            if let Some(used) = used {
-                usage.chunks += 1;
-                usage.bytes += size;
-                usage.unique += size / used.chunk.offsets.len().max(1) as u64;
-                usage.largest = usage.largest.max(size);
-            }
-        }
-        Ok(usage)
     }
 }
 
