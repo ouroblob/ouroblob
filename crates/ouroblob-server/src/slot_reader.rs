@@ -98,3 +98,7 @@ fn read_status(error: &Error) -> Status {
         _ => Status::unavailable(reason),
     }
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/slot_reader.rs"]
+mod tests;
