@@ -28,6 +28,7 @@ use crate::cluster_view::ClusterView;
 use crate::known::KnownVolumes;
 use crate::presence::Shelves;
 use crate::rate::Rate;
+use crate::survey::Survey;
 use crate::trouble::Troubles;
 
 /// How often to look whether this process is still the compactor.
@@ -57,6 +58,7 @@ pub struct Compactor<C, M, N> {
     /// The nodes and shelves as they were a moment ago.
     pub(crate) view: RefCell<Rc<ClusterView>>,
     pub(crate) shelves: Shelves,
+    pub(crate) survey: RefCell<Survey>,
     /// When the copies of all chunks were last looked at, and which shelves were gone.
     pub(crate) walked: RefCell<Option<(Instant, BTreeSet<ShelfId>)>>,
     /// What was done in this round.
@@ -87,6 +89,7 @@ impl<C, M, N> Compactor<C, M, N> {
             group_failed: Cell::default(),
             distrusted: RefCell::default(),
             view: RefCell::default(),
+            survey: RefCell::default(),
             shelves: Shelves::new(options.repair_after),
             walked: RefCell::default(),
             numbers: Cell::default(),
@@ -111,14 +114,14 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
     }
 
     async fn round_with(&self) -> Result<(), Error> {
-        let mut survey = self.survey().await?;
-        self.free_all(&survey).await;
-        let mut sources = self.groups_look(&survey).await;
-        self.groups_rescue(&mut survey).await;
+        self.survey_take().await?;
+        self.free_all().await;
+        let mut sources = self.groups_look().await;
+        self.groups_rescue().await;
         // What a group leaves that fails takes space until it is old
         let may_make = self.group_failed.get().is_none_or(|at| at.elapsed() >= self.options.repair_interval);
         let made = match self.scheme().await? {
-            Some(scheme) if may_make => self.groups_make(&mut survey, scheme, sources).await,
+            Some(scheme) if may_make => self.groups_make(scheme, sources).await,
             Some(_) => Ok(()),
             // There should be no groups any more
             None => self.sources_scatter(&mut sources).await.map(drop),
@@ -129,8 +132,8 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
             tracing::warn!(%error, "can't make a group");
         }
         // What fills no group stays as copies
-        self.empty_all(&survey).await;
-        self.repair_all(&survey).await
+        self.empty_all().await;
+        self.repair_all().await
     }
 }
 

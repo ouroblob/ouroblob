@@ -13,13 +13,12 @@ use crate::VolumeInfo;
 use crate::VolumeKey;
 use crate::VolumeKind;
 use crate::known::Known;
-use crate::survey::Survey;
 
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Frees what it can of the volumes that are in no group. One that fails doesn't stop
     /// the others.
-    pub(crate) async fn free_all(&self, survey: &Survey) {
-        for volume in self.old_volumes(survey) {
+    pub(crate) async fn free_all(&self) {
+        for volume in &self.old_volumes() {
             let freed = match volume.kind {
                 VolumeKind::Data => self.volume_free(volume).await,
                 VolumeKind::Parity => self.parity_free(volume).await,
@@ -31,8 +30,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     }
 
     /// Moves what is used out of the volumes that hold little of it, and are in no group.
-    pub(crate) async fn empty_all(&self, survey: &Survey) {
-        for volume in self.old_volumes(survey) {
+    pub(crate) async fn empty_all(&self) {
+        for volume in &self.old_volumes() {
             let Some(Known::Used { usage, .. }) = self.known.get(volume.key) else { continue };
             if !usage.is_little(self.options.max_used) {
                 continue;
@@ -57,12 +56,14 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     }
 
     /// Returns the old volumes that are in no group.
-    pub(crate) fn old_volumes<'a>(&self, survey: &'a Survey) -> impl Iterator<Item = &'a VolumeInfo> {
+    pub(crate) fn old_volumes(&self) -> Vec<VolumeInfo> {
+        let survey = self.survey.borrow();
         let volumes = survey.volumes.values().flat_map(|volumes| volumes.values());
-        volumes.filter(|volume| {
+        let old = volumes.filter(|volume| {
             let is_old = volume.closed_ms.is_some_and(|closed_ms| self.is_old(closed_ms));
-            is_old && !survey.grouped.contains_key(&volume.key)
-        })
+            is_old && !survey.is_grouped(volume.key)
+        });
+        old.copied().collect()
     }
 
     /// Does the next step to free an old volume. An error leaves it as it is.

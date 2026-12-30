@@ -31,7 +31,6 @@ use crate::group_source::Taken;
 use crate::group_writer::GroupWriter;
 use crate::known::Known;
 use crate::placement::node_pick;
-use crate::survey::Survey;
 
 /// How long a node gets no volumes of groups after it has damaged one.
 const DISTRUST: Duration = Duration::from_secs(24 * 60 * 60);
@@ -66,18 +65,17 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// there is enough for a full one.
     pub(crate) async fn groups_make(
         &self,
-        survey: &mut Survey,
         scheme: Scheme,
         mut sources: VecDeque<Source>,
     ) -> Result<(), Error> {
-        sources.extend(self.old_sources(survey));
+        sources.extend(self.old_sources());
         let full = self.options.group_volume * scheme.data() as u64;
         loop {
             if sources.iter().map(|source| source.bytes).sum::<u64>() < full {
                 return Ok(());
             }
             let Some(writer) = self.group_begin(scheme, &sources) else { return Ok(()) };
-            self.group_make(survey, writer, &mut sources).await?;
+            self.group_make(writer, &mut sources).await?;
         }
     }
 
@@ -96,8 +94,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     }
 
     /// The old volumes in no group that have something that is used.
-    fn old_sources(&self, survey: &Survey) -> Vec<Source> {
-        let volumes = self.old_volumes(survey).filter(|volume| volume.kind == VolumeKind::Data);
+    fn old_sources(&self) -> Vec<Source> {
+        let volumes = self.old_volumes().into_iter().filter(|volume| volume.kind == VolumeKind::Data);
         let sources = volumes.filter_map(|volume| {
             let bytes = match self.known.get(volume.key)? {
                 Known::Used { usage, .. } => usage.unique,
@@ -114,11 +112,10 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Returns whether all that they have was moved.
     pub(crate) async fn group_make(
         &self,
-        survey: &mut Survey,
         writer: GroupWriter<'_, N>,
         sources: &mut VecDeque<Source>,
     ) -> Result<bool, Error> {
-        let result = self.group_write(survey, writer, sources).await;
+        let result = self.group_write(writer, sources).await;
         // Only what was just written is checked like that
         if let Err(Error::Damaged { volume, .. }) = &result
             && let Some(node) = self.view().shelves.get(&volume.shelf)
@@ -130,7 +127,6 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
 
     async fn group_write(
         &self,
-        survey: &mut Survey,
         mut writer: GroupWriter<'_, N>,
         sources: &mut VecDeque<Source>,
     ) -> Result<bool, Error> {
@@ -155,7 +151,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             self.catalog.group_create(&group).await?;
             self.count(|numbers| numbers.groups_made += 1);
             tracing::debug!(group = %group.id, chunks = moved.len(), "made a group");
-            survey.add_group(group);
+            self.survey.borrow_mut().add_group(group);
             let changes = stream::iter(mem::take(&mut moved)).map(|chunk| self.chunk_regroup(chunk, started));
             pin!(changes.buffer_unordered(CHANGES)).try_collect::<()>().await?;
         }

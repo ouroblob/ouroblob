@@ -4,7 +4,6 @@ use std::cmp::Reverse;
 use std::collections::VecDeque;
 
 use ouroblob_catalog::Catalog;
-use ouroblob_catalog::GroupRecord;
 use ouroblob_group::Scheme;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::GROUP_DATA;
@@ -15,7 +14,6 @@ use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
 use crate::group_source::Source;
-use crate::survey::Survey;
 
 /// How often to try with other nodes if one damages the new group.
 const ATTEMPTS: u32 = 3;
@@ -24,17 +22,18 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Writes anew what is used of the groups that have lost or damaged volumes, first of
     /// those with the fewest volumes left. One that fails doesn't stop the others, and is
     /// tried again later and later.
-    pub(crate) async fn groups_rescue(&self, survey: &mut Survey) {
-        let mut groups: Vec<(usize, GroupRecord)> = Vec::new();
-        for group in &survey.groups {
-            let lost = self.group_lost(survey, group);
+    pub(crate) async fn groups_rescue(&self) {
+        let mut damaged = Vec::new();
+        let groups = self.survey.borrow().all_groups();
+        for group in &groups {
+            let lost = self.group_lost(group);
             if lost > 0 || self.has_damaged(group) {
-                groups.push((lost, group.clone()));
+                damaged.push((lost, group.clone()));
             }
         }
-        groups.sort_by_key(|(lost, _)| Reverse(*lost));
-        for (lost, group) in groups {
-            let sources = self.group_sources(survey, &group, true);
+        damaged.sort_by_key(|(lost, _)| Reverse(*lost));
+        for (lost, group) in damaged {
+            let sources = self.group_sources(&group, true);
             // Without any, it only waits to be deleted
             if sources.is_empty() {
                 continue;
@@ -43,7 +42,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 self.note_problem();
                 continue;
             }
-            match self.group_rescue(survey, &sources).await {
+            match self.group_rescue(&sources).await {
                 Ok(true) => self.troubles.forget(group.id),
                 failed => {
                     self.troubles.note(group.id, lost, self.options.repair_interval);
@@ -56,10 +55,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     }
 
     /// Moves what is used in these volumes of a group. Returns whether that was all.
-    async fn group_rescue(&self, survey: &mut Survey, sources: &[Source]) -> Result<bool, Error> {
+    async fn group_rescue(&self, sources: &[Source]) -> Result<bool, Error> {
         let mut attempt = 1;
         loop {
-            match self.sources_move(survey, sources.iter().cloned().collect()).await {
+            match self.sources_move(sources.iter().cloned().collect()).await {
                 // It is another node the next time
                 Err(Error::Damaged { .. }) if attempt < ATTEMPTS => attempt += 1,
                 result => return result,
@@ -67,13 +66,13 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         }
     }
 
-    async fn sources_move(&self, survey: &mut Survey, mut sources: VecDeque<Source>) -> Result<bool, Error> {
+    async fn sources_move(&self, mut sources: VecDeque<Source>) -> Result<bool, Error> {
         let scheme = self.scheme().await?;
         let mut is_whole = true;
         while !sources.is_empty() {
             let writer = scheme.and_then(|scheme| self.group_begin(scheme, &sources));
             is_whole &= match writer {
-                Some(writer) => self.group_make(survey, writer, &mut sources).await?,
+                Some(writer) => self.group_make(writer, &mut sources).await?,
                 None => {
                     self.note_problem();
                     tracing::warn!("too few nodes for a new group, so its data is stored as copies");

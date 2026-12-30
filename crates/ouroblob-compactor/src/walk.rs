@@ -21,7 +21,6 @@ use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
 use crate::listed::ListedVolumes;
-use crate::survey::Survey;
 
 /// How many records are listed at once.
 const PAGE: usize = 1000;
@@ -29,7 +28,6 @@ const PAGE: usize = 1000;
 /// What is the same for all that is found in a bucket.
 #[derive(Clone, Copy, Debug)]
 struct Walk<'a> {
-    survey: &'a Survey,
     listed: &'a ListedVolumes,
     bucket: &'a str,
     bucket_id: Uuid,
@@ -40,7 +38,7 @@ struct Walk<'a> {
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Looks at the copies of all chunks if that was a while ago or more shelves are gone,
     /// and repairs them. Also deletes the parts that belong to nothing.
-    pub(crate) async fn repair_all(&self, survey: &Survey) -> Result<(), Error> {
+    pub(crate) async fn repair_all(&self) -> Result<(), Error> {
         let (now, lost) = (Instant::now(), self.shelves.lost());
         let is_done = |(at, known): &(Instant, BTreeSet<_>)| {
             at.elapsed() < self.options.repair_interval && lost.is_subset(known)
@@ -53,7 +51,6 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         self.parts_note(&listed).await?;
         for (bucket, record) in self.catalog.bucket_list().await? {
             let walk = Walk {
-                survey,
                 listed: &listed,
                 bucket: &bucket,
                 bucket_id: record.id,
@@ -176,7 +173,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         }
         // Those in groups are restored, so they need no copies
         let is_grouped = |chunk: &&Chunk| {
-            chunk.offsets.iter().any(|offset| walk.survey.grouped.contains_key(&VolumeKey::from(*offset)))
+            chunk.offsets.iter().any(|offset| self.survey.borrow().is_grouped(VolumeKey::from(*offset)))
         };
         for chunk in chunks.iter().filter(|chunk| !is_grouped(chunk)) {
             if let Err(error) = self.chunk_repair(owner, chunk, walk.replicas).await {

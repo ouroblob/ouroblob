@@ -20,7 +20,6 @@ use crate::known::Known;
 use crate::known::Usage;
 use crate::presence::Presence;
 use crate::restored::Way;
-use crate::survey::Survey;
 
 /// The length of a volume without chunks.
 const EMPTY: u64 = 8192;
@@ -37,29 +36,30 @@ enum State {
 impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Deletes the groups that nothing uses, and returns the volumes of those that are hardly
     /// used. Their chunks should go into new groups.
-    pub(crate) async fn groups_look(&self, survey: &Survey) -> VecDeque<Source> {
+    pub(crate) async fn groups_look(&self) -> VecDeque<Source> {
         let mut sources = VecDeque::new();
-        for group in &survey.groups {
-            let states = self.group_states(survey, group);
+        let groups = self.survey.borrow().all_groups();
+        for group in &groups {
+            let states = self.group_states(group);
             if self.group_is_over(group, &states).await {
                 if let Err(error) = self.group_free(group, &states).await {
                     self.note_problem();
                     tracing::warn!(group = %group.id, %error, "can't delete a group");
                 }
-            } else if self.group_lost(survey, group) == 0 && !self.has_damaged(group) {
-                sources.extend(self.group_sources(survey, group, false));
+            } else if self.group_lost(group) == 0 && !self.has_damaged(group) {
+                sources.extend(self.group_sources(group, false));
             }
         }
         sources
     }
 
     /// Returns how many volumes of a group are lost.
-    pub(crate) fn group_lost(&self, survey: &Survey, group: &GroupRecord) -> usize {
-        self.group_states(survey, group).iter().filter(|state| matches!(state, State::Lost)).count()
+    pub(crate) fn group_lost(&self, group: &GroupRecord) -> usize {
+        self.group_states(group).iter().filter(|state| matches!(state, State::Lost)).count()
     }
 
-    fn group_states(&self, survey: &Survey, group: &GroupRecord) -> Vec<State> {
-        group.volumes().map(|volume| self.volume_state(survey, volume)).collect()
+    fn group_states(&self, group: &GroupRecord) -> Vec<State> {
+        group.volumes().map(|volume| self.volume_state(volume)).collect()
     }
 
     /// Whether a volume with data of a group can't be read as a whole, but may have something
@@ -70,9 +70,9 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         group.data.iter().any(is_damaged)
     }
 
-    fn volume_state(&self, survey: &Survey, volume: &GroupVolume) -> State {
+    fn volume_state(&self, volume: &GroupVolume) -> State {
         let key = key(volume);
-        match (self.shelves.presence(volume.shelf), survey.volumes.get(&volume.shelf)) {
+        match (self.shelves.presence(volume.shelf), self.survey.borrow().volumes.get(&volume.shelf)) {
             (Presence::Lost, _) => State::Lost,
             // Those of a group are always closed, so one that isn't has lost its footer
             (Presence::Here, Some(volumes)) => {
@@ -145,8 +145,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     }
 
     /// Returns the volumes that have something to save, if there is a reason to.
-    pub(crate) fn group_sources(&self, survey: &Survey, group: &GroupRecord, is_urgent: bool) -> Vec<Source> {
-        let states = self.group_states(survey, group);
+    pub(crate) fn group_sources(&self, group: &GroupRecord, is_urgent: bool) -> Vec<Source> {
+        let states = self.group_states(group);
         let mut sources = Vec::new();
         let mut all = Usage::default();
         // One that is away for a moment is no reason to write the others anew
