@@ -3,11 +3,13 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 use ouroblob_catalog::BucketRecord;
+use ouroblob_catalog::Contents;
 use ouroblob_catalog::Headers;
 use ouroblob_catalog::NewPart;
 use ouroblob_catalog::ObjectPage;
 use ouroblob_catalog::ObjectRecord;
 use ouroblob_catalog::PartRecord;
+use ouroblob_catalog::PartRef;
 use ouroblob_types::Uuid;
 
 /// A bucket.
@@ -36,6 +38,8 @@ pub struct Object {
     pub headers: Headers,
     /// What the user says about it.
     pub metadata: Headers,
+    /// The parts that it was made of, or none if it was written at once.
+    pub parts: Vec<PartRef>,
 }
 
 /// A page of a list of objects.
@@ -92,8 +96,12 @@ impl Bucket {
 
 impl From<ObjectRecord> for Object {
     fn from(record: ObjectRecord) -> Self {
-        let ObjectRecord { size, etag, checksum, created_ms, headers, metadata, .. } = record;
-        Self { size, etag, checksum, created: time(created_ms), headers, metadata }
+        let ObjectRecord { size, etag, checksum, created_ms, headers, metadata, contents, .. } = record;
+        let parts = match contents {
+            Contents::Chunks(_) => Vec::new(),
+            Contents::Parts { parts, .. } => parts,
+        };
+        Self { size, etag, checksum, created: time(created_ms), headers, metadata, parts }
     }
 }
 

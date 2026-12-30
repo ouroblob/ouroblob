@@ -24,7 +24,7 @@ impl From<ouroblob_sdk::Bucket> for Bucket {
 
 impl From<ouroblob_sdk::Object> for Object {
     fn from(object: ouroblob_sdk::Object) -> Self {
-        let ouroblob_sdk::Object { size, etag, checksum, created, headers, metadata } = object;
+        let ouroblob_sdk::Object { size, etag, checksum, created, headers, metadata, .. } = object;
         Self { size, etag, checksum, modified: created, headers, metadata }
     }
 }

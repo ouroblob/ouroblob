@@ -90,6 +90,6 @@ impl<C: Catalog, K: Cluster + 'static> ObjectWriter<C, K> {
         let condition = Condition::of(condition.as_ref());
         object_commit(&*client.catalog, &bucket, &name, &object, condition).await?;
         let NewObject { size, etag, checksum, headers, metadata, .. } = object;
-        Ok(Object { size, etag, checksum, created, headers, metadata })
+        Ok(Object { size, etag, checksum, created, headers, metadata, parts: Vec::new() })
     }
 }
