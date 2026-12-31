@@ -137,6 +137,11 @@ impl Cluster {
         }
     }
 
+    /// Where its Oxia is.
+    pub fn oxia(&self) -> &str {
+        &self.oxia
+    }
+
     /// Connects a client, which only knows where Oxia is.
     pub async fn client(&self) -> OxiaClient {
         let (address, namespace) = (self.oxia.clone(), NAMESPACE.to_owned());

@@ -3,6 +3,7 @@ use std::error::Error as StdError;
 use ouroblob_catalog::Error as CatalogError;
 use ouroblob_meta::Error as MetaError;
 
+use crate::Sequence;
 use crate::Version;
 use crate::objects;
 
@@ -35,6 +36,12 @@ pub enum Error {
     /// The version that was being read was replaced or deleted too long ago.
     #[error("the version that was being read is gone")]
     Gone,
+    /// The journal begins later: what is before that was trimmed.
+    #[error("the journal begins at {first} now")]
+    Trimmed {
+        /// Its first record.
+        first: Sequence,
+    },
     /// The value is longer than this.
     #[error("the value has more than {limit} bytes")]
     TooLarge {

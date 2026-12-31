@@ -1,3 +1,4 @@
+use std::net::TcpListener;
 use std::os::unix::process::CommandExt;
 use std::process::Child;
 use std::process::Command;
@@ -56,6 +57,29 @@ pub fn forgetful_address() -> &'static str {
     static SERVER: OnceLock<Server> = OnceLock::new();
     let run = "exec oxia standalone --shards 4 --notifications-retention-time 1s";
     &SERVER.get_or_init(|| start(run, &[], 0)).address
+}
+
+/// Like [`address`], for another server, which has a second namespace `users`.
+///
+/// # Panics
+///
+/// When it can't be started.
+pub fn users_address() -> &'static str {
+    static SERVER: OnceLock<Server> = OnceLock::new();
+    let start = || {
+        // It tells the clients its address, so the port must be known before
+        let port = TcpListener::bind("127.0.0.1:0").and_then(|listener| listener.local_addr());
+        let port = port.expect("a free port").port();
+        let cluster = format!(
+            "namespaces: [{{name: default, initialShardCount: 2, replicationFactor: 1}}, \
+                          {{name: users, initialShardCount: 3, replicationFactor: 1}}]\n\
+             servers: [{{public: \"127.0.0.1:{port}\", internal: \"localhost:6649\"}}]\n"
+        );
+        let run = "oxia coordinator --conf /test/cluster.yaml --internal-addr 0.0.0.0:6652 \
+                   --metrics-addr 0.0.0.0:8081 & exec oxia server";
+        start(run, &[("/test/cluster.yaml", cluster)], port)
+    };
+    &SERVER.get_or_init(start).address
 }
 
 /// Runs a script in a container with Oxia and these files, and waits until a server has started.

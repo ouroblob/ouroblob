@@ -26,6 +26,7 @@ use crate::Scan;
 use crate::Update;
 use crate::Walk;
 use crate::Watch;
+use crate::journal::Journals;
 use crate::objects::Client;
 
 /// The state of the cluster and the records of its data.
@@ -54,6 +55,7 @@ pub(crate) struct Inner {
     pub(crate) keys: UserKeys,
     /// The id of the namespace of the keys.
     pub(crate) namespace: Uuid,
+    pub(crate) journals: Journals,
 }
 
 impl fmt::Debug for Ouroblob {
@@ -66,7 +68,7 @@ impl Ouroblob {
     /// Makes a client of its parts. The namespace of the keys has this id.
     #[doc(hidden)]
     pub fn new(client: Client<Catalog, Meta>, meta: Meta, keys: UserKeys, namespace: Uuid) -> Self {
-        Self(Rc::new(Inner { client, meta, keys, namespace }))
+        Self(Rc::new(Inner { client, meta, keys, namespace, journals: Journals::default() }))
     }
 
     /// Stores a value under a key, and replaces the one that is there. Nobody sees it before all
