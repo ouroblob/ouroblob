@@ -40,3 +40,4 @@ compio-dst = { workspace = true, features = ["time"] }
 compio-dst = { workspace = true, features = ["macros"] }
 compio-sim.workspace = true
 crc32c.workspace = true
+ouroblob-test-bucket.workspace = true

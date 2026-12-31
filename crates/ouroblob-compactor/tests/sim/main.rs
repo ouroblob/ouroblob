@@ -2,6 +2,7 @@
 //! delete, in the simulator.
 #![cfg(compio_sim)]
 
+mod archive;
 mod bad_disk;
 mod bad_node;
 mod bad_store;

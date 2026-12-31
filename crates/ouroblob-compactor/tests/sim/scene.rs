@@ -88,6 +88,7 @@ impl Scene {
                 moved: Rc::default(),
             },
             is_lazy: Rc::default(),
+            archive: Rc::default(),
         };
         Rc::new(Self { store, client, expected: RefCell::default(), writes: Cell::default() })
     }
@@ -273,6 +274,9 @@ impl Scene {
                 assert_eq!(object.etag, etag, "{name} is an old one");
             }
             for (owner, chunk) in self.client.chunks(&name, &object).await.expect("nobody deletes it") {
+                if self.client.archived_name(chunk.offsets[0]).await.is_some() {
+                    continue;
+                }
                 let count = if self.is_grouped(chunk.offsets[0]).await { 1 } else { replicas };
                 assert_eq!(chunk.offsets.len(), count, "{owner}: {:?}", chunk.offsets);
                 for offset in &chunk.offsets {
