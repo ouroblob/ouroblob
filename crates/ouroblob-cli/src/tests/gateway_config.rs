@@ -6,9 +6,9 @@ use super::*;
 
 const SMALLEST: &str = r#"
     oxia.address = "oxia:6648"
-    [gateway]
+    [s3]
     listen = "0.0.0.0:9000"
-    [[gateway.keys]]
+    [[s3.keys]]
     access_key = "a"
     secret_key = "b"
     "#;
@@ -37,7 +37,7 @@ fn test_a_config_with_everything() {
         "{listen}\ndomain = \"s3.example.com\"\nregion = \"home\"\nthreads = 3\nmax_connections = 100\nbuffer_mib = 64"
     );
     // Cargo sets it for each test
-    let second = "[[gateway.keys]]\naccess_key = \"c\"\nsecret_key = \"${CARGO_PKG_NAME}\"\n";
+    let second = "[[s3.keys]]\naccess_key = \"c\"\nsecret_key = \"${CARGO_PKG_NAME}\"\n";
     let text = format!("zone = \"a\"\n{}\n{second}", SMALLEST.replace(listen, &more));
     let config = read(&text).expect("reads it");
     assert_eq!(config.zone(), "a");
@@ -58,11 +58,7 @@ fn test_wrong_configs() {
         ("listen", "threads = 0\nlisten", "nonzero"),
         ("access_key = \"a\"", "access_key = \"\"", "can't be empty"),
         ("secret_key", "secret", "unknown field `secret`"),
-        (
-            "[[gateway.keys]]",
-            "[[gateway.keys]]\naccess_key = \"a\"\nsecret_key = \"c\"\n[[gateway.keys]]",
-            "same",
-        ),
+        ("[[s3.keys]]", "[[s3.keys]]\naccess_key = \"a\"\nsecret_key = \"c\"\n[[s3.keys]]", "same"),
     ] {
         let error = read(&SMALLEST.replacen(right, wrong, 1)).expect_err(reason);
         assert!(error.contains(reason), "{error}");
@@ -84,10 +80,8 @@ fn test_the_secret_is_never_shown() {
 #[test]
 fn test_a_certificate_for_clients() {
     assert_eq!(read(SMALLEST).expect("reads it").server().certificate, None);
-    let with_tls = SMALLEST.replace(
-        "[gateway]",
-        "[gateway]\ntls = { certificate = \"-----BEGIN a\", key = \"-----BEGIN hidden\" }",
-    );
+    let with_tls = SMALLEST
+        .replace("[s3]", "[s3]\ntls = { certificate = \"-----BEGIN a\", key = \"-----BEGIN hidden\" }");
     let config = read(&with_tls).expect("reads it");
     assert!(!format!("{config:?}").contains("hidden"), "{config:?}");
     let certificate = config.server().certificate.expect("there is one");
@@ -116,8 +110,8 @@ fn test_no_error_has_a_part_of_a_secret() {
     // One in quotes, one that looks like a number, and one of the cluster
     let secrets = ["hidden/key+of-the-gateway", "73150948261730594", "0123456789abcdef0123456789abcdef"];
     let config = format!(
-        "oxia.address = \"oxia:6648\"\n[gateway]\nlisten = \"0.0.0.0:9000\"\n[[gateway.keys]]\naccess_key = \"a\"\n\
-         secret_key = \"{}\"\n[[gateway.keys]]\naccess_key = \"b\"\nsecret_key = {}\nread_only = true\n\
+        "oxia.address = \"oxia:6648\"\n[s3]\nlisten = \"0.0.0.0:9000\"\n[[s3.keys]]\naccess_key = \"a\"\n\
+         secret_key = \"{}\"\n[[s3.keys]]\naccess_key = \"b\"\nsecret_key = {}\nread_only = true\n\
          [cluster]\nsecret = \"{}\"\n",
         secrets[0], secrets[1], secrets[2]
     );
@@ -154,9 +148,28 @@ fn test_a_read_from_the_archive_takes_no_longer_than_a_client_waits() {
 fn test_a_key_never_gets_the_rights_of_another_one() {
     // The config of one version, with the secret of the other
     let limited =
-        SMALLEST.to_owned() + "[[gateway.keys]]\naccess_key = \"b\"\nsecret_key = \"b\"\nread_only = true\n";
+        SMALLEST.to_owned() + "[[s3.keys]]\naccess_key = \"b\"\nsecret_key = \"b\"\nread_only = true\n";
     let config = read(&format!("{limited}secret_is_for = \"b\"\n")).expect("they belong together");
     assert_eq!(config.server().keys.len(), 2);
     let error = read(&format!("{limited}secret_is_for = \"admin\"\n")).expect_err("it is another one");
     assert!(error.contains("belongs to another `access_key`"), "{error}");
+}
+
+#[test]
+fn test_the_old_name_of_the_section_still_works() {
+    let old = SMALLEST.replace("[s3", "[gateway");
+    assert_eq!(read(&old), read(SMALLEST));
+    let error =
+        read(&format!("{SMALLEST}[gateway]\nlisten = \"0.0.0.0:9000\"\nkeys = []")).expect_err("it has both");
+    assert!(error.contains("duplicate field"), "{error}");
+
+    // Also for the keys alone, which it reads when the config changes
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let path = temp.path().join("gateway.toml");
+    for text in [&old, SMALLEST] {
+        fs::write(&path, text).expect("writes it");
+        let access = Runtime::new().expect("starts").block_on(Access::read(&path)).expect("reads it");
+        let keys: Vec<Key> = access.keys().expect("they are there");
+        assert_eq!(access_keys(&keys), [AccessKey::new("a", "b")]);
+    }
 }

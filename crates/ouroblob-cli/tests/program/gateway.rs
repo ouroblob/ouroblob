@@ -78,7 +78,7 @@ fn test_a_gateway_that_cannot_start_ends() {
     assert_eq!(gateway.exit().code(), Some(1));
 
     let mut gateway = Node::start_gateway("[oxia]\naddress = \"oxia:6648\"\n");
-    gateway.wait_for("gateway.toml: line 1: missing field `gateway`");
+    gateway.wait_for("gateway.toml: line 1: missing field `s3`");
     assert_eq!(gateway.exit().code(), Some(1));
 }
 

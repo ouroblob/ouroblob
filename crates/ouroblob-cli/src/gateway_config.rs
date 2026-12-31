@@ -33,7 +33,9 @@ pub(crate) struct GatewayConfig {
     oxia: Oxia,
     #[serde(default)]
     cluster: Cluster,
-    gateway: Gateway,
+    /// `gateway` was its name before 0.3.0.
+    #[serde(alias = "gateway")]
+    s3: Gateway,
     /// Where old data is, if a compactor moves it there.
     archive: Option<Archive>,
     /// Where to ask how it is, if anyone may.
@@ -104,7 +106,7 @@ impl GatewayConfig {
             config.cluster.check()?;
             config.archive.as_ref().map_or(Ok(()), Archive::check)?;
             config.oxia.check()?;
-            config.gateway.check()
+            config.s3.check()
         })
         .await
     }
@@ -166,12 +168,12 @@ impl GatewayConfig {
 
     /// What all threads share for what they read and write.
     pub(crate) fn buffers(&self) -> BufferBudget {
-        let mib = self.gateway.buffer_mib.map(|mib| u64::from(mib.get()));
+        let mib = self.s3.buffer_mib.map(|mib| u64::from(mib.get()));
         mib.map_or_else(BufferBudget::default, |mib| BufferBudget::new(mib << 20))
     }
 
     pub(crate) fn server(&self) -> ServerOptions {
-        let Gateway { listen, domain, region, threads, max_connections, tls, keys, .. } = &self.gateway;
+        let Gateway { listen, domain, region, threads, max_connections, tls, keys, .. } = &self.s3;
         let keys = access_keys(keys);
         let mut options = ServerOptions::new(*listen, keys);
         options.domain.clone_from(domain);
