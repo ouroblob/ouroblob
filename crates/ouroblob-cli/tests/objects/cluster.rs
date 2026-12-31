@@ -156,7 +156,8 @@ async fn connect(address: &str) -> OxiaMeta {
         session_timeout: Duration::from_secs(10),
         ..OxiaOptions::new(address)
     };
-    OxiaMeta::connect(options).await.expect("connects")
+    // Before the first node, too
+    OxiaMeta::connect_or_create(options).await.expect("connects")
 }
 
 /// Makes a CA, and a certificate for everything on this machine.

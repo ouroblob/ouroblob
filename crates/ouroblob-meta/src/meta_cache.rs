@@ -177,12 +177,14 @@ impl MetaCache {
                 MISSES.add(u64::from(is_first));
                 is_first = false;
                 let era = state.is_on.then_some(state.era);
-                // One that may have read what is old by now is of no use
-                let joined = state.calls.get_mut(key).and_then(|calls| {
-                    calls
-                        .iter_mut()
-                        .find(|call| call.waiting.is_some() && call.seen == Seen::Nothing && call.era == era)
-                });
+                // One that may have read what is old by now is of no use. Nor is one that hangs
+                let is_fine = |call: &Call| {
+                    call.seen == Seen::Nothing && call.era == era && call.since.elapsed() < MAX_AGE
+                };
+                let joined = state
+                    .calls
+                    .get_mut(key)
+                    .and_then(|calls| calls.iter_mut().find(|call| call.waiting.is_some() && is_fine(call)));
                 joined.and_then(|call| call.waiting.as_mut()).map(|waiting| {
                     let (sender, receiver) = oneshot::channel();
                     waiting.push(sender);
@@ -192,7 +194,8 @@ impl MetaCache {
             let Some(answer) = answer else { return self.read_now(key, real).await };
             match answer.await {
                 Ok(Ok(Some(record))) => return Ok(Some(record)),
-                // It may have been created since that read began. The next one begins now
+                // It may have been created since that read began. All others that were on their way
+                // then are of no use any more, so the next one begins now
                 Ok(Ok(None)) if !has_waited => has_waited = true,
                 Ok(Ok(None)) => return Ok(None),
                 Ok(Err(())) => return Err(Error::Unreachable("another read of it has failed".into())),

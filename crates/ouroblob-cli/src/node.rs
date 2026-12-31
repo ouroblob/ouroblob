@@ -46,7 +46,7 @@ async fn run_node(path: &Path, config: Config, shown: &Shown) -> Result<(), Erro
     let mut stop = pin!(stop_signal());
     let hangups = Hangups::new();
     let claimed_for = oxia.session_timeout + SESSION_GRACE;
-    let connect = until_possible(claimed_for, async || Ok(OxiaMeta::connect(oxia.clone()).await?));
+    let connect = until_possible(claimed_for, async || Ok(OxiaMeta::connect_or_create(oxia.clone()).await?));
     let Some(meta) = unless_stopped(stop.as_mut(), connect).await? else { return Ok(()) };
     // Always with the same connection, as one attempt may leave claims to the next
     let start = until_possible(claimed_for, async || Ctl::start(meta.clone(), options.clone()).await);

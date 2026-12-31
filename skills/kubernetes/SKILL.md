@@ -32,10 +32,29 @@ Helm takes the latest release, or the one that `--version` names.
 | `gateway.moreKeys` | More keys, which can have [less rights](../s3-gateway/SKILL.md). Each has a secret of its own, with `access-key` and `secret-key` |
 | `archive.*` | A bucket for [old objects](../archive/SKILL.md) |
 | `oxia.address`, `oxia.namespace` | An Oxia of yours. The chart starts a small one otherwise, only to try it out |
+| `oxia.usersNamespace`, `oxia.openPort` | For [programs that use keys](#programs-that-use-keys) instead of S3 |
 | `oxia.tokenSecret`, `oxia.tlsSecret` | Secrets with a `token` and with a `ca.crt`, for [an Oxia that protects itself](../disks/SKILL.md#oxia). With `oxia.clientCertificate`, the second also has a `tls.crt` and `tls.key` |
 | `oxia.size` | The volume of that small one. If it [gets full](../disks/SKILL.md#when-disks-are-full), nothing works any more: 1 GiB for each million objects, and at least 5 GiB more |
 
 All of them are in [values.yaml](../../charts/ouroblob/values.yaml). The chart runs three nodes, two gateways and a [compactor](../compactor/SKILL.md).
+
+## Programs that use keys
+
+Programs with the crate `ouroblob` need [a second namespace in Oxia](../key-value/SKILL.md). In an Oxia of yours, add one to the config of its coordinator, with `keySorting: natural`. The Oxia of the chart makes one with
+
+```sh
+helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob -f my-values.yaml \
+  --set oxia.usersNamespace=true --set oxia.openPort=true --set node.openDataPort=true
+```
+
+- **There is no way back from `oxia.usersNamespace`.** The state of the cluster stays as it is, but Oxia can't open it any more without this value, nor with an older chart. **For a new installation, set it at once** if you may want such programs. On a release that is there already, set it only after [`ouroblob finish-upgrade`](../upgrading/SKILL.md), and take a [snapshot](../backup/SKILL.md) first. S3 stands still for some seconds.
+- **`openPort` and `openDataPort`** let everybody in who reaches the network of the cluster. This Oxia has no login: whoever connects can also delete the state of the whole cluster. Leave them out if the pods of your programs have the labels of the release.
+
+The state of the cluster is in `default` there, and the keys are in `users`:
+
+```rust
+let ouroblob = Ouroblob::builder().cluster("default").namespace("users").connect("ouroblob-oxia.NAMESPACE.svc:6648").await?;
+```
 
 ## Zones
 

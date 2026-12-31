@@ -61,7 +61,7 @@ fn test_wrong_arguments_are_an_error() {
 fn test_the_status_of_a_cluster_is_for_people_or_programs() {
     let temp = tempfile::tempdir().expect("a temporary directory");
     let path = temp.path().join("gateway.toml");
-    let oxia = ouroblob_test_oxia::address();
+    let oxia = crate::client::cluster_address();
     // What only one of the programs needs is left alone
     let config =
         format!("zone = \"a\"\noxia = {{ address = \"{oxia}\", namespace = \"default\" }}\n[gateway]\n");

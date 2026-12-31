@@ -37,7 +37,7 @@ struct OxiaCluster {
 
 impl OxiaCluster {
     async fn connect() -> Self {
-        Self { reader: OxiaMeta::connect(options()).await.expect("connects") }
+        Self { reader: OxiaMeta::connect_or_create(options()).await.expect("connects") }
     }
 
     /// Reads the stats next to a claim.
@@ -50,7 +50,7 @@ impl Cluster for OxiaCluster {
     type Meta = OxiaMeta;
 
     async fn join(&self) -> OxiaMeta {
-        OxiaMeta::connect(options()).await.expect("connects")
+        OxiaMeta::connect_or_create(options()).await.expect("connects")
     }
 
     async fn shelf(&self, id: ShelfId) -> Option<ShelfRecord> {
@@ -111,7 +111,7 @@ async fn test_an_address_where_nobody_listens_is_an_error_at_once() {
 
 async fn connect_with_short_session() -> OxiaMeta {
     let options = OxiaOptions { session_timeout: SHORT_SESSION, ..options() };
-    OxiaMeta::connect(options).await.expect("connects")
+    OxiaMeta::connect_or_create(options).await.expect("connects")
 }
 
 /// Stops everything on this thread, and so the heartbeats, until the server
@@ -277,7 +277,7 @@ impl Proxy {
     /// if it can't.
     async fn join(&self) -> OxiaMeta {
         let options = OxiaOptions { address: self.address.clone(), ..options() };
-        let meta = OxiaMeta::connect(options.clone()).await.expect("connects");
+        let meta = OxiaMeta::connect_or_create(options.clone()).await.expect("connects");
         let client = OxiaClient::builder()
             .service_address(options.address)
             .namespace(options.namespace)

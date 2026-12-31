@@ -2,6 +2,7 @@
 
 #![allow(clippy::disallowed_methods, reason = "a test may block its thread")]
 
+mod accept_loss;
 mod arguments;
 mod client;
 mod compactor;

@@ -9,6 +9,12 @@ use std::time::Instant;
 
 use ::oxia::OxiaClient;
 use ::oxia::OxiaError;
+use compio::runtime::Runtime;
+use ouroblob_meta::Meta;
+use ouroblob_meta::OxiaMeta;
+use ouroblob_meta::OxiaOptions;
+use ouroblob_meta::OxiaTls;
+use ouroblob_meta::OxiaToken;
 use ouroblob_shelf::Directory;
 use ouroblob_shelf::FileSystem;
 use ouroblob_shelf::Shelf;
@@ -272,7 +278,8 @@ fn test_programs_show_a_certificate_and_a_token_to_oxia() {
     let with_token = config(&format!("token = {token}"));
     loop {
         let (is_done, told) = status(&with_token);
-        if is_done {
+        assert!(!is_done, "there is no cluster yet: {told}");
+        if told.contains("there is no cluster") {
             break;
         }
         assert!(Instant::now() < end, "{told}");
@@ -283,7 +290,21 @@ fn test_programs_show_a_certificate_and_a_token_to_oxia() {
 
     // A program that runs takes a new token from the file
     let compactor = Node::start_compactor(&with_token);
+    compactor.wait_for("wait for the first node");
+    let options = OxiaOptions {
+        namespace: "default".to_owned(),
+        token: Some(OxiaToken::new(Secured::TOKEN)),
+        tls: Some(OxiaTls {
+            ca: Some(oxia.ca.clone()),
+            identity: Some((oxia.certificate.clone(), oxia.key.clone())),
+        }),
+        ..OxiaOptions::new(oxia.address())
+    };
+    let begin = async { OxiaMeta::connect_or_create(options).await?.close().await };
+    Runtime::new().expect("a runtime").block_on(begin).expect("Oxia works");
     compactor.wait_for("this is the compactor now");
+    let (is_done, told) = status(&with_token);
+    assert!(is_done, "{told}");
     file("token", Secured::WRONG_TOKEN);
     compactor.signal(Signal::HUP);
     compactor.wait_for("has the keys, secrets and certificates that the config has now");

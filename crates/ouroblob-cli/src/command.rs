@@ -43,8 +43,11 @@ Usage:
   ouroblob check <config file>        Tell what the last daily check has found on each
                                       shelf. It fails if copies are bad and not replaced
                                       yet. It reads only `[oxia]` of any config file
-  ouroblob accept-loss <config file>  Delete unused data again after Oxia has lost records.
-                                      What only they knew of is deleted then. Read
+  ouroblob accept-loss <config file> [<namespace>]
+                                      Delete unused data again after Oxia has lost records.
+                                      What only they knew of is deleted then. If that was a
+                                      namespace with keys of users, name it first: it is made
+                                      known again, and nothing else happens. Read
                                       skills/backup first
   ouroblob --help                     Print this help
   ouroblob --version                  Print the version
@@ -70,7 +73,7 @@ pub(crate) enum Command {
     Shelves { config: PathBuf, task: Task },
     Status { config: PathBuf, is_json: bool },
     FinishUpgrade { config: PathBuf },
-    AcceptLoss { config: PathBuf },
+    AcceptLoss { config: PathBuf, namespace: Option<String> },
     Check { config: PathBuf },
 }
 
@@ -86,7 +89,11 @@ impl Command {
             [finish, config] if finish == "finish-upgrade" => {
                 Ok(Self::FinishUpgrade { config: config.into() })
             }
-            [accept, config] if accept == "accept-loss" => Ok(Self::AcceptLoss { config: config.into() }),
+            [accept, config, namespace @ ..] if accept == "accept-loss" && namespace.len() <= 1 => {
+                let name = |name: &OsString| name.to_str().map(str::to_owned).ok_or(Error::Arguments);
+                let namespace = namespace.first().map(name).transpose()?;
+                Ok(Self::AcceptLoss { config: config.into(), namespace })
+            }
             [status, config] if status == "status" => {
                 Ok(Self::Status { config: config.into(), is_json: false })
             }
@@ -155,9 +162,9 @@ impl Command {
                 logs::init()?;
                 print(&upgrade::finish(&runtime()?, &config)?)
             }
-            Self::AcceptLoss { config } => {
+            Self::AcceptLoss { config, namespace } => {
                 logs::init()?;
-                print(&accept_loss::run(&runtime()?, &config)?)
+                print(&accept_loss::run(&runtime()?, &config, namespace.as_deref())?)
             }
             Self::Check { config } => {
                 logs::init()?;

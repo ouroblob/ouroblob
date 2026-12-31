@@ -75,8 +75,25 @@ pub enum Error {
         /// The one that it takes.
         needed: u32,
     },
-    /// The namespace can't be used for keys of users.
-    #[error("the namespace {name} of Oxia can't be used: {reason}")]
+    /// Oxia doesn't have the namespace. Nobody but its config can make one.
+    #[error(
+        "Oxia has no namespace {name}: the config of its coordinator has to name it, see skills/getting-started"
+    )]
+    NoNamespace {
+        /// The name.
+        name: String,
+    },
+    /// Nothing in the namespace says that it is one of a cluster.
+    #[error(
+        "there is no cluster in the namespace {namespace} of Oxia. The config of its nodes says in which one \
+         it is, and its first node begins it"
+    )]
+    NoCluster {
+        /// The name of the namespace.
+        namespace: String,
+    },
+    /// The namespace has something else in it than it should.
+    #[error("the namespace {name} of Oxia can't be used for this: {reason}")]
     NamespaceTaken {
         /// The name of the namespace.
         name: String,

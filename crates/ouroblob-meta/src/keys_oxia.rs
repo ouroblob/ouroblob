@@ -73,6 +73,15 @@ pub struct OxiaKeys {
     is_closed: Rc<Cell<bool>>,
 }
 
+/// Forgets everything when it is dropped.
+struct Forget<'a>(&'a MetaCache);
+
+impl Drop for Forget<'_> {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// A key as it is remembered.
 #[derive(Clone, PartialEq, Message)]
 struct Remembered {
@@ -330,15 +339,14 @@ impl Keys for OxiaKeys {
 
     async fn delete_range(&self, start: &str, end: &str, partition: Option<&str>) -> Result<(), Error> {
         self.check_open()?;
+        // Also if it fails or is dropped, as some may be gone. It is told of all of them only later
+        let _forget = Forget(&self.cache);
         for (start, end) in around_hidden(self.order, start, end) {
             let mut delete = self.client.delete_range(start, end);
             if let Some(partition) = partition {
                 delete = delete.partition_key(partition);
             }
-            let deleted = delete.await;
-            // Also if it has failed, as some may be gone. This is told of all of them only later
-            self.cache.clear();
-            deleted.map_err(store)?;
+            delete.await.map_err(store)?;
         }
         Ok(())
     }

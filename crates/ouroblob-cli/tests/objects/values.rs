@@ -6,6 +6,9 @@ use futures_util::TryStreamExt;
 use ouroblob::Error;
 use ouroblob::Event;
 use ouroblob::Ouroblob;
+use ouroblob_meta::Error as MetaError;
+use ouroblob_meta::OxiaMeta;
+use ouroblob_meta::OxiaOptions;
 use ouroblob_test_oxia::users_address;
 
 use crate::cluster::Cluster;
@@ -27,8 +30,17 @@ async fn connect(namespace: &str) -> Ouroblob {
 
 #[compio::test]
 async fn test_values_with_a_real_oxia() {
-    // Until it has both namespaces
-    connect("users").await.close().await.expect("closes it");
+    // Until the server has the namespace. A client alone begins no cluster in it
+    let options = OxiaOptions { namespace: "default".to_owned(), ..OxiaOptions::new(users_address()) };
+    let started = Instant::now();
+    while let Err(error) = OxiaMeta::connect(options.clone()).await
+        && !matches!(error, MetaError::NoCluster { .. })
+    {
+        assert!(started.elapsed() < Duration::from_secs(60), "{error}");
+        compio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let none = Ouroblob::builder().cluster("default").namespace("users").connect(users_address()).await;
+    assert!(matches!(none, Err(Error::Invalid(_))), "there is no cluster yet: {none:?}");
     let Some(cluster) = Cluster::start_with(3, false, users_address().to_owned()).await else { return };
     let own = Ouroblob::builder().cluster("default").connect(cluster.oxia()).await;
     assert!(matches!(own, Err(Error::Invalid(_))), "it has the state of the cluster: {own:?}");
