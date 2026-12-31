@@ -309,6 +309,7 @@ impl From<Error> for StoreError {
                 CatalogError::Busy => Self::Busy,
                 CatalogError::NoSuchUpload { .. } => Self::NoUpload,
                 CatalogError::InvalidPart { .. } => Self::NoPart,
+                CatalogError::NotUpgraded => Self::NotUpgraded,
                 CatalogError::Meta(MetaError::Unreachable(_)) => Self::Unavailable(error.into()),
                 _ => Self::Other(error.into()),
             },

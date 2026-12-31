@@ -76,6 +76,9 @@ pub enum Error {
     /// It is still there, and can be completed again.
     #[error("it took too long to complete the upload")]
     TooSlow,
+    /// An older version of the program may still run, which would read the record wrongly.
+    #[error("the cluster can't do this before its upgrade is finished")]
+    NotUpgraded,
     /// The text isn't the owner of a chunk.
     #[error("{0:?} is not the owner of a chunk")]
     InvalidOwner(String),

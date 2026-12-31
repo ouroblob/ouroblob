@@ -21,6 +21,7 @@ use ouroblob_catalog::Contents;
 use ouroblob_catalog::Error as CatalogError;
 use ouroblob_catalog::Read;
 use ouroblob_catalog::WalkPage;
+use ouroblob_meta::CLUSTER_FORMAT;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::CompactorStats;
 use ouroblob_meta::Error as MetaError;
@@ -48,6 +49,9 @@ const OBJECTS: usize = 64;
 /// How many chunks of a part are repaired at the same time, and how many parts of an object
 /// are looked at.
 const CHUNKS: usize = 8;
+
+/// The format that the cluster must have before anything is deleted because it is old.
+const EXPIRY_FORMAT: u32 = 2;
 
 /// What to do with the chunks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +154,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
         }
 
+        // Whoever still uses an older gateway can neither see the rules nor remove them
+        let format = self.cluster.config_get(CLUSTER_FORMAT).await;
+        let may_expire = aim == Aim::All && format.is_ok_and(|format| format >= EXPIRY_FORMAT);
         let buckets = self.all_buckets().await?;
         if !buckets.damaged.is_empty() {
             is_complete.set(false);
@@ -180,7 +187,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 let page = self.again.call(list).await?;
                 page.damaged.iter().for_each(|error| self.note_unread(walk, error));
                 for upload in page.found {
-                    if aim == Aim::All && record.upload_is_expired(&upload.name, &upload.record, now_ms()) {
+                    if may_expire && record.upload_is_expired(&upload.name, &upload.record, now_ms()) {
                         let expire =
                             async || self.catalog.upload_expire(&bucket, &upload.name, upload.id).await;
                         if self.unless_unread(walk, self.again.call(expire).await)? == Some(true) {
@@ -218,7 +225,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 page.damaged.iter().for_each(|error| self.note_unread(walk, error));
                 let (record, expired) = (&record, &expired);
                 let repairs = page.found.iter().map(|(name, object)| async move {
-                    if aim == Aim::All && record.object_is_expired(name, object, now_ms()) {
+                    if may_expire && record.object_is_expired(name, object, now_ms()) {
                         let expire = async || self.catalog.object_expire(walk.bucket, name).await;
                         if self.unless_unread(walk, self.again.call(expire).await)? == Some(true) {
                             expired.set(expired.get() + 1);

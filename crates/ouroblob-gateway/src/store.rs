@@ -43,6 +43,9 @@ pub enum StoreError {
     /// whether this was done: the client should try again.
     #[error("others change the object all the time")]
     Busy,
+    /// An older version may still run, which doesn't know it.
+    #[error("the cluster can't do this before its upgrade is finished")]
+    NotUpgraded,
     /// It can't do it right now: the client should try again.
     #[error("the store is busy or away")]
     Unavailable(#[source] Box<dyn std::error::Error>),
