@@ -11,6 +11,24 @@ spec:
   ports:
     - {name: oxia, port: 6648, targetPort: oxia}
 ---
+# Who reaches it can read, change and delete the state of the whole cluster. Only the pods of this
+# release do, if the network of the cluster knows such policies.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels: {{- include "ouroblob.labels" $part | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "ouroblob.selector" $part | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {{- include "ouroblob.releaseSelector" . | nindent 14 }}
+      ports:
+        - {port: 6648}
+---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
