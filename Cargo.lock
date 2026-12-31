@@ -2371,6 +2371,7 @@ dependencies = [
  "ouroblob-test-bucket",
  "ouroblob-types",
  "quick-xml",
+ "rcgen",
  "serde",
  "sha2",
  "tempfile",
