@@ -91,13 +91,16 @@ chart:
     for values in "" metrics.enabled=false metrics.serviceMonitor.enabled=true,metrics.serviceMonitor.labels.release=a,metrics.prometheusRule.enabled=true,metrics.prometheusRule.labels.release=a metrics.prometheusRule.enabled=true,compactor.enabled=false oxia.address=oxia:6648,node.sync=true gateway.enabled=false,compactor.enabled=false \
         compactor.interval=1m,compactor.minAge=48h,compactor.deleteDelay=1h,compactor.repairAfter=1h,compactor.checkInterval=7d,compactor.maxUsed=0,compactor.maxRate=9,compactor.repairRate=9,compactor.maxMemory=300 \
         cluster.secret=12345678901234567890123456789012,cluster.oldSecret=a cluster.existingSecret=a,cluster.insecureInternal=true,node.openDataPort=true,cluster.tlsSecret=b,gateway.tlsSecret=c,gateway.moreKeys[0].existingSecret=d,gateway.moreKeys[0].readOnly=true,gateway.moreKeys[0].buckets[0]=logs-* \
-        gateway.domain=s3.test,gateway.region=a,gateway.threads=2,gateway.maxConnections=9,gateway.bufferMib=9; do
+        gateway.domain=s3.test,gateway.region=a,gateway.threads=2,gateway.maxConnections=9,gateway.bufferMib=9 \
+        archive.endpoint=https://s3.test,archive.bucket=a,archive.existingSecret=b \
+        archive.endpoint=https://s3.test,archive.bucket=a,archive.existingSecret=b,archive.region=c,archive.caSecret=d,archive.bucketInHost=true,archive.after=30d,archive.keep=7d,archive.wait=48h,archive.readTimeout=9s; do
         helm lint --strict --quiet charts/ouroblob --set "$values"
         helm template ouroblob charts/ouroblob --set "$values" > /dev/null
     done
     tests/alerts/run.sh
     # A name or a type that is wrong isn't passed over
-    for values in cluster.tlsSecrets=a node.openDataPorts=true gateway.tls=a compactor.minage=1 metrics.prometheusRules=a \
+    for values in cluster.tlsSecrets=a node.openDataPorts=true gateway.tls=a compactor.minage=1 metrics.prometheusRules=a archive.days=1 \
+        archive.bucket=a,archive.endpoint=https://s3.test archive.bucket=a,archive.existingSecret=b \
         'gateway.moreKeys[0].existingSecret=a,gateway.moreKeys[0].readonly=true' 'gateway.moreKeys[0].readOnly=true' \
         'gateway.moreKeys[0].existingSecret=a,gateway.moreKeys[0].buckets=logs'; do
         if helm template ouroblob charts/ouroblob --set "$values" > /dev/null 2>&1; then

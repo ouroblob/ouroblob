@@ -83,6 +83,23 @@
         "resources": {"type": "object"}
       }
     },
+    "archive": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "endpoint": {},
+        "bucket": {},
+        "prefix": {},
+        "region": {},
+        "existingSecret": {},
+        "caSecret": {},
+        "bucketInHost": {"type": "boolean"},
+        "after": {},
+        "keep": {},
+        "wait": {},
+        "readTimeout": {}
+      }
+    },
     "metrics": {
       "type": "object",
       "additionalProperties": false,

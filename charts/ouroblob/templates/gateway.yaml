@@ -68,6 +68,7 @@ spec:
           securityContext: {{- include "ouroblob.containerSecurity" . | nindent 12 }}
           volumeMounts:
             {{- include "ouroblob.volumeMounts" $part | nindent 12 }}
+            {{- with include "ouroblob.archiveMounts" . }}{{ . | trim | nindent 12 }}{{ end }}
             - {name: keys, mountPath: /etc/ouroblob-keys}
             {{- range $index, $_ := $gateway.moreKeys }}
             - {name: keys-{{ $index }}, mountPath: /etc/ouroblob-keys-{{ $index }}}
@@ -77,6 +78,7 @@ spec:
             {{- end }}
       volumes:
         {{- include "ouroblob.volumes" $part | nindent 8 }}
+        {{- with include "ouroblob.archiveVolumes" . }}{{ . | trim | nindent 8 }}{{ end }}
         - name: keys
           secret: {secretName: {{ include "ouroblob.keys" . }}, defaultMode: 0440}
         {{- range $index, $key := $gateway.moreKeys }}

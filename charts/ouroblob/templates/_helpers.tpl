@@ -114,6 +114,47 @@ sync = {{ .Values.node.sync }}
 {{ include "ouroblob.clusterConfig" . }}
 {{- end }}
 
+{{/* How the gateway and the compactor reach the archive. More can follow in the table. */}}
+{{- define "ouroblob.archiveConfig" -}}
+{{- with .Values.archive }}
+[archive]
+endpoint = {{ required "`archive.bucket` needs `archive.endpoint`" .endpoint | quote }}
+bucket = {{ quote .bucket }}
+prefix = {{ quote .prefix }}
+access_key = "${file:/etc/ouroblob-archive/access-key}"
+secret_key = "${file:/etc/ouroblob-archive/secret-key}"
+bucket_in_host = {{ .bucketInHost }}
+{{- with .region }}
+region = {{ quote . }}
+{{- end }}
+{{- if .caSecret }}
+ca = "${file:/etc/ouroblob-archive-ca/ca.crt}"
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- define "ouroblob.archiveVolumes" -}}
+{{- if .Values.archive.bucket }}
+- name: archive
+  secret:
+    secretName: {{ required "`archive.bucket` needs `archive.existingSecret`" .Values.archive.existingSecret }}
+    defaultMode: 0440
+{{- with .Values.archive.caSecret }}
+- name: archive-ca
+  secret: {secretName: {{ . }}, defaultMode: 0440}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- define "ouroblob.archiveMounts" -}}
+{{- if .Values.archive.bucket }}
+- {name: archive, mountPath: /etc/ouroblob-archive}
+{{- if .Values.archive.caSecret }}
+- {name: archive-ca, mountPath: /etc/ouroblob-archive-ca}
+{{- end }}
+{{- end }}
+{{- end }}
+
 {{/* The files that all parts have, and where they are. They change while the pods run. */}}
 {{- define "ouroblob.volumes" -}}
 - name: config
@@ -219,6 +260,13 @@ read_only = {{ $key.readOnly | default false }}
 buckets = {{ toJson $key.buckets }}
 {{- end }}
 {{- end }}
+{{- if .Values.archive.bucket }}
+
+{{ include "ouroblob.archiveConfig" . }}
+{{- with .Values.archive.readTimeout }}
+timeout = {{ quote . }}
+{{- end }}
+{{- end }}
 {{- end }}
 
 {{- define "ouroblob.compactorConfig" -}}
@@ -238,4 +286,17 @@ buckets = {{ toJson $key.buckets }}
 {{ include "ouroblob.metricsConfig" . }}
 
 {{ include "ouroblob.clusterConfig" . }}
+{{- if .Values.archive.bucket }}
+
+{{ include "ouroblob.archiveConfig" . }}
+{{- with .Values.archive.after }}
+after = {{ quote . }}
+{{- end }}
+{{- with .Values.archive.keep }}
+keep = {{ quote . }}
+{{- end }}
+{{- with .Values.archive.wait }}
+wait = {{ quote . }}
+{{- end }}
+{{- end }}
 {{- end }}

@@ -98,6 +98,33 @@ compactor:
   resources:
     requests: {cpu: 100m, memory: 1Gi}
 
+# A bucket of an S3 server for old data: see skills/archive. Without a bucket, all data stays on
+# the nodes.
+archive:
+  # Such as `https://s3.eu-central-1.amazonaws.com`. The bucket must be there.
+  endpoint: ""
+  bucket: ""
+  # What the names of all objects start with. Two clusters must not have the same.
+  prefix: ouroblob/
+  # Empty for `us-east-1`.
+  region: ""
+  # The name of a secret that has the key as `access-key` and `secret-key`.
+  existingSecret: ""
+  # The name of a secret with `ca.crt`, if the certificate of the server isn't from a public
+  # authority.
+  caSecret: ""
+  # Whether the bucket is in the name of the host, and not in the path.
+  bucketInHost: false
+  # How old an object must be to go there, such as `30d`. If it is empty, none does, and those
+  # that are there can be read.
+  after: ""
+  # How long data stays there after nothing uses it any more, such as `7d`.
+  keep: ""
+  # For how long nothing there is deleted after each start of the compactor. Empty for `24h`.
+  wait: ""
+  # How long a gateway tries to read from it at most. Empty for the default of the program.
+  readTimeout: ""
+
 # What each pod shows of itself at port 7002, for Prometheus and for the checks of
 # Kubernetes. Nothing in it is secret, but anyone in the cluster can read it.
 metrics:
