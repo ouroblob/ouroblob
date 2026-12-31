@@ -295,6 +295,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 chunks_short: short.get(),
                 chunks_failed: failed.get(),
                 records_unread: unread.get(),
+                keeps_copies: false,
             };
             self.found.set(Some(stats));
             // The same for the groups, whose volumes were just listed

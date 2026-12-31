@@ -99,6 +99,8 @@ pub struct CompactorStats {
     pub chunks_failed: u64,
     /// How many records could not be read, so that nobody looks after their data.
     pub records_unread: u64,
+    /// Whether old data stays as copies, since a lost zone would destroy it in groups.
+    pub keeps_copies: bool,
 }
 
 /// How a shelf is doing.

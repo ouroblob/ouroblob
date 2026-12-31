@@ -67,8 +67,14 @@ fn test_the_bytes_of_the_records_do_not_change() {
         encode_node_stats(node_stats()),
         b"\x0a\x08\x08\x03\x10\x01\x18\x09\x20\x08\x12\x08\x08\x02\x10\x01\x18\x09\x20\x08"
     );
-    let stats = CompactorStats { checked_ms: 1, chunks_short: 2, chunks_failed: 3, records_unread: 4 };
-    assert_eq!(encode_compactor_stats(stats), b"\x08\x01\x10\x02\x18\x03\x20\x04");
+    let stats = CompactorStats {
+        checked_ms: 1,
+        chunks_short: 2,
+        chunks_failed: 3,
+        records_unread: 4,
+        keeps_copies: true,
+    };
+    assert_eq!(encode_compactor_stats(stats), b"\x08\x01\x10\x02\x18\x03\x20\x04\x28\x01");
     assert_eq!(decode_compactor_stats(KEY, &encode_compactor_stats(stats)).expect("reads it"), stats);
     assert_eq!(encode_shelf_stats(shelf_stats(ShelfStatus::Full)), b"\x08\x02\x10\x09\x18\x08\x20\x07");
 }
