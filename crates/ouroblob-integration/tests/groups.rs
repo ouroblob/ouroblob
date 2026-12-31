@@ -135,7 +135,7 @@ fn long<F: Future<Output = ()> + 'static>(name: &str, test: fn() -> F) {
     let config = compio_sim::runner::Config::from_env().configure(|builder| {
         builder.time_limit(None);
     });
-    config.run_once(name, test);
+    config.run(name, test);
 }
 
 #[test]

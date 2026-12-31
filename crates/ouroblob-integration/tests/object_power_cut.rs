@@ -166,5 +166,5 @@ fn test_what_a_node_can_not_read_is_copied_again() {
     let config = compio_sim::runner::Config::from_env().configure(|builder| {
         builder.time_limit(None);
     });
-    config.run_once("unreadable", unreadable);
+    config.run("unreadable", unreadable);
 }
