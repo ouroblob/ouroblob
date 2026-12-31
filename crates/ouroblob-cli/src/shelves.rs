@@ -79,7 +79,9 @@ async fn work(meta: &(impl Meta + Cluster + Records + Clone), task: Task) -> Res
     let mut tell = |line: String| writeln!(told, "{line}").expect("a text takes all");
     match task {
         Task::List => {
-            tell(format!("{:<8}{:<12}{:<8}{:<10}{}", "SHELF", "STATE", "NODE", "SIZE", "DISK"));
+            // The device is that of the day when the disk was new here
+            let title = "DISK, WITH ITS FIRST DEVICE NAME";
+            tell(format!("{:<8}{:<12}{:<8}{:<10}{title}", "SHELF", "STATE", "NODE", "SIZE"));
             for (ShelfRecord { id, state, shelf, .. }, _) in &shelves {
                 let node = owners.get(id).map_or("-".to_owned(), NodeId::to_string);
                 let size = format!("{} GiB", shelf.capacity_bytes >> 30);
@@ -167,7 +169,23 @@ async fn work(meta: &(impl Meta + Cluster + Records + Clone), task: Task) -> Res
                     "objects may still need shelf {id}: drain it first, and wait until it is drained"
                 )));
             }
-            tell(format!("shelf {id} is forgotten, and no node uses its disk any more"));
+            tell(match owners.get(&id) {
+                Some(node) => format!(
+                    "shelf {id} is forgotten. Node {node} lets go of its disk after some seconds: it has the UUID \
+                     {}, unmount it and take it out",
+                    shelf.uuid
+                ),
+                None => format!("shelf {id} is forgotten, and no node uses its disk any more"),
+            });
+            let is_away = |(record, _): &&(ShelfRecord, RecordVersion)| {
+                record.state == ShelfState::Active && !owners.contains_key(&record.id)
+            };
+            let away: Vec<_> =
+                shelves.iter().filter(is_away).map(|(record, _)| record.id.to_string()).collect();
+            if !away.is_empty() {
+                let away = away.join(", ");
+                tell(format!("no node has these, which are in use: {away}. Was a wrong disk taken out?"));
+            }
         }
     }
     for error in damaged {
