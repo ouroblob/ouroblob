@@ -187,6 +187,8 @@ impl Drop for Counted {
 async fn test_a_node_without_room_stops_nobody_and_keeps_no_data() {
     let scene = ObjectScene::start(3, 3).await;
     write(&scene, Content { seed: 1, size: 1000 }).await;
+    // Its last copy would hang too, and the node would seem to go on once that has failed
+    scene.client.until_copied().await;
     slow_down(&scene.nodes[0], Duration::from_secs(60 * 60));
     let budget = BufferBudget::new(64 * MIB);
     let client = scene.client.clone().with_buffers(budget.clone());
