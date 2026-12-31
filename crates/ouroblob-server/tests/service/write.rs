@@ -138,7 +138,7 @@ async fn test_a_chunk_that_was_announced_can_come() {
 
 #[compio::test]
 async fn test_chunks_that_are_announced_wait_for_room() {
-    // One slot, so it has all the room: for 8 chunks
+    // One slot, so it has all the room: for 8 large chunks, and some for small ones
     let Some(node) = Node::start(1).await else { return };
     let client = node.client().await;
     let announce = async || {
@@ -158,6 +158,14 @@ async fn test_chunks_that_are_announced_wait_for_room() {
     // It only hears that the node is there
     let (sender, mut acks) = announce().await;
     assert_eq!(acks.message().await.expect("it works").expect("an answer"), WriteAck::default());
+    // Those that are small have a room of their own
+    let (small, requests) = mpsc::unbounded();
+    let announced = WriteRequest { announced: 200_000, ..WriteRequest::default() };
+    small.unbounded_send(announced).expect("it listens");
+    let mut small_acks = client.write(requests).await.expect("starts it").into_inner();
+    assert!(small_acks.message().await.expect("it works").expect("an answer").go);
+    small.unbounded_send(chunk(3, 200_000)).expect("it listens");
+    small_acks.message().await.expect("writes it").expect("an answer").offset.expect("it is written");
     // The place of one that goes away is free
     others.pop();
     let mut signs = 0;

@@ -62,9 +62,9 @@ pub struct ServerOptions {
     /// then, and it is synced within about 5 seconds: only a power cut can lose it. Those
     /// that ask for it are on disk in any case.
     pub sync: bool,
-    /// How many bytes of chunks may wait in memory until they are written. The clients keep
-    /// the others until there is room. Each slot always takes one, and the small ones and
-    /// those of the compactor, which nobody announces.
+    /// How many bytes of chunks may wait in memory until they are written, with a part only for
+    /// small ones. The clients keep the others until there is room. Each slot always takes
+    /// one, those of up to 64 KiB, and those of the compactor, which nobody announces.
     pub max_waiting: u64,
 }
 

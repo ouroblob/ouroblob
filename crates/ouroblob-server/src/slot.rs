@@ -51,6 +51,7 @@ use ouroblob_shelf::Reservation;
 use ouroblob_shelf::Shelf;
 use ouroblob_shelf::Volume;
 use ouroblob_types::Offset;
+use ouroblob_types::SMALL_CHUNK;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
@@ -64,6 +65,8 @@ const PIECE: usize = 1 << 20;
 /// How many chunks of a stream are written at the same time. The next ones wait at the
 /// client.
 const CHUNKS: usize = 8;
+/// What part of the memory for chunks that wait is for small ones.
+const SMALL_SHARE: u64 = 8;
 /// How often a client hears that the node is still there while its chunk has no room.
 const SIGN_EVERY: Duration = Duration::from_secs(3);
 /// How many times it hears that, until it is told to come back later.
@@ -122,7 +125,8 @@ pub(crate) fn verdict<T>(result: &Result<T, Status>) -> Verdict {
 pub(crate) struct DataSlot {
     reader: SlotReader,
     writer: Rc<SlotWriter>,
-    room: Rc<Room>,
+    /// For small chunks, and for the others.
+    rooms: [Rc<Room>; 2],
     stop: RefCell<Option<oneshot::Sender<()>>>,
     /// Is done once the slot stops.
     stopped: Shared<oneshot::Receiver<()>>,
@@ -208,14 +212,11 @@ impl DataSlot {
         });
 
         let (stop, stopped) = oneshot::channel();
-        let room = Rc::new(Room {
-            limit: max_waiting,
-            used: Cell::default(),
-            queue: RefCell::default(),
-            confirmed: Cell::default(),
-        });
+        let small = max_waiting / SMALL_SHARE;
+        let confirmed = Rc::default();
+        let rooms = [small, max_waiting - small].map(|limit| Room::new(limit, Rc::clone(&confirmed)));
         let (stop, stopped) = (RefCell::new(Some(stop)), stopped.shared());
-        Self { reader: SlotReader::new(), writer, room, stop, stopped }
+        Self { reader: SlotReader::new(), writer, rooms, stop, stopped }
     }
 }
 
@@ -286,9 +287,9 @@ impl Ouroblob for Service {
         // What is said about chunks before they come, next to the acks
         let (signs, others) = mpsc::unbounded();
         // They end with the stream, or with an error once the slot stops
-        let state = Some((request.into_inner(), slot.stopped.clone(), slot.room.clone(), signs));
+        let state = Some((request.into_inner(), slot.stopped.clone(), slot.rooms.clone(), signs));
         let chunks = stream::unfold(state, async |state| {
-            let (mut chunks, mut stopped, room, signs) = state?;
+            let (mut chunks, mut stopped, rooms, signs) = state?;
             let next = async {
                 let mut place = None;
                 loop {
@@ -306,11 +307,14 @@ impl Ouroblob for Service {
                     };
                     if chunk.announced == 0 {
                         // Small ones come without a word, and always have room
-                        let place = place.unwrap_or_else(|| room.take(chunk.data.len() as u64));
+                        let length = chunk.data.len();
+                        let room = &rooms[usize::from(length > SMALL_CHUNK)];
+                        let place = place.unwrap_or_else(|| room.take(length as u64));
                         return Some(Ok((chunk, place)));
                     }
                     // The client has given up the one before, and must not wait for its room
                     drop(place.take());
+                    let room = &rooms[usize::from(chunk.announced > SMALL_CHUNK as u64)];
                     let mut turn = room.enter(chunk.announced.min(MAX_CHUNK as u64));
                     let mut found = (&mut turn).now_or_never();
                     for _ in 0..SIGNS {
@@ -338,7 +342,7 @@ impl Ouroblob for Service {
                 Either::Right((next, _)) => next,
             }?;
             let is_over = next.is_err();
-            Some((next, (!is_over).then_some((chunks, stopped, room, signs))))
+            Some((next, (!is_over).then_some((chunks, stopped, rooms, signs))))
         });
         let acks = chunks.map(move |chunk| {
             let writer = writer.clone();
@@ -381,14 +385,14 @@ impl Ouroblob for Service {
 }
 
 /// The memory for chunks that aren't confirmed yet. Those that are announced get it in
-/// their order.
+/// their order. Small ones have one for themselves.
 #[derive(Debug)]
 struct Room {
     limit: u64,
     used: Cell<u64>,
     queue: RefCell<VecDeque<(u64, oneshot::Sender<Place>)>>,
-    /// When a chunk was confirmed last.
-    confirmed: Cell<Option<Instant>>,
+    /// When a chunk was confirmed last, in either room of the slot.
+    confirmed: Rc<Cell<Option<Instant>>>,
 }
 
 /// Room for a chunk, until this is dropped.
@@ -399,6 +403,10 @@ struct Place {
 }
 
 impl Room {
+    fn new(limit: u64, confirmed: Rc<Cell<Option<Instant>>>) -> Rc<Self> {
+        Rc::new(Self { limit, used: Cell::default(), queue: RefCell::default(), confirmed })
+    }
+
     /// Takes so many bytes in any case.
     fn take(self: &Rc<Self>, bytes: u64) -> Place {
         self.used.update(|used| used + bytes);
