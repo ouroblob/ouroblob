@@ -7,8 +7,8 @@
 //!
 //! The names are `size` (bytes of a value or record), `at_once` (requests), `threads` (each with a
 //! client of its own), `seconds`, `warm_up` (seconds before that), `keys` (values that `get` reads
-//! from), `pid`, more than once, for each process of the cluster on this machine, and `streams`,
-//! which doesn't change anything in this version.
+//! from), `pid`, more than once, for each process of the cluster on this machine, and `streams`: with
+//! 1, small values take a stream of their own as before 0.3.0, and not one with others.
 //!
 //! It prints a line with tabs for each kind of request: the kind, size, at once, threads, requests
 //! per second, MiB per second, then in milliseconds the 50th, 99th and 99.9th percentile and the
@@ -63,6 +63,7 @@ struct Options {
     warm_up: u64,
     keys: u64,
     pids: Vec<u64>,
+    over_streams: bool,
     /// Tells the keys of this run from those of others.
     run: String,
 }
@@ -103,6 +104,7 @@ fn main() {
         warm_up: 2,
         keys: 0,
         pids: Vec::new(),
+        over_streams: false,
         run: format!("{:016x}", fastrand::u64(..)),
     };
     for text in numbers {
@@ -117,8 +119,7 @@ fn main() {
             "warm_up" => options.warm_up = number,
             "keys" => options.keys = number,
             "pid" => options.pids.push(number),
-            // So that a later build can be told to use the way of this one
-            "streams" => {}
+            "streams" => options.over_streams = number != 0,
             _ => usage(&format!("there is no {name}")),
         }
     }
@@ -131,10 +132,11 @@ fn main() {
         options.keys = (256 << 20) / options.size.max(1) as u64;
         options.keys = options.keys.clamp(8, 10_000);
     }
+    let builder = Ouroblob::builder();
     let run = Run {
         begin: Arc::new(Barrier::new(options.threads + 1)),
         is_over: Arc::default(),
-        builder: Ouroblob::builder(),
+        builder: if options.over_streams { builder.small_over_streams() } else { builder },
         data: (0..options.size + PLACES).map(|_| fastrand::u8(..)).collect::<Vec<_>>().into(),
         options,
     };
