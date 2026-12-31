@@ -1,13 +1,25 @@
 //! Old data goes into an archive, and nothing is lost by it, whatever happens to the archive or
 //! the compactor.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::ops::Deref;
+use std::pin::Pin;
+use std::pin::pin;
 use std::rc::Rc;
+use std::task::Context;
+use std::task::Poll;
+use std::task::ready;
 use std::time::Duration;
 
+use compio::runtime::JoinHandle;
+use compio::runtime::spawn;
 use compio::time::sleep;
+use compio_sim::rand::below;
+use compio_sim::rand::chance;
+use futures_util::future::join_all;
+use futures_util::future::select;
 use ouroblob_archive::BucketOptions;
 use ouroblob_catalog::Archives;
 use ouroblob_catalog::MemoryCatalog;
@@ -16,6 +28,7 @@ use ouroblob_compactor::CompactorOptions;
 use ouroblob_meta::CLUSTER_FORMAT;
 use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::Meta;
+use ouroblob_test_bucket::Fault;
 use ouroblob_test_bucket::TestBucket;
 
 use crate::group::rounds;
@@ -67,6 +80,13 @@ impl Rig {
         let (session, compactor) = self.scene.compactor(options, faults);
         let compactor = compactor.with_archive(archive_options(&self.server)).await;
         (session, compactor.expect("the options are right"))
+    }
+
+    /// Makes one that moves nothing, and only frees space in the archive.
+    async fn cleaner(&self) -> SimCompactor {
+        let options = ArchiveOptions { after: None, ..archive_options(&self.server) };
+        let compactor = self.scene.compactor(crate::scene::options(), 0.0).1.with_archive(options).await;
+        compactor.expect("the options are right")
     }
 
     /// Writes objects, which are old when it returns.
@@ -218,6 +238,222 @@ async fn test_nothing_is_archived_before_the_whole_cluster_knows_it() {
     assert!(rig.server.names().is_empty());
     let archives = MemoryCatalog::new(rig.store.connect()).archive_list().await.expect("works");
     assert_eq!(archives, []);
+}
+
+/// A server that fails in all ways, but works most of the time.
+fn trouble() -> Fault {
+    match below(60) {
+        0 => Fault::Refuse(503, "SlowDown"),
+        1 => Fault::Drop,
+        2 => Fault::Lose,
+        3 => Fault::Late(Duration::from_millis(below(6000))),
+        4 => Fault::Silent,
+        5 => Fault::Twice,
+        6 => Fault::Cut,
+        7 => Fault::Damage,
+        8 => Fault::Refuse(404, "NoSuchKey"),
+        _ => Fault::None,
+    }
+}
+
+/// Runs compactors that use the archive one after the other, sometimes two at once. Each is
+/// killed at any moment, and can't reach the store at times.
+fn spawn_archivers(rig: &Rc<Rig>, faults: f64) -> Vec<JoinHandle<()>> {
+    let run = |rig: Rc<Rig>| async move {
+        loop {
+            let (session, compactor) = rig.archiver(options(), faults).await;
+            let life = SECOND.mul_f64(compio_sim::rand::f64() * if chance(0.3) { 20.0 } else { 300.0 });
+            let away = async {
+                loop {
+                    sleep(SECOND * below(100) as u32).await;
+                    session.set_away(true);
+                    sleep(SECOND.mul_f64(compio_sim::rand::f64() * 5.0)).await;
+                    session.set_away(false);
+                }
+            };
+            let work = async { _ = select(pin!(compactor.run()), pin!(away)).await };
+            _ = compio::time::timeout(life, work).await;
+            session.end_session();
+            sleep(SECOND * below(5) as u32).await;
+        }
+    };
+    (0..2).map(|_| spawn(run(rig.clone()))).collect()
+}
+
+async fn faults() {
+    let rig = Rc::new(Rig::new(4).await);
+    rig.server.fail(|_| trouble());
+    let tasks = spawn_archivers(&rig, 0.01);
+    let names: Vec<_> = (0..6).map(|index| format!("{index}")).collect();
+    let mut readers: Vec<_> = Vec::new();
+    for name in &names {
+        let (rig, name) = (rig.clone(), name.clone());
+        readers.push(spawn(async move { rig.read(&name).await }));
+    }
+    rig.old_objects(30).await;
+    join_all(names.iter().map(|name| rig.write(name, 12))).await;
+    sleep(600 * SECOND).await;
+    drop((tasks, readers));
+    rig.server.fail(|_| Fault::None);
+    let (_, compactor) = rig.archiver(options(), 0.0).await;
+    sleep(10 * SECOND).await;
+    work(&compactor, 600).await;
+    rig.check(3).await;
+    rig.check_volumes().await;
+    assert_eq!(rig.server.uploads(), 0);
+}
+
+#[test]
+fn test_nothing_is_lost_while_everything_fails() {
+    long("faults", faults);
+}
+
+/// Stands still for a while when it is polled for the nth time, as a process that gets no time.
+struct Paused<F> {
+    work: Pin<Box<F>>,
+    polls: Rc<Cell<Option<u64>>>,
+    length: Duration,
+    pause: Option<Pin<Box<dyn Future<Output = ()>>>>,
+}
+
+impl<F: Future> Future for Paused<F> {
+    type Output = F::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let polls = self.polls.get();
+        self.polls.set(polls.and_then(|polls| polls.checked_sub(1)));
+        if polls == Some(0) {
+            self.pause = Some(Box::pin(sleep(self.length)));
+        }
+        if let Some(pause) = &mut self.pause {
+            ready!(pause.as_mut().poll(cx));
+            self.pause = None;
+        }
+        self.work.as_mut().poll(cx)
+    }
+}
+
+/// One compactor stands still at any point of its work, for so long that all it has written
+/// would be deleted, while another one goes on.
+async fn pauses() {
+    let rig = Rig::new(4).await;
+    let (_, second) = rig.archiver(options(), 0.0).await;
+    let cleaner = rig.cleaner().await;
+    for turn in 0..6 {
+        for index in 0..25 {
+            rig.put(&format!("{index}"), Duration::ZERO).await;
+        }
+        for node in rig.nodes() {
+            node.close().await;
+        }
+        sleep(AFTER + SECOND).await;
+        let (_, first) = rig.archiver(options(), 0.0).await;
+        first.round().await.expect("works");
+        let (polls, length) = (Rc::new(Cell::new(Some(below(2500)))), SECOND * (20 + below(400) as u32));
+        let paused = Paused { work: Box::pin(first.archive_round()), polls, length, pause: None };
+        let other = if chance(0.5) { &second } else { &cleaner };
+        let others = async {
+            // It begins at some time of the pause
+            sleep(SECOND * below(60) as u32).await;
+            for _ in 0..50 {
+                // Whoever has stood still takes it back when it wakes up
+                _ = other.archive_round().await;
+                rounds(other, 5).await;
+                sleep(5 * SECOND).await;
+            }
+        };
+        let (moved, ()) = futures_util::future::join(paused, others).await;
+        // It may have been too late
+        drop(moved);
+        rig.check(3).await;
+        work(&second, 200).await;
+        rig.check(3).await;
+        assert!(!rig.listed().await.0.is_empty(), "nothing goes into the archive in turn {turn}");
+    }
+}
+
+#[test]
+fn test_a_compactor_that_stands_still_loses_nothing() {
+    long("pauses", pauses);
+}
+
+/// The worst moment: all is written and checked, and the records are not changed yet.
+async fn pauses_before_changes() {
+    let rig = Rig::new(4).await;
+    rig.old_objects(40).await;
+    let (_, first) = rig.archiver(options(), 0.0).await;
+    let (polls, was_read) = (Rc::new(Cell::new(None)), Cell::new(false));
+    let stop = polls.clone();
+    rig.server.fail(move |asked| {
+        if asked.method == "GET" {
+            // Lists have no name
+            let (is_owner, is_list) = (asked.name.ends_with("/owner"), asked.name.is_empty());
+            if was_read.replace(!is_owner && !is_list) && is_owner {
+                stop.set(Some(0));
+            }
+        }
+        Fault::None
+    });
+    let paused = Paused {
+        work: Box::pin(first.archive_round()),
+        polls: polls.clone(),
+        length: 500 * SECOND,
+        pause: None,
+    };
+    let cleaner = rig.cleaner().await;
+    let others = async {
+        // It takes the archive over during the pause
+        sleep(20 * SECOND).await;
+        rig.server.fail(|_| Fault::None);
+        let written = rig.volumes();
+        assert_eq!(written.len(), 1);
+        for _ in 0..40 {
+            cleaner.archive_round().await.expect("works");
+            sleep(10 * SECOND).await;
+        }
+        assert_eq!(rig.volumes(), [""; 0], "it belongs to nobody");
+    };
+    let (moved, ()) = futures_util::future::join(paused, others).await;
+    rig.check(3).await;
+    assert!(moved.is_err(), "it is too late");
+}
+
+#[test]
+fn test_a_compactor_that_stands_still_before_it_changes_records_loses_nothing() {
+    long("pauses_before_changes", pauses_before_changes);
+}
+
+async fn away() {
+    let rig = Rc::new(Rig::new(5).await);
+    rig.old_objects(30).await;
+    let (_, compactor) = rig.archiver(options(), 0.0).await;
+    let compactor = Rc::new(compactor);
+    let running = compactor.clone();
+    let task = spawn(async move { running.run().await });
+    rig.server.fail(|_| Fault::Silent);
+    sleep(30 * SECOND).await;
+    // What is lost now is repaired as fast as without an archive
+    rig.nodes()[0].kill();
+    rig.nodes()[0].end_session();
+    sleep(120 * SECOND).await;
+    for index in 0..30 {
+        for (owner, chunk) in rig.chunks(&format!("{index}")).await {
+            let gone =
+                chunk.offsets.iter().filter(|offset| offset.shelf == rig.nodes()[0].shelf_id()).count();
+            let is_grouped = rig.is_grouped(chunk.offsets[0]).await;
+            assert!(is_grouped || (chunk.offsets.len(), gone) == (3, 0), "{owner} {:?}", chunk.offsets);
+        }
+    }
+    rig.server.fail(|_| Fault::None);
+    sleep(200 * SECOND).await;
+    drop(task);
+    assert!(!rig.listed().await.0.is_empty());
+    rig.check(3).await;
+}
+
+#[test]
+fn test_nobody_waits_for_an_archive_that_is_away() {
+    long("away", away);
 }
 
 async fn from_groups() {
