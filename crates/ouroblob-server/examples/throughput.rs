@@ -132,7 +132,7 @@ async fn waits(address: String, len: usize) -> Vec<Duration> {
     let client = OuroblobClient::new(endpoint.connect().await.expect("connects"));
     let data = Bytes::from(vec![7; len]);
     let crc32c = crc32c::crc32c(&data);
-    let chunk = WriteRequest { crc32c, data, owner: Bytes::from_static(b"owner"), sync: false };
+    let chunk = WriteRequest { crc32c, data, owner: Bytes::from_static(b"owner"), sync: false, announced: 0 };
     let (start, every) = (Instant::now(), Duration::from_millis(10));
     let chunks = stream::iter(0..2200).then(move |index| {
         let chunk = chunk.clone();
@@ -156,7 +156,7 @@ async fn client(address: String, len: usize) -> (f64, f64) {
     let client = OuroblobClient::new(endpoint.connect().await.expect("connects"));
     let data = Bytes::from(vec![7; len]);
     let crc32c = crc32c::crc32c(&data);
-    let chunk = WriteRequest { crc32c, data, owner: Bytes::from_static(b"owner"), sync: false };
+    let chunk = WriteRequest { crc32c, data, owner: Bytes::from_static(b"owner"), sync: false, announced: 0 };
     let start = Instant::now();
     let chunks = stream::repeat(chunk).take_while(move |_| {
         let goes_on = start.elapsed() < LASTS;

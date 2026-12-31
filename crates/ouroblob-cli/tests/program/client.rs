@@ -35,8 +35,13 @@ impl Client {
 
     /// Writes a chunk, and leaves the stream open.
     pub async fn write(&self) -> (Offset, Streaming<WriteAck>) {
-        let chunk =
-            WriteRequest { data: DATA, owner: Bytes::new(), crc32c: crc32c::crc32c(&DATA), sync: false };
+        let chunk = WriteRequest {
+            data: DATA,
+            owner: Bytes::new(),
+            crc32c: crc32c::crc32c(&DATA),
+            sync: false,
+            announced: 0,
+        };
         let chunks = stream::iter([chunk]).chain(stream::pending());
         let mut acks = self.0.write(chunks).await.expect("starts it").into_inner();
         let ack = acks.message().await.expect("writes it").expect("the stream goes on");

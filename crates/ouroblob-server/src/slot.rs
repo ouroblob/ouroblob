@@ -259,12 +259,20 @@ impl Ouroblob for Service {
         let slot = self.slot.local();
         let writer = slot.writer.clone();
         // They end with the stream, or with an error once the slot stops
-        let state = Some((request.into_inner(), slot.stopped.clone()));
+        let (signs, others) = mpsc::unbounded();
+        let state = Some((request.into_inner(), slot.stopped.clone(), signs));
         let chunks = stream::unfold(state, async |state| {
-            let (mut chunks, mut stopped) = state?;
-            match select(&mut stopped, chunks.next()).await {
-                Either::Left(_) => Some((Err(stopping()), None)),
-                Either::Right((chunk, _)) => Some((chunk?, Some((chunks, stopped)))),
+            let (mut chunks, mut stopped, signs) = state?;
+            loop {
+                let chunk = match select(&mut stopped, chunks.next()).await {
+                    Either::Left(_) => return Some((Err(stopping()), None)),
+                    Either::Right((chunk, _)) => chunk?,
+                };
+                if chunk.as_ref().is_ok_and(|chunk| chunk.announced > 0) {
+                    let _ = signs.unbounded_send(Ok(WriteAck { offset: None, go: true }));
+                    continue;
+                }
+                return Some((chunk, Some((chunks, stopped, signs))));
             }
         });
         let acks = chunks.map(move |chunk| {
@@ -277,10 +285,10 @@ impl Ouroblob for Service {
                 let Offset { shelf, volume, position } = written?;
                 WRITTEN_BYTES.add(bytes);
                 let offset = ouroblob_proto::Offset { shelf: shelf.get(), volume: volume.get(), position };
-                Ok(WriteAck { offset: Some(offset) })
+                Ok(WriteAck { offset: Some(offset), go: false })
             }
         });
-        Ok(Response::new(acks.buffered(CHUNKS).boxed_local()))
+        Ok(Response::new(stream::select(acks.buffered(CHUNKS), others).boxed_local()))
     }
 
     type ReadStream = LocalBoxStream<'static, Result<ReadResponse, Status>>;
@@ -356,7 +364,7 @@ impl SlotWriter {
             }
             let written = {
                 let _waiting = Waiting::new(&open, bytes);
-                let WriteRequest { data, owner, crc32c, sync } = chunk.clone();
+                let WriteRequest { data, owner, crc32c, sync, .. } = chunk.clone();
                 // One that should be on disk shares the sync with others that are written at
                 // the same time
                 match sync {

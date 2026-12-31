@@ -75,8 +75,13 @@ async fn read_all<T>(answers: Result<grpc_compio::Response<Streaming<T>>, grpc_c
 }
 
 async fn write(client: &OuroblobClient<Channel>, data: &'static [u8]) -> Offset {
-    let chunk =
-        WriteRequest { data: data.into(), owner: "owner".into(), crc32c: crc32c::crc32c(data), sync: false };
+    let chunk = WriteRequest {
+        data: data.into(),
+        owner: "owner".into(),
+        crc32c: crc32c::crc32c(data),
+        sync: false,
+        announced: 0,
+    };
     let mut acks = client.write(stream::iter([chunk])).await.expect("starts").into_inner();
     let ack = acks.message().await.expect("stores it").expect("one ack");
     ack.offset.expect("it has one")
@@ -100,7 +105,7 @@ async fn test_no_message_stops_a_node() {
                         .map(|_| {
                             let (data, crc32c) = data(random);
                             let owner = random.bytes(0..5000).into();
-                            damaged(random, WriteRequest { data, owner, crc32c, sync: false })
+                            damaged(random, WriteRequest { data, owner, crc32c, sync: false, announced: 0 })
                         })
                         .collect();
                     read_all(client.write(stream::iter(chunks)).await).await;
