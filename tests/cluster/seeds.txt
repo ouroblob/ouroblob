@@ -30,7 +30,7 @@
 10       sim                bad_node::test_a_node_that_hangs_does_not_delay_repair
 10       sim                bad_store::test_a_record_that_can_not_be_read_does_not_stop_repair
 10       sim                check::test_damage_in_a_volume_that_is_not_used_is_found
-10       sim                losses::test_a_group_becomes_copies_if_there_are_too_few_nodes_for_another
+10       sim                losses::test_only_groups_that_can_not_lose_one_more_become_copies
 10       sim                losses::test_a_group_that_can_not_be_saved_makes_no_new_groups_forever
 10       sim                power_cut::test_what_a_power_cut_takes_is_copied_again_soon
 10       sim                scatter::test_a_group_that_can_lose_more_gets_more_copies

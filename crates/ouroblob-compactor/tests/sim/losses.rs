@@ -6,6 +6,7 @@ use std::time::Duration;
 use compio::time::sleep;
 use ouroblob_compactor::CompactorOptions;
 use ouroblob_compactor::Numbers;
+use ouroblob_meta::Cluster;
 use ouroblob_meta::GROUP_PARITY;
 use ouroblob_meta::Meta;
 
@@ -41,19 +42,61 @@ fn sum(numbers: &[Numbers], of: fn(&Numbers) -> u64) -> u64 {
     numbers.iter().map(of).sum()
 }
 
+/// Returns how many groups wait for a node, as the last look at all copies has found.
+async fn waiting(scene: &Scene) -> u64 {
+    let found = scene.store.connect().compactor_stats().await.expect("works").expect("it has looked");
+    found.groups_waiting
+}
+
 #[compio_sim::test]
-async fn test_a_group_becomes_copies_if_there_are_too_few_nodes_for_another() {
+async fn test_only_groups_that_can_not_lose_one_more_become_copies() {
     let (scene, compactor) = grouped_on(6, 60).await;
-    for index in 0..3 {
-        scene.nodes()[index].kill();
-        scene.nodes()[index].end_session();
+    let before = groups(&scene).await;
+    assert_eq!(waiting(&scene).await, 0);
+    scene.nodes()[0].lose();
+    let numbers = rounds(&compactor, 400).await;
+    assert_eq!(groups(&scene).await, before, "copies take twice the space");
+    assert!(sum(&numbers, |round| round.problems) > 0, "nobody is told");
+    assert_eq!(waiting(&scene).await, before.len() as u64);
+
+    for index in 1..3 {
+        scene.nodes()[index].lose();
         let numbers = rounds(&compactor, 400).await;
-        if index == 0 {
-            assert!(sum(&numbers, |round| round.problems) > 0, "nobody is told");
-            assert!(sum(&numbers, |round| round.copies_made) > 0);
-        }
-        assert!(groups(&scene).await.is_empty(), "a damaged group is left");
+        assert!(groups(&scene).await.is_empty(), "one more lost disk takes their data");
+        assert!(sum(&numbers, |round| round.copies_made) > 0);
+        assert_eq!(waiting(&scene).await, 0);
     }
+    scene.check(3).await;
+}
+
+#[compio_sim::test]
+async fn test_a_group_that_waits_is_whole_again_once_the_node_is_back() {
+    let (scene, compactor) = grouped_on(6, 60).await;
+    let before = groups(&scene).await;
+    scene.nodes()[0].lose();
+    rounds(&compactor, 200).await;
+    assert_eq!(waiting(&scene).await, before.len() as u64);
+    scene.nodes()[0].start().await;
+    rounds(&compactor, 200).await;
+    assert_eq!((groups(&scene).await, waiting(&scene).await), (before, 0));
+    scene.check(3).await;
+}
+
+#[compio_sim::test]
+async fn test_a_group_that_waits_gets_a_volume_on_a_new_node() {
+    let scene = Scene::new(7).await;
+    scene.nodes()[6].lose();
+    let (scene, compactor) = grouped_in(scene, 60).await;
+    let lost = &scene.nodes()[0];
+    lost.lose();
+    rounds(&compactor, 200).await;
+    assert!(waiting(&scene).await > 0);
+    scene.nodes()[6].start().await;
+    rounds(&compactor, 300).await;
+    let after = groups(&scene).await;
+    assert!(!after.is_empty(), "they became copies");
+    assert!(after.iter().all(|group| group.volumes().all(|volume| volume.shelf != lost.shelf_id())));
+    assert_eq!(waiting(&scene).await, 0);
     scene.check(3).await;
 }
 

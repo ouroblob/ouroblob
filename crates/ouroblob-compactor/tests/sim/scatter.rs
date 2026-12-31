@@ -89,6 +89,7 @@ async fn test_a_chunk_gets_as_many_copies_as_its_bucket_should_have() {
     set(1).await;
     let (scene, compactor, _) = grouped(scene).await;
     lose(&scene, 0).await;
+    lose(&scene, 1).await;
     check_rounds(&scene, &compactor, 300, (4, 3)).await;
     assert!(groups(&scene).await.is_empty());
     scene.check(4).await;
