@@ -251,6 +251,43 @@ pub(crate) async fn test_a_part_never_comes_back_over_a_later_one(store: &impl S
     }
 }
 
+/// Two parts have the same number. What the one that is confirmed first has is 10, the other
+/// one has 11.
+pub(crate) async fn test_of_two_parts_that_one_counts_which_was_sent_last(store: &impl Store) {
+    let (lossy, other) = (Lossy::new(store.records().await), store.join().await);
+    let catalog = RecordCatalog::new(lossy.clone());
+    let bucket = new_bucket(store, &other).await;
+    let complete = async |upload, number| {
+        let found = complete(&other, &bucket, "a", upload, &[(1, number)]).await;
+        assert!(found.is_ok() || matches!(found, Err(Error::InvalidPart { number: 1 })), "{found:?}");
+        found.is_ok()
+    };
+
+    // The first is confirmed before the other is sent, whatever becomes of its answer
+    for lost in LOST.map(Some).into_iter().chain([None]) {
+        let upload = start(&other, &bucket, "a", &[(1, 10)]).await;
+        if let Some(lost) = lost {
+            lossy.lose("part:", lost, async {});
+        }
+        catalog.part_commit(&bucket, "a", upload, 1, part(11)).await.expect("writes it");
+        assert!(!lossy.is_waiting());
+        assert!(!complete(upload, 10).await, "{lost:?}");
+        assert!(complete(upload, 11).await, "{lost:?}");
+    }
+
+    // Both are under way at the same time, so either can be the last, also one that nobody
+    // waits for any more. Here it comes just before the other is written
+    let upload = start(&other, &bucket, "a", &[]).await;
+    let (process, of) = (other.clone(), bucket.clone());
+    lossy.lose("part:", Lost::Overtaken, async move {
+        process.part_commit(&of, "a", upload, 1, part(10)).await.expect("writes it");
+    });
+    catalog.part_commit(&bucket, "a", upload, 1, part(11)).await.expect("counts as if it was before");
+    assert!(!lossy.is_waiting());
+    assert!(!complete(upload, 11).await);
+    assert!(complete(upload, 10).await);
+}
+
 pub(crate) async fn test_a_new_bucket_is_written_into_by_those_who_remember_the_old_one(store: &impl Store) {
     let (lossy, other) = (Lossy::new(store.records().await), store.join().await);
     let catalog = RecordCatalog::new(lossy.clone());

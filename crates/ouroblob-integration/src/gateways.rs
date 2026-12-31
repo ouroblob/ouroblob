@@ -129,6 +129,10 @@ fn answer(result: Result<(), Error>) -> Answer {
         Err(Error::Catalog(CatalogError::NoSuchBucket { .. })) => {
             Answer::Damaged("the bucket is gone".to_owned())
         }
+        // Each part was confirmed, and nobody has sent another one after that
+        Err(Error::Catalog(CatalogError::InvalidPart { number })) => {
+            Answer::Damaged(format!("part {number} is gone, or another one"))
+        }
         Err(_) => Answer::Unknown,
     }
 }
