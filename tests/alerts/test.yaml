@@ -130,7 +130,7 @@ tests:
         exp_alerts:
           - exp_labels: {severity: critical, pod: g-0, certificate: s3}
             exp_annotations:
-              summary: "The certificate of g-0 for clients ends in 2d 22h 40m 0s, and nobody can connect to it then: put a new one into its secret."
+              summary: "The certificate of g-0 for clients ends in 2d 22h 40m 0s, and nothing works between them then: put a new one into its secret."
               runbook_url: https://github.com/ouroblob/ouroblob/blob/main/skills/metrics/SKILL.md#alerts
       - eval_time: 80m
         alertname: OuroblobDiskFails

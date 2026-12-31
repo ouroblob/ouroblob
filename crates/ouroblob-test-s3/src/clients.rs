@@ -235,7 +235,7 @@ impl S3Clients {
     }
 
     /// Makes the bucket, unless it is there. If there are tags, objects with [`PASSING`] last a
-    /// day in it, and pages of [`ORIGIN`] may use it. Returns whether that works in time.
+    /// day in it, and pages of `ORIGIN` may use it. Returns whether that works in time.
     pub async fn make_bucket(&self, patience: Duration) -> bool {
         let (key, value) = PASSING;
         let expiry = format!(

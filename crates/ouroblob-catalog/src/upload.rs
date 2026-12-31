@@ -283,11 +283,26 @@ impl<S: Meta + Records> RecordCatalog<S> {
     }
 
     pub(crate) async fn upload_abort(&self, bucket: &str, name: &str, upload: Uuid) -> Result<(), Error> {
+        self.upload_abort_while(bucket, name, upload, || true).await
+    }
+
+    /// Like [`Self::upload_abort`], but fails with [`Error::TooSlow`] if it may not do so any more right
+    /// before it does.
+    pub(crate) async fn upload_abort_while(
+        &self,
+        bucket: &str,
+        name: &str,
+        upload: Uuid,
+        may_abort: impl Fn() -> bool,
+    ) -> Result<(), Error> {
         let (_, object) = self.upload_object(bucket, name, upload).await?;
         self.upload_check(&object, upload).await?;
         while let Some((mut found, stored)) = self.upload_find(&object, upload).await?
             && found.aborted_ms.is_none()
         {
+            if !may_abort() {
+                return Err(Error::TooSlow);
+            }
             if found.completing.is_none() {
                 if self.store.record_delete(&stored.key, stored.version).await? {
                     break;

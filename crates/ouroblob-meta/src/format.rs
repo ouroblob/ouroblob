@@ -21,6 +21,9 @@ use crate::encoding::invalid;
 /// The highest format that this version of the program can read. 0.1.0 knows only 1, and 0.2.0
 /// only 2.
 pub const FORMAT: u32 = 3;
+/// The first format in which a shelf can be [drained](crate::ShelfState::Drained). 0.1.0 doesn't know that
+/// state, and could still write to such a shelf.
+pub const DRAINED_FORMAT: u32 = 2;
 /// The lowest format of a cluster that this version works in. No version may be left out in an upgrade:
 /// nobody has tried 0.1.0 beside this one.
 #[cfg(not(compio_sim))]

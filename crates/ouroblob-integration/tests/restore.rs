@@ -220,6 +220,11 @@ async fn long_delay() {
 
 async fn short_delay() {
     let (scene, _) = older_state(LONG_DELAY - 5 * MINUTE, SHORT_DELAY).await;
+    // A node that goes on may still have open what was deleted, and can read it until it restarts
+    scene.nodes.iter().for_each(StorageNode::kill);
+    scene.nodes.iter().for_each(StorageNode::restart);
+    sleep(Duration::from_secs(30)).await;
+    scene.until_ready().await;
     let names: Vec<_> = scene.written.borrow().keys().cloned().collect();
     let mut lost = 0;
     for name in &names {

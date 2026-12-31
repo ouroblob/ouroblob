@@ -149,7 +149,8 @@ async fn test_there_are_no_more_requests_at_once_than_allowed() {
 
 #[compio::test]
 async fn test_a_large_object_at_once() {
-    let (server, bucket) = start().await;
+    // The server is on the same thread, and says nothing while it makes the checksum of all of it
+    let (server, bucket) = start_with(|options| options.patience = Duration::from_secs(20)).await;
     let data: Bytes = (0..20 << 20).map(|index: u32| index as u8).collect::<Vec<_>>().into();
     bucket.write("a", data.clone()).await.expect("writes");
     assert_eq!(server.get("a"), Some(data.clone()));

@@ -111,12 +111,14 @@ impl<S: Meta + Records> RecordCatalog<S> {
         let Some((upload_found, _)) = self.upload_find_going(&object, upload).await? else {
             return Ok(false);
         };
-        if found.upload_expiry(name, &upload_found.record, now_ms).is_none() || started.elapsed() >= RULES_FOR
-        {
+        if found.upload_expiry(name, &upload_found.record, now_ms).is_none() {
             return Ok(false);
         }
-        match self.upload_abort(bucket, name, upload).await {
+        let abort = self.upload_abort_while(bucket, name, upload, || started.elapsed() < RULES_FOR);
+        match abort.await {
             Ok(()) => Ok(true),
+            // The user may have removed the rule while this machine stood still
+            Err(Error::TooSlow) => Ok(false),
             // Its object was written, or somebody else has aborted it
             Err(Error::NoSuchUpload { .. }) => Ok(false),
             Err(error) => Err(error),

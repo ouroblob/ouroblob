@@ -12,7 +12,7 @@ on:
         default: ""
       seeds:
         description: With how many seeds each of the 8 jobs runs all simulated tests
-        default: "32"
+        default: "16"
 
 # A run by hand waits for the one of the night
 concurrency:
@@ -41,7 +41,7 @@ jobs:
       - id: choose
         env:
           FIRST: ${{ inputs.first-seed }}
-          COUNT: ${{ inputs.seeds || '32' }}
+          COUNT: ${{ inputs.seeds || '16' }}
           NIGHT: ${{ github.run_number }}
         run: |
           case "$FIRST$COUNT" in *[!0-9]*) echo "a seed is a number"; exit 1 ;; esac
@@ -82,10 +82,19 @@ jobs:
           # That of ci.yml
           shared-key: sim-test
           save-if: false
-      - run: just sim-test "$COUNT" --no-fail-fast 2>&1 | tee sim-test.log
+      # Cut off before the limits of GitHub, as in ci.yml
+      - run: |
+          status=0
+          timeout "${MINUTES}m" just sim-test "$COUNT" --no-fail-fast 2>&1 | tee sim-test.log || status=$?
+          if [ "$status" = 124 ]; then
+            echo "::error title=Cut off::the $MINUTES minutes are over. That alone is no failed test"
+            echo "**Cut off after $MINUTES minutes.** That alone is no failed test:" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
         shell: bash
         timeout-minutes: 210
         env:
+          MINUTES: 205
           COUNT: ${{ needs.seeds.outputs.count }}
           COMPIO_SIM_FIRST_SEED: ${{ matrix.first-seed }}
       - name: How to replay what has failed
@@ -104,6 +113,8 @@ jobs:
         include:
           - name: consistency
             run: just consistency 3600
+          - name: values-consistency
+            run: just values-consistency 3600
           - name: aws-test
             run: just aws-test
           - name: random

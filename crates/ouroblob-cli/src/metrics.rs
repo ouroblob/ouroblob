@@ -9,6 +9,7 @@ use std::time::UNIX_EPOCH;
 use compio::runtime::Runtime;
 use futures_util::future::Either;
 use futures_util::future::select;
+use ouroblob_meta::OxiaOptions;
 use ouroblob_metrics::Listener;
 use ouroblob_metrics::Page;
 use serde::Deserialize;
@@ -98,6 +99,14 @@ impl Shown {
 
 /// A certificate of the program: whom it is for, and when it counts.
 pub(crate) type OwnCertificate = (&'static str, Option<Range<SystemTime>>);
+
+/// Returns the certificate that the program shows to Oxia, if it has one. It stays the same until the
+/// program starts again.
+pub(crate) fn certificate_for_oxia(oxia: &OxiaOptions) -> OwnCertificate {
+    let own = oxia.tls.as_ref().and_then(|tls| tls.identity.as_ref());
+    // Oxia would have refused one that nobody can read
+    ("oxia", own.and_then(|(certificate, _)| ouroblob_trust::validity(certificate.as_bytes()).ok()))
+}
 
 /// Writes when the certificates of the program count.
 pub(crate) fn certificates(page: &mut Page, certificates: &[OwnCertificate]) {

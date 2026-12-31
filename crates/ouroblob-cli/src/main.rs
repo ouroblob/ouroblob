@@ -19,6 +19,7 @@ mod gateway_config;
 mod logs;
 mod metrics;
 mod node;
+mod own_clock;
 mod shelves;
 mod status;
 mod stop;

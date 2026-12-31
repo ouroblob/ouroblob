@@ -17,6 +17,7 @@ use crate::error::Error;
 use crate::follow::follow;
 use crate::logs;
 use crate::metrics::Shown;
+use crate::metrics::certificate_for_oxia;
 use crate::metrics::certificates;
 use crate::stop::Hangups;
 use crate::stop::stop_signal;
@@ -54,9 +55,11 @@ async fn run_compactor(path: &Path, config: CompactorConfig, shown: &Shown) -> R
     let of_page = compactor.clone();
     // Also while another one works, as it takes over then
     let of_trust = trust.clone();
+    let for_oxia = certificate_for_oxia(&oxia);
+    let of_oxia = for_oxia.clone();
     let write = move |page: &mut Page| {
         of_page.metrics(page);
-        certificates(page, &[("cluster", of_trust.validity())]);
+        certificates(page, &[("cluster", of_trust.validity()), of_oxia.clone()]);
     };
     shown.set(write, || Ok(()));
     let follow = follow(
@@ -66,7 +69,7 @@ async fn run_compactor(path: &Path, config: CompactorConfig, shown: &Shown) -> R
         |access| access.apply(&trust),
         async || CompactorConfig::read(path).await,
         |config| config.apply(&trust, &oxia, archive.as_ref()),
-        || vec![("cluster", trust.validity())],
+        || vec![("cluster", trust.validity()), for_oxia.clone()],
     );
     let result = unless_stopped(stop, async {
         select(pin!(compactor.run()), pin!(follow)).await;
