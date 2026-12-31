@@ -226,14 +226,16 @@ async fn log(ouroblob: &Ouroblob) -> Result<()> {
 
 ```sh
 ouroblob forget-namespace /etc/ouroblob/compactor.toml NAMESPACE --delete-data                 # any config with [oxia]
-ouroblob forget-namespace /etc/ouroblob/compactor.toml NAMESPACE --delete-data --delete-keys   # also if it still has keys
+ouroblob forget-namespace /etc/ouroblob/compactor.toml NAMESPACE --delete-data --delete-keys   # also if it still has keys, or may have some
 ```
 
 **There is no way back.** The keys go at once, and the data after some days, like all that is deleted. After that, you can take the namespace out of the config of Oxia, or use its name for a new one.
 
-- It refuses while a program uses the namespace, as far as it can see: a program that has lost Oxia for a while is no longer seen. One that has crashed counts for some seconds more.
-- If somebody has taken it out of the config already, the same command puts that right.
-- If it stops halfway, run it again. Until then, no program can begin to use the namespace.
+- It refuses while a program uses the namespace, as far as it can see. One that has crashed counts for some seconds more.
+- **Make sure yourself that all programs have stopped.** One that has lost Oxia for a while isn't seen. If it comes back later, it goes on writing under the old id: its puts succeed, but **their data is deleted some days later**, also if the name is in use again by then.
+- If somebody has taken it out of the config already, the command puts that right. It needs `--delete-keys` then, as Oxia can't say whether there are keys, nor whether a program uses them.
+- If it says that the cluster has lost what it knew of the namespace, run [`ouroblob accept-loss` with its name](../backup/SKILL.md#oxia-has-lost-records) first.
+- If it stops halfway, run it again. Until then, no program can begin to use the namespace. Once it has begun to delete keys, it only goes on, also without `--delete-keys`.
 
 ## Limits
 
