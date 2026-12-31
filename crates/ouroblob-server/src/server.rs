@@ -22,6 +22,7 @@ use ouroblob_proto::ouroblob_server::OuroblobServer;
 use ouroblob_proto::replica::replica_server::ReplicaServer;
 use ouroblob_trust::Trust;
 use ouroblob_types::Disk;
+use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::NodeId;
 
 use crate::replica;
@@ -42,6 +43,10 @@ const GRACE: Duration = Duration::from_secs(10);
 const MAX_AGE: Duration = Duration::from_secs(60 * 60);
 /// How long they have for that.
 const MAX_AGE_GRACE: Duration = Duration::from_secs(10 * 60);
+/// How long those of the compactor have that write a whole volume, or list what is in one. They would
+/// begin from the start if they were cut off, each time if there is much to do or a disk is slow.
+/// What takes longer than this counts for nobody any more.
+const VOLUME_GRACE: Duration = MAX_WRITE_TIME;
 /// How long a client may be silent before it is asked whether it is still there.
 const KEEPALIVE: Duration = Duration::from_secs(60);
 
@@ -119,11 +124,11 @@ impl Server {
             ServerTransportSecurity::new(tls)?;
         }
         let encrypted = trust.clone();
-        let builder = move || {
+        let builder = move |grace| {
             let builder = grpc_compio::server::Server::builder()
                 .http2_keepalive_interval(KEEPALIVE)
                 .max_connection_age(MAX_AGE)
-                .max_connection_age_grace(MAX_AGE_GRACE);
+                .max_connection_age_grace(grace);
             match encrypted.server_tls() {
                 Some(tls) => builder.tls_config(tls).expect("it was tried above"),
                 None => builder,
@@ -136,7 +141,7 @@ impl Server {
             .mailbox(move |slot| DataSlot::new(&slot, sender.clone(), options.sync, max_waiting))
             .add_server(move |slot| {
                 let service = OuroblobServer::new(Service { slot }).max_decoding_message_size(MAX_MESSAGE);
-                builder().listen(options.listen).max_frame_size(MAX_FRAME).add_service(service)
+                builder(MAX_AGE_GRACE).listen(options.listen).max_frame_size(MAX_FRAME).add_service(service)
             })
             .serve();
         slots.ready().await?;
@@ -148,7 +153,7 @@ impl Server {
                     .add_server(move |slot| {
                         let guard = trust.guard(node);
                         let service = ReplicaServer::new(ReplicaService { slot });
-                        internal_builder()
+                        internal_builder(VOLUME_GRACE)
                             .listen(listen)
                             .interceptor(guard.clone())
                             .add_service(guard)
