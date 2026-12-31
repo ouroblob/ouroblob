@@ -170,11 +170,14 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             seen.retain(|_, at| at.elapsed() < self.options.min_age);
             seen.keys().filter(|namespace| !looked.contains(namespace)).copied().collect()
         };
-        // One that was given up has no keys to miss, and counts as whole
-        let is_known = async || self.catalog.values_are_whole(&unknown).await;
-        let unknown =
-            if matches!(self.again.call(is_known).await, Ok(true)) { BTreeSet::new() } else { unknown };
-        if !unknown.is_empty() {
+        // One that was given up has no keys to miss: it counts as whole, but isn't in the list. One
+        // that is in the list by now wasn't when the round began, so its keys were missed. The list
+        // comes last, as one that was given up never comes back
+        let are_given_up = async || {
+            Ok(self.catalog.values_are_whole(&unknown).await?
+                && self.catalog.value_namespaces().await?.iter().all(|known| !unknown.contains(known)))
+        };
+        if !unknown.is_empty() && !matches!(self.again.call(are_given_up).await, Ok(true)) {
             all.is_complete.set(false);
             self.note_problem();
             tracing::error!(
