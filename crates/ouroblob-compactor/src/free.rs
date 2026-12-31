@@ -65,7 +65,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             tracing::warn!(%error, "can't find out which nodes there are now");
         }
         // Also for those that look at the catalog now
-        _ = self.keys_check(Instant::now(), None).await;
+        self.keys_watch().await;
         if self.guards_check(Instant::now()).await.is_err() {
             self.paused.set(Some(Instant::now()));
             return;
@@ -324,10 +324,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         if self.guards_check(began).await.is_err() {
             return false;
         }
-        // Nobody knows yet whether it has data of users. A moment ago will do, for many volumes
-        if self.keys_checked.get().is_none_or(|at| at.elapsed() >= PAUSE_EVERY) {
-            _ = self.keys_check(began, None).await;
-        }
+        // Nobody knows yet whether it has data of users
+        self.keys_watch().await;
         self.count(|numbers| numbers.volumes_read += 1);
         let (mut usage, mut namespaces, mut is_left) = (Usage::default(), BTreeSet::new(), false);
         let mut chunks = pin!(self.all_chunks(volume.key));
@@ -468,9 +466,8 @@ impl<C: Catalog, M, N: Nodes> Compactor<C, M, N> {
         let (found, is_left) = if owner.as_value().is_some() {
             let find = async || self.catalog.place_find(&owner, at, self.old_ms.get()).await;
             let (place, asked) = self.again.call(find).await?;
-            if !asked.is_subset(&self.namespaces.borrow()) {
-                self.strangers.set(Some(Instant::now()));
-            }
+            let now = Instant::now();
+            self.namespaces_seen.borrow_mut().extend(asked.iter().map(|namespace| (*namespace, now)));
             namespaces = asked;
             match place {
                 Place::Used(chunk) => (Some(chunk), false),

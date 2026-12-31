@@ -2,6 +2,7 @@
 //! records of its pieces, as only users change those of their keys.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 use std::time::Instant;
 
 use futures_util::StreamExt;
@@ -15,40 +16,72 @@ use ouroblob_types::Uuid;
 use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
+use crate::free::PAUSE_EVERY;
 use crate::walk::PAGE;
 use crate::walk::Walk;
 
 /// How many pieces are looked at at the same time.
 const PIECES: usize = 64;
 /// How many pieces are remembered at most that no key has. The next days find the others.
-const MAX_UNNEEDED: usize = 1_000_000;
+const MAX_UNNEEDED: usize = if cfg!(compio_sim) { 20 } else { 1_000_000 };
+
+/// How many namespaces are asked at the same time whether they have lost keys.
+const CHECKS: usize = 8;
+/// For how many times as long as it took all of them aren't asked again. Each has thousands of marks.
+const REST: u32 = 10;
+
+/// What was found when all namespaces were asked whether they have lost keys.
+#[derive(Clone, Debug)]
+pub(crate) struct KeysChecked {
+    began: Instant,
+    took: Duration,
+    /// Those that have, or that nobody could ask.
+    failed: Vec<Uuid>,
+}
 
 impl<C: Catalog, M, N> Compactor<C, M, N> {
+    /// Asks all namespaces whether they have lost keys, unless that was done a moment ago. Those
+    /// that had then count as if they still had.
+    pub(crate) async fn keys_watch(&self) {
+        // Many volumes are looked at at the same time, and one answer is enough for all
+        let _slot = self.keys_slot.take().await;
+        let last = self.keys_checked.borrow().clone();
+        match last {
+            Some(last) if last.began.elapsed() < PAUSE_EVERY.max(last.took * REST) => {
+                let now = Instant::now();
+                self.keys_failed.borrow_mut().extend(last.failed.into_iter().map(|failed| (failed, now)));
+            }
+            _ => _ = self.keys_check(Instant::now(), None).await,
+        }
+    }
+
     /// Fails if one of these namespaces has lost keys, or had since a look at them began, or if
     /// nobody knows it. So this has to be asked before the look, and after its last key. Without
-    /// any, it asks for all of them.
+    /// any, it asks for all of them, and none that can't be reached holds it up.
     pub(crate) async fn keys_check(
         &self,
         began: Instant,
         namespaces: Option<&BTreeSet<Uuid>>,
     ) -> Result<(), Error> {
-        let (now, all) = (Instant::now(), self.namespaces.borrow().clone());
-        let mut result = Ok(());
-        for namespace in namespaces.unwrap_or(&all) {
+        let (start, all) = (Instant::now(), self.namespaces.borrow().clone());
+        let asked = namespaces.unwrap_or(&all);
+        let checks = asked.iter().map(async |namespace| {
             let one = BTreeSet::from([*namespace]);
-            let is_whole = self.again.call(async || self.catalog.values_are_whole(&one).await).await;
-            if !matches!(is_whole, Ok(true)) {
+            let ask = async || self.catalog.values_are_whole(&one).await;
+            let is_whole = if namespaces.is_none() { ask().await } else { self.again.call(ask).await };
+            (!matches!(is_whole, Ok(true))).then(|| {
                 self.keys_failed.borrow_mut().insert(*namespace, Instant::now());
-                self.keys_checked.take();
-            }
-            if self.keys_failed.borrow().get(namespace).is_some_and(|at| *at >= began) {
-                result = Err(Error::KeysLost);
-            }
+                *namespace
+            })
+        });
+        let failed = stream::iter(checks).buffer_unordered(CHECKS).filter_map(async |failed| failed);
+        let failed = failed.collect::<Vec<_>>().await;
+        if namespaces.is_none() {
+            self.keys_checked.replace(Some(KeysChecked { began: start, took: start.elapsed(), failed }));
         }
-        if namespaces.is_none() && result.is_ok() {
-            self.keys_checked.set(Some(now));
-        }
-        result
+        let all_failed = self.keys_failed.borrow();
+        let has_failed = |namespace| all_failed.get(namespace).is_some_and(|at| *at >= began);
+        if asked.iter().any(has_failed) { Err(Error::KeysLost) } else { Ok(()) }
     }
 }
 
@@ -132,11 +165,15 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
         }
         // Whoever goes over all namespaces misses the keys of one that nobody knows
-        if self.strangers.get().is_some_and(|at| at.elapsed() < self.options.min_age) {
+        let mut seen = self.namespaces_seen.borrow_mut();
+        seen.retain(|_, at| at.elapsed() < self.options.min_age);
+        let unknown: Vec<_> = seen.keys().filter(|namespace| !looked.contains(namespace)).collect();
+        if !unknown.is_empty() {
             all.is_complete.set(false);
             self.note_problem();
             tracing::error!(
-                "some data is for a namespace that nobody here knows, so no disk counts as empty"
+                ?unknown,
+                "some data is for namespaces that nobody here knows, so no disk counts as empty"
             );
         }
         Ok(true)
@@ -193,7 +230,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                         if all.len() >= MAX_UNNEEDED && !all.contains_key(&piece) {
                             continue;
                         }
-                        *all.entry(piece).or_insert(began)
+                        let (since, last) = all.entry(piece).or_insert((began, began));
+                        *last = began;
+                        *since
                     };
                     // The first look must be over for so long when this one began
                     if began.duration_since(since) < self.options.delete_delay || since == began {
@@ -206,6 +245,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 }
                 start = page.next;
                 if start.is_none() {
+                    // Somebody else has deleted the others, and they would take the place of new ones
+                    self.pieces_unneeded.borrow_mut().retain(|_, (_, last)| *last == began);
                     return Ok::<_, Error>(());
                 }
             }

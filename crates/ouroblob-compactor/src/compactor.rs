@@ -44,6 +44,7 @@ use crate::repair::Mended;
 use crate::spread::Misplaced;
 use crate::survey::KnownVolumes;
 use crate::survey::Survey;
+use crate::values::KeysChecked;
 use crate::view::ClusterView;
 use crate::view::Shelves;
 use crate::watched::Rates;
@@ -91,18 +92,20 @@ pub struct Compactor<C, M, N> {
     /// keys the last time, or nobody could tell.
     pub(crate) namespaces: RefCell<BTreeSet<Uuid>>,
     pub(crate) keys_failed: RefCell<HashMap<Uuid, Instant>>,
-    /// When none of them had lost any the last time.
-    pub(crate) keys_checked: Cell<Option<Instant>>,
-    /// When there was a chunk the last time that has data for a namespace that nobody here knows.
-    pub(crate) strangers: Cell<Option<Instant>>,
+    /// What was found when all of them were asked the last time, and the slot for whoever does it.
+    pub(crate) keys_checked: RefCell<Option<KeysChecked>>,
+    pub(crate) keys_slot: Slots,
+    /// The namespaces that chunks have data for, and when one of these was found the last time.
+    pub(crate) namespaces_seen: RefCell<HashMap<Uuid, Instant>>,
     pub(crate) mended: RefCell<Option<Mended>>,
     /// When it was last known of all damaged volumes whether the catalog lists them.
     pub(crate) listed: Cell<Option<Instant>>,
     /// `min_age` before this round began, by the clock of the store. Records of pieces that were
     /// written since are new.
     pub(crate) old_ms: Cell<u64>,
-    /// The pieces that no key has any more, since when, and when they were looked at last.
-    pub(crate) pieces_unneeded: RefCell<HashMap<Uuid, Instant>>,
+    /// The pieces that no key has any more, since which look, and which was the last one that found
+    /// that. Also when the last look ended.
+    pub(crate) pieces_unneeded: RefCell<HashMap<Uuid, (Instant, Instant)>>,
     pub(crate) pieces_looked: Cell<Option<Instant>>,
     /// Which was the last turn of a volume to be checked.
     pub(crate) checked: RefCell<HashMap<VolumeKey, u64>>,
@@ -175,8 +178,9 @@ impl<C, M, N> Compactor<C, M, N> {
             guards_failed: Cell::default(),
             namespaces: RefCell::default(),
             keys_failed: RefCell::default(),
-            keys_checked: Cell::default(),
-            strangers: Cell::default(),
+            keys_checked: RefCell::default(),
+            keys_slot: Slots::new(1),
+            namespaces_seen: RefCell::default(),
             shelves: Shelves::new(options.repair_after),
             mended: RefCell::default(),
             listed: Cell::default(),
