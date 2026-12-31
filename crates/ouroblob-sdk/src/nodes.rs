@@ -22,6 +22,8 @@ use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Stopwatch;
 
+use crate::door::Door;
+
 /// How old the list of nodes may be.
 const LIST_AGE: Duration = Duration::from_secs(3);
 /// How old it may be when something is written. A shelf that no node has had for long counts
@@ -57,6 +59,8 @@ pub(crate) struct Nodes<K> {
     failures: RefCell<BTreeMap<NodeId, Failure>>,
     /// Those that were waited for in vain, only since they are in another zone.
     far: RefCell<BTreeMap<NodeId, Instant>>,
+    /// Where all chunks wait that are written to them.
+    pub(crate) door: Rc<Door>,
     rng: RefCell<fastrand::Rng>,
 }
 
@@ -170,6 +174,7 @@ impl<K: Cluster> Nodes<K> {
             trust: RefCell::default(),
             failures: RefCell::default(),
             far: RefCell::default(),
+            door: Rc::default(),
             rng: RefCell::new(fastrand::Rng::with_seed(seed)),
         }
     }

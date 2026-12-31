@@ -83,7 +83,7 @@ impl<K: Cluster> Copies<K> {
     }
 
     /// Writes a chunk. Adds the places of the copies to `offsets` as they are confirmed,
-    /// and says in `stored` when a majority of the nodes has it, or that it fails. If all of
+    /// and tells `stored` when a majority of the nodes has it, or that it fails. If all of
     /// these are in one zone, it waits a moment for a copy in another one that is on its way.
     ///
     /// Before that, each node that fails is replaced by another one, if there is one. Then
@@ -95,11 +95,11 @@ impl<K: Cluster> Copies<K> {
         &self,
         request: WriteRequest,
         offsets: &RefCell<Vec<Offset>>,
-        stored: oneshot::Sender<Result<(), Error>>,
+        stored: impl FnOnce(Result<(), Error>),
         is_wanted: impl Fn() -> bool,
     ) {
         if let Err(error) = self.nodes.refresh().await {
-            return drop(stored.send(Err(error.into())));
+            return stored(Err(error.into()));
         }
         let needed = self.count / 2 + 1;
         let confirmed = || offsets.borrow().len();
@@ -182,7 +182,7 @@ impl<K: Cluster> Copies<K> {
                     Either::Left((next, _)) => next,
                     Either::Right(_) => {
                         waiting.iter().for_each(|(_, node)| self.nodes.note_far(*node));
-                        _ = stored.take().map(|stored| stored.send(Ok(())));
+                        _ = stored.take().map(|stored| stored(Ok(())));
                         continue;
                     }
                 }
@@ -264,14 +264,13 @@ impl<K: Cluster> Copies<K> {
                 && !waiting.iter().any(is_awaited)
                 && let Some(stored) = stored.take()
             {
-                // It is fine if nobody waits for it any more
-                _ = stored.send(Ok(()));
+                stored(Ok(()));
             }
         }
         if let Some(stored) = stored {
             let is_busy = reason.as_ref().is_some_and(|reason: &Status| reason.code() == Code::Aborted);
             let error = Error::NotStored { confirmed: confirmed(), needed, reason };
-            _ = stored.send(Err(if is_busy { Error::Busy } else { error }));
+            stored(Err(if is_busy { Error::Busy } else { error }));
         }
         drop(writes);
         self.let_go();

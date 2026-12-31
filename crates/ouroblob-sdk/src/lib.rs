@@ -9,6 +9,7 @@ mod client;
 #[cfg(not(compio_sim))]
 mod connect;
 mod copies;
+mod door;
 mod error;
 mod nodes;
 mod object;

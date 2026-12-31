@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::mem::replace;
+use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -12,6 +13,8 @@ use compio::runtime::spawn;
 use compio::time::sleep;
 use compio::time::timeout;
 use futures_channel::oneshot;
+use futures_util::future::Either;
+use futures_util::future::select;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Chunk;
 use ouroblob_catalog::ChunkOwner;
@@ -28,10 +31,14 @@ use crate::Client;
 use crate::Error;
 use crate::buffer_budget::Buffers;
 use crate::copies::Copies;
+use crate::door::Door;
 use crate::nodes::Nodes;
 
 /// How many chunks may be on their way at once.
 const MAX_WRITING: usize = 8;
+/// How long the first chunk of an object or part may wait until it is on its way. Then the
+/// client had better try again later, and many clients give up after 30 seconds.
+const MAX_WAIT: Duration = Duration::from_secs(20);
 /// How long a chunk always may be. While the budget is used up, it is no longer.
 const PIECE: usize = 1 << 20;
 /// How long to wait for the last copies once a majority of the nodes has everything. One
@@ -46,6 +53,7 @@ const LOOK_EVERY: Duration = Duration::from_millis(10);
 #[derive(Debug)]
 pub(crate) struct ChunkWriter<K> {
     copies: Rc<Copies<K>>,
+    door: Rc<Door>,
     owner: Bytes,
     budget: BufferBudget,
     size: u64,
@@ -66,6 +74,7 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
     pub(crate) fn new(nodes: Rc<Nodes<K>>, budget: BufferBudget, replicas: u32, owner: &ChunkOwner) -> Self {
         let replicas = usize::try_from(replicas).unwrap_or(usize::MAX);
         Self {
+            door: nodes.door.clone(),
             copies: Rc::new(Copies::new(nodes, replicas)),
             owner: Bytes::copy_from_slice(owner.as_str().as_bytes()),
             buffers: budget.take(0),
@@ -168,6 +177,17 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
         while self.writing.len() >= MAX_WRITING {
             self.confirm().await?;
         }
+        let turn = pin!(self.door.enter(data.len() as u64));
+        let pass = if self.written.is_empty() && self.writing.is_empty() {
+            // `timeout` would look at the two in a random order, which a simulation can't repeat
+            match select(turn, pin!(sleep(MAX_WAIT))).await {
+                Either::Left((pass, _)) => pass,
+                Either::Right(_) => return Err(Error::Busy),
+            }
+        } else {
+            // What it has written already would be lost
+            turn.await
+        };
         let mut buffers = replace(&mut self.buffers, self.budget.take(0));
         buffers.shrink((buffers.len() - data.len()) as u64);
         let (length, crc32c) = (data.len() as u64, crc32c(&data));
@@ -180,7 +200,13 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
         let is_wanted = wanted.clone();
         // It goes on while the caller gets more data
         let task = spawn(async move {
-            copies.write(request, &shared, sender, || is_wanted.get() || is_used_up(&budget)).await;
+            let tell = |result| {
+                // A node that is behind the others must not keep out what these have room for
+                drop(pass);
+                // It is fine if nobody waits for it any more
+                _ = sender.send(result);
+            };
+            copies.write(request, &shared, tell, || is_wanted.get() || is_used_up(&budget)).await;
         });
         self.writing.push_back(ChunkWrite { length, crc32c, offsets, stored, wanted, task });
         Ok(())
