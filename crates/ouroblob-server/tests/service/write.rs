@@ -25,6 +25,7 @@ fn chunk(seed: usize, len: usize) -> WriteRequest {
         owner: Bytes::from_static(b"owner"),
         sync: false,
         announced: 0,
+        frees_space: false,
     }
 }
 

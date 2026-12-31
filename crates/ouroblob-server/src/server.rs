@@ -215,9 +215,19 @@ impl Server {
             }
         };
         let answer = self.requests.by_ref().for_each(async |request: VolumeRequest| {
-            let reservation = ctl.reserve(Disk::Ssd).or_else(|_| ctl.reserve(Disk::Hdd));
+            let VolumeRequest { frees_space, answer } = request;
+            let users = ctl.reserve(Disk::Ssd).or_else(|_| ctl.reserve(Disk::Hdd));
+            let reservation = match users {
+                Ok(reservation) => Ok((reservation, false)),
+                Err(_) if frees_space => {
+                    let reserve = |disk| ctl.reserve_elsewhere(disk, 0, &[]);
+                    let reserved = reserve(Disk::Ssd).or_else(|_| reserve(Disk::Hdd));
+                    reserved.map(|reservation| (reservation, true))
+                }
+                Err(error) => Err(error),
+            };
             // Nobody may need it any more
-            let _ = request.send(reservation);
+            let _ = answer.send(reservation);
         });
         let (replicas, places) = match &mut self.replicas {
             Some(replicas) => (Some(&mut replicas.slots), Some(&mut replicas.requests)),

@@ -57,8 +57,14 @@ use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
 use ouroblob_types::crc32c;
 
-/// Asks the node for a volume, and is where the answer goes.
-pub(crate) type VolumeRequest = oneshot::Sender<Result<Reservation, ouroblob_node::Error>>;
+/// Asks the node for a volume.
+#[derive(Debug)]
+pub(crate) struct VolumeRequest {
+    /// Whether it may be one that takes from what users leave free.
+    pub(crate) frees_space: bool,
+    /// Where the answer goes, and whether users must not write to the volume.
+    pub(crate) answer: oneshot::Sender<Result<(Reservation, bool), ouroblob_node::Error>>,
+}
 
 /// The most data that a message has when a chunk is read.
 const PIECE: usize = 1 << 20;
@@ -159,7 +165,7 @@ impl DataSlot {
             node,
             sync,
             volume: RefCell::default(),
-            opening: RefCell::default(),
+            opening: Default::default(),
             shelves: RefCell::default(),
             gone: RefCell::default(),
             closed: RefCell::default(),
@@ -252,10 +258,12 @@ impl Mailbox for DataSlot {
 
     /// Closes all volumes, once nobody writes any more.
     async fn stop(&self, slot: &SlotContext<Self>) {
-        let opening = self.writer.opening.borrow().clone();
-        if let Some(opening) = opening {
-            // If it fails, there is nothing to close
-            let _ = opening.await;
+        for opening in &self.writer.opening {
+            let opening = opening.borrow().clone();
+            if let Some(opening) = opening {
+                // If it fails, there is nothing to close
+                let _ = opening.await;
+            }
         }
         self.writer.volume.take();
         let closer = self.writer.closer.take();
@@ -458,8 +466,9 @@ struct SlotWriter {
     sync: bool,
     /// The volume that chunks go to. Nothing here is borrowed across an await.
     volume: RefCell<Option<Rc<OpenVolume>>>,
-    /// Tells when the next volume is there, while it is being opened.
-    opening: RefCell<Option<Opening>>,
+    /// Tells when the next volume is there, while it is being opened: one for users, and one
+    /// that may take from what they leave free.
+    opening: [RefCell<Option<Opening>>; 2],
     /// The disks of the shelves that the node has. Their ids can come back with others if
     /// the cluster has lost its data.
     shelves: RefCell<HashSet<Uuid>>,
@@ -489,14 +498,15 @@ impl SlotWriter {
         let mut failures = 0;
         loop {
             let has_room = |open: &&Rc<OpenVolume>| open.volume().len() + open.waiting.get() + bytes <= FULL;
-            let open = self.volume.borrow().as_ref().filter(has_room).cloned();
+            let may_use = |open: &&Rc<OpenVolume>| !open.is_reserve || chunk.frees_space;
+            let open = self.volume.borrow().as_ref().filter(has_room).filter(may_use).cloned();
             let Some(open) = open else {
-                self.open_next().await.map_err(|_| stopping())??;
+                self.open_next(chunk.frees_space).await.map_err(|_| stopping())??;
                 continue;
             };
             if open.volume().len() >= NEARLY_FULL {
                 // Everyone goes there once it is ready. Without it, this one goes on.
-                drop(self.open_next());
+                drop(self.open_next(chunk.frees_space));
             }
             let written = {
                 let _waiting = Waiting::new(&open, bytes);
@@ -526,20 +536,20 @@ impl SlotWriter {
     }
 
     /// Opens the next volume, unless that goes on already. Nobody can cancel it.
-    fn open_next(self: &Rc<Self>) -> Opening {
-        let mut opening = self.opening.borrow_mut();
+    fn open_next(self: &Rc<Self>, frees_space: bool) -> Opening {
+        let mut opening = self.opening[usize::from(frees_space)].borrow_mut();
         if let Some(opening) = &*opening {
             return opening.clone();
         }
         let (done, opened) = oneshot::channel();
         let writer = self.clone();
         let open = async move {
-            let mut result = writer.open().await;
+            let mut result = writer.open(frees_space).await;
             // The disk failed, so the node picks another one now if it has one
             if result.as_ref().is_err_and(|status| status.code() == Code::Unavailable) {
-                result = writer.open().await;
+                result = writer.open(frees_space).await;
             }
-            writer.opening.take();
+            writer.opening[usize::from(frees_space)].take();
             let result = result.map(|volume| {
                 writer.volume.replace(Some(Rc::new(volume)));
             });
@@ -550,11 +560,13 @@ impl SlotWriter {
         opening.insert(opened.shared()).clone()
     }
 
-    async fn open(&self) -> Result<OpenVolume, Status> {
-        let (request, answer) = oneshot::channel();
+    async fn open(&self, frees_space: bool) -> Result<OpenVolume, Status> {
+        let (sender, answer) = oneshot::channel();
+        let request = VolumeRequest { frees_space, answer: sender };
         self.node.unbounded_send(request).map_err(|_| stopping())?;
         let reservation = answer.await.map_err(|_| stopping())?;
-        let reservation = reservation.map_err(|error| Status::resource_exhausted(error.to_string()))?;
+        let (reservation, is_reserve) =
+            reservation.map_err(|error| Status::resource_exhausted(error.to_string()))?;
         let (id, shelf) = (reservation.shelf().info().id, reservation.shelf().info().uuid);
         let volume = reservation.volume_create().await.map_err(|error| {
             tracing::error!(%error, "can't create a volume");
@@ -566,6 +578,7 @@ impl SlotWriter {
         let closer = self.closer.borrow().as_ref().map(|(volumes, _)| volumes.clone());
         Ok(OpenVolume {
             shelf,
+            is_reserve,
             empty_len: volume.len(),
             volume: Some(volume),
             closer: closer.ok_or_else(stopping)?,
@@ -580,6 +593,8 @@ impl SlotWriter {
 struct OpenVolume {
     /// The UUID of its shelf.
     shelf: Uuid,
+    /// Whether it takes from what users leave free, so that they can't write to it.
+    is_reserve: bool,
     /// It is there until this is dropped.
     volume: Option<Volume>,
     /// Where it goes then.

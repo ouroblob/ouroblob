@@ -218,7 +218,14 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
         buffers.shrink((buffers.len() - data.len()) as u64);
         let (length, crc32c) = (data.len() as u64, crc32c(&data));
         let data = Bytes::from_owner(Counted { data, _buffers: buffers });
-        let request = WriteRequest { crc32c, data, owner: self.owner.clone(), sync: false, announced: 0 };
+        let request = WriteRequest {
+            crc32c,
+            data,
+            owner: self.owner.clone(),
+            sync: false,
+            announced: 0,
+            frees_space: false,
+        };
         let offsets = Rc::<RefCell<Vec<Offset>>>::default();
         let (sender, stored) = oneshot::channel();
         let (copies, shared, budget) = (self.copies.clone(), offsets.clone(), self.budget.clone());

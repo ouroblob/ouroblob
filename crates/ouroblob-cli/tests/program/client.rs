@@ -41,6 +41,7 @@ impl Client {
             crc32c: crc32c::crc32c(&DATA),
             sync: false,
             announced: 0,
+            frees_space: false,
         };
         let chunks = stream::iter([chunk]).chain(stream::pending());
         let mut acks = self.0.write(chunks).await.expect("starts it").into_inner();

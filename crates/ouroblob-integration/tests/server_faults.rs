@@ -94,6 +94,7 @@ fn chunk() -> WriteRequest {
         owner: Bytes::from_static(b"owner"),
         sync: false,
         announced: 0,
+        frees_space: false,
     }
 }
 
@@ -187,6 +188,32 @@ async fn test_streams_end_when_no_disk_takes_data() {
         let status = acked.write(&client, 100).await.expect_err("the disk fails");
         assert_eq!(status.code(), Code::ResourceExhausted, "{status}");
     }
+    acked.check(&client).await;
+}
+
+/// What users leave free is for chunks that take the place of others.
+#[compio_sim::test]
+async fn test_only_what_frees_space_is_written_to_a_disk_that_is_full() {
+    const GIB: u64 = 1 << 30;
+    let node = ServerProcess::spawn(MemoryStore::new(), 1);
+    let client = node.client().await;
+    let shelf = node.ctl().expect("it serves").shelves().remove(0);
+    shelf.set_free_bytes(10 * GIB);
+    let frees = async || {
+        let chunk = WriteRequest { frees_space: true, ..chunk() };
+        let mut acks = client.write(stream::iter([chunk])).await?.into_inner();
+        acks.message().await
+    };
+    let acked = Acked::default();
+    for _ in 0..3 {
+        let status = acked.write(&client, 1).await.expect_err("it is full");
+        assert_eq!(status.code(), Code::ResourceExhausted, "{status}");
+        frees().await.expect("there is room for that").expect("an ack");
+    }
+    shelf.set_free_bytes(100 * GIB);
+    acked.write(&client, 10).await.expect("there is room again");
+    frees().await.expect("there is room").expect("an ack");
+    shelf.set_free_bytes(GIB / 2);
     acked.check(&client).await;
 }
 
@@ -376,6 +403,7 @@ async fn write_while_old() {
         owner: Bytes::new(),
         sync: false,
         announced: 0,
+        frees_space: false,
     };
     let chunks = stream::repeat(chunk).then(async |chunk| {
         sleep(Duration::from_millis(1500)).await;
