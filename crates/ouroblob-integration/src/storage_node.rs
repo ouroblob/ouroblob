@@ -114,8 +114,14 @@ async fn run(last: Option<MemoryMeta>, meta: MemoryMeta, options: NodeOptions, s
         last.iter().for_each(MemoryMeta::end_session);
         if plug_all(options.id.get()).await.is_ok()
             && let Ok(ctl) = Ctl::start(meta.clone(), options.clone()).await
-            && let Ok(mut server) =
-                Server::start(ServerOptions { listen, internal_listen, slots: SLOTS, sync }).await
+            && let Ok(mut server) = Server::start(ServerOptions {
+                listen,
+                internal_listen,
+                slots: SLOTS,
+                sync,
+                max_waiting: 64 << 20,
+            })
+            .await
         {
             select(pin!(ctl.run()), pin!(server.run(&ctl))).await;
         }

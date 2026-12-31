@@ -7,6 +7,7 @@ use std::thread;
 
 use ouroblob_meta::OxiaOptions;
 use ouroblob_node::NodeOptions;
+use ouroblob_sdk::memory;
 use ouroblob_server::ServerOptions;
 use ouroblob_types::NodeId;
 use rustix::system::uname;
@@ -15,6 +16,9 @@ use serde::Deserialize;
 use crate::config_file;
 use crate::config_file::Oxia;
 use crate::error::Error;
+
+/// The most memory for chunks that wait for the disks. A slow one needs 8 seconds for it.
+const MAX_WAITING: u64 = 1 << 30;
 
 /// The config file of a node.
 #[derive(Debug, Deserialize)]
@@ -139,6 +143,7 @@ impl Config {
             slots: slots.unwrap_or_else(cores),
             internal_listen: *internal_listen,
             sync: *sync,
+            max_waiting: (memory() / 4).min(MAX_WAITING),
         })
     }
 }

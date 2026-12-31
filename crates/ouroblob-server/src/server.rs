@@ -46,6 +46,10 @@ pub struct ServerOptions {
     /// then, and it is synced within about 5 seconds: only a power cut can lose it. Those
     /// that ask for it are on disk in any case.
     pub sync: bool,
+    /// How many bytes of chunks may wait in memory until they are written. The clients keep
+    /// the others until there is room. Each slot always takes one, and the small ones and
+    /// those of the compactor, which nobody announces.
+    pub max_waiting: u64,
 }
 
 /// Why a node can't serve its clients.
@@ -92,8 +96,9 @@ impl Server {
     /// When the address can't be used, or a thread can't be started.
     pub async fn start(options: ServerOptions) -> Result<Self, Error> {
         let (node, requests) = mpsc::unbounded();
+        let max_waiting = options.max_waiting / options.slots.get() as u64;
         let slots = Slots::new("data", options.slots.get())
-            .mailbox(move |slot| DataSlot::new(&slot, node.clone(), options.sync))
+            .mailbox(move |slot| DataSlot::new(&slot, node.clone(), options.sync, max_waiting))
             .add_server(move |slot| {
                 let service = OuroblobServer::new(Service { slot }).max_decoding_message_size(MAX_MESSAGE);
                 grpc_compio::server::Server::builder()

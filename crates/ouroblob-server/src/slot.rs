@@ -2,9 +2,11 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::iter;
 use std::num::NonZeroUsize;
+use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 use std::time::Instant;
@@ -12,6 +14,7 @@ use std::time::Instant;
 use bytes::Bytes;
 use compio::runtime::JoinHandle;
 use compio::time::sleep;
+use compio::time::timeout;
 use futures_channel::mpsc;
 use futures_channel::mpsc::UnboundedSender;
 use futures_channel::oneshot;
@@ -30,6 +33,7 @@ use grpc_compio::codec::Streaming;
 use grpc_compio::server::Mailbox;
 use grpc_compio::server::SlotContext;
 use lru::LruCache;
+use ouroblob_proto::MAX_CHUNK;
 use ouroblob_proto::ReadRequest;
 use ouroblob_proto::ReadResponse;
 use ouroblob_proto::WriteAck;
@@ -53,6 +57,14 @@ const PIECE: usize = 1 << 20;
 /// How many chunks of a stream are written at the same time. The next ones wait at the
 /// client.
 const CHUNKS: usize = 8;
+/// How often a client hears that the node is still there while its chunk has no room.
+const SIGN_EVERY: Duration = Duration::from_secs(3);
+/// How many times it hears that, until it is told to come back later.
+const SIGNS: u32 = 10;
+/// After how long without a confirmed chunk the disk may hang.
+const HANGS: Duration = Duration::from_secs(10);
+/// How long a chunk that has room may take to come.
+const GO_FOR: Duration = Duration::from_secs(20);
 /// How many volumes may fail a chunk before its client is told.
 const ATTEMPTS: u32 = 2;
 /// How long to wait between two syncs of what was confirmed without one. The system alone
@@ -75,6 +87,7 @@ const OPEN_VOLUMES: NonZeroUsize = NonZeroUsize::new(64).expect("it isn't zero")
 pub(crate) struct DataSlot {
     reader: SlotReader,
     writer: Rc<SlotWriter>,
+    room: Rc<Room>,
     stop: RefCell<Option<oneshot::Sender<()>>>,
     /// Is done once the slot stops.
     stopped: Shared<oneshot::Receiver<()>>,
@@ -82,8 +95,14 @@ pub(crate) struct DataSlot {
 
 impl DataSlot {
     /// Starts what a slot does all the time. `sync` says whether all chunks are on disk before
-    /// they are confirmed, and not only those that ask for it.
-    pub(crate) fn new(slot: &SlotContext, node: UnboundedSender<VolumeRequest>, sync: bool) -> Self {
+    /// they are confirmed, and not only those that ask for it. The chunks that are not
+    /// confirmed have up to `max_waiting` bytes.
+    pub(crate) fn new(
+        slot: &SlotContext,
+        node: UnboundedSender<VolumeRequest>,
+        sync: bool,
+        max_waiting: u64,
+    ) -> Self {
         let (closer, volumes) = mpsc::unbounded();
         // Closes the volumes that get no more chunks, while the others go on
         let close = volumes.for_each_concurrent(None, async |volume: Volume| {
@@ -143,7 +162,14 @@ impl DataSlot {
         });
 
         let (stop, stopped) = oneshot::channel();
-        Self { reader: SlotReader::new(), writer, stop: RefCell::new(Some(stop)), stopped: stopped.shared() }
+        let room = Rc::new(Room {
+            limit: max_waiting,
+            used: Cell::default(),
+            queue: RefCell::default(),
+            confirmed: Cell::default(),
+        });
+        let (stop, stopped) = (RefCell::new(Some(stop)), stopped.shared());
+        Self { reader: SlotReader::new(), writer, room, stop, stopped }
     }
 }
 
@@ -200,27 +226,64 @@ impl Ouroblob for Service {
     ) -> Result<Response<Self::WriteStream>, Status> {
         let slot = self.slot.local();
         let writer = slot.writer.clone();
-        // They end with the stream, or with an error once the slot stops
+        // What is said about chunks before they come, next to the acks
         let (signs, others) = mpsc::unbounded();
-        let state = Some((request.into_inner(), slot.stopped.clone(), signs));
+        // They end with the stream, or with an error once the slot stops
+        let state = Some((request.into_inner(), slot.stopped.clone(), slot.room.clone(), signs));
         let chunks = stream::unfold(state, async |state| {
-            let (mut chunks, mut stopped, signs) = state?;
-            loop {
-                let chunk = match select(&mut stopped, chunks.next()).await {
-                    Either::Left(_) => return Some((Err(stopping()), None)),
-                    Either::Right((chunk, _)) => chunk?,
-                };
-                if chunk.as_ref().is_ok_and(|chunk| chunk.announced > 0) {
+            let (mut chunks, mut stopped, room, signs) = state?;
+            let next = async {
+                let mut place = None;
+                loop {
+                    let next = match place {
+                        None => chunks.next().await,
+                        // Others wait for the room that this one has
+                        Some(_) => match timeout(GO_FOR, chunks.next()).await {
+                            Ok(next) => next,
+                            Err(_) => return Some(Err(Status::aborted("the chunk has not come"))),
+                        },
+                    };
+                    let chunk = match next? {
+                        Ok(chunk) => chunk,
+                        Err(status) => return Some(Err(status)),
+                    };
+                    if chunk.announced == 0 {
+                        // Small ones come without a word, and always have room
+                        let place = place.unwrap_or_else(|| room.take(chunk.data.len() as u64));
+                        return Some(Ok((chunk, place)));
+                    }
+                    let mut turn = room.enter(chunk.announced.min(MAX_CHUNK as u64));
+                    let mut found = (&mut turn).now_or_never();
+                    for _ in 0..SIGNS {
+                        if found.is_some() {
+                            break;
+                        }
+                        // If the disk hangs, it says nothing, so that the client can give up
+                        if room.confirmed.get().is_some_and(|last| last.elapsed() < HANGS) {
+                            let _ = signs.unbounded_send(Ok(WriteAck::default()));
+                        }
+                        found = timeout(SIGN_EVERY, &mut turn).await.ok();
+                    }
+                    place = found.map(|place| place.expect("the slot is there"));
+                    if place.is_none() {
+                        return Some(Err(Status::aborted("the node has too much to do")));
+                    }
                     let _ = signs.unbounded_send(Ok(WriteAck { offset: None, go: true }));
-                    continue;
                 }
-                return Some((chunk, Some((chunks, stopped, signs))));
-            }
+            };
+            let next = match select(&mut stopped, pin!(next)).await {
+                Either::Left(_) => Some(Err(stopping())),
+                Either::Right((next, _)) => next,
+            }?;
+            let is_over = next.is_err();
+            Some((next, (!is_over).then_some((chunks, stopped, room, signs))))
         });
         let acks = chunks.map(move |chunk| {
             let writer = writer.clone();
             async move {
-                let Offset { shelf, volume, position } = writer.write(chunk?).await?;
+                let (chunk, place) = chunk?;
+                let Offset { shelf, volume, position } = writer.write(chunk).await?;
+                place.room.confirmed.set(Some(Instant::now()));
                 let offset = ouroblob_proto::Offset { shelf: shelf.get(), volume: volume.get(), position };
                 Ok(WriteAck { offset: Some(offset), go: false })
             }
@@ -244,6 +307,62 @@ impl Ouroblob for Service {
             (!piece.is_empty()).then(|| Ok(ReadResponse { crc32c: crc32c(&piece), data: piece }))
         });
         Ok(Response::new(stream::iter(pieces).boxed_local()))
+    }
+}
+
+/// The memory for chunks that aren't confirmed yet. Those that are announced get it in
+/// their order.
+#[derive(Debug)]
+struct Room {
+    limit: u64,
+    used: Cell<u64>,
+    queue: RefCell<VecDeque<(u64, oneshot::Sender<Place>)>>,
+    /// When a chunk was confirmed last.
+    confirmed: Cell<Option<Instant>>,
+}
+
+/// Room for a chunk, until this is dropped.
+#[derive(Debug)]
+struct Place {
+    room: Rc<Room>,
+    bytes: u64,
+}
+
+impl Room {
+    /// Takes so many bytes in any case.
+    fn take(self: &Rc<Self>, bytes: u64) -> Place {
+        self.used.update(|used| used + bytes);
+        Place { room: self.clone(), bytes }
+    }
+
+    /// Takes so many bytes once it is their turn, unless nobody waits for that any more.
+    fn enter(self: &Rc<Self>, bytes: u64) -> oneshot::Receiver<Place> {
+        let (sender, place) = oneshot::channel();
+        self.queue.borrow_mut().push_back((bytes, sender));
+        self.let_in();
+        place
+    }
+
+    fn let_in(self: &Rc<Self>) {
+        loop {
+            let next = {
+                let mut queue = self.queue.borrow_mut();
+                queue.retain(|(_, sender)| !sender.is_canceled());
+                let has_room = |(bytes, _): &mut (u64, _)| {
+                    self.used.get() == 0 || self.used.get() + *bytes <= self.limit
+                };
+                queue.pop_front_if(has_room)
+            };
+            let Some((bytes, sender)) = next else { return };
+            let _ = sender.send(self.take(bytes));
+        }
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.room.used.update(|used| used - self.bytes);
+        self.room.let_in();
     }
 }
 

@@ -133,7 +133,9 @@ async fn run(meta: MemoryMeta, disks: u32, sync: bool, state: Rc<RefCell<State>>
     let listen = ([0, 0, 0, 0], PORT).into();
     let slots = SLOTS.try_into().expect("isn't zero");
     let mut server =
-        Server::start(ServerOptions { listen, slots, internal_listen: None, sync }).await.expect("starts");
+        Server::start(ServerOptions { listen, slots, internal_listen: None, sync, max_waiting: 64 << 20 })
+            .await
+            .expect("starts");
     let (stop, stopped) = oneshot::channel();
     *state.borrow_mut() = State { session: Some(meta), ctl: Some(ctl.clone()), stop: Some(stop) };
     select(select(pin!(ctl.run()), pin!(server.run(&ctl))), stopped).await;
