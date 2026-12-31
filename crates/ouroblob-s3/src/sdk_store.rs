@@ -153,7 +153,12 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
         let parts = numbers_and_etags(parts);
         let condition = condition.map(sdk_condition);
         let upload = sdk_upload(upload)?;
-        Ok(self.upload_complete(&upload, &parts, etag, checksum, condition.as_ref()).await?.into())
+        match self.upload_complete(&upload, &parts, etag, checksum, condition.as_ref()).await {
+            Ok(object) => Ok(object.into()),
+            // The object was made, by this request or another one, and somebody has deleted it since
+            Err(Error::Gone) => Err(StoreError::NoUpload),
+            Err(error) => Err(error.into()),
+        }
     }
 
     async fn upload_abort(&self, upload: &Upload) -> Result<(), StoreError> {
