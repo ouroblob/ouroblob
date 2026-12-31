@@ -44,6 +44,7 @@ use crate::repair::Mended;
 use crate::spread::Misplaced;
 use crate::survey::KnownVolumes;
 use crate::survey::Survey;
+use crate::values::KeysChecked;
 use crate::view::ClusterView;
 use crate::view::Shelves;
 use crate::watched::Rates;
@@ -91,8 +92,9 @@ pub struct Compactor<C, M, N> {
     /// keys the last time, or nobody could tell.
     pub(crate) namespaces: RefCell<BTreeSet<Uuid>>,
     pub(crate) keys_failed: RefCell<HashMap<Uuid, Instant>>,
-    /// When none of them had lost any the last time.
-    pub(crate) keys_checked: Cell<Option<Instant>>,
+    /// What was found when all of them were asked the last time, and the slot for whoever does it.
+    pub(crate) keys_checked: RefCell<Option<KeysChecked>>,
+    pub(crate) keys_slot: Slots,
     /// The namespaces that chunks have data for, and when one of these was found the last time.
     pub(crate) namespaces_seen: RefCell<HashMap<Uuid, Instant>>,
     pub(crate) mended: RefCell<Option<Mended>>,
@@ -175,7 +177,8 @@ impl<C, M, N> Compactor<C, M, N> {
             guards_failed: Cell::default(),
             namespaces: RefCell::default(),
             keys_failed: RefCell::default(),
-            keys_checked: Cell::default(),
+            keys_checked: RefCell::default(),
+            keys_slot: Slots::new(1),
             namespaces_seen: RefCell::default(),
             shelves: Shelves::new(options.repair_after),
             mended: RefCell::default(),
