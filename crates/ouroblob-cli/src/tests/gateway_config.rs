@@ -139,3 +139,13 @@ fn test_no_error_has_a_part_of_a_secret() {
         }
     }
 }
+
+#[test]
+fn test_a_read_from_the_archive_takes_no_longer_than_a_client_waits() {
+    assert!(read(SMALLEST).expect("reads it").archive().is_none());
+    let archive = "[archive]\nendpoint = \"https://s3.example.com\"\nbucket = \"cold\"\naccess_key = \"a\"\nsecret_key = \"b\"";
+    let (options, prefix) =
+        read(&format!("{SMALLEST}{archive}")).expect("reads it").archive().expect("there is one");
+    assert_eq!((options.within, prefix.as_str()), (Duration::from_secs(12), "ouroblob/"));
+    assert!(options.patience <= Duration::from_secs(4), "{:?}", options.patience);
+}
