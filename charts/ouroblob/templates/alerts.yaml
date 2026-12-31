@@ -37,7 +37,7 @@ spec:
           for: 1h
           labels: {severity: critical}
           annotations:
-            summary: {{ `The certificate of {{ $labels.pod }} for {{ if eq $labels.certificate "s3" }}clients{{ else }}the other parts of the cluster{{ end }} ends in {{ $value | humanizeDuration }}, and nobody can connect to it then: put a new one into its secret.` | quote }}
+            summary: {{ `The certificate of {{ $labels.pod }} for {{ if eq $labels.certificate "s3" }}clients{{ else if eq $labels.certificate "oxia" }}Oxia{{ else }}the other parts of the cluster{{ end }} ends in {{ $value | humanizeDuration }}, and nothing works between them then: put a new one into its secret{{ if eq $labels.certificate "oxia" }}, and restart the pod{{ end }}.` | quote }}
             runbook_url: {{ $skill }}
         {{- if not (or .Values.oxia.address .Values.oxia.emptyDir) }}
         - alert: OuroblobOxiaDiskNearlyFull

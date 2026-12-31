@@ -20,6 +20,7 @@ use crate::follow::follow;
 use crate::gateway_config::GatewayConfig;
 use crate::logs;
 use crate::metrics::Shown;
+use crate::metrics::certificate_for_oxia;
 use crate::metrics::certificates;
 use crate::stop::Hangups;
 use crate::stop::stop_signal;
@@ -66,13 +67,17 @@ async fn run_gateway(path: &Path, config: GatewayConfig, shown: &Shown) -> Resul
     };
     let Some(server) = unless_stopped(stop.as_mut(), start).await? else { return Ok(()) };
     let server = Rc::new(server);
-    let own = |trust: &Trust, server: &Server| [("cluster", trust.validity()), ("s3", server.validity())];
+    let for_oxia = certificate_for_oxia(&oxia);
+    let own = move |trust: &Trust, server: &Server| {
+        [("cluster", trust.validity()), ("s3", server.validity()), for_oxia.clone()]
+    };
+    let own_of_page = own.clone();
     let (of_trust, of_server) = (trust.clone(), Rc::downgrade(&server));
     let write = move |page: &mut Page| {
         ouroblob_s3::metrics(page);
         shared.metrics(page);
         if let Some(server) = of_server.upgrade() {
-            certificates(page, &own(&of_trust, &server));
+            certificates(page, &own_of_page(&of_trust, &server));
         }
     };
     shown.set(write, || Ok(()));
