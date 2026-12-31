@@ -113,6 +113,8 @@ jobs:
         include:
           - name: consistency
             run: just consistency 3600
+          - name: values-consistency
+            run: just values-consistency 3600
           - name: aws-test
             run: just aws-test
           - name: random
