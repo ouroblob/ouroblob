@@ -3,10 +3,12 @@
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use futures_util::TryStreamExt;
 use ouroblob_catalog::ChunkOwner;
 use ouroblob_catalog::Piece;
 use ouroblob_catalog::PieceRecord;
 use ouroblob_catalog::Pieces;
+use ouroblob_catalog::piece_index;
 use ouroblob_meta::BUCKET_REPLICAS;
 use ouroblob_meta::KeyPlace;
 use ouroblob_meta::KeyPut;
@@ -128,6 +130,52 @@ impl Inner {
                     now.created_ms == before.created_ms && now.modifications == before.modifications + 1
                 });
                 return Ok(KeyWrite::Changed { was_ours: was_repeated && !is_next, found });
+            }
+        }
+        Err(match failure {
+            Some(failure) => Error::Unknown(failure),
+            None => objects::Error::TooSlow.into(),
+        })
+    }
+
+    /// Writes a key that gets numbers. Oxia takes no condition for that, so if no answer comes, it
+    /// looks for the key by its piece. If there is none, it writes it again if it `can_be_twice`.
+    /// The data is there since `started`.
+    pub(crate) async fn numbered_write(
+        &self,
+        put: &KeyPut,
+        piece: Uuid,
+        started: Stopwatch,
+        can_be_twice: bool,
+    ) -> Result<PutResult> {
+        let (index, start) = piece_index(piece);
+        let (place, end) =
+            (KeyPlace { partition: put.partition.clone(), index: Some(index) }, format!("{start}~"));
+        let mut failure = None;
+        for _ in 0..if can_be_twice { TRIES } else { 1 } {
+            if started.elapsed() >= MAX_WRITE_TIME {
+                break;
+            }
+            let asked = Stopwatch::start();
+            let done = match self.keys.put(put.clone()).await {
+                Ok(Some((key, version))) if failure.is_none() && asked.elapsed() < REPEATED_AFTER => {
+                    return Ok(PutResult { key, version: version.into() });
+                }
+                Ok(done) => done,
+                Err(error) => {
+                    failure = Some(error.to_string());
+                    None
+                }
+            };
+            let look = async { self.keys.scan(&start, &end, &place).await?.try_collect::<Vec<_>>().await };
+            let found = look.await.map_err(|error| Error::Unknown(error.to_string()))?;
+            // Readers take the first one for the only one
+            if let Some(first) = found.into_iter().min_by(|a, b| a.key.cmp(&b.key)) {
+                return Ok(PutResult { key: first.key, version: first.version.into() });
+            }
+            // Somebody has replaced or deleted it already
+            if let Some((key, version)) = done {
+                return Ok(PutResult { key, version: version.into() });
             }
         }
         Err(match failure {

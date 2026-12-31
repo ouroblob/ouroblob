@@ -24,6 +24,7 @@ mod object_writer;
 #[doc(hidden)]
 pub mod objects;
 mod ouroblob;
+#[allow(dead_code, reason = "for the journal that is still to come")]
 mod put;
 #[allow(dead_code, reason = "for the client that is still to come")]
 mod record;
@@ -45,6 +46,7 @@ pub use list::Walk;
 pub use ouroblob::Ouroblob;
 pub use put::Always;
 pub use put::If;
+pub use put::Numbered;
 pub use put::Put;
 pub use record::Attributes;
 pub use record::GetResult;

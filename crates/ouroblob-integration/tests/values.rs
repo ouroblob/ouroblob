@@ -69,3 +69,22 @@ async fn test_a_key_is_put_and_deleted_only_on_its_condition() {
     ouroblob.delete_range("", "").await.expect("works");
     assert!(ouroblob.get("b").await.expect("works").is_none());
 }
+
+#[compio_sim::test]
+async fn test_keys_with_numbers_and_indexes_are_found() {
+    let scene = ObjectScene::start(3, 3).await;
+    let ouroblob = open(&scene).await;
+    for (name, step) in [("tom", 1), ("kim", 5)] {
+        let put = ouroblob.put("cat", name).sequence("cats", [step]).index("name", name);
+        put.await.expect("works");
+    }
+    let last = ouroblob.head("cat-~").before().partition("cats").await.expect("works");
+    assert_eq!(last.expect("it is there").key, "cat-00000000000000000006");
+    let found = ouroblob.get("kim").by_index("name").await.expect("works").expect("it is there");
+    assert_eq!(found.record.index_key.as_deref(), Some("kim"));
+    assert_eq!(found.value.bytes().await.expect("works"), Bytes::from_static(b"kim"));
+    let none = ouroblob.put("cat", "").sequence("cats", []).await;
+    assert!(matches!(none, Err(Error::Invalid(_))));
+    let ours = ouroblob.head("a").by_index("__ouroblob-pieces").await;
+    assert!(matches!(ours, Err(Error::Invalid(_))));
+}

@@ -40,6 +40,9 @@ pub struct Always(Infallible);
 /// A [`Put`] with a condition.
 #[derive(Debug)]
 pub struct If(Infallible);
+/// A [`Put`] whose key gets numbers.
+#[derive(Debug)]
+pub struct Numbered(Infallible);
 
 #[derive(Debug)]
 struct Request {
@@ -49,7 +52,9 @@ struct Request {
     attributes: Attributes,
     indexes: Vec<(String, String)>,
     partition: Option<String>,
-    steps: Vec<u64>,
+    steps: Option<Vec<u64>>,
+    /// Whether to write a key with numbers again if no answer comes.
+    can_be_twice: bool,
     is_ephemeral: bool,
     expected: Expected,
 }
@@ -63,7 +68,8 @@ impl Put {
             attributes: Attributes::new(),
             indexes: Vec::new(),
             partition: None,
-            steps: Vec::new(),
+            steps: None,
+            can_be_twice: false,
             is_ephemeral: false,
             expected: Expected::Any,
         };
@@ -88,6 +94,22 @@ impl Put {
         self.0.expected = Expected::Absent;
         Put(self.0, PhantomData)
     }
+
+    /// Adds a number to the key for each step, such as `log-00000000000000000007` for one. Each is
+    /// as much higher than in the last key of this kind as its step says, and the first step isn't
+    /// 0. The keys keep to the partition: see [`partition`](Self::partition).
+    ///
+    /// If the answer is lost, and the key can't be found, it may still be written later. Whoever
+    /// puts the value again after [`Error::Unknown`] can have it twice.
+    pub fn sequence(
+        mut self,
+        partition: impl Into<String>,
+        steps: impl IntoIterator<Item = u64>,
+    ) -> Put<Numbered> {
+        self.0.partition = Some(partition.into());
+        self.0.steps = Some(steps.into_iter().collect());
+        Put(self.0, PhantomData)
+    }
 }
 
 impl Put<If> {
@@ -95,6 +117,15 @@ impl Put<If> {
     /// deletes it has to name the partition, too.
     pub fn partition(mut self, partition: impl Into<String>) -> Self {
         self.0.partition = Some(partition.into());
+        self
+    }
+}
+
+impl Put<Numbered> {
+    /// Writes the key again if no answer comes, although it can be there twice then, with the same
+    /// piece. It returns the first of the two.
+    pub(crate) fn or_twice(mut self) -> Self {
+        self.0.can_be_twice = true;
         self
     }
 }
@@ -131,12 +162,25 @@ impl<C> IntoFuture for Put<C> {
 
 impl Request {
     async fn run(self) -> Result<PutResult> {
-        let Self { ouroblob, key, value, attributes, mut indexes, partition, steps, is_ephemeral, expected } =
-            self;
+        let Self {
+            ouroblob,
+            key,
+            value,
+            attributes,
+            mut indexes,
+            partition,
+            steps,
+            is_ephemeral,
+            expected,
+            can_be_twice,
+        } = self;
         let inner = &*ouroblob.0;
         check_key(&key)?;
         indexes.iter().try_for_each(|(name, _)| check_index(name))?;
-        let (id, is_numbered) = (Uuid::new_v4(), !steps.is_empty());
+        if steps.as_ref().is_some_and(|steps| steps.first().is_none_or(|first| *first == 0)) {
+            return Err(Error::Invalid("a sequence needs a first step that isn't 0".to_owned()));
+        }
+        let (id, is_numbered) = (Uuid::new_v4(), steps.is_some());
         if is_numbered {
             indexes.push(piece_index(id));
         }
@@ -165,14 +209,17 @@ impl Request {
         let NewPiece { piece, started, late_owner, late } = piece;
         let record = ValueRecord { attributes, pieces: vec![piece], indexes: indexes.clone() };
         let value = record.encode(&[]).into();
+        let steps = steps.unwrap_or_default();
         let mut put = KeyPut { key: key.clone(), value, expected, partition, steps, indexes, is_ephemeral };
         let has_piece = |found: &KeyRecord| {
             ValueRecord::decode(&found.key, &found.value).is_ok_and(|found| found.has(id))
         };
         let result = loop {
+            if is_numbered {
+                break inner.numbered_write(&put, id, started, can_be_twice).await?;
+            }
             let version = before.as_ref().map(|before| &before.version);
             put.expected = match version {
-                _ if is_numbered => Expected::Any,
                 Some(version) => Expected::Version(version.id),
                 None => Expected::Absent,
             };
