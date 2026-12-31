@@ -65,7 +65,7 @@ impl Cluster {
 }
 
 /// The part of a config about the only namespace of a standalone Oxia.
-fn oxia() -> String {
+pub fn oxia() -> String {
     format!("[oxia]\naddress = \"{}\"\nnamespace = \"default\"\n", ouroblob_test_oxia::address())
 }
 

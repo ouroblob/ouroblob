@@ -19,6 +19,7 @@ pub use day::DayNumbers;
 pub use day::DayOptions;
 pub use more_scenarios::checksums;
 pub use more_scenarios::many_files;
+pub use more_scenarios::tags_and_cors;
 pub use more_scenarios::uploads;
 pub use scenarios::files;
 pub use scenarios::presigned_urls;

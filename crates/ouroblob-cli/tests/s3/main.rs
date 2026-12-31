@@ -3,8 +3,11 @@
 
 #![allow(clippy::disallowed_methods, reason = "a test may block its thread")]
 
+#[path = "../program/aging.rs"]
+mod aging;
 mod archive;
 mod cluster;
+mod expiry;
 #[path = "../program/process.rs"]
 #[allow(dead_code, reason = "the tests of the program use the rest")]
 mod process;
@@ -32,6 +35,7 @@ fn test_most_scenarios() {
             ouroblob_test_s3::presigned_urls,
             ouroblob_test_s3::checksums,
             ouroblob_test_s3::uploads,
+            ouroblob_test_s3::tags_and_cors,
         ],
     );
 }
@@ -47,6 +51,7 @@ fn test_all_scenarios() {
             ouroblob_test_s3::presigned_urls,
             ouroblob_test_s3::checksums,
             ouroblob_test_s3::uploads,
+            ouroblob_test_s3::tags_and_cors,
             ouroblob_test_s3::many_files,
         ],
     );
