@@ -136,3 +136,36 @@ fn test_a_chunk_has_its_turn_after_those_before_it() {
     assert!(!turns.is_waiting(end, ACK_TIMEOUT), "others are confirmed, but it was forgotten");
     assert!(!turns.is_waiting(turns.take(), Duration::ZERO));
 }
+
+#[test]
+fn test_room_for_a_chunk_counts_only_if_the_node_has_confirmed_one() {
+    const LONG: Duration = Duration::from_secs(10);
+    let turns = Turns::default();
+    let wait = || turns.idle.set(Instant::now().checked_sub(LONG));
+    // It is slow: its first chunk had to wait for room, which counts, but only once
+    turns.take();
+    wait();
+    turns.go();
+    assert!(!turns.is_idle(LONG));
+    wait();
+    turns.go();
+    assert!(turns.is_idle(LONG));
+    // After each that it confirms, it does again
+    turns.take();
+    turns.confirm();
+    assert!(!turns.is_idle(LONG));
+    wait();
+    turns.go();
+    assert!(!turns.is_idle(LONG));
+    // Its disk begins to hang right after it has confirmed one
+    turns.take();
+    turns.confirm();
+    wait();
+    turns.give_up_on_node();
+    turns.go();
+    turns.give_up(1);
+    turns.take();
+    assert!(turns.is_idle(LONG));
+    turns.confirm();
+    assert!(!turns.is_idle(LONG));
+}
