@@ -360,6 +360,43 @@ async fn test_nothing_is_freed_while_keys_may_be_lost() {
     users.check(3).await;
 }
 
+/// The same, but they are only away for a moment in each round.
+#[compio_sim::test]
+async fn test_a_look_does_not_count_during_which_keys_were_away() {
+    let (users, compactor) = old_values(4, 1).await;
+    rounds(&compactor, 60).await;
+    let node = &users.scene.nodes()[0];
+    // Nothing can leave it, as there are too few others for another copy
+    users.scene.nodes()[1].lose();
+    node.change_state(ShelfState::Draining).await;
+    sleep(120 * SECOND).await;
+    let found = users.get("key0").await.expect("it is there");
+    let partition = owner_of("key0", HOME).partition;
+    for round in 0..60 {
+        let back = async {
+            users.scene.store.set_namespace_whole(HOME, false);
+            let deleted = users.keys.delete("key0", Expected::Any, partition).await;
+            deleted.expect("the store works");
+            sleep(Duration::from_millis(below(500))).await;
+            let (key, value) = ("key0".to_owned(), found.value.clone());
+            let put = KeyPut { key, value, partition: partition.map(str::to_owned), ..KeyPut::default() };
+            users.keys.put(put).await.expect("the store works").expect("without a condition");
+            users.scene.store.set_namespace_whole(HOME, true);
+        };
+        join(back, async { compactor.round().await.expect("works") }).await;
+        assert_eq!(node.state().await, ShelfState::Draining, "{round}");
+        sleep(3 * SECOND).await;
+    }
+    let chunks = users.chunks("key0").await;
+    for chunk in chunks {
+        for offset in chunk.offsets.iter().filter(|offset| offset.shelf != users.scene.nodes()[1].shelf_id())
+        {
+            let read = Nodes::chunk_read(&users.scene.client.nodes, *offset, chunk.crc32c).await;
+            assert_eq!(read.expect("the copy is there").len() as u64, chunk.length);
+        }
+    }
+}
+
 #[compio_sim::test]
 async fn test_a_bad_copy_of_a_value_is_found_by_the_comparison() {
     let users = Users::new(5).await;
