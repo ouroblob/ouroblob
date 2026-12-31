@@ -5,17 +5,18 @@
 use std::collections::BTreeMap;
 
 use futures_util::future::join_all;
+use ouroblob_meta::GUARDS;
 use ouroblob_meta::Meta;
 use ouroblob_meta::RecordVersion;
 use ouroblob_meta::Records;
 use ouroblob_meta::read_record;
+use ouroblob_meta::shelf_sequence_keep;
 use prost::Message;
 
 use crate::Error;
 use crate::RecordCatalog;
 use crate::key;
 
-const GUARDS: &str = "guard:";
 /// How many there are. With 64 shards of the same size, the chance that one has none is less than
 /// 1 in 100,000.
 const COUNT: usize = 1024;
@@ -38,8 +39,8 @@ type Found = BTreeMap<String, (RecordVersion, bool)>;
 #[allow(async_fn_in_trait, reason = "it is used on one thread, so its futures need no Send")]
 pub trait Guards {
     /// Fails if the store has lost records. Whoever deletes something because nothing refers to it
-    /// has to ask after looking for that, and right before deleting it. The first time, this writes
-    /// the guards.
+    /// has to ask before looking for that, as the records may come back meanwhile, and again right
+    /// before deleting it. The first time, this writes the guards.
     ///
     /// # Errors
     ///
@@ -105,7 +106,12 @@ impl<S: Meta + Records> Guards for RecordCatalog<S> {
                 return Ok(());
             }
             // In two rounds: if this stops in the first one, nobody takes the others for lost
-            self.guards_write(&found, found.len() == COUNT).await?;
+            let are_all_there = found.len() == COUNT;
+            if are_all_there {
+                // Whoever finds one that is confirmed takes it for lost if it isn't there
+                shelf_sequence_keep(&self.store).await?;
+            }
+            self.guards_write(&found, are_all_there).await?;
         }
         Err(Error::Busy)
     }
@@ -118,6 +124,7 @@ impl<S: Meta + Records> Guards for RecordCatalog<S> {
         let found = self.guards_find().await?;
         let lost = lost(&found);
         if lost > 0 {
+            shelf_sequence_keep(&self.store).await?;
             self.guards_write(&found, true).await?;
         }
         Ok(lost)

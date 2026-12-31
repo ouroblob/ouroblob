@@ -64,7 +64,11 @@ async fn end(store: &MemoryStore, catalog: &MemoryCatalog) {
     retry(store, async || catalog.bucket_delete("abc").await).await.expect("works at last");
     let left = records.record_scan("", "\u{ff}", usize::MAX).await.expect("works");
     let left: Vec<_> = left.into_iter().map(|record| record.key).collect();
-    assert!(left.iter().all(|key| key.starts_with("config:") || key.starts_with("guard:")), "{left:?}");
+    assert!(
+        left.iter()
+            .all(|key| key.starts_with("config:") || key.starts_with("guard:") || key == "shelf:sequence"),
+        "{left:?}"
+    );
 }
 
 /// Goes through a whole life with each write failing in turn.

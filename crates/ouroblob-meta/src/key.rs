@@ -8,6 +8,11 @@ use ouroblob_types::Uuid;
 /// Holds the last shelf id that was given out.
 pub(crate) const SHELF_SEQUENCE: &str = "shelf:sequence";
 
+/// The keys of the guards start with it, and no others. Some of them are missing once the store has
+/// lost records. The value of one is empty until all are there.
+pub const GUARDS: &str = "guard:";
+pub(crate) const GUARDS_END: &str = "guard;";
+
 /// Holds a registered shelf.
 pub(crate) fn shelf(uuid: Uuid) -> String {
     format!("shelf:{uuid}")

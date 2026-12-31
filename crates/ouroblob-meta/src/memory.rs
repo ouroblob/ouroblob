@@ -66,6 +66,8 @@ struct State {
     sessions: u64,
     /// How many writes there were.
     writes: i64,
+    /// Each put of [`Records`] that isn't done yet has one more of it.
+    on_the_way: Arc<()>,
     away: bool,
     /// The sessions that can't reach the store.
     away_sessions: HashSet<u64>,
@@ -158,6 +160,11 @@ impl MemoryStore {
         self.lock().away = away;
     }
 
+    /// Whether somebody has sent a put of [`Records`] that isn't done yet.
+    pub fn is_writing(&self) -> bool {
+        Arc::strong_count(&self.lock().on_the_way) > 1
+    }
+
     /// Makes a write of [`Records`] go wrong, after so many that go well.
     pub fn fail_write(&self, after: usize, fault: WriteFault) {
         self.lock().fault = Some((after, fault));
@@ -182,6 +189,15 @@ impl MemoryStore {
             hasher.finish() % shards
         };
         self.lock().records.retain(|other, record| record.session.is_some() || shard(other) != shard(key));
+    }
+
+    /// Has again what it had then and hasn't any more, as after [`Self::lose_shard`] when the shard
+    /// is brought back.
+    pub fn put_back(&self, snapshot: &StoreSnapshot) {
+        let mut state = self.lock();
+        for (key, record) in &snapshot.records {
+            state.records.entry(key.clone()).or_insert_with(|| record.clone());
+        }
     }
 
     /// Returns what it has now, as a copy of the disk of a real store.
@@ -360,6 +376,15 @@ impl Meta for MemoryMeta {
         let key = key::shelf(shelf.uuid);
         if let Some(value) = state.value(&key) {
             return encoding::decode_shelf(&key, shelf.uuid, value);
+        }
+        let has = |start: &str, end: &str| {
+            let mut records = state.records.range(start.to_owned()..end.to_owned());
+            records.any(|(_, record)| !record.value.is_empty())
+        };
+        if state.value(key::SHELF_SEQUENCE).is_none()
+            && (has(key::SHELVES, key::SHELVES_END) || has(key::GUARDS, key::GUARDS_END))
+        {
+            return Err(Error::SequenceLost);
         }
         let id = encoding::next_shelf_id(key::SHELF_SEQUENCE, state.value(key::SHELF_SEQUENCE))?;
         state.put(key::SHELF_SEQUENCE.to_owned(), encoding::encode_sequence(id), None);
@@ -571,7 +596,9 @@ impl Records for MemoryMeta {
         expected: Option<RecordVersion>,
     ) -> Result<Option<RecordVersion>, Error> {
         let write = self.memory.as_ref().map(|memory| memory.cache.begin(key, false));
+        let on_the_way = self.store.lock().on_the_way.clone();
         wait_a_turn().await;
+        drop(on_the_way);
         self.check()?;
         let written = Bytes::from(value.clone());
         let version = {

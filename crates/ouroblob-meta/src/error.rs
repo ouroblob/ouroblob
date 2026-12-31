@@ -64,6 +64,9 @@ pub enum Error {
         /// The highest one that this version knows.
         known: u32,
     },
+    /// The store has lost the last number that a shelf got. Another disk may have the next one.
+    #[error("Oxia has lost records, so no new disk can get a number: see skills/backup")]
+    SequenceLost,
     /// The store of the cluster state can't be reached, or doesn't answer. It may
     /// work later.
     #[error("the meta store can't be reached: {0}")]
