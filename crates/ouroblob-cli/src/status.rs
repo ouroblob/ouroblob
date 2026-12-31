@@ -129,6 +129,8 @@ struct GroupsStatus {
     unreadable: usize,
     /// Those that would be unreadable without one of the zones.
     unsafe_without_a_zone: usize,
+    /// Whether old data goes into no more groups, since a lost zone would destroy them.
+    held_back: bool,
 }
 
 /// Finds out how a cluster is, and returns it as a text, or as JSON.
@@ -275,6 +277,7 @@ async fn look(
         problems.push(format!("the loss of one zone would make {count} groups unreadable"));
     }
 
+    counts.held_back = found.is_some_and(|found| found.keeps_copies);
     let copies =
         found.map(|CompactorStats { checked_ms, chunks_short, chunks_failed, records_unread, .. }| Copies {
             checked_ms,
@@ -407,6 +410,11 @@ impl Status {
         if let Some(left) = self.archive_frees_from_ms.and_then(|from| from.checked_sub(now_ms)) {
             let left = ago(Duration::from_millis(left));
             tell(&format!("Archive: nothing there is deleted for {left}, as the compactor has just started"));
+        }
+        if self.groups.held_back {
+            tell(
+                "Old data stays as copies, which take more space than groups: with these zones, a lost one would destroy a group. See `zone_safe_groups` of the compactor",
+            );
         }
         if self.problems.is_empty() {
             tell("No problems found");

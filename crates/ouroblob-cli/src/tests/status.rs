@@ -126,7 +126,7 @@ async fn test_what_is_wrong_is_a_problem() {
         chunks_short: 3,
         chunks_failed: 2,
         records_unread: 1,
-        keeps_copies: false,
+        keeps_copies: true,
     };
     first.compactor_report(stats).await.expect("works");
     let found = ShelfCheck { damaged: 1, other: 2, missing: 3, mended: 2, ..ShelfCheck::default() };
@@ -138,7 +138,8 @@ async fn test_what_is_wrong_is_a_problem() {
     let states: Vec<_> = status.shelves.iter().map(|shelf| shelf.state).collect();
     assert_eq!(states, ["failing", "online", "away", "full"]);
     assert_eq!((status.shelves[2].node, status.shelves[2].free_bytes), (None, None));
-    let groups = GroupsStatus { total: 2, degraded: 2, unreadable: 0, unsafe_without_a_zone: 1 };
+    let groups =
+        GroupsStatus { total: 2, degraded: 2, unreadable: 0, unsafe_without_a_zone: 1, held_back: true };
     assert_eq!(status.groups, groups);
     for expected in [
         "node 1 doesn't answer at 127.0.0.1:1 from here",
@@ -158,6 +159,7 @@ async fn test_what_is_wrong_is_a_problem() {
     }
     assert_eq!(status.problems.len(), 11, "{:#?}", status.problems);
     assert!(status.text(NOW).contains("Copies of chunks: 5 had too few, 7h 0m ago\n"));
+    assert!(status.text(NOW).contains("Old data stays as copies"));
 
     // Another one that is away is too much
     fourth.close().await.expect("closes");

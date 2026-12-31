@@ -37,6 +37,9 @@ pub(crate) struct CompactorConfig {
     /// Volumes of which less is used than this part, from 0 to 1, are emptied.
     #[serde(default = "max_used")]
     max_used: f64,
+    /// Whether old data stays as copies where a lost zone would destroy its group.
+    #[serde(default = "zone_safe_groups")]
+    zone_safe_groups: bool,
     /// How many MiB it reads from each node in a second, and writes to it.
     #[serde(default = "max_rate")]
     max_rate: NonZeroU32,
@@ -79,6 +82,10 @@ fn delete_delay() -> Duration {
 
 fn max_used() -> f64 {
     CompactorOptions::default().max_used
+}
+
+fn zone_safe_groups() -> bool {
+    CompactorOptions::default().zone_safe_groups
 }
 
 fn max_rate() -> NonZeroU32 {
@@ -164,6 +171,7 @@ impl CompactorConfig {
             min_age: self.min_age,
             delete_delay: self.delete_delay,
             max_used: self.max_used,
+            zone_safe_groups: self.zone_safe_groups,
             max_rate: u64::from(self.max_rate.get()) << 20,
             repair_rate: u64::from(self.repair_rate.get()) << 20,
             max_memory: u64::from(self.max_memory.get()) << 20,
