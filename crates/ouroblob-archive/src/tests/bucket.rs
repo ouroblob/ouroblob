@@ -180,7 +180,7 @@ async fn test_wrong_options() {
     let options = BucketOptions::new("http://localhost", "bucket", "key", "hidden");
     assert!(!format!("{options:?}").contains("hidden"));
     // A key that no header can have
-    let (_server, bucket) = start_with(|options| options.access_key = "a\nb".to_owned()).await;
+    let (_server, bucket) = start_with(|options| options.key = SharedKey::new("a\nb", "secret")).await;
     assert!(matches!(bucket.length("a").await, Err(Error::Options(_))));
 }
 

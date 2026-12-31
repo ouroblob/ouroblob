@@ -9,6 +9,8 @@ use std::pin::Pin;
 use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::PoisonError;
+use std::sync::RwLock;
 use std::time::Duration;
 use std::time::Instant;
 use std::time::SystemTime;
@@ -86,10 +88,8 @@ pub struct BucketOptions {
     /// Whether the bucket is in the name of the host, as in `bucket.s3.example.com`, and
     /// not in the path.
     pub bucket_in_host: bool,
-    /// The public name of the key.
-    pub access_key: String,
-    /// The secret of the key.
-    pub secret_key: String,
+    /// The key that requests are signed with.
+    pub key: SharedKey,
     /// Who signs the certificate of the server, as in a PEM file. If not given, those that
     /// the system trusts.
     pub ca: Option<Vec<u8>>,
@@ -118,8 +118,7 @@ impl BucketOptions {
             region: "us-east-1".to_owned(),
             bucket: bucket.into(),
             bucket_in_host: false,
-            access_key: access_key.into(),
-            secret_key: secret_key.into(),
+            key: SharedKey::new(access_key, secret_key),
             ca: None,
             connections: 16,
             patience: Duration::from_secs(20),
@@ -135,8 +134,43 @@ impl fmt::Debug for BucketOptions {
         f.debug_struct("BucketOptions")
             .field("endpoint", &self.endpoint)
             .field("bucket", &self.bucket)
-            .field("access_key", &self.access_key)
+            .field("key", &self.key)
             .finish_non_exhaustive()
+    }
+}
+
+/// A key that can change while it is used. Clones are the same one, also in other threads.
+#[derive(Clone)]
+pub struct SharedKey(Arc<RwLock<(String, String)>>);
+
+impl SharedKey {
+    /// Makes one with a public name and a secret.
+    pub fn new(access_key: impl Into<String>, secret_key: impl Into<String>) -> Self {
+        Self(Arc::new(RwLock::new((access_key.into(), secret_key.into()))))
+    }
+
+    /// Signs all requests with another key from now on.
+    pub fn set(&self, access_key: impl Into<String>, secret_key: impl Into<String>) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = (access_key.into(), secret_key.into());
+    }
+
+    fn get(&self) -> (String, String) {
+        self.0.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+impl PartialEq for SharedKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.get() == other.get()
+    }
+}
+
+impl Eq for SharedKey {}
+
+/// Without the secret.
+impl fmt::Debug for SharedKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SharedKey").field(&self.get().0).finish()
     }
 }
 
@@ -412,10 +446,10 @@ impl Bucket {
             signed.insert(1, "range");
         }
         let hash = hash_request(&call.method, &path, &query, &headers, &signed, content);
-        let signature = Signer::new(&options.secret_key, &time, &options.region).sign(ALGORITHM, &hash);
+        let (access_key, secret_key) = options.key.get();
+        let signature = Signer::new(&secret_key, &time, &options.region).sign(ALGORITHM, &hash);
         let mut authorization = value(&format!(
-            "{ALGORITHM} Credential={}/{}/{}/s3/aws4_request,SignedHeaders={},Signature={signature}",
-            options.access_key,
+            "{ALGORITHM} Credential={access_key}/{}/{}/s3/aws4_request,SignedHeaders={},Signature={signature}",
             &time[..8],
             options.region,
             signed.join(";"),

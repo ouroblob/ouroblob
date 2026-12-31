@@ -12,6 +12,7 @@ use bytes::Bytes;
 use ouroblob_archive::Bucket;
 use ouroblob_archive::BucketOptions;
 use ouroblob_archive::Error;
+use ouroblob_archive::SharedKey;
 use ouroblob_test_s3::ACCESS_KEY;
 use ouroblob_test_s3::SECRET_KEY;
 use rcgen::CertifiedKey;
@@ -142,10 +143,14 @@ async fn check(options: BucketOptions) {
     }
     assert_eq!(names("v/", "").await, []);
 
-    let wrong = BucketOptions { secret_key: "wrong".to_owned(), ..options };
+    let key = SharedKey::new(ACCESS_KEY, "wrong");
+    let wrong = BucketOptions { key: key.clone(), ..options };
     let wrong = Bucket::new(wrong).await.expect("nobody knows it yet");
     let error = wrong.write("a", Bytes::new()).await.expect_err("the key is wrong");
     assert!(matches!(&error, Error::Refused { status: 403, .. }), "{error}");
+    // Until it gets the right one
+    key.set(ACCESS_KEY, SECRET_KEY);
+    wrong.write("a", Bytes::new()).await.expect("the key is right now");
 }
 
 #[compio::test]

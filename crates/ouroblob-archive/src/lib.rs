@@ -12,6 +12,7 @@ mod upload;
 pub use archive::Archive;
 pub use bucket::Bucket;
 pub use bucket::BucketOptions;
+pub use bucket::SharedKey;
 pub use error::Error;
 pub use list::ListedObject;
 pub use list::ListedUpload;
