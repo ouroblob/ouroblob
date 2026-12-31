@@ -100,7 +100,7 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning, disk: ssd}
             exp_annotations:
-              summary: "Only 10% of all ssd disks is free: add disks or nodes, or delete objects, whose space is free about a day later."
+              summary: "Only 10% of all ssd disks is free: add disks or nodes, or delete objects, whose space is free one or two days later."
               runbook_url: https://github.com/ouroblob/ouroblob/blob/main/skills/metrics/SKILL.md#alerts
     promql_expr_test:
       - {eval_time: 155m, expr: 'ALERTS{alertname="OuroblobDataUnreadable",alertstate="firing"}', exp_samples: [{labels: 'ALERTS{alertname="OuroblobDataUnreadable",alertstate="firing",severity="critical"}', value: 1}]}

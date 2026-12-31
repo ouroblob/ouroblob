@@ -29,7 +29,7 @@ spec:
           for: 1h
           labels: {severity: warning}
           annotations:
-            summary: {{ `Only {{ $value | humanizePercentage }} of all {{ $labels.disk }} disks is free: add disks or nodes, or delete objects, whose space is free about a day later.` | quote }}
+            summary: {{ `Only {{ $value | humanizePercentage }} of all {{ $labels.disk }} disks is free: add disks or nodes, or delete objects, whose space is free one or two days later.` | quote }}
             runbook_url: {{ $skill }}
         {{- if .Values.compactor.enabled }}
         # The rest is what the compactor finds out. It looks at everything about once an hour,
