@@ -20,6 +20,7 @@ use compio::runtime::JoinHandle;
 use compio::runtime::ResumeUnwind;
 use compio::runtime::Runtime;
 use ouroblob_types::Offset;
+use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
 
@@ -236,24 +237,21 @@ impl RawVolume {
 #[derive(Debug)]
 pub struct DataWriter {
     pieces: PieceWriter,
-    place: ChunkPlace,
-    batch_start: u64,
-    chunks: u64,
+    builder: VolumeBuilder,
 }
 
 impl DataWriter {
     pub(crate) async fn create(shelf: Shelf, lock: Arc<Lock>) -> Result<Self, Error> {
         let mut pieces = PieceWriter::create(shelf, lock).await?;
-        let (shelf, id, created_ms) = (pieces.shelf.info().uuid, pieces.id, now_ms());
-        pieces.append(&[&VolumeHeader { shelf, id, created_ms }.encode()]).await?;
-        let place =
-            ChunkPlace { first_of_batch: true, shelf, volume: id, position: 0, written_ms: created_ms };
-        Ok(Self { batch_start: pieces.len(), pieces, place, chunks: 0 })
+        let info = pieces.shelf.info();
+        let (builder, header) = VolumeBuilder::new(info.id, info.uuid, pieces.id);
+        pieces.append(&[&header]).await?;
+        Ok(Self { pieces, builder })
     }
 
     /// Returns the id that the volume will have.
     pub fn id(&self) -> VolumeId {
-        self.place.volume
+        self.pieces.id
     }
 
     /// Adds a chunk, like [`Volume::write`](crate::Volume::write). The offset counts only
@@ -267,18 +265,9 @@ impl DataWriter {
     /// - [`Error::NotWritable`] when an earlier call failed, or was dropped before it was
     ///   done.
     pub async fn write(&mut self, owner: Bytes, data: Bytes, crc: u32) -> Result<Offset, Error> {
-        let chunk = NewChunk::new(owner, data, crc)?;
-        if self.pieces.len() - self.batch_start >= BATCH {
-            self.pieces.fill_up(PAGE).await?;
-            self.batch_start = self.pieces.len();
-        }
-        let position = self.pieces.len();
-        let first_of_batch = position == self.batch_start;
-        let head = chunk.head(ChunkPlace { first_of_batch, position, written_ms: now_ms(), ..self.place });
-        self.pieces.append(&[&head, &chunk.data, &chunk.owner]).await?;
-        self.pieces.fill_up(ALIGN).await?;
-        self.chunks += 1;
-        Ok(Offset { shelf: self.pieces.shelf.info().id, volume: self.id(), position })
+        let (offset, bytes) = self.builder.chunk(owner, data, crc)?;
+        self.pieces.append(&bytes.iter().map(|bytes| &bytes[..]).collect::<Vec<_>>()).await?;
+        Ok(offset)
     }
 
     /// Ends the volume. It is there, closed and on disk, when this returns its length.
@@ -287,10 +276,76 @@ impl DataWriter {
     ///
     /// Same as [`write`](Self::write), but for a chunk.
     pub async fn close(self) -> Result<u64, Error> {
+        self.pieces.finish(&self.builder.footer()).await
+    }
+}
+
+/// Makes the bytes of a volume with chunks, for those who put them somewhere else than on a
+/// shelf. They are the same as those of a file.
+#[derive(Debug)]
+pub struct VolumeBuilder {
+    shelf: ShelfId,
+    place: ChunkPlace,
+    /// How many bytes there are so far, and where the last batch starts.
+    length: u64,
+    batch_start: u64,
+    chunks: u64,
+}
+
+impl VolumeBuilder {
+    /// Begins a volume of a shelf. Returns its first bytes, too.
+    pub fn new(shelf: ShelfId, uuid: Uuid, id: VolumeId) -> (Self, Bytes) {
+        let created_ms = now_ms();
+        let header = VolumeHeader { shelf: uuid, id, created_ms }.encode();
+        let place =
+            ChunkPlace { first_of_batch: true, shelf: uuid, volume: id, position: 0, written_ms: created_ms };
+        let length = header.len() as u64;
+        (Self { shelf, place, length, batch_start: length, chunks: 0 }, header.into())
+    }
+
+    /// Adds a chunk, like [`Volume::write`](crate::Volume::write). Returns where it is, and the
+    /// next bytes of the volume.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] when the owner or the data is too long, or the data doesn't
+    /// match its CRC. The next chunk can still be added.
+    pub fn chunk(&mut self, owner: Bytes, data: Bytes, crc: u32) -> Result<(Offset, Vec<Bytes>), Error> {
+        let chunk = NewChunk::new(owner, data, crc)?;
+        let mut bytes = Vec::with_capacity(5);
+        if self.length - self.batch_start >= BATCH {
+            bytes.push(self.zeros(PAGE));
+            self.batch_start = self.length;
+        }
+        let position = self.length;
+        let first_of_batch = position == self.batch_start;
+        let head = chunk.head(ChunkPlace { first_of_batch, position, written_ms: now_ms(), ..self.place });
+        self.length += (head.len() + chunk.data.len() + chunk.owner.len()) as u64;
+        bytes.extend([head.into(), chunk.data, chunk.owner]);
+        bytes.push(self.zeros(ALIGN));
+        self.chunks += 1;
+        Ok((Offset { shelf: self.shelf, volume: self.place.volume, position }, bytes))
+    }
+
+    /// Ends the volume. Returns its last bytes, and how many it has in all.
+    pub fn finish(mut self) -> (Vec<Bytes>, u64) {
+        let footer = Bytes::from(self.footer());
+        let bytes = vec![self.zeros(PAGE), footer];
+        (bytes, self.length + PAGE as u64)
+    }
+
+    fn footer(&self) -> Vec<u8> {
         let ChunkPlace { shelf, volume: id, .. } = self.place;
-        let end = self.pieces.len();
-        let footer = VolumeFooter { shelf, id, closed_ms: now_ms(), chunks: self.chunks, end, parity: None };
-        self.pieces.finish(&footer.encode()).await
+        let (chunks, end) = (self.chunks, self.length);
+        VolumeFooter { shelf, id, closed_ms: now_ms(), chunks, end, parity: None }.encode()
+    }
+
+    /// Adds zeros up to the next multiple of `align`, which is at most a page.
+    fn zeros(&mut self, align: usize) -> Bytes {
+        let start = self.length;
+        self.length = start.next_multiple_of(align as u64);
+        // By its full name, as compio adds a method that hides it
+        Bytes::slice(&Bytes::from_static(&[0; PAGE]), ..(self.length - start) as usize)
     }
 }
 

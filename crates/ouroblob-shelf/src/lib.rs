@@ -26,6 +26,7 @@ pub use chunk::ChunkRange;
 pub use direct::DataWriter;
 pub use direct::ParityWriter;
 pub use direct::RawVolume;
+pub use direct::VolumeBuilder;
 pub use directory::Directory;
 pub use error::Error;
 #[cfg(not(compio_sim))]
