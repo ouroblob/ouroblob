@@ -109,6 +109,8 @@ pub struct Compactor<C, M, N> {
     pub(crate) archive: Option<ArchiveWork>,
     /// Whether it was told that no new groups are made, as copies are safer.
     pub(crate) keeps_copies: Cell<bool>,
+    /// The volumes that were moved to emptier disks as far as possible, and when.
+    pub(crate) leveled: RefCell<HashMap<VolumeKey, Instant>>,
     /// What was done in this round, and since it has started.
     numbers: Cell<Numbers>,
     totals: Cell<Numbers>,
@@ -164,6 +166,7 @@ impl<C, M, N> Compactor<C, M, N> {
             misplaced: RefCell::default(),
             archive: None,
             keeps_copies: Cell::default(),
+            leveled: RefCell::default(),
             numbers: Cell::default(),
             totals: Cell::default(),
             found: Cell::default(),
@@ -190,7 +193,8 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
             self.free_all().await;
             // What it says about groups may be unreadable, which is no reason to do nothing else
             let scheme = self.scheme().await;
-            let sources = self.groups_look(scheme.as_ref().ok().copied().flatten()).await;
+            let wanted = scheme.as_ref().ok().copied().flatten();
+            let sources = self.groups_look(wanted).await;
             // What a group leaves that fails takes space until it is old
             let may_make = self.group_failed.get().is_none_or(|(at, wait)| at.elapsed() >= wait);
             let made = match scheme {
@@ -212,6 +216,7 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
             self.empty_all().await;
             let compared = self.compare_all().await;
             self.copies_spread().await;
+            self.disks_level(wanted).await;
             self.check_all().await;
             compared
         };
@@ -413,6 +418,9 @@ pub struct CompactorOptions {
     /// Whether old data stays as copies where these outlive the loss of a zone, and no group
     /// would. Otherwise groups are spread over the zones as evenly as possible.
     pub zone_safe_groups: bool,
+    /// How much fuller than the emptiest disk one can be, as a part of its size from 0 to 1. If
+    /// it is more, whole volumes move.
+    pub max_difference: f64,
     /// About how large the volumes of a group are.
     pub group_volume: u64,
     /// About how many bytes it reads from each node in a second, and writes to it.
@@ -447,6 +455,7 @@ impl Default for CompactorOptions {
             delete_delay: HOUR,
             max_used: 0.5,
             zone_safe_groups: true,
+            max_difference: 0.1,
             group_volume: 256 << 20,
             max_rate: 100 << 20,
             repair_rate: 400 << 20,

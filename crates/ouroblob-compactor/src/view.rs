@@ -208,6 +208,11 @@ pub(crate) fn free_bytes(node: &Node) -> u64 {
     stats.ssd.free_bytes + stats.hdd.free_bytes
 }
 
+/// Whether a node can take so many bytes more.
+pub(crate) fn has_room(node: &Node, bytes: u64) -> bool {
+    free_bytes(node) > RESERVE + bytes
+}
+
 /// Where the other copies of a chunk are, or the other volumes of a group.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Others {
@@ -239,9 +244,7 @@ impl Others {
 /// the others as possible. Of those, one with more room is more likely.
 pub(crate) fn node_pick(nodes: &[Node], others: &Others, bytes: u64, rates: &Rates) -> Option<NodeId> {
     let usable = nodes.iter().filter(|node| {
-        !others.nodes.contains(&node.id)
-            && !node.record.data_address.is_empty()
-            && free_bytes(node) > RESERVE + bytes
+        !others.nodes.contains(&node.id) && !node.record.data_address.is_empty() && has_room(node, bytes)
     });
     let rank = |node: &Node| (others.count_in(&node.record.zone), Some(node.id) != others.preferred);
     let mut ranked: Vec<_> = usable.map(|node| (rank(node), node)).collect();

@@ -213,9 +213,18 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         while places.nodes.len() < scheme.volumes() {
             places.add(&nodes, node_pick(&nodes, &places, limit, &self.nodes.rates)?);
         }
-        let places = places.nodes;
+        Some(self.group_begin_at(scheme, limit, places.nodes))
+    }
+
+    /// Begins a group with a volume on each of these nodes, which must be as many as it has.
+    pub(crate) fn group_begin_at(
+        &self,
+        scheme: Scheme,
+        limit: u64,
+        places: Vec<NodeId>,
+    ) -> GroupWriter<'_, N> {
         let (data, written) = (Vec::new(), Vec::new());
-        Some(GroupWriter { nodes: &self.nodes, scheme, places, limit, open: None, data, written })
+        GroupWriter { nodes: &self.nodes, scheme, places, limit, open: None, data, written }
     }
 
     /// Makes one group of what the first sources have, and removes those that are done.
