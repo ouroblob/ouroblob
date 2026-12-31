@@ -3,7 +3,9 @@ use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::time::Duration;
 
+use ouroblob_archive::BucketOptions;
 use ouroblob_gateway::AccessKey;
 use ouroblob_gateway::Server;
 use ouroblob_gateway::ServerCertificate;
@@ -15,6 +17,7 @@ use serde::Deserialize;
 
 use crate::config_file;
 use crate::config_file::Access;
+use crate::config_file::Archive;
 use crate::config_file::Cluster;
 use crate::config_file::Oxia;
 use crate::error::Error;
@@ -31,9 +34,14 @@ pub(crate) struct GatewayConfig {
     #[serde(default)]
     cluster: Cluster,
     gateway: Gateway,
+    /// Where old data is, if a compactor moves it there.
+    archive: Option<Archive>,
     /// Where to ask how it is, if anyone may.
     metrics: Option<Metrics>,
 }
+
+/// How long a read from the archive may take in all. A client would not wait much longer.
+const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// How users reach the gateway.
 #[derive(Debug, Deserialize, PartialEq)]
@@ -91,6 +99,7 @@ impl GatewayConfig {
     pub(crate) async fn read(path: &Path) -> Result<Self, Error> {
         config_file::read(path, |config: &Self| {
             config.cluster.check()?;
+            config.archive.as_ref().map_or(Ok(()), Archive::check)?;
             config.gateway.check()
         })
         .await
@@ -105,17 +114,29 @@ impl GatewayConfig {
         self.metrics
     }
 
-    /// Has `trust` and `server` show the certificates of this config from now on.
-    pub(crate) fn apply(&self, trust: &Trust, server: &Server) -> Result<(), Error> {
+    /// How to reach the archive, and how its names start.
+    pub(crate) fn archive(&self) -> Option<(BucketOptions, String)> {
+        Some(self.archive.as_ref()?.options(ARCHIVE_TIMEOUT))
+    }
+
+    /// Has `trust` and `server` show the certificates of this config from now on, and requests
+    /// to the archive use its key.
+    pub(crate) fn apply(
+        &self,
+        trust: &Trust,
+        server: &Server,
+        archive: Option<&(BucketOptions, String)>,
+    ) -> Result<(), Error> {
         let ServerOptions { certificate, .. } = self.server();
         // One that is wrong doesn't keep the others from being used
+        let of_archive = Archive::apply(self.archive.as_ref(), archive);
         let of_cluster = self.cluster.apply(trust);
         match &certificate {
             Some(certificate) if server.is_encrypted() => server.set_certificate(certificate)?,
             None if !server.is_encrypted() => {}
             _ => return Err(Error::Restart),
         }
-        of_cluster
+        of_cluster.and(of_archive)
     }
 
     /// Has `trust` and `server` go by the secrets and keys that a config has now.

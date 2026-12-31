@@ -6,7 +6,9 @@ use std::net::SocketAddr;
 use std::num::NonZeroU16;
 use std::path::Path;
 use std::path::PathBuf;
+use std::time::Duration;
 
+use ouroblob_archive::BucketOptions;
 use ouroblob_meta::OxiaOptions;
 use ouroblob_trust::Certificates;
 use ouroblob_trust::MIN_SECRET;
@@ -17,6 +19,8 @@ use serde::Deserializer;
 use serde::de::DeserializeOwned;
 use serde::de::Error as _;
 
+use crate::duration::duration;
+use crate::duration::optional_duration;
 use crate::error::Error;
 use crate::variables;
 
@@ -217,6 +221,112 @@ impl Cluster {
             insecure: self.insecure_internal,
         }
     }
+}
+
+/// The bucket of an S3 server that has old data. Gateways and compactors have the same one.
+#[derive(Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Archive {
+    endpoint: String,
+    bucket: String,
+    /// What the names of all its objects start with.
+    #[serde(default = "archive_prefix")]
+    prefix: String,
+    region: Option<String>,
+    access_key: String,
+    secret_key: String,
+    /// Whether the bucket is in the name of the host, and not in the path.
+    #[serde(default)]
+    bucket_in_host: bool,
+    /// Who signs the certificate of the server, if it isn't somebody whom the system trusts.
+    #[serde(default, deserialize_with = "optional_pem")]
+    ca: Option<String>,
+    /// How long a request may take at most.
+    #[serde(default, deserialize_with = "optional_duration")]
+    timeout: Option<Duration>,
+    /// How old an object must be to go there. Without it, none does. Only for the compactor.
+    #[serde(default, deserialize_with = "optional_duration")]
+    pub(crate) after: Option<Duration>,
+    /// How long data stays there after nobody needs it any more. Only for the compactor.
+    #[serde(default, deserialize_with = "duration")]
+    pub(crate) keep: Duration,
+    /// For how long the compactor deletes nothing there after each start. Only for it.
+    #[serde(default = "archive_wait", deserialize_with = "duration")]
+    pub(crate) wait: Duration,
+}
+
+/// The least that `wait` may be: others look every ten minutes who has the archive.
+const LEAST_WAIT: Duration = Duration::from_secs(60 * 60);
+
+fn archive_wait() -> Duration {
+    Duration::from_secs(24 * 60 * 60)
+}
+
+fn archive_prefix() -> String {
+    "ouroblob/".to_owned()
+}
+
+/// Without the secret.
+impl fmt::Debug for Archive {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Archive")
+            .field("endpoint", &self.endpoint)
+            .field("bucket", &self.bucket)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Archive {
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
+        if self.access_key.is_empty() || self.secret_key.is_empty() {
+            return Err("the key of the archive can't be empty");
+        }
+        if self.prefix.starts_with('/') {
+            return Err("the `prefix` of the archive can't start with a slash");
+        }
+        if self.timeout.is_some_and(|timeout| timeout < Duration::from_secs(1)) {
+            return Err("the `timeout` of the archive must be at least `1s`");
+        }
+        if self.wait < LEAST_WAIT {
+            return Err("the `wait` of the archive must be at least `1h`");
+        }
+        Ok(())
+    }
+
+    /// How to reach it, and how its names start. A request takes no longer than `timeout` if
+    /// the config doesn't say it.
+    pub(crate) fn options(&self, timeout: Duration) -> (BucketOptions, String) {
+        let mut options =
+            BucketOptions::new(&self.endpoint, &self.bucket, &self.access_key, &self.secret_key);
+        if let Some(region) = &self.region {
+            options.region.clone_from(region);
+        }
+        options.bucket_in_host = self.bucket_in_host;
+        options.ca = self.ca.clone().map(String::into_bytes);
+        options.within = self.timeout.unwrap_or(timeout);
+        // So that there is time for another attempt
+        options.patience = options.patience.min(options.within / 3);
+        (options, self.prefix.clone())
+    }
+
+    /// Has requests use the key of this config from now on. It must be for the same place.
+    pub(crate) fn apply(new: Option<&Self>, running: Option<&(BucketOptions, String)>) -> Result<(), Error> {
+        match (new, running) {
+            (None, None) => Ok(()),
+            (Some(new), Some((options, prefix)))
+                if (&new.endpoint, &new.bucket, &new.prefix)
+                    == (&options.endpoint, &options.bucket, prefix) =>
+            {
+                options.key.set(&new.access_key, &new.secret_key);
+                Ok(())
+            }
+            _ => Err(Error::Restart),
+        }
+    }
+}
+
+fn optional_pem<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    pem(deserializer).map(Some)
 }
 
 /// Reads the text of a PEM file.

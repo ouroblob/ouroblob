@@ -2,6 +2,8 @@ use std::num::NonZeroU32;
 use std::path::Path;
 use std::time::Duration;
 
+use ouroblob_archive::BucketOptions;
+use ouroblob_compactor::ArchiveOptions;
 use ouroblob_compactor::CompactorOptions;
 use ouroblob_meta::OxiaOptions;
 use ouroblob_trust::Trust;
@@ -9,6 +11,7 @@ use ouroblob_types::MAX_WRITE_TIME;
 use serde::Deserialize;
 
 use crate::config_file;
+use crate::config_file::Archive;
 use crate::config_file::Cluster;
 use crate::config_file::Oxia;
 use crate::duration::duration;
@@ -49,9 +52,18 @@ pub(crate) struct CompactorConfig {
     /// How often it reads all old data to find what is damaged.
     #[serde(default = "check_interval", deserialize_with = "duration")]
     check_interval: Duration,
+    /// Where old data goes, if it goes anywhere.
+    archive: Option<Archive>,
     /// Where to ask how it is, if anyone may.
     metrics: Option<Metrics>,
 }
+
+/// How long a request to the archive may take.
+const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(120);
+/// How often to look who has the archive.
+const ARCHIVE_WATCH: Duration = Duration::from_secs(10 * 60);
+/// About how large the volumes in the archive are.
+const ARCHIVE_VOLUME: u64 = 256 << 20;
 
 fn interval() -> Duration {
     CompactorOptions::default().interval
@@ -93,6 +105,7 @@ impl CompactorConfig {
     pub(crate) async fn read(path: &Path) -> Result<Self, Error> {
         config_file::read(path, |config: &Self| {
             config.cluster.check()?;
+            config.archive.as_ref().map_or(Ok(()), Archive::check)?;
             if !(0.0..=1.0).contains(&config.max_used) {
                 return Err("`max_used` is from 0 to 1");
             }
@@ -113,9 +126,31 @@ impl CompactorConfig {
         self.cluster.trust()
     }
 
-    /// Has `trust` show and trust the certificates of this config from now on.
-    pub(crate) fn apply(&self, trust: &Trust) -> Result<(), Error> {
-        self.cluster.apply(trust)
+    /// Has `trust` show and trust the certificates of this config from now on, and requests to
+    /// the archive use its key.
+    pub(crate) fn apply(
+        &self,
+        trust: &Trust,
+        archive: Option<&(BucketOptions, String)>,
+    ) -> Result<(), Error> {
+        let of_archive = Archive::apply(self.archive.as_ref(), archive);
+        self.cluster.apply(trust)?;
+        of_archive
+    }
+
+    pub(crate) fn archive(&self) -> Option<ArchiveOptions> {
+        let archive = self.archive.as_ref()?;
+        let (bucket, prefix) = archive.options(ARCHIVE_TIMEOUT);
+        let (after, keep, wait) = (archive.after, archive.keep, archive.wait);
+        Some(ArchiveOptions {
+            bucket,
+            prefix,
+            after,
+            volume: ARCHIVE_VOLUME,
+            keep,
+            watch: ARCHIVE_WATCH,
+            wait,
+        })
     }
 
     /// How to reach the cluster state.
