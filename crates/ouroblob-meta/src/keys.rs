@@ -230,8 +230,8 @@ pub trait Keys: Clone + 'static {
     /// When the store fails.
     async fn changes(&self) -> Result<LocalBoxStream<'static, KeyChange>, Error>;
 
-    /// Tells the last key that was made of this one by [steps](KeyPut::steps), each time that
-    /// there is a new one. Some may be left out if there are many.
+    /// Tells the last key that was made of this one by [steps](KeyPut::steps), at first the one that
+    /// is there, and then each time that there is a new one. Some may be left out if there are many.
     ///
     /// # Errors
     ///

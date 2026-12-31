@@ -8,3 +8,5 @@ pub use disk_server::DiskServer;
 pub use secured::Secured;
 pub use secured::secured;
 pub use server::address;
+pub use server::forgetful_address;
+pub use server::natural_address;
