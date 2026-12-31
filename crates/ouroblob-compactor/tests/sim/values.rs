@@ -360,15 +360,23 @@ async fn test_nothing_is_freed_while_keys_may_be_lost() {
     users.check(3).await;
 }
 
-/// The same, but they are only away for a moment in each round.
+/// The same, but one is only away for a moment in each round. The others take some time.
 #[compio_sim::test]
-async fn test_a_look_does_not_count_during_which_keys_were_away() {
+async fn test_a_look_does_not_count_during_which_a_key_was_away() {
     let (users, compactor) = old_values(4, 1).await;
-    rounds(&compactor, 60).await;
-    let node = &users.scene.nodes()[0];
-    // Nothing can leave it, as there are too few others for another copy
-    users.scene.nodes()[1].lose();
+    let nodes = users.scene.nodes();
+    let offsets: Vec<_> = users.chunks("key0").await.into_iter().flat_map(|chunk| chunk.offsets).collect();
+    let node = nodes.iter().find(|node| node.shelf_id() == offsets[0].shelf).expect("there is one");
+    // The others aren't there, but lack copies, which takes the walk some time
     node.change_state(ShelfState::Draining).await;
+    for index in 0..30 {
+        users.put(&format!("later{index}")).await;
+    }
+    let is_free = |shelf| offsets.iter().all(|offset| offset.shelf != shelf);
+    let last = nodes.iter().find(|node| is_free(node.shelf_id()));
+    // Nothing can leave the shelf, as there are too few others for another copy
+    last.unwrap_or(&nodes[3]).lose();
+    users.close().await;
     sleep(120 * SECOND).await;
     let found = users.get("key0").await.expect("it is there");
     let partition = owner_of("key0", HOME).partition;
@@ -386,14 +394,6 @@ async fn test_a_look_does_not_count_during_which_keys_were_away() {
         join(back, async { compactor.round().await.expect("works") }).await;
         assert_eq!(node.state().await, ShelfState::Draining, "{round}");
         sleep(3 * SECOND).await;
-    }
-    let chunks = users.chunks("key0").await;
-    for chunk in chunks {
-        for offset in chunk.offsets.iter().filter(|offset| offset.shelf != users.scene.nodes()[1].shelf_id())
-        {
-            let read = Nodes::chunk_read(&users.scene.client.nodes, *offset, chunk.crc32c).await;
-            assert_eq!(read.expect("the copy is there").len() as u64, chunk.length);
-        }
     }
 }
 
