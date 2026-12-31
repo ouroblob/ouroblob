@@ -165,9 +165,15 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
         }
         // Whoever goes over all namespaces misses the keys of one that nobody knows
-        let mut seen = self.namespaces_seen.borrow_mut();
-        seen.retain(|_, at| at.elapsed() < self.options.min_age);
-        let unknown: Vec<_> = seen.keys().filter(|namespace| !looked.contains(namespace)).collect();
+        let unknown: BTreeSet<_> = {
+            let mut seen = self.namespaces_seen.borrow_mut();
+            seen.retain(|_, at| at.elapsed() < self.options.min_age);
+            seen.keys().filter(|namespace| !looked.contains(namespace)).copied().collect()
+        };
+        // One that was given up has no keys to miss, and counts as whole
+        let is_known = async || self.catalog.values_are_whole(&unknown).await;
+        let unknown =
+            if matches!(self.again.call(is_known).await, Ok(true)) { BTreeSet::new() } else { unknown };
         if !unknown.is_empty() {
             all.is_complete.set(false);
             self.note_problem();
