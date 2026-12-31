@@ -81,6 +81,8 @@ async fn test_no_answer_is_taken_for_another_one() {
         }
     }
     archive.server.fail(|_| Fault::None);
+    // If there was no answer for long, it is only tried again after that
+    sleep(Duration::from_secs(6)).await;
     scene.check().await;
 }
 
