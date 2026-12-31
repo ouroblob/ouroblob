@@ -17,7 +17,6 @@ use std::time::Instant;
 use bytes::Bytes;
 use compio::runtime::JoinHandle;
 use compio::time::sleep;
-use compio::time::timeout;
 use futures_channel::mpsc;
 use futures_channel::mpsc::UnboundedSender;
 use futures_channel::oneshot;
@@ -296,9 +295,9 @@ impl Ouroblob for Service {
                     let next = match place {
                         None => chunks.next().await,
                         // Others wait for the room that this one has
-                        Some(_) => match timeout(GO_FOR, chunks.next()).await {
-                            Ok(next) => next,
-                            Err(_) => return Some(Err(Status::aborted("the chunk has not come"))),
+                        Some(_) => match select(chunks.next(), pin!(sleep(GO_FOR))).await {
+                            Either::Left((next, _)) => next,
+                            Either::Right(_) => return Some(Err(Status::aborted("the chunk has not come"))),
                         },
                     };
                     let chunk = match next? {
@@ -322,7 +321,10 @@ impl Ouroblob for Service {
                         if room.confirmed.get().is_some_and(|last| last.elapsed() < HANGS) {
                             let _ = signs.unbounded_send(Ok(WriteAck::default()));
                         }
-                        found = timeout(SIGN_EVERY, &mut turn).await.ok();
+                        found = match select(&mut turn, pin!(sleep(SIGN_EVERY))).await {
+                            Either::Left((place, _)) => Some(place),
+                            Either::Right(_) => None,
+                        };
                     }
                     place = found.map(|place| place.expect("the slot is there"));
                     if place.is_none() {
