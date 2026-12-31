@@ -31,6 +31,14 @@ spec:
           annotations:
             summary: {{ `Only {{ $value | humanizePercentage }} of all {{ $labels.disk }} disks is free: add disks or nodes, or delete objects, whose space is free one or two days later.` | quote }}
             runbook_url: {{ $skill }}
+        - alert: OuroblobCertificateEnds
+          # Those that count for a shorter time are replaced later, but before a quarter is left
+          expr: min by (pod, certificate) ((ouroblob_certificate_ends_timestamp_seconds{ {{- $of -}} } - time() < 7 * 86400) and (ouroblob_certificate_ends_timestamp_seconds{ {{- $of -}} } - time() < 0.25 * (ouroblob_certificate_ends_timestamp_seconds{ {{- $of -}} } - ouroblob_certificate_begins_timestamp_seconds{ {{- $of -}} })))
+          for: 1h
+          labels: {severity: critical}
+          annotations:
+            summary: {{ `The certificate of {{ $labels.pod }} for {{ if eq $labels.certificate "s3" }}clients{{ else }}the other parts of the cluster{{ end }} ends in {{ $value | humanizeDuration }}, and nobody can connect to it then: put a new one into its secret.` | quote }}
+            runbook_url: {{ $skill }}
         {{- if .Values.compactor.enabled }}
         # The rest is what the compactor finds out. It looks at everything about once an hour,
         # so a number stays that long. It may be another pod the next time
