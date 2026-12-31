@@ -572,3 +572,30 @@ async fn test_room_that_a_client_does_not_use_comes_back() {
     let status = hanging[0].1.message().await.expect_err("it had time enough");
     assert_eq!(status.code(), Code::Aborted);
 }
+
+#[compio_sim::test]
+async fn test_small_chunks_that_are_announced_get_room_among_many_that_are_not() {
+    let node = ServerProcess::spawn(MemoryStore::new(), 1);
+    // All over one connection, so in one slot
+    let client = node.client().await;
+    Acked::default().write(&client, 1).await.expect("it works");
+    let hangs = DiskFaults::new().slow(1.0, Duration::from_secs(60 * 60));
+    Disk::from_machine(node.machine()).set_faults(hangs);
+    let send = async |requests: Vec<WriteRequest>| {
+        let requests = stream::iter(requests).chain(stream::pending());
+        client.write(requests).await.expect("starts it").into_inner()
+    };
+    // Many more than the part of the memory for small ones
+    let data = Bytes::from(vec![7; 64 << 10]);
+    let tiny = WriteRequest { crc32c: crc32c::crc32c(&data), data, ..chunk() };
+    let _streams = join_all((0..20).map(|_| send(vec![tiny.clone(); 8]))).await;
+    sleep(Duration::from_secs(1)).await;
+    let mut acks = send(vec![WriteRequest { announced: 200_000, ..WriteRequest::default() }]).await;
+    let answer = timeout(Duration::from_secs(1), acks.message()).await.expect("it needn't wait");
+    assert!(answer.expect("it works").expect("an answer").go);
+    // Whoever sends more than it has announced is wrong
+    let requests = vec![WriteRequest { announced: 100, ..WriteRequest::default() }, tiny];
+    let mut acks = send(requests).await;
+    assert!(acks.message().await.expect("it works").expect("an answer").go);
+    assert_eq!(acks.message().await.expect_err("it is larger").code(), Code::InvalidArgument);
+}
