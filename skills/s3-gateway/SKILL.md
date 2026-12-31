@@ -37,7 +37,7 @@ export CLUSTER_SECRET SECRET_KEY
 ouroblob s3 gateway.toml
 ```
 
-The command `ouroblob gateway` and the section `[gateway]` are the names of before 0.3.0, and still work.
+The command `ouroblob gateway` and the section `[gateway]` are the names of before 0.3.0, and still work. After an upgrade, keep them until [`finish-upgrade`](../upgrading/SKILL.md) is done: 0.2.0 does not know the new ones, so you could not go back.
 
 Clients need its address and a key, and nothing else. There can be many gateways, as they keep nothing themselves. Besides `threads`, a gateway has up to one more thread for each core that makes the MD5 of bodies over 1 MiB, so with few cores these take time from all other requests. About 1.5 MiB of each large body can wait for that, which is not part of `buffer_mib`. `GET /-/healthy` answers `ok` to everybody.
 

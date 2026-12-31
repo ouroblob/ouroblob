@@ -3,6 +3,7 @@
 
 #![allow(clippy::disallowed_methods, reason = "a test may block its thread")]
 
+mod boundaries;
 mod cluster;
 #[allow(dead_code, reason = "not all of it is used here")]
 #[path = "../program/process.rs"]
