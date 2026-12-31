@@ -447,34 +447,46 @@ impl ChunkRange {
     }
 
     /// Returns the range that was wanted, from the bytes at [`head`](Self::head) and
-    /// [`data`](Self::data) of the chunk at `offset`, whose data has this CRC32C.
+    /// [`data`](Self::data) of the chunk at `offset`, whose data has this CRC32C. Its shelf has
+    /// this UUID.
     ///
     /// # Errors
     ///
     /// - [`Error::Damaged`] when these are not the bytes that were written.
     /// - [`Error::Newer`] when a newer version has written them.
     /// - [`Error::OtherChunk`] when they are of another chunk.
-    pub fn check(&self, offset: Offset, crc: u32, head: &[u8], data: &Bytes) -> Result<Bytes, Error> {
+    pub fn check(
+        &self,
+        (offset, shelf): (Offset, Uuid),
+        crc: u32,
+        head: &[u8],
+        data: &Bytes,
+    ) -> Result<Bytes, Error> {
         let damaged = |reason| Error::unreadable(offset, reason);
         if !ChunkHeader::is_at_start_of(head) {
             return Err(damaged("no chunk starts there"));
         }
         let header = ChunkHeader::decode(head).map_err(damaged)?;
-        if (header.volume, header.position) != (offset.volume, offset.position) {
+        if (header.shelf, header.volume, header.position) != (shelf, offset.volume, offset.position) {
             return Err(damaged("it was written to another place"));
         }
         if (header.data_len as usize, header.data_crc) != (self.len, crc) {
             return Err(Error::OtherChunk { offset });
         }
-        let crcs = head.get(HEADER + self.blocks.start / BLOCK * CRC..data_start(self.len));
+        let crcs = head.get(HEADER..data_start(self.len));
         let crcs = crcs.ok_or_else(|| damaged("the CRCs are cut off"))?;
+        // Otherwise, a block and its CRC could both be of something else
+        let mut all = 0;
+        for (index, block_crc) in crcs.chunks(CRC).enumerate() {
+            all = append_crc(all, u32_at(block_crc, 0), BLOCK.min(self.len - index * BLOCK));
+        }
+        if all != crc {
+            return Err(damaged("the CRCs are not those of the data"));
+        }
         if data.len() != self.blocks.len() {
             return Err(damaged("the data is cut off"));
         }
-        let found = check_blocks(data, crcs).map_err(damaged)?;
-        if self.blocks.len() == self.len && found != crc {
-            return Err(damaged("the data has a wrong CRC"));
-        }
+        check_blocks(data, &crcs[self.blocks.start / BLOCK * CRC..]).map_err(damaged)?;
         // By its full name, as compio adds a method that hides it
         let start = self.range.start - self.blocks.start;
         Ok(Bytes::slice(data, start..start + self.range.len()))
