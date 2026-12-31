@@ -14,13 +14,15 @@ Both versions work together, for as long as you need, and you can go back until 
 1. Make sure that the upgrade to 0.2.0 is finished: `ouroblob finish-upgrade` of 0.2.0 says `nothing to do`. Otherwise, no program of 0.3.0 starts.
 2. Replace the program and restart **the nodes first, then the compactors, then the gateways**. The configs stay as they are. Take one at a time, and have each node back within an hour: after that, the compactor copies what is on it. Wait until the logs of a node say `opened the shelf` for each disk and `the node runs`, and until a gateway answers `/-/healthy`, before you go on. If a node crashes meanwhile, it is back only after about 15 seconds. Wait for its logs in that case, too: a list of the nodes still has the dead one for some seconds.
 3. Look at the logs and at `ouroblob status`, and use the cluster for some days.
-4. Stop everything that still runs 0.2.0: also spare compactors, gateways elsewhere, and your own programs that use the SDK. A spare compactor of 0.2.0 that you forget does no harm: it waits for good, and never works again. Then, once for the cluster, with the program of 0.3.0:
+4. Stop everything that still runs 0.2.0: also spare compactors, gateways elsewhere, and your own programs that use the SDK. Then, once for the cluster, with the program of 0.3.0:
 
    ```sh
    ouroblob finish-upgrade /etc/ouroblob/compactor.toml   # any config with [oxia]
    ```
 
    It must say `the cluster has format 3 now`. If it says that there is nothing to do, it was the old program.
+
+   It can take some seconds. If it says that a compactor still works, stop all of 0.2.0 and run it again. Once it is done, one of 0.2.0 that you have forgotten does no harm: it waits for good.
 
    **There is no way back after that.** Programs of 0.2.0 don't start any more. The command refuses while a node or the working compactor is older, and names them. It can't see gateways, waiting compactors and programs with the SDK, nor a node that has lost Oxia at that moment.
 
