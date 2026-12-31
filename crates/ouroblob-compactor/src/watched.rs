@@ -228,7 +228,7 @@ impl<N: Nodes> Nodes for Watched<N> {
 
     async fn volume_delete(&self, volume: VolumeKey) -> Result<(), Error> {
         let delete = Box::pin(self.nodes.volume_delete(volume));
-        self.call(self.owner(volume.shelf), Purpose::Write, QUICK, delete).await
+        self.call(self.owner(volume.shelf), Purpose::Delete, QUICK, delete).await
     }
 
     async fn chunk_read(&self, offset: Offset, crc32c: u32) -> Result<Bytes, Error> {
@@ -340,11 +340,13 @@ const MAX_WAIT: Duration = Duration::from_secs(16 * 60);
 /// How many calls in a row must fail. A single one may be bad luck.
 const CALLS: u32 = 2;
 
-/// What a call wants from a node. A disk can fail to write, and still read.
+/// What a call wants from a node. A disk can fail to write, and still read. One that is full
+/// takes nothing more until something is deleted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Purpose {
     Read,
     Write,
+    Delete,
 }
 
 /// How a call to a node went.

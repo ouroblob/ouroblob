@@ -25,11 +25,12 @@ async fn test_a_node_that_fails_is_left_alone_for_longer_and_longer() {
 }
 
 #[compio_sim::test]
-async fn test_a_node_that_can_not_write_may_still_read() {
+async fn test_a_node_that_can_not_write_may_still_read_and_delete() {
     let health = Health::default();
     health.note(NODE, Purpose::Write, Outcome::Costly);
     health.note(NODE, Purpose::Read, Outcome::Works);
     assert!(health.is_good(NODE, Purpose::Read) && !health.is_good(NODE, Purpose::Write));
+    assert!(health.is_good(NODE, Purpose::Delete));
     assert!(health.is_good(NodeId::new(2), Purpose::Write));
 }
 
