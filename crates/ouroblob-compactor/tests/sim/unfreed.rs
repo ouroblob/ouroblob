@@ -91,16 +91,29 @@ async fn test_no_shelf_is_drained_while_a_part_of_nothing_can_not_be_read() {
 #[compio_sim::test]
 async fn test_a_shelf_with_only_parity_is_drained_once_its_group_is_gone() {
     let (scene, compactor) = grouped(40).await;
-    // The fullest, as a small one is written anew
-    let size = |group: &GroupRecord| group.data.iter().map(|volume| volume.length).sum::<u64>();
-    let kept = groups(&scene).await.into_iter().max_by_key(size).expect("there is one");
-    // Without all that is somewhere else, the shelves with its parity have nothing else
-    for name in names() {
-        let chunks = scene.chunks(&name).await;
-        let is_kept = |offset: &Offset| kept.number_of(offset.shelf, offset.volume).is_some();
-        if !chunks.iter().flat_map(|(_, chunk)| &chunk.offsets).all(is_kept) {
-            scene.delete(&name).await;
+    // The one with most of the objects that are in no other, as a small one is written anew, and an
+    // empty one is deleted
+    let mut best: Option<(u64, GroupRecord, Vec<String>)> = None;
+    for group in groups(&scene).await {
+        let (mut size, mut others) = (0, Vec::new());
+        for name in names() {
+            let chunks = scene.chunks(&name).await;
+            let is_in = |offset: &Offset| group.number_of(offset.shelf, offset.volume).is_some();
+            if chunks.iter().flat_map(|(_, chunk)| &chunk.offsets).all(is_in) {
+                size += chunks.iter().map(|(_, chunk)| chunk.length).sum::<u64>();
+            } else {
+                others.push(name);
+            }
         }
+        if best.as_ref().is_none_or(|(most, ..)| size > *most) {
+            best = Some((size, group, others));
+        }
+    }
+    let (size, kept, others) = best.expect("there is one");
+    assert!(size > 0, "each object is in several groups");
+    // Without all that is somewhere else, the shelves with its parity have nothing else
+    for name in others {
+        scene.delete(&name).await;
     }
     let mut waited = 0;
     while groups(&scene).await.len() > 1 {
