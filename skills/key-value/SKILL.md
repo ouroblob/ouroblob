@@ -125,7 +125,7 @@ async fn put_once(ouroblob: &Ouroblob, key: &str, value: &str, id: &str) -> Resu
 
 - A key that was put for the first time, and that others have deleted at once, can come back.
 - A `delete` or `delete_range` can also delete what others have written since it began.
-- A `Conflict` can be wrong if the leader of a shard changes at that moment, our write was done, and others have deleted the key or written it more than eight times since, all within 100 ms.
+- If the leader of a shard changes at that moment, an answer can be wrong, within the first 100 ms. A `delete` that was done can say `NotFound`, or `Conflict` with `if_version`. A `put` or `update` that was done can only say `Conflict` if others have also deleted the key or written it more than eight times since.
 
 ## Lists, and the order of keys
 
