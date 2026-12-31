@@ -31,6 +31,7 @@ Helm takes the latest release, or the one that `--version` names.
 | `archive.*` | A bucket for [old objects](../archive/SKILL.md) |
 | `oxia.address`, `oxia.namespace` | An Oxia of yours. The chart starts a small one otherwise, only to try it out |
 | `oxia.tokenSecret`, `oxia.tlsSecret` | Secrets with a `token` and with a `ca.crt`, for [an Oxia that protects itself](../disks/SKILL.md#oxia). With `oxia.clientCertificate`, the second also has a `tls.crt` and `tls.key` |
+| `oxia.size` | The volume of that small one. If it [gets full](../disks/SKILL.md#when-disks-are-full), nothing works any more: 1 GiB for each million objects, and at least 5 GiB more |
 
 All of them are in [values.yaml](../../charts/ouroblob/values.yaml). The chart runs three nodes, two gateways and a [compactor](../compactor/SKILL.md).
 
