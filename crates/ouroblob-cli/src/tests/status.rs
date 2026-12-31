@@ -10,6 +10,7 @@ use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MemoryStore;
 use ouroblob_meta::NewShelf;
 use ouroblob_meta::NodeRecord;
+use ouroblob_meta::Records;
 use ouroblob_meta::ShelfStats;
 use ouroblob_types::Disk;
 use ouroblob_types::Uuid;
@@ -83,7 +84,7 @@ async fn test_a_cluster_that_is_fine_has_no_problems() {
         format!("1     a     {address}  0.2.0    1d 1h"),
         format!("2     b     {:<width$}  0.2.0    1d 1h", "-", width = address.len()),
         String::new(),
-        "SHELF  NODE  ZONE  DISK  STATE   FREE     SIZE      VOLUMES  DEVICE".to_owned(),
+        "SHELF  NODE  ZONE  DISK  STATE   FREE     SIZE      VOLUMES  FIRST DEVICE".to_owned(),
         "1      1     a     ssd   online  4.0 GiB  10.0 GiB  7        vda2".to_owned(),
         "2      2     b     ssd   online  4.0 GiB  10.0 GiB  7        vda2".to_owned(),
         String::new(),
@@ -119,6 +120,8 @@ async fn test_what_is_wrong_is_a_problem() {
     for shelves in [[1, 2, 3], [1, 3, 4]] {
         catalog.group_create(&group(shelves)).await.expect("works");
     }
+    let newer = format!("group:{}", Uuid::new_v4());
+    first.record_put(&newer, vec![0xff; 9], None).await.expect("works").expect("it is new");
     report(&first, 1, ShelfStatus::Failing).await;
     report(&fourth, 4, ShelfStatus::Full).await;
     third.close().await.expect("closes");
@@ -156,6 +159,7 @@ async fn test_what_is_wrong_is_a_problem() {
         "3 chunks have too few copies",
         "2 chunks could not be repaired",
         "1 records can't be read",
+        "the records of 1 groups are damaged or of a newer version, so no shelf becomes drained",
         "6 chunks have several copies on one node",
         "7 groups have several volumes on one node",
         "8 groups lack a volume or should leave a disk",
@@ -166,7 +170,7 @@ async fn test_what_is_wrong_is_a_problem() {
         let is_there = status.problems.iter().any(|problem| problem.contains(expected));
         assert!(is_there, "{expected} is not in {:#?}", status.problems);
     }
-    assert_eq!(status.problems.len(), 15, "{:#?}", status.problems);
+    assert_eq!(status.problems.len(), 16, "{:#?}", status.problems);
     assert!(status.text(NOW).contains("Copies of chunks: 5 had too few, 7h 0m ago\n"));
     assert!(status.text(NOW).contains("Old data stays as copies"));
 

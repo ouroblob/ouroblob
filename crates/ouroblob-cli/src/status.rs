@@ -167,7 +167,16 @@ async fn look(
     let owners = meta.shelf_list().await.map_err(failed)?;
     let stats: BTreeMap<_, _> = meta.shelf_stats_list().await.map_err(failed)?.into_iter().collect();
     let found = meta.compactor_stats().await.map_err(failed)?;
-    let groups = catalog.group_list().await.map_err(Error::Catalog)?;
+    let (mut groups, mut unread_groups, mut next) = (Vec::new(), 0, None);
+    loop {
+        let page = catalog.group_walk(next.as_deref(), 1000).await.map_err(Error::Catalog)?;
+        groups.extend(page.found);
+        unread_groups += page.damaged.len();
+        next = page.next;
+        if next.is_none() {
+            break;
+        }
+    }
     let checks = catalog.check_list().await.map_err(Error::Catalog)?;
     let archives = catalog.archive_list().await.map_err(Error::Catalog)?;
     let zones = Zones::new(&records, &nodes, &owners, &Zones::default());
@@ -276,6 +285,11 @@ async fn look(
         problems.push(format!(
             "{} groups can't be read: too many of their disks are away. Bring one back",
             counts.unreadable
+        ));
+    }
+    if unread_groups > 0 {
+        problems.push(format!(
+            "the records of {unread_groups} groups are damaged or of a newer version, so no shelf becomes drained: the log of the compactor names them"
         ));
     }
     // With a single one, nothing outlives it, and everybody knows
@@ -397,7 +411,7 @@ impl Status {
             let address = if node.address.is_empty() { "-".to_owned() } else { node.address.clone() };
             [node.id.to_string(), zone(&node.zone), address, node.version.clone(), ago(up)]
         }));
-        let titles = ["SHELF", "NODE", "ZONE", "DISK", "STATE", "FREE", "SIZE", "VOLUMES", "DEVICE"];
+        let titles = ["SHELF", "NODE", "ZONE", "DISK", "STATE", "FREE", "SIZE", "VOLUMES", "FIRST DEVICE"];
         let mut shelves = vec![titles.map(str::to_owned)];
         shelves.extend(self.shelves.iter().map(|shelf| {
             let or_none = |value: Option<String>| value.unwrap_or_else(|| "-".to_owned());
