@@ -1,10 +1,14 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
+use std::time::Duration;
+use std::time::Instant;
 
+use compio::time::sleep;
 use futures_channel::mpsc;
 use futures_util::StreamExt;
 use futures_util::stream;
@@ -25,6 +29,7 @@ use crate::keys::KeyVersion;
 use crate::keys::Keys;
 use crate::keys::Nearest;
 use crate::keys::around_hidden;
+use crate::memory::wait_a_turn;
 
 /// How many shards it has. A record is on that of its partition, or of its key without one.
 const SHARDS: u64 = 4;
@@ -61,10 +66,17 @@ struct State {
     /// By the key and the shard. So whoever asks for a partition also finds what else is on its
     /// shard, and a key with two partitions can be one record or two, all as in Oxia.
     records: BTreeMap<(String, u64), Record>,
-    writes: i64,
+    /// How many writes there were on each shard. Two keys can have the same version by chance.
+    writes: [i64; SHARDS as usize],
     sessions: i64,
     is_away: bool,
     is_losing_changes: bool,
+    /// Whether a new key can be written twice by [`KeyFault::Repeated`].
+    repeats_new: bool,
+    /// The next fault, and how many writes go well before it.
+    fault: Option<(usize, KeyFault)>,
+    /// Writes that are still on their way, and when they come.
+    late: Vec<(Instant, LateWrite)>,
     listeners: Vec<mpsc::UnboundedSender<KeyChange>>,
 }
 
@@ -72,6 +84,38 @@ struct State {
 struct Record {
     put: KeyPut,
     version: KeyVersion,
+}
+
+/// What can go wrong with a write in a [`MemoryNamespace`]. Each says how long the answer takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyFault {
+    /// It is only done at the end of this time.
+    Slow(Duration),
+    /// It is done, but its answer is lost, and the client sends it again after this time. The
+    /// writer only hears the second answer. For a key that must not be there yet, it is like
+    /// [`Lost`](Self::Lost), unless [`set_repeating_new`](MemoryNamespace::set_repeating_new) says
+    /// otherwise.
+    Repeated(Duration),
+    /// It is done, but the writer hears that it has failed.
+    Lost(Duration),
+    /// It isn't done, and has failed.
+    Dropped(Duration),
+    /// The writer hears that it has failed, but it is done later.
+    Late {
+        /// When the writer hears it.
+        answer: Duration,
+        /// When it is done, also since the start of the write.
+        done: Duration,
+    },
+}
+
+/// Something that is done later.
+struct LateWrite(Box<dyn FnOnce(&mut State) + Send>);
+
+impl fmt::Debug for LateWrite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LateWrite")
+    }
 }
 
 /// The keys of a [`MemoryNamespace`], as one process sees them.
@@ -100,6 +144,22 @@ impl MemoryNamespace {
         self.lock().is_away = is_away;
     }
 
+    /// Makes a write or a delete go wrong, after so many that go well.
+    pub fn fail_write(&self, after: usize, fault: KeyFault) {
+        self.lock().fault = Some((after, fault));
+    }
+
+    /// Says whether the client can also send a write again that needs an absent key. If others have
+    /// deleted it in between, that brings it back.
+    pub fn set_repeating_new(&self, is_repeating: bool) {
+        self.lock().repeats_new = is_repeating;
+    }
+
+    /// Returns whether a fault that was set is still to come, and forgets it.
+    pub fn clear_fault(&self) -> bool {
+        self.lock().fault.take().is_some()
+    }
+
     /// Tells nobody what changes from now on, as when they are cut off for longer than the store
     /// keeps it. Once it is over, all who listen hear [`KeyChange::Missed`].
     pub fn set_losing_changes(&self, is_losing: bool) {
@@ -115,7 +175,15 @@ impl MemoryNamespace {
 
     /// Like [`lock`](Self::lock), unless it is away.
     fn reach(&self) -> Result<MutexGuard<'_, State>, Error> {
-        let state = self.lock();
+        let mut state = self.lock();
+        // Nobody can tell when these are done before somebody looks
+        let now = Instant::now();
+        while let Some(next) =
+            (0..state.late.len()).filter(|at| state.late[*at].0 <= now).min_by_key(|at| state.late[*at].0)
+        {
+            let (_, LateWrite(write)) = state.late.remove(next);
+            write(&mut state);
+        }
         if state.is_away { Err(Error::Unreachable("the test says so".into())) } else { Ok(state) }
     }
 
@@ -162,6 +230,16 @@ impl MemoryNamespace {
 }
 
 impl State {
+    /// Returns the fault of the write that is about to be done.
+    fn next_fault(&mut self) -> Option<KeyFault> {
+        let (after, fault) = self.fault.take()?;
+        if after > 0 {
+            self.fault = Some((after - 1, fault));
+            return None;
+        }
+        Some(fault)
+    }
+
     fn tell(&mut self, change: &KeyChange) {
         if self.is_losing_changes {
             return;
@@ -171,36 +249,7 @@ impl State {
 }
 
 impl MemoryKeys {
-    /// Ends the session, as when the process has ended, or nobody has heard of it for too long.
-    pub fn end_session(&self) {
-        let mut state = self.namespace.lock();
-        let is_ours = |record: &Record| record.version.session == Some(self.session);
-        let ours: Vec<_> = state
-            .records
-            .iter()
-            .filter(|(_, record)| is_ours(record))
-            .map(|(place, _)| place.clone())
-            .collect();
-        for place in ours {
-            state.records.remove(&place);
-            state.tell(&KeyChange::Delete { key: place.0 });
-        }
-    }
-}
-
-/// Returns the numbers that steps have added to `key` in `found`, if it is made of that.
-fn numbers(key: &str, found: &str) -> Option<Vec<u64>> {
-    let numbers = found.strip_prefix(key)?.strip_prefix('-')?.split('-');
-    numbers.map(|number| if number.len() == 20 { number.parse().ok() } else { None }).collect()
-}
-
-impl Keys for MemoryKeys {
-    fn order(&self) -> KeyOrder {
-        self.namespace.order
-    }
-
-    async fn put(&self, mut put: KeyPut) -> Result<Option<(String, KeyVersion)>, Error> {
-        let mut state = self.namespace.reach()?;
+    fn put_now(&self, state: &mut State, mut put: KeyPut) -> Result<Option<(String, KeyVersion)>, Error> {
         let shard = shard_of(put.partition.as_deref().unwrap_or(&put.key));
         if !put.steps.is_empty() {
             let is_allowed = put.partition.is_some() && put.expected == Expected::Any && put.steps[0] > 0;
@@ -242,10 +291,12 @@ impl Keys for MemoryKeys {
         if !is_expected {
             return Ok(None);
         }
-        state.writes += 1;
+        let writes = &mut state.writes[shard as usize];
+        *writes += 1;
+        let id = *writes;
         let modified_ms = now_ms();
         let version = KeyVersion {
-            id: state.writes,
+            id,
             modifications: old.as_ref().map_or(0, |old| old.modifications + 1),
             created_ms: old.map_or(modified_ms, |old| old.created_ms),
             modified_ms,
@@ -258,7 +309,94 @@ impl Keys for MemoryKeys {
         Ok(Some((key, version)))
     }
 
+    /// Does a write, or lets it go wrong. As with a real store, others can come before and after it.
+    async fn write<T>(
+        &self,
+        is_new: bool,
+        run: impl Fn(&mut State) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error> {
+        wait_a_turn().await;
+        let done = {
+            let mut state = self.namespace.reach()?;
+            let mut fault = state.next_fault();
+            if let Some(KeyFault::Repeated(answer)) = fault
+                && is_new
+                && !state.repeats_new
+            {
+                fault = Some(KeyFault::Lost(answer));
+            }
+            match fault {
+                None => Ok(run(&mut state)?),
+                Some(fault) => {
+                    let (KeyFault::Slow(answer)
+                    | KeyFault::Repeated(answer)
+                    | KeyFault::Lost(answer)
+                    | KeyFault::Dropped(answer)
+                    | KeyFault::Late { answer, .. }) = fault;
+                    if matches!(fault, KeyFault::Repeated(_) | KeyFault::Lost(_)) {
+                        // The answer is lost, also a bad one
+                        let _ = run(&mut state);
+                    }
+                    Err((answer, fault))
+                }
+            }
+        };
+        let done = match done {
+            Ok(done) => Ok(done),
+            Err((answer, KeyFault::Slow(_) | KeyFault::Repeated(_))) => {
+                sleep(answer).await;
+                run(&mut *self.namespace.reach()?)
+            }
+            Err((answer, fault)) => {
+                if let KeyFault::Late { done, .. } = fault {
+                    let write = move |state: &mut State| {
+                        let _ = run(state);
+                    };
+                    self.namespace.lock().late.push((Instant::now() + done, LateWrite(Box::new(write))));
+                }
+                sleep(answer).await;
+                Err(Error::Unreachable("no answer came".into()))
+            }
+        };
+        wait_a_turn().await;
+        done
+    }
+
+    /// Ends the session, as when the process has ended, or nobody has heard of it for too long.
+    pub fn end_session(&self) {
+        let mut state = self.namespace.lock();
+        let is_ours = |record: &Record| record.version.session == Some(self.session);
+        let ours: Vec<_> = state
+            .records
+            .iter()
+            .filter(|(_, record)| is_ours(record))
+            .map(|(place, _)| place.clone())
+            .collect();
+        for place in ours {
+            state.records.remove(&place);
+            state.tell(&KeyChange::Delete { key: place.0 });
+        }
+    }
+}
+
+/// Returns the numbers that steps have added to `key` in `found`, if it is made of that.
+fn numbers(key: &str, found: &str) -> Option<Vec<u64>> {
+    let numbers = found.strip_prefix(key)?.strip_prefix('-')?.split('-');
+    numbers.map(|number| if number.len() == 20 { number.parse().ok() } else { None }).collect()
+}
+
+impl Keys for MemoryKeys {
+    fn order(&self) -> KeyOrder {
+        self.namespace.order
+    }
+
+    async fn put(&self, put: KeyPut) -> Result<Option<(String, KeyVersion)>, Error> {
+        let (keys, is_new) = (self.clone(), put.expected == Expected::Absent);
+        self.write(is_new, move |state| keys.put_now(state, put.clone())).await
+    }
+
     async fn get(&self, key: &str, nearest: Nearest, place: &KeyPlace) -> Result<Option<KeyRecord>, Error> {
+        wait_a_turn().await;
         let state = self.namespace.reach()?;
         let (order, no_index) = (self.namespace.order, place.index.is_none());
         let mut place = place.clone();
@@ -292,35 +430,40 @@ impl Keys for MemoryKeys {
     }
 
     async fn delete(&self, key: &str, expected: Expected, partition: Option<&str>) -> Result<Deleted, Error> {
-        let mut state = self.namespace.reach()?;
         let place = (key.to_owned(), shard_of(partition.unwrap_or(key)));
-        let found = state.records.get(&place).map(|found| found.version.id);
-        // A version isn't there either if there is nothing
-        if matches!(expected, Expected::Version(id) if found != Some(id)) {
-            return Ok(Deleted::Unexpected);
-        }
-        if found.is_none() {
-            return Ok(Deleted::Nothing);
-        }
-        state.records.remove(&place);
-        state.tell(&KeyChange::Delete { key: place.0 });
-        Ok(Deleted::Done)
+        let delete = move |state: &mut State| {
+            let found = state.records.get(&place).map(|found| found.version.id);
+            // A version isn't there either if there is nothing
+            if matches!(expected, Expected::Version(id) if found != Some(id)) {
+                return Ok(Deleted::Unexpected);
+            }
+            if found.is_none() {
+                return Ok(Deleted::Nothing);
+            }
+            state.records.remove(&place);
+            state.tell(&KeyChange::Delete { key: place.0.clone() });
+            Ok(Deleted::Done)
+        };
+        self.write(false, delete).await
     }
 
     async fn delete_range(&self, start: &str, end: &str, partition: Option<&str>) -> Result<(), Error> {
-        let mut state = self.namespace.reach()?;
-        let order = self.namespace.order;
-        for (start, end) in around_hidden(order, start, end) {
-            state.records.retain(|(key, shard), _| {
-                let is_in = order.compare(key, &start).is_ge()
-                    && (end.is_empty() || order.compare(key, &end).is_lt())
-                    && partition.is_none_or(|partition| shard_of(partition) == *shard);
-                !is_in
-            });
-            let end = Some(end).filter(|end| !end.is_empty());
-            state.tell(&KeyChange::DeleteRange { start, end });
-        }
-        Ok(())
+        let (order, asked) = (self.namespace.order, partition.map(shard_of));
+        let parts = around_hidden(order, start, end);
+        let delete = move |state: &mut State| {
+            for (start, end) in parts.clone() {
+                state.records.retain(|(key, shard), _| {
+                    let is_in = order.compare(key, &start).is_ge()
+                        && (end.is_empty() || order.compare(key, &end).is_lt())
+                        && asked.is_none_or(|asked| asked == *shard);
+                    !is_in
+                });
+                let end = Some(end).filter(|end| !end.is_empty());
+                state.tell(&KeyChange::DeleteRange { start, end });
+            }
+            Ok(())
+        };
+        self.write(false, delete).await
     }
 
     async fn list(
@@ -339,6 +482,7 @@ impl Keys for MemoryKeys {
         end: &str,
         place: &KeyPlace,
     ) -> Result<LocalBoxStream<'static, Result<KeyRecord, Error>>, Error> {
+        wait_a_turn().await;
         let state = self.namespace.reach()?;
         let shards = self.namespace.range(&state, start, end, place).into_iter();
         let mut shards: Vec<_> = shards.map(|found| found.into_iter().peekable()).collect();
