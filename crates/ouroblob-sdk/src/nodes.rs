@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::hash::BuildHasher;
 use std::hash::RandomState;
 use std::rc::Rc;
@@ -48,15 +48,15 @@ pub(crate) struct Nodes<K> {
     problem: RefCell<Option<String>>,
     /// Since when at least the list was right.
     is_from: Cell<Option<Stopwatch>>,
-    connections: RefCell<HashMap<String, Connection>>,
+    connections: RefCell<BTreeMap<String, Connection>>,
     /// Those that are only used to restore chunks.
-    replicas: RefCell<HashMap<(NodeId, String), ReplicaClient<Channel>>>,
+    replicas: RefCell<BTreeMap<(NodeId, String), ReplicaClient<Channel>>>,
     /// How it knows that they belong to the cluster, and they that it does.
     trust: RefCell<Trust>,
     /// Those that have failed or were late a moment ago.
-    failures: RefCell<HashMap<NodeId, Failure>>,
+    failures: RefCell<BTreeMap<NodeId, Failure>>,
     /// Those that were waited for in vain, only since they are in another zone.
-    far: RefCell<HashMap<NodeId, Instant>>,
+    far: RefCell<BTreeMap<NodeId, Instant>>,
     rng: RefCell<fastrand::Rng>,
 }
 
