@@ -55,7 +55,7 @@ impl Node {
             slots: slots.try_into().expect("at least one"),
             internal_listen: Some("127.0.0.1:0".parse().expect("an address")),
             sync: false,
-            max_waiting: 64 << 20,
+            max_waiting: 74 << 20,
         };
         let secret = Some("the secret of a cluster for tests".to_owned());
         let trust = Trust::new(Secrets { secret, ..Secrets::default() });
