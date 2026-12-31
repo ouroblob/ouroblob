@@ -69,10 +69,15 @@ fn test_the_order_of_appends() {
 fn test_appends_without_an_answer() {
     let unknown = |answer| event(1, 2, 0, JournalCall::Append(1), answer);
     // It can come late, once, or never
-    for entries in [&[(4, 2)][..], &[(3, 1), (4, 2)], &[(4, 2), (5, 1)]] {
-        let events = [unknown(JournalAnswer::Unknown), append(3, 4, 0, 2, 4), read(5, 0, entries)];
-        check_journal(&events).expect("it is right");
+    let with = |client, entries| {
+        check_journal(&[unknown(JournalAnswer::Unknown), append(3, 4, client, 2, 4), read(5, 0, entries)])
+    };
+    for entries in [&[(4, 2)][..], &[(3, 1), (4, 2)]] {
+        with(0, entries).expect("it is right");
     }
+    // Only what another client appends doesn't wait for it
+    with(1, &[(4, 2), (5, 1)]).expect("it is right");
+    with(0, &[(4, 2), (5, 1)]).expect_err("they change places");
     let nothing = [unknown(JournalAnswer::NothingDone), read(5, 0, &[(3, 1)])];
     assert_wrong(&nothing, "nothing was done");
 }

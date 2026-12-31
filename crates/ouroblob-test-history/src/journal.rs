@@ -123,12 +123,13 @@ pub fn check_journal(events: &[JournalEvent]) -> Result<(), String> {
                 "the later append has the lower number {number}:\n  {later:?}\n  {append:?}"
             ));
         }
-        // Without an answer, it may have been written at any time after its start
-        if matches!(append.answer, JournalAnswer::Appended(_)) {
-            of_client.insert(append.client, append);
-            if first_end.is_none_or(|first| append.end < first.end) {
-                first_end = Some(append);
-            }
+        // Also one without an answer: the next one of its client waits until it can't come any more
+        of_client.insert(append.client, append);
+        // For others, it may have been written at any time after its start
+        if matches!(append.answer, JournalAnswer::Appended(_))
+            && first_end.is_none_or(|first| append.end < first.end)
+        {
+            first_end = Some(append);
         }
     }
 
