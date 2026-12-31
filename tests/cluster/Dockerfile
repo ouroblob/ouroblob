@@ -37,7 +37,7 @@ SH
 
 FROM debian:trixie-slim
 COPY --from=build /tests /tests
-COPY tests/cluster/run.sh tests/cluster/day-faults.sh /tests/
+COPY tests/cluster/run.sh tests/cluster/seeds.txt tests/cluster/day-faults.sh /tests/
 # For what disturbs a cluster from inside: day-faults.sh
 COPY --from=registry.k8s.io/kubectl:v1.34.2 /bin/kubectl /usr/local/bin/kubectl
 # Where the tests of a node have their disks, also if they were built for a named target

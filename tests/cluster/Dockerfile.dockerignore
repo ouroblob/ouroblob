@@ -3,4 +3,5 @@
 !Cargo.toml
 !crates
 !tests/cluster/run.sh
+!tests/cluster/seeds.txt
 !tests/cluster/day-faults.sh
