@@ -15,6 +15,7 @@ mod nodes;
 mod object;
 mod object_reader;
 mod object_writer;
+mod restores;
 
 pub use buffer_budget::BufferBudget;
 pub use buffer_budget::memory;
