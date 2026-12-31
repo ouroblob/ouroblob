@@ -116,7 +116,7 @@ With `ZONES=3` the cluster seems to be in three zones, wherever its machines are
 
 With `TLS=true`, `day.sh` makes certificates with openssl, and all connections between the parts and those of the clients are encrypted.
 
-With `FROM_CHART=CHART FROM_IMAGE=IMAGE`, it begins with an older version, such as the chart and the image of 0.1.0. After half of the time it goes through the steps of an [upgrade](../upgrading/SKILL.md) with the chart of this folder, and finishes it. The pod may change the secrets, services and config maps of the namespace then, too. That goes with `ZONES`, but not with `TLS`, as a cluster can only begin to encrypt while it is stopped.
+With `FROM_CHART=CHART FROM_IMAGE=IMAGE`, it begins with an older version, such as the chart and the image of 0.1.0. After half of the time it goes through the steps of an [upgrade](../upgrading/SKILL.md) with the chart of this folder, and finishes it. The clients use no tags then, which 0.1.0 refuses. The pod may change the secrets, services and config maps of the namespace then, too. That goes with `ZONES`, but not with `TLS`, as a cluster can only begin to encrypt while it is stopped.
 
 It can't disturb the network or make a disk return errors, which needs rights on the machines. The simulated tests do that.
 
