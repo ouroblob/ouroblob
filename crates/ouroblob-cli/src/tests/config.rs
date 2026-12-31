@@ -1,6 +1,9 @@
 use std::fs;
 
 use compio::runtime::Runtime;
+use ouroblob_meta::OxiaTls;
+use ouroblob_meta::OxiaToken;
+use ouroblob_trust::Secrets;
 use rcgen::CertifiedKey;
 use rcgen::KeyPair;
 use rcgen::generate_simple_self_signed;
@@ -275,7 +278,7 @@ fn test_a_file_with_a_secret() {
 fn test_tls_begins_only_with_a_restart() {
     let trust = read(&format!("{SMALLEST}{SECRET}")).expect("reads it").trust().expect("it is right");
     let new = read(&format!("{SMALLEST}cluster.secret = \"{}\"\n", "n".repeat(32))).expect("reads it");
-    new.apply(&trust).expect("there is nothing to change");
+    new.apply(&trust, &new.oxia()).expect("there is nothing to change");
 
     let CertifiedKey { cert, signing_key } =
         generate_simple_self_signed(["node-1".to_owned()]).expect("makes it");
@@ -285,10 +288,47 @@ fn test_tls_begins_only_with_a_restart() {
     ));
     let tls = tls.expect("reads it");
     let encrypted = tls.trust().expect("it is right");
-    tls.apply(&encrypted).expect("it stays encrypted");
+    tls.apply(&encrypted, &tls.oxia()).expect("it stays encrypted");
     for (config, trust) in [(&tls, &trust), (&new, &encrypted)] {
-        let error = config.apply(trust).expect_err("they would talk past each other").to_string();
+        let error =
+            config.apply(trust, &config.oxia()).expect_err("they would talk past each other").to_string();
         assert_eq!(error, "TLS begins or ends only with a restart");
+    }
+}
+
+#[test]
+fn test_how_oxia_is_reached_and_what_of_it_can_change() {
+    let certificate = generate_simple_self_signed(["oxia".to_owned()]).expect("makes it").cert.pem();
+    let read = |rest: &str| read(&format!("id = 1\n[oxia]\naddress = \"oxia:6648\"\n{rest}"));
+    let trust = Trust::new(Secrets::default());
+    let plain = read("").expect("reads it");
+    assert_eq!((plain.oxia().token, plain.oxia().tls), (None, None));
+
+    let first = read("token = \"first\"\n[oxia.tls]\n").expect("reads it");
+    let running = first.oxia();
+    assert_eq!(running.tls, Some(OxiaTls::default()));
+    assert!(!format!("{first:?} {running:?}").contains("first"));
+    let second = read("token = \"second\"\n[oxia.tls]\n").expect("reads it");
+    second.apply(&trust, &running).expect("only the token has changed");
+    assert_eq!(running.token, Some(OxiaToken::new("second")));
+
+    let ca = read(&format!("token = \"third\"\n[oxia.tls]\nca = '''{certificate}'''")).expect("reads it");
+    for wrong in [&ca, &plain] {
+        let error = wrong.apply(&trust, &running).expect_err("the connection stays").to_string();
+        assert!(error.contains("only with a restart"), "{error}");
+    }
+    // The token is used all the same
+    assert_eq!(running.token, Some(OxiaToken::new("third")));
+
+    for (wrong, reason) in [
+        ("token = \"\"", "is empty"),
+        ("token = \"a b-secret\"", "can't be sent"),
+        ("token = 7", "expected a string"),
+        ("tls = { ca = \"/ca.crt\" }", "a PEM file"),
+        (&*format!("tls = {{ certificate = '''{certificate}''' }}"), "needs its `key`"),
+    ] {
+        let error = read(wrong).expect_err(wrong);
+        assert!(error.contains(reason) && !error.contains("b-secret"), "{error}");
     }
 }
 

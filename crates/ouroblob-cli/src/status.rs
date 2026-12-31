@@ -136,7 +136,7 @@ struct GroupsStatus {
 /// Finds out how a cluster is, and returns it as a text, or as JSON.
 pub(crate) fn run(runtime: &Runtime, config: &Path, is_json: bool) -> Result<String, Error> {
     let work = async {
-        let config: Config = config_file::read(config, |_| Ok(())).await?;
+        let config: Config = config_file::read(config, |config: &Config| config.oxia.check()).await?;
         let meta = OxiaMeta::connect(config.oxia.options()).await.map_err(ouroblob_node::Error::from)?;
         look(&meta, &OxiaCatalog::new(meta.clone()), now_ms()).await
     };

@@ -91,7 +91,8 @@ fn test_wrong_archives() {
 #[test]
 fn test_only_the_key_of_an_archive_changes_without_a_restart() {
     let apply = |new: &str, running: &Option<(BucketOptions, String)>| {
-        read(new).expect("reads it").apply(&Trust::default(), running.as_ref())
+        let new = read(new).expect("reads it");
+        new.apply(&Trust::default(), &new.oxia(), running.as_ref())
     };
     let options = read(ARCHIVE).expect("reads it").archive().expect("there is one");
     let running = Some((options.bucket, options.prefix));

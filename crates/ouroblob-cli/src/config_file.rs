@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use ouroblob_archive::BucketOptions;
 use ouroblob_meta::OxiaOptions;
+use ouroblob_meta::OxiaTls;
+use ouroblob_meta::OxiaToken;
 use ouroblob_trust::Certificates;
 use ouroblob_trust::MIN_SECRET;
 use ouroblob_trust::Secrets;
@@ -127,14 +129,64 @@ pub(crate) struct Oxia {
     #[serde(deserialize_with = "address")]
     address: String,
     namespace: Option<String>,
+    /// Shows who this is, if Oxia asks for it.
+    #[serde(default, deserialize_with = "token")]
+    token: Option<OxiaToken>,
+    /// Without it, the connection isn't encrypted.
+    tls: Option<ClientTls>,
+}
+
+/// What is in PEM files, not where they are.
+#[derive(Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct ClientTls {
+    /// Without it, the certificates count that the system trusts.
+    #[serde(default, deserialize_with = "optional_pem")]
+    ca: Option<String>,
+    #[serde(default, deserialize_with = "optional_pem")]
+    certificate: Option<String>,
+    #[serde(default, deserialize_with = "optional_pem")]
+    key: Option<String>,
+}
+
+/// Without the key.
+impl fmt::Debug for ClientTls {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClientTls").finish_non_exhaustive()
+    }
 }
 
 impl Oxia {
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
+        match &self.tls {
+            Some(tls) if tls.certificate.is_some() != tls.key.is_some() => {
+                Err("a `certificate` for Oxia needs its `key`, and the other way round")
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Has the connection with these options show the token that the config has now.
+    pub(crate) fn apply(&self, running: &OxiaOptions) -> Result<(), Error> {
+        let new = self.options();
+        match (&running.token, &new.token) {
+            (Some(token), Some(new)) => token.set(new),
+            (None, None) => {}
+            _ => return Err(Error::OxiaRestart),
+        }
+        if new.tls == running.tls { Ok(()) } else { Err(Error::OxiaRestart) }
+    }
+
     pub(crate) fn options(&self) -> OxiaOptions {
         let mut options = OxiaOptions::new(&self.address);
         if let Some(namespace) = &self.namespace {
             options.namespace.clone_from(namespace);
         }
+        options.token.clone_from(&self.token);
+        options.tls = self.tls.as_ref().map(|ClientTls { ca, certificate, key }| OxiaTls {
+            ca: ca.clone(),
+            identity: certificate.clone().zip(key.clone()),
+        });
         options
     }
 }
@@ -325,10 +377,6 @@ impl Archive {
     }
 }
 
-fn optional_pem<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
-    pem(deserializer).map(Some)
-}
-
 /// Reads the text of a PEM file.
 pub(crate) fn pem<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     let text = String::deserialize(deserializer)?;
@@ -337,6 +385,19 @@ pub(crate) fn pem<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, 
     } else {
         Err(D::Error::custom("expected what a PEM file has in it, such as `${file:/path}`"))
     }
+}
+
+fn optional_pem<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    pem(deserializer).map(Some)
+}
+
+/// Reads a token, which is sent in a header.
+fn token<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<OxiaToken>, D::Error> {
+    let token = String::deserialize(deserializer)?;
+    if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(D::Error::custom("the `token` for Oxia is empty, or has a character that can't be sent"));
+    }
+    Ok(Some(OxiaToken::new(token)))
 }
 
 /// Reads the address of a service. A wrong one would look like a service that is

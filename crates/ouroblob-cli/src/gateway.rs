@@ -42,12 +42,12 @@ async fn run_gateway(path: &Path, config: GatewayConfig, shown: &Shown) -> Resul
     let (buffers, options, trusted) = (config.buffers(), config.server(), trust.clone());
     let mut stop = pin!(stop_signal());
     let hangups = Hangups::new();
-    let shared = cache.clone();
+    let (shared, to_oxia) = (cache.clone(), oxia.clone());
     // All threads have the same key, also when it changes
     let archive = config.archive();
     let of_threads = archive.clone();
     let open = async move || {
-        let store = open_store(&oxia, &cache, &zone).await?;
+        let store = open_store(&to_oxia, &cache, &zone).await?;
         let store = store.with_buffers(buffers.clone()).with_trust(trusted.clone());
         match &of_threads {
             Some((bucket, prefix)) => {
@@ -75,7 +75,7 @@ async fn run_gateway(path: &Path, config: GatewayConfig, shown: &Shown) -> Resul
         hangups,
         |access| GatewayConfig::trust_only(access, &trust, &server),
         read,
-        |config| config.apply(&trust, &server, archive.as_ref()),
+        |config| config.apply(&trust, &server, &oxia, archive.as_ref()),
     );
     let result = unless_stopped(stop, async { match follow.await {} }).await;
     shown.stop();

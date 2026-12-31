@@ -29,7 +29,7 @@ struct Config {
 /// Returns what to tell, and whether some copies are bad and were not replaced.
 pub(crate) fn run(runtime: &Runtime, config: &Path) -> Result<(String, bool), Error> {
     runtime.block_on(async {
-        let config: Config = config_file::read(config, |_| Ok(())).await?;
+        let config: Config = config_file::read(config, |config: &Config| config.oxia.check()).await?;
         let meta = OxiaMeta::connect(config.oxia.options()).await?;
         let told = tell(&meta, now_ms()).await;
         meta.close().await?;
