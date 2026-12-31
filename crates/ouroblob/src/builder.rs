@@ -1,3 +1,7 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use ouroblob_catalog::OxiaCatalog;
@@ -27,9 +31,8 @@ pub struct Builder {
     identity: Option<String>,
     session_timeout: Duration,
     zone: String,
-    /// What is remembered of each of the two namespaces.
-    cluster_cache: MetaCache,
-    keys_cache: MetaCache,
+    /// What is remembered, by the address of the Oxia and the namespace.
+    caches: Arc<Mutex<BTreeMap<(String, String), MetaCache>>>,
     buffers: BufferBudget,
 }
 
@@ -37,13 +40,13 @@ impl Builder {
     /// The namespace of Oxia where the cluster keeps its own state, as in the config of its nodes.
     /// Without this, it is `ouroblob`.
     pub fn cluster(self, namespace: impl Into<String>) -> Self {
-        Self { cluster: namespace.into(), cluster_cache: MetaCache::new(CACHE_LIMIT), ..self }
+        Self { cluster: namespace.into(), ..self }
     }
 
     /// The namespace of Oxia for the keys, which must be another one than that of the cluster. It
     /// has to be there: the config of Oxia's coordinator names it. Without this, it is `default`.
     pub fn namespace(self, namespace: impl Into<String>) -> Self {
-        Self { namespace: namespace.into(), keys_cache: MetaCache::new(CACHE_LIMIT), ..self }
+        Self { namespace: namespace.into(), ..self }
     }
 
     /// What others see at the keys that go away with this client. Without this, it is a random text.
@@ -73,9 +76,16 @@ impl Builder {
     /// When Oxia can't be reached or doesn't have the namespaces, the namespace of the keys belongs
     /// to a cluster, or Oxia has lost some of it.
     pub async fn connect(self, address: impl Into<String>) -> Result<Ouroblob> {
-        let Self { cluster, namespace, identity, session_timeout, zone, cluster_cache, keys_cache, buffers } =
-            self;
-        let options = OxiaOptions { namespace: cluster, session_timeout, ..OxiaOptions::new(address) };
+        let Self { cluster, namespace, identity, session_timeout, zone, caches, buffers } = self;
+        let address = address.into();
+        let cache = |namespace: &str| {
+            let mut caches = caches.lock().unwrap_or_else(PoisonError::into_inner);
+            let cache = caches.entry((address.clone(), namespace.to_owned()));
+            cache.or_insert_with(|| MetaCache::new(CACHE_LIMIT)).clone()
+        };
+        let (cluster_cache, keys_cache) = (cache(&cluster), cache(&namespace));
+        let options =
+            OxiaOptions { namespace: cluster, session_timeout, ..OxiaOptions::new(address.as_str()) };
         let meta = OxiaMeta::connect_with(options.clone(), cluster_cache).await?;
         let options = OxiaOptions { namespace: namespace.clone(), ..options };
         let keys = OxiaKeys::connect_with(options, identity, keys_cache).await?;
@@ -112,8 +122,7 @@ impl Ouroblob {
             identity: None,
             session_timeout: Duration::from_secs(15),
             zone: String::new(),
-            cluster_cache: MetaCache::new(CACHE_LIMIT),
-            keys_cache: MetaCache::new(CACHE_LIMIT),
+            caches: Arc::default(),
             buffers: BufferBudget::default(),
         }
     }

@@ -6,9 +6,14 @@ use futures_util::TryStreamExt;
 use ouroblob::Error;
 use ouroblob::Event;
 use ouroblob::Ouroblob;
+use ouroblob_catalog::ValueRecord;
 use ouroblob_meta::Error as MetaError;
+use ouroblob_meta::KeyPut;
+use ouroblob_meta::Keys;
+use ouroblob_meta::OxiaKeys;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
+use ouroblob_test_oxia::two_users_addresses;
 use ouroblob_test_oxia::users_address;
 
 use crate::cluster::Cluster;
@@ -85,4 +90,29 @@ async fn test_values_with_a_real_oxia() {
     assert_eq!(short.version.identity.as_deref(), Some("a test"));
     ouroblob.close().await.expect("closes it");
     assert_eq!(other.head("short").fresh().await.expect("Oxia works"), None);
+}
+
+#[compio::test]
+async fn test_the_clients_of_a_builder_never_take_one_cluster_for_another() {
+    let builder = Ouroblob::builder().cluster("default").namespace("users");
+    let mut clients = Vec::new();
+    for address in two_users_addresses() {
+        let options =
+            |namespace: &str| OxiaOptions { namespace: namespace.to_owned(), ..OxiaOptions::new(address) };
+        let started = Instant::now();
+        while let Err(error) = OxiaMeta::connect_or_create(options("default")).await {
+            assert!(started.elapsed() < Duration::from_secs(60), "{error}");
+            compio::time::sleep(Duration::from_millis(200)).await;
+        }
+        // Only the record, as there are no nodes
+        let attributes = [("address".to_owned(), address.to_owned())].into();
+        let value = ValueRecord { attributes, ..ValueRecord::default() }.encode(&[]).into();
+        let keys = OxiaKeys::connect(options("users"), None).await.expect("connects");
+        keys.put(KeyPut { key: "same".to_owned(), value, ..KeyPut::default() }).await.expect("Oxia works");
+        clients.push((address, builder.clone().connect(address).await.expect("connects")));
+    }
+    for (address, client) in [&clients[..], &clients[..]].concat() {
+        let found = client.head("same").await.expect("Oxia works").expect("it is there");
+        assert_eq!(found.attributes["address"], address);
+    }
 }
