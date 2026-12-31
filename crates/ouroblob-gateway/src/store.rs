@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use bytes::Bytes;
-use ouroblob_sdk::BucketChange;
-use ouroblob_sdk::CorsRule;
-use ouroblob_sdk::ExpiryRule;
+use ouroblob::objects::BucketChange;
+use ouroblob::objects::CorsRule;
+use ouroblob::objects::ExpiryRule;
 
 /// Why a store can't do what it was asked for.
 #[must_use]

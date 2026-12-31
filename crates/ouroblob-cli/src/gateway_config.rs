@@ -5,13 +5,13 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Duration;
 
+use ouroblob::objects::BufferBudget;
 use ouroblob_archive::BucketOptions;
 use ouroblob_gateway::AccessKey;
 use ouroblob_gateway::Server;
 use ouroblob_gateway::ServerCertificate;
 use ouroblob_gateway::ServerOptions;
 use ouroblob_meta::OxiaOptions;
-use ouroblob_sdk::BufferBudget;
 use ouroblob_trust::Trust;
 use serde::Deserialize;
 

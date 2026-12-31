@@ -6,8 +6,8 @@ use ouroblob_meta::OxiaOptions;
 use ouroblob_meta::OxiaTls;
 use ouroblob_meta::OxiaToken;
 
-use crate::Client;
-use crate::Error;
+use crate::objects::Client;
+use crate::objects::Error;
 
 /// A client that finds everything in Oxia.
 pub type OxiaClient = Client<OxiaCatalog, OxiaMeta>;

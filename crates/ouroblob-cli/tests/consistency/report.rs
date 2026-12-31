@@ -12,6 +12,8 @@ use std::task::Poll;
 use std::time::Duration;
 
 use compio::time::timeout;
+use ouroblob::objects::Client;
+use ouroblob::objects::ReaderOptions;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Chunk;
 use ouroblob_catalog::Contents;
@@ -21,8 +23,6 @@ use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
-use ouroblob_sdk::Client;
-use ouroblob_sdk::ReaderOptions;
 use ouroblob_test_s3::S3Clients;
 
 use crate::Cluster as Processes;
@@ -112,7 +112,7 @@ async fn objects(dir: &Path, meta: &OxiaMeta, bucket: &str, prefix: &str) {
             while let Some(piece) = reader.read().await? {
                 length += piece.len() as u64;
             }
-            Ok::<_, ouroblob_sdk::Error>(length)
+            Ok::<_, ouroblob::objects::Error>(length)
         };
         let read = timeout(PATIENCE, read).await;
         let is_whole = matches!(read, Ok(Ok(length)) if length == object.size);

@@ -11,20 +11,20 @@ use ouroblob_meta::Cluster;
 use ouroblob_trust::Trust;
 use ouroblob_types::Uuid;
 
-use crate::Bucket;
-use crate::BufferBudget;
-use crate::Condition;
-use crate::Error;
-use crate::Object;
-use crate::ObjectList;
-use crate::Part;
-use crate::Upload;
-use crate::UploadEntry;
-use crate::UploadOptions;
 use crate::archives::Archives;
 use crate::chunk_writer::LateCopies;
 use crate::nodes::Nodes;
 use crate::object::time;
+use crate::objects::Bucket;
+use crate::objects::BufferBudget;
+use crate::objects::Condition;
+use crate::objects::Error;
+use crate::objects::Object;
+use crate::objects::ObjectList;
+use crate::objects::Part;
+use crate::objects::Upload;
+use crate::objects::UploadEntry;
+use crate::objects::UploadOptions;
 use crate::restores::Restores;
 
 /// Stores objects, and reads them. Clones share all they know and all connections.

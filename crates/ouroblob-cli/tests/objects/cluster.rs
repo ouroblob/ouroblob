@@ -4,11 +4,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 use std::time::Instant;
 
+use ouroblob::objects::ClientOptions;
+use ouroblob::objects::OxiaClient;
 use ouroblob_meta::Cluster as _;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
-use ouroblob_sdk::ClientOptions;
-use ouroblob_sdk::OxiaClient;
 use ouroblob_shelf::Directory;
 use ouroblob_shelf::FileSystem;
 use ouroblob_test_oxia::address;

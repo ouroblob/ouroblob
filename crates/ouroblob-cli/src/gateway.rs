@@ -4,6 +4,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use compio::runtime::Runtime;
+use ouroblob::objects::Client;
+use ouroblob::objects::memory;
 use ouroblob_catalog::OxiaCatalog;
 use ouroblob_gateway::Server;
 use ouroblob_gateway::StoreError;
@@ -11,8 +13,6 @@ use ouroblob_meta::MetaCache;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
 use ouroblob_metrics::Page;
-use ouroblob_sdk::Client;
-use ouroblob_sdk::memory;
 use ouroblob_trust::Trust;
 
 use crate::error::Error;

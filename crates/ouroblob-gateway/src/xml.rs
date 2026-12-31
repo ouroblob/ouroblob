@@ -1,7 +1,7 @@
 use std::fmt::Display;
 use std::fmt::Write;
 
-use ouroblob_sdk::CorsRule;
+use ouroblob::objects::CorsRule;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde::de::IgnoredAny;

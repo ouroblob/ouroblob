@@ -27,12 +27,12 @@ use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use ouroblob_types::VolumeId;
 
-use crate::Error;
 use crate::nodes::ACK_TIMEOUT;
 use crate::nodes::Health;
 use crate::nodes::NodeClient;
 use crate::nodes::Nodes;
 use crate::nodes::Turns;
+use crate::objects::Error;
 
 /// Larger chunks than this are only sent once the node says that it has room for them.
 const ANNOUNCED: usize = 64 << 10;

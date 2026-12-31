@@ -26,13 +26,13 @@ use ouroblob_types::SMALL_CHUNK;
 use ouroblob_types::Stopwatch;
 use ouroblob_types::crc32c;
 
-use crate::BufferBudget;
-use crate::Client;
-use crate::Error;
 use crate::buffer_budget::Buffers;
 use crate::copies::Copies;
 use crate::door::Door;
 use crate::nodes::Nodes;
+use crate::objects::BufferBudget;
+use crate::objects::Client;
+use crate::objects::Error;
 
 /// How many chunks may be on their way at once.
 const MAX_WRITING: usize = 8;

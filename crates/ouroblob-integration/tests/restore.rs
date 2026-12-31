@@ -12,6 +12,8 @@ use compio::time::sleep;
 use compio_sim::rand;
 use compio_sim::rand::below;
 use compio_sim::rand::chance;
+use ouroblob::objects::Client;
+use ouroblob::objects::WriterOptions;
 use ouroblob_catalog::MemoryCatalog;
 use ouroblob_compactor::Compactor;
 use ouroblob_compactor::CompactorOptions;
@@ -25,8 +27,6 @@ use ouroblob_meta::CLUSTER_FORMAT;
 use ouroblob_meta::GROUP_DATA;
 use ouroblob_meta::GROUP_PARITY;
 use ouroblob_meta::Meta;
-use ouroblob_sdk::Client;
-use ouroblob_sdk::WriterOptions;
 use ouroblob_types::ShelfId;
 
 /// All but this is shorter than in a real cluster, or a test would take most of an hour: nodes close

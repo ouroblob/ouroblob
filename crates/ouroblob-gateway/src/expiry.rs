@@ -4,9 +4,9 @@ use std::collections::BTreeSet;
 
 use hyper::Method;
 use hyper::StatusCode;
-use ouroblob_sdk::BucketChange;
-use ouroblob_sdk::ExpiryRule;
-use ouroblob_sdk::Headers;
+use ouroblob::objects::BucketChange;
+use ouroblob::objects::ExpiryRule;
+use ouroblob::objects::Headers;
 use uuid::Uuid;
 
 use crate::Bucket;

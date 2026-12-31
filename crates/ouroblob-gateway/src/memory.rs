@@ -7,7 +7,7 @@ use std::sync::PoisonError;
 use std::time::SystemTime;
 
 use bytes::Bytes;
-use ouroblob_sdk::BucketChange;
+use ouroblob::objects::BucketChange;
 
 use crate::Bucket;
 use crate::Condition;

@@ -18,16 +18,16 @@ use futures_channel::mpsc;
 use futures_channel::oneshot;
 use futures_util::StreamExt;
 use futures_util::future::join;
+use ouroblob::objects::ByteRange;
+use ouroblob::objects::CatalogError;
+use ouroblob::objects::Client;
+use ouroblob::objects::Error;
+use ouroblob::objects::ReaderOptions;
+use ouroblob::objects::UploadOptions;
+use ouroblob::objects::WriterOptions;
 use ouroblob_catalog::RecordCatalog;
 use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MemoryStore;
-use ouroblob_sdk::ByteRange;
-use ouroblob_sdk::CatalogError;
-use ouroblob_sdk::Client;
-use ouroblob_sdk::Error;
-use ouroblob_sdk::ReaderOptions;
-use ouroblob_sdk::UploadOptions;
-use ouroblob_sdk::WriterOptions;
 use ouroblob_test_history::Answer;
 use ouroblob_test_history::Condition;
 use ouroblob_test_history::Content;
@@ -166,8 +166,8 @@ impl Target for GatewayClients {
         let gateway = &self.0[gateway];
         let condition = match condition {
             Condition::None => None,
-            Condition::Absent => Some(ouroblob_sdk::Condition::IfNotExists),
-            Condition::Is(version) => Some(ouroblob_sdk::Condition::IfMatch(version.to_string())),
+            Condition::Absent => Some(ouroblob::objects::Condition::IfNotExists),
+            Condition::Is(version) => Some(ouroblob::objects::Condition::IfMatch(version.to_string())),
         };
         let name = name.to_owned();
         let Some(middle) = content.first_part else {

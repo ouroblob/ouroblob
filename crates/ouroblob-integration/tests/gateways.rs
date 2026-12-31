@@ -13,6 +13,13 @@ use compio::runtime::spawn;
 use compio::time::sleep;
 use compio_sim::rand::below;
 use compio_sim::rand::chance;
+use ouroblob::objects::ByteRange;
+use ouroblob::objects::Client;
+use ouroblob::objects::Condition;
+use ouroblob::objects::Error;
+use ouroblob::objects::ReaderOptions;
+use ouroblob::objects::UploadOptions;
+use ouroblob::objects::WriterOptions;
 use ouroblob_catalog::MemoryCatalog;
 use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
@@ -20,13 +27,6 @@ use ouroblob_integration::ObjectScene;
 use ouroblob_integration::trust;
 use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MetaCache;
-use ouroblob_sdk::ByteRange;
-use ouroblob_sdk::Client;
-use ouroblob_sdk::Condition;
-use ouroblob_sdk::Error;
-use ouroblob_sdk::ReaderOptions;
-use ouroblob_sdk::UploadOptions;
-use ouroblob_sdk::WriterOptions;
 
 /// How long it takes at most until a gateway hears of a change.
 const MAX_LAG: Duration = Duration::from_millis(100);

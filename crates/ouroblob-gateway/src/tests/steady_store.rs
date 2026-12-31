@@ -6,9 +6,9 @@ use std::time::Duration;
 use compio::time::sleep;
 use compio::time::timeout;
 use futures_util::StreamExt;
+use ouroblob::objects::Client;
 use ouroblob_catalog::MemoryCatalog;
 use ouroblob_meta::MemoryStore;
-use ouroblob_sdk::Client;
 
 use super::*;
 use crate::Writer;

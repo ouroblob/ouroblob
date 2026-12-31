@@ -11,6 +11,8 @@ repository.workspace = true
 [[bin]]
 name = "ouroblob"
 path = "src/main.rs"
+# The crate `ouroblob` has the docs of that name
+doc = false
 
 [lints]
 workspace = true
@@ -25,7 +27,7 @@ ouroblob-gateway.workspace = true
 ouroblob-meta.workspace = true
 ouroblob-metrics.workspace = true
 ouroblob-node.workspace = true
-ouroblob-sdk.workspace = true
+ouroblob.workspace = true
 ouroblob-server.workspace = true
 ouroblob-trust.workspace = true
 ouroblob-types.workspace = true
@@ -46,7 +48,7 @@ fastrand.workspace = true
 grpc-compio.workspace = true
 ouroblob-catalog.workspace = true
 ouroblob-proto.workspace = true
-ouroblob-sdk.workspace = true
+ouroblob.workspace = true
 ouroblob-shelf.workspace = true
 ouroblob-test-bucket.workspace = true
 ouroblob-test-history.workspace = true
