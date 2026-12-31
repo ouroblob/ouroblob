@@ -402,3 +402,7 @@ impl Stream for Sender {
         if is_over { Poll::Ready(None) } else { Poll::Pending }
     }
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/exchange.rs"]
+mod tests;
