@@ -592,3 +592,7 @@ fn records(bundle: &Bytes) -> Option<Vec<Bytes>> {
     let records: Vec<_> = table.as_chunks().0.iter().map(record).collect::<Option<_>>()?;
     (start == bundle.len() && !records.is_empty()).then_some(records)
 }
+
+#[cfg(test)]
+#[path = "tests/journal.rs"]
+mod tests;
