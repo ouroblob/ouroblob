@@ -44,7 +44,7 @@ async fn check(client: &OxiaClient, name: &str, whole: &Bytes, places: &[usize])
     let mut near: Vec<_> =
         places.iter().flat_map(|place| [place.wrapping_sub(1), *place, place + 1]).collect();
     near.retain(|place| *place <= size);
-    let mut ranges: Vec<Range<usize>> = vec![0..size];
+    let mut ranges: Vec<Range<usize>> = std::iter::once(0..size).collect();
     for start in &near {
         ranges.push(*start..size.min(start + 1));
         ranges.push(*start..size.min(start + SMALL));
