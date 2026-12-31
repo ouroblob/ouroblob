@@ -411,13 +411,15 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 }
             }
             for (volume, is_listed) in listed.volumes.into_inner() {
-                let since = match self.known.get(volume) {
-                    Some(Known::Damaged { unlisted_since: Some(since), .. }) => since,
-                    _ => Instant::now(),
+                // It may have come back meanwhile
+                let Some(Known::Damaged { unlisted_since, is_lost, .. }) = self.known.get(volume) else {
+                    continue;
                 };
+                let since = unlisted_since.unwrap_or_else(Instant::now);
                 let known = Known::Damaged {
                     unlisted_since: (!is_listed).then_some(since),
                     is_unused: !is_listed && since.elapsed() >= self.options.delete_delay,
+                    is_lost,
                 };
                 self.known.set(volume, known);
             }
