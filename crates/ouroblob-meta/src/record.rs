@@ -121,6 +121,8 @@ pub struct CompactorStats {
     pub chunks_sharing: u64,
     /// The same for groups with several volumes on one node.
     pub groups_sharing: u64,
+    /// How many groups lack a volume, or should leave a shelf, and wait for one more node.
+    pub groups_waiting: u64,
 }
 
 /// How a shelf is doing.

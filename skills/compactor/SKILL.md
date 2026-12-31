@@ -12,7 +12,7 @@ Deleting an object leaves its data on the disks. A compactor
 - makes copies that are missing or damaged, which it looks for [once a day](../daily-check/SKILL.md),
 - puts old data into groups: four volumes with data and two with parity, each on another node, from which any two lost ones are restored. That takes half as much space as three copies.
 
-With fewer than six nodes there are only copies.
+With fewer than six nodes, new data stays in three copies. Groups that lack one volume then wait for a node, as they can still lose another one, and copies would take twice the space. `ouroblob status` says how many wait. Those that lack two become copies at once, as far as there is room. If the disks that are left are full, they can't, and then deleting objects frees little: add a node or a disk first. So have at least seven nodes: then all is whole again after one is lost.
 
 If the nodes are in several [zones](../kubernetes/SKILL.md#zones), no zone gets more than two volumes of a group, so that nothing is lost with it. That takes three zones with two nodes each. With fewer, old data stays as three copies, which outlive the loss of a zone but take twice the space of a group. With `zone_safe_groups = false` it goes into groups all the same, spread as evenly as possible, and a lost zone can take it with it. Groups that are there already stay groups. `ouroblob status` says if any of this is so. If a zone is away, new groups wait up to a day for it.
 

@@ -134,6 +134,8 @@ struct Compaction {
     chunks_sharing: u64,
     #[prost(uint64, tag = "8")]
     groups_sharing: u64,
+    #[prost(uint64, tag = "9")]
+    groups_waiting: u64,
 }
 
 /// Declares the stored numbers of an enum. 0 means that it is not set.
@@ -310,6 +312,7 @@ pub(crate) fn encode_compactor_stats(stats: CompactorStats) -> Vec<u8> {
         clocks_apart: stats.clocks_apart,
         chunks_sharing: stats.chunks_sharing,
         groups_sharing: stats.groups_sharing,
+        groups_waiting: stats.groups_waiting,
     }
     .encode_to_vec()
 }
@@ -325,6 +328,7 @@ pub(crate) fn decode_compactor_stats(key: &str, value: &[u8]) -> Result<Compacto
         clocks_apart: found.clocks_apart,
         chunks_sharing: found.chunks_sharing,
         groups_sharing: found.groups_sharing,
+        groups_waiting: found.groups_waiting,
     })
 }
 

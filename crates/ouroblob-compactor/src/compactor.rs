@@ -302,6 +302,8 @@ impl<C, M, N> Compactor<C, M, N> {
             one(page, "ouroblob_chunks_sharing_node", help, found.chunks_sharing as f64);
             let help = "How many groups had several volumes on one node then.";
             one(page, "ouroblob_groups_sharing_node", help, found.groups_sharing as f64);
+            let help = "How many groups lacked a volume, or should leave a shelf, and waited for a node.";
+            one(page, "ouroblob_groups_waiting", help, found.groups_waiting as f64);
         }
         if let Some(risks) = self.risks.get().filter(|_| self.is_at_work.get()) {
             let help = "How many groups had more volumes on shelves that were away than can be restored.";

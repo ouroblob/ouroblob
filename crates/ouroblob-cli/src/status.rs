@@ -109,6 +109,8 @@ struct Copies {
     chunks_sharing: u64,
     /// Those with several volumes on one node.
     groups_sharing: u64,
+    /// Those that need one more node to be whole again.
+    groups_waiting: u64,
 }
 
 /// The last daily check of all shelves together. `ouroblob check` tells it for each.
@@ -297,6 +299,7 @@ async fn look(
         records_unread: found.records_unread,
         chunks_sharing: found.chunks_sharing,
         groups_sharing: found.groups_sharing,
+        groups_waiting: found.groups_waiting,
     });
     match &copies {
         None => problems.push(
@@ -319,6 +322,10 @@ async fn look(
                 (
                     copies.groups_sharing,
                     "groups have several volumes on one node, and move if another has room",
+                ),
+                (
+                    copies.groups_waiting,
+                    "groups lack a volume or should leave a disk, and wait for one more node with room",
                 ),
             ] {
                 if count > 0 {
