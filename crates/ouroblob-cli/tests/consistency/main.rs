@@ -9,17 +9,23 @@ mod aging;
 #[allow(dead_code, reason = "the tests of the program use the rest")]
 mod process;
 mod proxy;
+mod report;
 
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::convert::Infallible;
 use std::fs;
 use std::net::TcpListener;
+use std::os::unix::process::ExitStatusExt;
+use std::pin::pin;
 use std::time::Duration;
 use std::time::Instant;
 
 use compio::time::sleep;
+use futures_util::future::Either;
 use futures_util::future::join;
 use futures_util::future::join3;
+use futures_util::future::select;
 use ouroblob_shelf::Directory;
 use ouroblob_shelf::FileSystem;
 use ouroblob_test_history::Round;
@@ -43,8 +49,19 @@ const GATEWAYS: usize = 3;
 
 /// A process that is killed and started again.
 struct Restarted {
+    name: String,
     start: Box<dyn Fn() -> Node>,
     process: RefCell<Node>,
+    since: Cell<Instant>,
+    /// Whether something happens to it now. It is started again only after that.
+    is_disturbed: Cell<bool>,
+    /// The signals that it got and that end it.
+    told: RefCell<Vec<Signal>>,
+    /// How long it may take to stop, and since when it could do so without a disturbance.
+    stops_within: Duration,
+    stops_since: Cell<Option<Instant>>,
+    /// How it has ended before.
+    ends: RefCell<Vec<String>>,
     /// Between it and Oxia.
     oxia: Proxy,
     /// Between the gateways and it, if it is a node.
@@ -52,8 +69,78 @@ struct Restarted {
 }
 
 impl Restarted {
-    fn new(oxia: Proxy, data: Option<Proxy>, start: impl Fn() -> Node + 'static) -> Self {
-        Self { process: RefCell::new(start()), start: Box::new(start), oxia, data }
+    fn new(name: String, oxia: Proxy, data: Option<Proxy>, start: impl Fn() -> Node + 'static) -> Self {
+        // For the requests, the changes and the store, or for the calls, the volumes and the
+        // claims, and some more on a slow machine
+        let stops_within = Duration::from_secs(if data.is_none() { 18 + 12 } else { 30 + 15 });
+        let (is_disturbed, told, stops_since, ends) = Default::default();
+        Self {
+            name,
+            process: RefCell::new(start()),
+            start: Box::new(start),
+            since: Cell::new(Instant::now()),
+            is_disturbed,
+            told,
+            stops_within,
+            stops_since,
+            ends,
+            oxia,
+            data,
+        }
+    }
+
+    /// Starts it again if it has ended, also long after it was told to: it may take a while for
+    /// what it is doing.
+    ///
+    /// # Panics
+    ///
+    /// When it has ended by itself or in another way than it should, or doesn't end.
+    fn keep(&self) {
+        if self.is_disturbed.get() {
+            return;
+        }
+        let ended = self.process.borrow_mut().ended();
+        let Some(status) = ended else {
+            let took = self.stops_since.get().map(|since| since.elapsed());
+            assert!(took <= Some(self.stops_within), "{} doesn't stop: {took:?} since SIGTERM", self.name);
+            return;
+        };
+        let told = self.told.take();
+        let end = format!(
+            "{} has ended after {:?}: {status}, told {told:?}",
+            self.name,
+            self.since.get().elapsed()
+        );
+        // It may get one before it listens to signals
+        let is_told = told.iter().any(|told| status.signal() == Some(told.as_raw()));
+        let is_right = is_told || (told.contains(&Signal::TERM) && status.success());
+        assert!(is_right, "{end}, which it should not");
+        self.check_logs();
+        self.ends.borrow_mut().push(end);
+        self.restart();
+    }
+
+    /// Starts it again. If it still runs, it is killed.
+    fn restart(&self) {
+        self.told.take();
+        self.stops_since.take();
+        self.process.replace((self.start)());
+        self.since.set(Instant::now());
+    }
+
+    /// Looks for a thread or a task that has panicked, which may not end the process.
+    ///
+    /// # Panics
+    ///
+    /// When there was one.
+    fn check_logs(&self) {
+        let process = self.process.borrow();
+        let lines = process.lines();
+        let panicked = lines.iter().position(|line| line.contains("panicked at"));
+        if let Some(at) = panicked {
+            let all = &lines[at..lines.len().min(at + 5)];
+            panic!("something in {} has panicked: {all:#?}", self.name);
+        }
     }
 
     /// Lets something happen to it, and waits until it is over.
@@ -63,8 +150,12 @@ impl Restarted {
             // It may have ended by itself
             if self.process.borrow_mut().runs() {
                 self.process.borrow().signal(signal);
+                if [Signal::KILL, Signal::TERM].contains(&signal) {
+                    self.told.borrow_mut().push(signal);
+                }
             }
         };
+        self.is_disturbed.set(true);
         match random.below(7) {
             0 | 1 => signal(Signal::KILL),
             2 => signal(Signal::TERM),
@@ -80,13 +171,16 @@ impl Restarted {
         signal(Signal::CONT);
         self.oxia.set(Network::Works);
         self.data.iter().for_each(|data| data.set(Network::Works));
-        let is_over = Instant::now() + Duration::from_secs(2);
-        while self.process.borrow_mut().runs() && Instant::now() < is_over {
-            sleep(Duration::from_millis(50)).await;
-        }
-        if !self.process.borrow_mut().runs() {
-            *self.process.borrow_mut() = (self.start)();
-        }
+        self.stops_since.set((!self.told.borrow().is_empty()).then(Instant::now));
+        self.is_disturbed.set(false);
+    }
+}
+
+/// Does something else, too, until the work is done.
+async fn until<T>(work: impl Future<Output = T>, meanwhile: impl Future<Output = Infallible>) -> T {
+    match select(pin!(work), pin!(meanwhile)).await {
+        Either::Left((done, _)) => done,
+        Either::Right((never, _)) => match never {},
     }
 }
 
@@ -106,7 +200,7 @@ struct Cluster {
     gateways: Vec<Restarted>,
     /// It deletes what is old enough. The clients don't notice whether it works.
     compactor: Restarted,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Cluster {
@@ -132,7 +226,7 @@ impl Cluster {
                 data.address,
                 section(&oxia)
             );
-            Restarted::new(oxia, Some(data), move || Node::start(&config))
+            Restarted::new(format!("node {id}"), oxia, Some(data), move || Node::start(&config))
         };
         let nodes: Vec<_> = (1..=NODES).map(start_node).collect();
         let addresses: Vec<_> = (0..GATEWAYS).map(|_| free_address()).collect();
@@ -144,19 +238,20 @@ impl Cluster {
         let tls =
             format!("certificate = \"${{file:{}}}\"\nkey = \"${{file:{}}}\"", file.display(), key.display());
         let tls = if is_encrypted { format!("[gateway.tls]\n{tls}\n") } else { String::new() };
-        let start_gateway = |address: &String| {
+        let start_gateway = |(number, address): (usize, &String)| {
             let oxia = oxia();
             let config = format!(
                 "{}[gateway]\nlisten = \"{address}\"\nthreads = 2\n{tls}\
              [[gateway.keys]]\naccess_key = \"{ACCESS_KEY}\"\nsecret_key = \"{SECRET_KEY}\"\n",
                 section(&oxia)
             );
-            Restarted::new(oxia, None, move || Node::start_gateway(&config))
+            Restarted::new(format!("gateway {number}"), oxia, None, move || Node::start_gateway(&config))
         };
-        let gateways: Vec<_> = addresses.iter().map(start_gateway).collect();
+        let gateways: Vec<_> = addresses.iter().enumerate().map(start_gateway).collect();
         let oxia = oxia();
         let config = format!("interval = \"1s\"\n{}", section(&oxia));
-        let compactor = Restarted::new(oxia, None, move || Node::start_compactor(&config));
+        let compactor =
+            Restarted::new("compactor".to_owned(), oxia, None, move || Node::start_compactor(&config));
 
         let gateway_address = |address: &String| Some(address.parse().expect("an address"));
         let clients = S3Clients {
@@ -170,7 +265,22 @@ impl Cluster {
             answers: RefCell::default(),
             has_tags: true,
         };
-        Some((Self { nodes, gateways, compactor, _dir: dir }, clients))
+        Some((Self { nodes, gateways, compactor, dir }, clients))
+    }
+}
+
+impl Cluster {
+    fn all(&self) -> impl Iterator<Item = &Restarted> {
+        self.nodes.iter().chain(&self.gateways).chain([&self.compactor])
+    }
+
+    /// Keeps all processes running until some work is done, also after the last thing has
+    /// happened to them.
+    async fn keep(&self) -> Infallible {
+        loop {
+            self.all().for_each(Restarted::keep);
+            sleep(Duration::from_millis(50)).await;
+        }
     }
 }
 
@@ -188,7 +298,11 @@ async fn test_all_answers_can_be_true() {
     let Cluster { nodes, gateways, compactor, .. } = &cluster;
     let workload = Workload::new(clients, "");
     let clients = workload.target();
-    assert!(clients.make_bucket(Duration::from_secs(60)).await, "no bucket can be made");
+    let make = async {
+        assert!(clients.make_bucket(Duration::from_secs(60)).await, "no bucket can be made");
+    };
+    let print = async |prefix: String| report::print(&cluster, clients, &prefix).await;
+    report::or_report(until(make, cluster.keep()), async || print(String::new()).await).await;
     let meta = aging::connect().await;
 
     let end = Instant::now() + time;
@@ -202,6 +316,8 @@ async fn test_all_answers_can_be_true() {
         patience: Duration::from_secs(120),
     };
     let (mut rounds, mut requests, mut answered, expiries) = (0, 0, 0, Cell::new(0));
+    // Which lines of which process were counted
+    let noted = Cell::new((compactor.since.get(), 0));
     while Instant::now() < end {
         let is_over = Cell::new(false);
         let disturb_any = async |some: &[Restarted], calm: u64| {
@@ -222,8 +338,12 @@ async fn test_all_answers_can_be_true() {
         let disturb = join3(disturb_any(nodes, 10_000), disturb_any(gateways, 5000), disturb_oxia);
         // One line for each walk that has deleted some
         let note_expiries = || {
-            let news = compactor.process.borrow().news();
-            expiries.update(|count| count + news.matches("deleted old objects").count());
+            let process = compactor.process.borrow();
+            let lines = process.lines();
+            let (of, seen) = noted.replace((compactor.since.get(), lines.len()));
+            let seen = if of == compactor.since.get() { seen } else { 0 };
+            let new = lines[seen..].iter().filter(|line| line.contains("deleted old objects"));
+            expiries.update(|count| count + new.count());
         };
         // It only looks at all objects when it starts, and every hour
         let restart = async {
@@ -232,13 +352,17 @@ async fn test_all_answers_can_be_true() {
                 if clients.below(4) == 0 {
                     compactor.disturb(clients).await;
                 } else {
-                    compactor.process.borrow().signal(Signal::TERM);
+                    compactor.is_disturbed.set(true);
+                    if compactor.process.borrow_mut().runs() {
+                        compactor.process.borrow().signal(Signal::TERM);
+                    }
                     let end = Instant::now() + Duration::from_secs(5);
                     while compactor.process.borrow_mut().runs() && Instant::now() < end {
                         sleep(Duration::from_millis(50)).await;
                     }
                     note_expiries();
-                    compactor.process.replace((compactor.start)());
+                    compactor.restart();
+                    compactor.is_disturbed.set(false);
                 }
             }
         };
@@ -251,7 +375,14 @@ async fn test_all_answers_can_be_true() {
             }
         };
         let disturb = join3(disturb, expire, restart);
-        let (_, events) = join(disturb, workload.round(round, async { is_over.set(true) })).await;
+        let all = async { join(disturb, workload.round(round, async { is_over.set(true) })).await.1 };
+        let prefix = format!("round{}/", rounds + 1);
+        let all = async {
+            let events = until(all, cluster.keep()).await;
+            cluster.all().for_each(Restarted::check_logs);
+            events
+        };
+        let events = report::or_report(all, async || print(prefix).await).await;
         rounds += 1;
         requests += events.len();
         let is_answered =
@@ -288,48 +419,57 @@ async fn test_objects_outlive_faults_and_lost_ones_are_noticed() {
             some[clients.below(some.len() as u64) as usize].disturb(&clients).await;
         }
     };
-    join(disturb, day.work(Duration::from_secs(12))).await;
-    // Only what is old enough is copied
-    let end = Instant::now() + Duration::from_secs(120);
-    while day.numbers().copies == 0 && Instant::now() < end {
-        day.work(Duration::from_secs(5)).await;
-    }
-    day.check_all().await;
-    let numbers = day.numbers();
-    eprintln!("{numbers}");
-    assert_eq!(day.wrong(), Vec::<String>::new());
-    assert!(
-        numbers.written > 20 && numbers.reads > 20 && numbers.lists > 0 && numbers.copies > 0,
-        "{numbers}"
-    );
-    assert!(numbers.tags > 20, "{numbers}");
-
-    // A day later, those that only last so long are gone, and no others
-    let passing = day.end_passing();
-    assert!(!passing.is_empty(), "nothing has these tags");
-    let old = aging::make_old(&aging::connect().await, &["object"], PASSING.0).await;
-    assert!(old >= passing.len(), "{old} records of {passing:?} are old now");
-    // It looks at all objects when it starts
-    let Restarted { start, process, .. } = &cluster.compactor;
-    process.borrow().signal(Signal::TERM);
-    process.borrow_mut().exit();
-    process.replace(start());
-    let end = Instant::now() + Duration::from_secs(120);
-    for name in &passing {
-        while clients.send(0, "HEAD", name, &[], &[], Vec::new()).await.is_none_or(|sent| sent.status != 404)
-        {
-            assert!(Instant::now() < end, "{name} is still there");
-            sleep(Duration::from_millis(200)).await;
+    let all = async {
+        join(disturb, day.work(Duration::from_secs(12))).await;
+        // Only what is old enough is copied
+        let end = Instant::now() + Duration::from_secs(120);
+        while day.numbers().copies == 0 && Instant::now() < end {
+            day.work(Duration::from_secs(5)).await;
         }
-    }
-    day.check_all().await;
-    assert_eq!(day.wrong(), Vec::<String>::new());
+        day.check_all().await;
+        let numbers = day.numbers();
+        eprintln!("{numbers}");
+        assert_eq!(day.wrong(), Vec::<String>::new());
+        assert!(
+            numbers.written > 20 && numbers.reads > 20 && numbers.lists > 0 && numbers.copies > 0,
+            "{numbers}"
+        );
+        assert!(numbers.tags > 20, "{numbers}");
 
-    // One that is gone without its knowledge
-    for number in 1..100 {
-        clients.send(0, "DELETE", &format!("some/0/{number} ü+&"), &[], &[], Vec::new()).await;
-    }
-    day.check_all().await;
-    let wrong = day.wrong().join("\n");
-    assert!(wrong.contains("404 NoSuchKey") && wrong.contains("are not in it"), "{wrong}");
+        // A day later, those that only last so long are gone, and no others
+        let passing = day.end_passing();
+        assert!(!passing.is_empty(), "nothing has these tags");
+        let old = aging::make_old(&aging::connect().await, &["object"], PASSING.0).await;
+        assert!(old >= passing.len(), "{old} records of {passing:?} are old now");
+        // It looks at all objects when it starts
+        let compactor = &cluster.compactor;
+        if compactor.process.borrow_mut().runs() {
+            compactor.process.borrow().signal(Signal::TERM);
+            compactor.process.borrow_mut().exit();
+        }
+        compactor.restart();
+        let end = Instant::now() + Duration::from_secs(120);
+        for name in &passing {
+            while clients
+                .send(0, "HEAD", name, &[], &[], Vec::new())
+                .await
+                .is_none_or(|sent| sent.status != 404)
+            {
+                assert!(Instant::now() < end, "{name} is still there");
+                sleep(Duration::from_millis(200)).await;
+            }
+        }
+        day.check_all().await;
+        assert_eq!(day.wrong(), Vec::<String>::new());
+
+        // One that is gone without its knowledge
+        for number in 1..100 {
+            clients.send(0, "DELETE", &format!("some/0/{number} ü+&"), &[], &[], Vec::new()).await;
+        }
+        day.check_all().await;
+        let wrong = day.wrong().join("\n");
+        assert!(wrong.contains("404 NoSuchKey") && wrong.contains("are not in it"), "{wrong}");
+    };
+    // What was told to stop may take longer than the disturbance
+    until(all, cluster.keep()).await;
 }

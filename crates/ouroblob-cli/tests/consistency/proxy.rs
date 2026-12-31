@@ -58,6 +58,10 @@ impl Proxy {
         proxy
     }
 
+    pub fn get(&self) -> Network {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).0
+    }
+
     pub fn set(&self, network: Network) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.0 = network;
