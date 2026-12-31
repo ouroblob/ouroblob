@@ -13,6 +13,12 @@ service Ouroblob {
   // If one fails, the stream ends with the reason, and those without an ack have
   // to be written again, here or on another node. A chunk that is written twice
   // is just unused space.
+  //
+  // A client may ask before it sends a chunk, with a request that only says how large it
+  // is, so that a node that has too much to do doesn't get the data yet. It sends the chunk
+  // after an ack with `go`. Until then, the node says every few seconds that it is still
+  // there, or it ends the stream as aborted if it takes too long: that is no failure. It
+  // does the same if the chunk doesn't come soon after the `go`.
   rpc Write(stream WriteRequest) returns (stream WriteAck);
 
   // Reads a chunk, or a part of it. Large ones come in several pieces.
@@ -35,10 +41,16 @@ message WriteRequest {
   fixed32 crc32c = 3;
   // Whether it must be on disk before its ack. A node can also do that for all.
   bool sync = 4;
+  // If this isn't 0, there is no chunk, but one with so many bytes comes next. The crc32c is
+  // 1 then, which is wrong for no data: a node that doesn't know this field refuses it.
+  uint64 announced = 5;
 }
 
 message WriteAck {
+  // Where the chunk is. Without it, this is about the one that was announced.
   Offset offset = 1;
+  // Whether that one may be sent now.
+  bool go = 2;
 }
 
 message ReadRequest {
