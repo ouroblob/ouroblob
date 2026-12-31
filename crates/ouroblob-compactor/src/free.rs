@@ -338,7 +338,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                 }
             };
             usage.all += size;
-            namespaces.extend(looked_up.namespace);
+            namespaces.extend(looked_up.namespaces);
             is_left |= looked_up.is_left;
             if let Some(used) = looked_up.used {
                 usage.chunks += 1;
@@ -413,8 +413,8 @@ pub(crate) struct LookedUp {
     pub(crate) used: Option<UsedChunk>,
     /// Whether its data has moved so lately that somebody may still read it there.
     is_left: bool,
-    /// Where the keys are that were asked, if they are those of a user.
-    namespace: Option<Uuid>,
+    /// Where the keys are that were asked, if they are those of users.
+    namespaces: BTreeSet<Uuid>,
 }
 
 /// A chunk in a volume that its owner lists.
@@ -462,11 +462,13 @@ impl<C: Catalog, M, N: Nodes> Compactor<C, M, N> {
             volume,
             reason: format!("nobody knows whose the chunk at {} is", listed.offset),
         })?;
-        let namespace = owner.as_value().map(|value| value.namespace);
-        let at = listed.offset;
-        let (found, is_left) = if namespace.is_some() {
-            let old_ms = self.old_ms.get();
-            match self.again.call(async || self.catalog.place_find(&owner, at, old_ms).await).await? {
+        let (at, mut namespaces) = (listed.offset, BTreeSet::new());
+        let (found, is_left) = if owner.as_value().is_some() {
+            let find = async || self.catalog.place_find(&owner, at, self.old_ms.get()).await;
+            let (place, asked) = self.again.call(find).await?;
+
+            namespaces = asked;
+            match place {
                 Place::Used(chunk) => (Some(chunk), false),
                 Place::Left => (None, true),
                 Place::Unused => (None, false),
@@ -479,6 +481,6 @@ impl<C: Catalog, M, N: Nodes> Compactor<C, M, N> {
             (self.again.call(async || self.catalog.chunk_find(&owner, at).await).await?, false)
         };
         let used = found.map(|chunk| UsedChunk { listed, owner, chunk });
-        Ok(LookedUp { used, is_left, namespace })
+        Ok(LookedUp { used, is_left, namespaces })
     }
 }

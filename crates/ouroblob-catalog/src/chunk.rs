@@ -57,7 +57,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
     ) -> Result<Option<Chunk>, Error> {
         if owner.as_value().is_some() {
             // Nobody has said when the look began, so every change since counts as new
-            return match self.place_find(owner, offset, 0).await? {
+            return match self.place_find(owner, offset, 0).await?.0 {
                 Place::Used(chunk) => Ok(Some(chunk)),
                 Place::Left | Place::Unused => Ok(None),
                 Place::Unclear => Err(Error::Unclear(owner.to_string())),

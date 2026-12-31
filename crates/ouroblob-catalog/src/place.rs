@@ -128,11 +128,17 @@ pub trait Values {
 
     /// Looks whether somebody needs what is at a place, by the owner of the chunk there, which must
     /// be that of a value. `old_ms` is `min_age` before the look began, by the clock of the store.
+    /// Also returns the ids of all namespaces that it has asked: each may have lost the key.
     ///
     /// # Errors
     ///
     /// When the store fails, or a record is damaged. Nobody can tell then.
-    async fn place_find(&self, owner: &ChunkOwner, offset: Offset, old_ms: u64) -> Result<Place, Error>;
+    async fn place_find(
+        &self,
+        owner: &ChunkOwner,
+        offset: Offset,
+        old_ms: u64,
+    ) -> Result<(Place, BTreeSet<Uuid>), Error>;
 
     /// Returns the pieces of about `limit` keys of a namespace, from where the last page says.
     ///
@@ -255,26 +261,34 @@ impl<S: Meta + Records> Values for RecordCatalog<S> {
         Ok(self.store.namespaces_are_whole(namespaces).await?)
     }
 
-    async fn place_find(&self, owner: &ChunkOwner, offset: Offset, old_ms: u64) -> Result<Place, Error> {
+    async fn place_find(
+        &self,
+        owner: &ChunkOwner,
+        offset: Offset,
+        old_ms: u64,
+    ) -> Result<(Place, BTreeSet<Uuid>), Error> {
         let value = owner.as_value().ok_or_else(|| Error::InvalidOwner(owner.to_string()))?;
-        let mut place = Place::Unused;
+        let (mut place, mut namespaces) = (Place::Unused, BTreeSet::new());
         for piece in &value.pieces {
             let found = self.piece_find(*piece).await?;
             let own = Holder::from(&value);
             let mut values = Vec::new();
             for holder in found.iter().flat_map(|found| &found.record.holders).chain([&own]) {
-                let Some(more) = self.holder_values(holder, *piece).await? else { return Ok(Place::Unclear) };
+                namespaces.insert(holder.namespace);
+                let Some(more) = self.holder_values(holder, *piece).await? else {
+                    return Ok((Place::Unclear, namespaces));
+                };
                 values.extend(more);
             }
             // It may have gone from a key that was read late to one that was read early
             let now = self.piece_find(*piece).await?.map(|now| now.version);
             if now != found.as_ref().map(|found| found.version) {
-                return Ok(Place::Unclear);
+                return Ok((Place::Unclear, namespaces));
             }
             let found = found.as_ref().map(|found| (&found.record, found.changed_ms));
             place = place.or(Place::of_piece(offset, *piece, found, &values, old_ms));
         }
-        Ok(place)
+        Ok((place, namespaces))
     }
 
     async fn value_walk(
