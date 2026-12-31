@@ -128,14 +128,17 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 // It can't be looked at again, and the group is all that could restore it. Only a
                 // look at the whole catalog can tell whether somebody uses it by now
                 (Some(Known::Unused { since }), State::Lost) => {
-                    let known = Known::Damaged { unlisted_since: Some(since), is_unused: false };
+                    let (unlisted_since, is_unused, is_lost) = (Some(since), false, true);
+                    let known = Known::Damaged { unlisted_since, is_unused, is_lost };
                     self.known.set(key(volume), known);
                     waiting.push(None);
                 }
                 // Only a look at the whole catalog can tell
                 (Some(Known::Damaged { .. }), State::Lost) => waiting.push(None),
                 (_, State::Lost) => {
-                    self.known.set(key(volume), Known::damaged());
+                    let (unlisted_since, is_unused, is_lost) = (None, false, true);
+                    let known = Known::Damaged { unlisted_since, is_unused, is_lost };
+                    self.known.set(key(volume), known);
                     waiting.push(None);
                 }
                 (Some(Known::Unused { since }), State::Here(info))

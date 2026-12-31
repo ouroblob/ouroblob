@@ -122,8 +122,13 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             }
         }
         for (shelf, volumes) in &survey.volumes {
-            let is_there = |key: &VolumeKey| volumes.contains_key(key) || survey.is_grouped(*key);
-            self.known.retain(*shelf, is_there);
+            // Those that are gone, and those that are back
+            self.known.forget_if(*shelf, |key, known| match volumes.get(key) {
+                Some(volume) => {
+                    volume.closed_ms.is_some() && matches!(known, Known::Damaged { is_lost: true, .. })
+                }
+                None => !survey.is_grouped(*key),
+            });
         }
         self.survey.replace(survey);
         Ok(())
@@ -187,13 +192,15 @@ pub(crate) enum Known {
         unlisted_since: Option<Instant>,
         /// Whether nothing was again when the readers had their time.
         is_unused: bool,
+        /// Whether it is only gone. If it comes back, it may be as good as before.
+        is_lost: bool,
     },
 }
 
 impl Known {
     /// A volume that was just found to be damaged.
     pub(crate) fn damaged() -> Self {
-        Self::Damaged { unlisted_since: None, is_unused: false }
+        Self::Damaged { unlisted_since: None, is_unused: false, is_lost: false }
     }
 }
 
@@ -229,8 +236,8 @@ impl KnownVolumes {
         self.0.borrow_mut().remove(&volume);
     }
 
-    /// Forgets the volumes of a shelf that aren't there any more.
-    pub(crate) fn retain(&self, shelf: ShelfId, is_there: impl Fn(&VolumeKey) -> bool) {
-        self.0.borrow_mut().retain(|key, _| key.shelf != shelf || is_there(key));
+    /// Forgets the volumes of a shelf for which it is so.
+    pub(crate) fn forget_if(&self, shelf: ShelfId, is_so: impl Fn(&VolumeKey, &Known) -> bool) {
+        self.0.borrow_mut().retain(|key, known| key.shelf != shelf || !is_so(key, known));
     }
 }
