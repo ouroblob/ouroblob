@@ -52,9 +52,9 @@ impl Cluster {
             return None;
         }
         let options = OxiaOptions {
-            address: address().to_owned(),
             namespace: NAMESPACE.to_owned(),
             session_timeout: Duration::from_secs(10),
+            ..OxiaOptions::new(address())
         };
         let meta = OxiaMeta::connect(options).await.expect("connects");
         let addresses = free_addresses(2 * count);
@@ -119,7 +119,7 @@ impl Cluster {
     /// Connects a client, which only knows where Oxia is.
     pub async fn client(&self) -> OxiaClient {
         let (address, namespace) = (address().to_owned(), NAMESPACE.to_owned());
-        let options = ClientOptions { address, namespace, zone: String::new() };
+        let options = ClientOptions { address, namespace, ..ClientOptions::default() };
         OxiaClient::connect(options).await.expect("connects").with_trust(self.trust())
     }
 }

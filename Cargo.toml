@@ -55,7 +55,7 @@ httpdate = "1"
 hyper = { version = "1", features = ["http1", "server"] }
 lru = "0.19"
 md-5 = "0.10"
-oxia-client = "0.3.1"
+oxia-client = { version = "0.3.1", features = ["tls"] }
 percent-encoding = "2"
 prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
 quick-xml = { version = "0.41", features = ["serialize"] }
