@@ -135,6 +135,9 @@
       "properties": {
         "address": {},
         "namespace": {},
+        "tokenSecret": {},
+        "tlsSecret": {},
+        "clientCertificate": {"type": "boolean"},
         "image": {},
         "storageClass": {},
         "size": {},

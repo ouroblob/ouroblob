@@ -60,6 +60,20 @@ capabilities: {drop: [ALL]}
 {{- if .Values.oxia.address }}
 address = {{ .Values.oxia.address | quote }}
 namespace = {{ .Values.oxia.namespace | quote }}
+{{- if .Values.oxia.tokenSecret }}
+token = "${file:/etc/ouroblob-oxia-token/token}"
+{{- end }}
+{{- if .Values.oxia.tlsSecret }}
+
+[oxia.tls]
+ca = "${file:/etc/ouroblob-oxia-tls/ca.crt}"
+{{- if .Values.oxia.clientCertificate }}
+certificate = "${file:/etc/ouroblob-oxia-tls/tls.crt}"
+key = "${file:/etc/ouroblob-oxia-tls/tls.key}"
+{{- end }}
+{{- end }}
+{{- else if or .Values.oxia.tokenSecret .Values.oxia.tlsSecret }}
+{{- fail "`oxia.tokenSecret` and `oxia.tlsSecret` are for an Oxia of yours, with `oxia.address`: the one of the chart knows neither a login nor TLS" }}
 {{- else }}
 address = "{{ include "ouroblob.name" (dict "root" . "part" "oxia") }}:6648"
 namespace = "default"
@@ -165,6 +179,14 @@ ca = "${file:/etc/ouroblob-archive-ca/ca.crt}"
 - name: tls
   secret: {secretName: {{ . }}, defaultMode: 0440}
 {{- end }}
+{{- with .root.Values.oxia.tokenSecret }}
+- name: oxia-token
+  secret: {secretName: {{ . }}, defaultMode: 0440}
+{{- end }}
+{{- with .root.Values.oxia.tlsSecret }}
+- name: oxia-tls
+  secret: {secretName: {{ . }}, defaultMode: 0440}
+{{- end }}
 {{- end }}
 
 {{- define "ouroblob.volumeMounts" -}}
@@ -172,6 +194,12 @@ ca = "${file:/etc/ouroblob-archive-ca/ca.crt}"
 - {name: cluster, mountPath: /etc/ouroblob-cluster}
 {{- if .root.Values.cluster.tlsSecret }}
 - {name: tls, mountPath: /etc/ouroblob-tls}
+{{- end }}
+{{- if .root.Values.oxia.tokenSecret }}
+- {name: oxia-token, mountPath: /etc/ouroblob-oxia-token}
+{{- end }}
+{{- if .root.Values.oxia.tlsSecret }}
+- {name: oxia-tls, mountPath: /etc/ouroblob-oxia-tls}
 {{- end }}
 {{- end }}
 

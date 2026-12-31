@@ -169,6 +169,12 @@ oxia:
   # data is lost if its volume is, and the disks of the nodes are of no use then.
   address: ""
   namespace: ouroblob
+  # The name of a secret with a `token` that this Oxia lets the parts in with, and of one with the
+  # `ca.crt` of its certificate, to encrypt the connections. With `clientCertificate`, that one
+  # also has a `tls.crt` and `tls.key` for the parts to show.
+  tokenSecret: ""
+  tlsSecret: ""
+  clientCertificate: false
 
   # The rest is for the one of the chart.
   image: oxia/oxia:0.18.0
