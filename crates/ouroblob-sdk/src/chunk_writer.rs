@@ -22,6 +22,7 @@ use ouroblob_proto::MAX_CHUNK;
 use ouroblob_proto::WriteRequest;
 use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::Offset;
+use ouroblob_types::SMALL_CHUNK;
 use ouroblob_types::Stopwatch;
 use ouroblob_types::crc32c;
 
@@ -52,7 +53,8 @@ const LOOK_EVERY: Duration = Duration::from_millis(10);
 #[derive(Debug)]
 pub(crate) struct ChunkWriter<K> {
     copies: Rc<Copies<K>>,
-    door: Rc<Door>,
+    /// For small chunks, and for the others.
+    doors: [Rc<Door>; 2],
     owner: Bytes,
     budget: BufferBudget,
     size: u64,
@@ -73,7 +75,7 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
     pub(crate) fn new(nodes: Rc<Nodes<K>>, budget: BufferBudget, replicas: u32, owner: &ChunkOwner) -> Self {
         let replicas = usize::try_from(replicas).unwrap_or(usize::MAX);
         Self {
-            door: nodes.door.clone(),
+            doors: nodes.doors.clone(),
             copies: Rc::new(Copies::new(nodes, replicas)),
             owner: Bytes::copy_from_slice(owner.as_str().as_bytes()),
             buffers: budget.take(0),
@@ -181,7 +183,8 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
         while self.writing.len() >= MAX_WRITING {
             self.confirm().await?;
         }
-        let turn = pin!(self.door.enter(data.len() as u64));
+        let door = &self.doors[usize::from(data.len() > SMALL_CHUNK)];
+        let turn = pin!(door.enter(data.len() as u64));
         let pass = if self.written.is_empty() && self.writing.is_empty() {
             // `timeout` would look at the two in a random order, which a simulation can't repeat
             match select(turn, pin!(sleep(MAX_WAIT))).await {

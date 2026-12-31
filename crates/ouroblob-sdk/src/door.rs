@@ -6,10 +6,11 @@ use std::time::Duration;
 use std::time::Instant;
 
 use futures_channel::oneshot;
-use ouroblob_proto::MAX_CHUNK;
 
-/// The most bytes that one thread has on their way to the nodes.
+/// The most bytes that one thread has on their way to the nodes in large chunks.
 const MAX_WINDOW: u64 = 64 << 20;
+/// The most that it has in small ones, which never wait for the large ones.
+const MAX_SMALL_WINDOW: u64 = 8 << 20;
 /// If chunks take longer than this, more of them at once only wait longer.
 const SLOW: Duration = Duration::from_secs(2);
 
@@ -22,6 +23,7 @@ const SLOW: Duration = Duration::from_secs(2);
 pub(crate) struct Door {
     /// How many bytes may be inside. A single chunk always may.
     window: Cell<u64>,
+    max_window: u64,
     inside: Cell<u64>,
     /// When the window was made smaller.
     shrunk: Cell<Option<Instant>>,
@@ -29,18 +31,22 @@ pub(crate) struct Door {
     queue: RefCell<VecDeque<(u64, oneshot::Sender<Pass>)>>,
 }
 
-impl Default for Door {
-    fn default() -> Self {
+impl Door {
+    /// Returns the one for small chunks, and the one for the others.
+    pub(crate) fn pair() -> [Rc<Self>; 2] {
+        [MAX_SMALL_WINDOW, MAX_WINDOW].map(Self::new).map(Rc::new)
+    }
+
+    fn new(max_window: u64) -> Self {
         Self {
-            window: Cell::new(MAX_WINDOW),
+            window: Cell::new(max_window),
+            max_window,
             inside: Cell::default(),
             shrunk: Cell::default(),
             queue: RefCell::default(),
         }
     }
-}
 
-impl Door {
     /// Waits until there is room for so many bytes. Whoever stops waiting loses its turn.
     pub(crate) async fn enter(self: &Rc<Self>, bytes: u64) -> Pass {
         let (sender, turn) = oneshot::channel();
@@ -76,15 +82,17 @@ pub(crate) struct Pass {
 
 impl Drop for Pass {
     fn drop(&mut self) {
-        let Door { window, inside, shrunk, .. } = &*self.door;
+        let Door { window, max_window, inside, shrunk, .. } = &*self.door;
         inside.update(|inside| inside - self.bytes);
+        // One of the largest chunks, or as much of the small ones
+        let step = max_window / 8;
         if self.since.elapsed() < SLOW {
-            // By one chunk for each window that was fast
-            let more = self.bytes * MAX_CHUNK as u64 / window.get();
-            window.update(|window| (window + more).min(MAX_WINDOW));
+            // By one step for each window that was fast
+            let more = self.bytes * step / window.get();
+            window.update(|window| (window + more).min(*max_window));
         } else if shrunk.get().is_none_or(|shrunk| shrunk <= self.since) {
             // Those that came in before say nothing about the smaller window
-            window.update(|window| (window / 2).max(MAX_CHUNK as u64));
+            window.update(|window| (window / 2).max(step));
             shrunk.set(Some(Instant::now()));
         }
         self.door.let_in();

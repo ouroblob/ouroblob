@@ -59,8 +59,8 @@ pub(crate) struct Nodes<K> {
     failures: RefCell<BTreeMap<NodeId, Failure>>,
     /// Those that were waited for in vain, only since they are in another zone.
     far: RefCell<BTreeMap<NodeId, Instant>>,
-    /// Where all chunks wait that are written to them.
-    pub(crate) door: Rc<Door>,
+    /// Where all chunks wait that are written to them: the small ones, and the others.
+    pub(crate) doors: [Rc<Door>; 2],
     rng: RefCell<fastrand::Rng>,
 }
 
@@ -174,7 +174,7 @@ impl<K: Cluster> Nodes<K> {
             trust: RefCell::default(),
             failures: RefCell::default(),
             far: RefCell::default(),
-            door: Rc::default(),
+            doors: Door::pair(),
             rng: RefCell::new(fastrand::Rng::with_seed(seed)),
         }
     }
