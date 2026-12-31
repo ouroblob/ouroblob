@@ -46,7 +46,8 @@ fn test_a_copy_goes_to_another_zone() {
     let rates = Rates::new(1, 1);
     assert_eq!(part(&nodes, &[1], 2, &rates), 0);
     assert_eq!(pick(&nodes, &[1, 4], None), Some(5));
-    assert_eq!(pick(&nodes, &[1, 4, 5], None), Some(2));
+    // Then each zone has one, and the one with more room is only more likely
+    assert!(matches!(pick(&nodes, &[1, 4, 5], None), Some(2 | 3)));
     assert_eq!(pick(&nodes, &[1, 2, 3, 4, 5], None), None);
 }
 
