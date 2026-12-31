@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use compio::time::sleep;
 use futures_util::future::join;
+use ouroblob_meta::CLUSTER_FORMAT;
+use ouroblob_meta::Meta;
 use ouroblob_meta::ShelfState;
 use ouroblob_types::ShelfId;
 
@@ -181,6 +183,21 @@ async fn test_a_shelf_that_was_used_in_between_is_not_drained() {
         join(work, change).await;
         scene.check(3).await;
     }
+}
+
+#[compio_sim::test]
+async fn test_a_shelf_is_not_drained_before_an_upgrade_is_finished() {
+    let scene = Scene::new(4).await;
+    let store = scene.store.connect();
+    store.config_set(CLUSTER_FORMAT, 1).await.expect("the store works");
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    let node = &scene.nodes()[0];
+    node.change_state(ShelfState::Draining).await;
+    rounds(&compactor, 200).await;
+    assert_eq!(node.state().await, ShelfState::Draining);
+    store.config_set(CLUSTER_FORMAT, 2).await.expect("the store works");
+    rounds(&compactor, 60).await;
+    assert_eq!(node.state().await, ShelfState::Drained);
 }
 
 #[compio_sim::test]

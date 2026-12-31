@@ -56,6 +56,18 @@ async fn test_a_shelf_or_a_whole_node_goes_out_of_service_and_back() {
 }
 
 #[compio::test]
+async fn test_no_shelf_is_drained_before_an_upgrade_is_finished() {
+    let meta = node(&MemoryStore::new()).await;
+    meta.config_set(CLUSTER_FORMAT, 1).await.expect("works");
+    let which = Which::Shelf(ShelfId::new(1));
+    let error = work(&meta, Task::Drain(which)).await.expect_err("0.1.0 may still run").to_string();
+    assert!(error.contains("finish-upgrade"), "{error}");
+    assert_eq!(states(&meta).await, [ShelfState::Active; 2]);
+    meta.config_set(CLUSTER_FORMAT, 2).await.expect("works");
+    work(&meta, Task::Drain(which)).await.expect("works");
+}
+
+#[compio::test]
 async fn test_only_a_drained_shelf_is_forgotten() {
     use ShelfState::*;
     let meta = node(&MemoryStore::new()).await;
