@@ -26,6 +26,7 @@ use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
 use ouroblob_integration::trust;
 use ouroblob_meta::KeyOrder;
+use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MemoryNamespace;
 use ouroblob_types::Uuid;
 
@@ -37,6 +38,8 @@ const DELETE_DELAY: Duration = Duration::from_secs(20);
 const HOME: Uuid = Uuid::from_u128(77);
 /// How many keys each of the clients has for itself.
 const KEYS: u64 = 10;
+
+type Working = Compactor<MemoryCatalog, MemoryMeta, GrpcNodes<MemoryMeta>>;
 
 /// What a client has written.
 struct User {
@@ -114,7 +117,9 @@ impl User {
     }
 }
 
-async fn moves(fails_nodes: bool) {
+/// Starts nodes and clients with old values, and returns a compactor that looks again at what is used
+/// after this time.
+async fn old_values(look_again: Duration) -> (ObjectScene, Vec<User>, Working) {
     let scene = ObjectScene::start(8, 3).await;
     let namespace = MemoryNamespace::new(KeyOrder::Hierarchical);
     scene.store.add_namespace(HOME, namespace.clone());
@@ -139,7 +144,7 @@ async fn moves(fails_nodes: bool) {
         min_age: MIN_AGE,
         max_write_time: 30 * SECOND,
         delete_delay: DELETE_DELAY,
-        look_again: 30 * SECOND,
+        look_again,
         group_volume: 400 << 10,
         // The nodes are in two zones
         zone_safe_groups: false,
@@ -148,8 +153,64 @@ async fn moves(fails_nodes: bool) {
     let meta = scene.store.connect();
     let catalog = MemoryCatalog::new(meta.clone());
     let compactor = Compactor::new(catalog, meta.clone(), GrpcNodes::new(meta).with_trust(trust()), options);
-    let compactor = compactor.expect("the times are right");
+    (scene, users, compactor.expect("the times are right"))
+}
 
+/// Values that are replaced or deleted while somebody has them open, after their data was moved.
+async fn values_stay_for_readers() {
+    let (_scene, users, compactor) = old_values(SECOND).await;
+    let (mut made, mut freed) = (0, 0);
+    for _ in 0..20 {
+        let numbers = compactor.round().await.expect("nothing fails");
+        made += numbers.groups_made;
+        freed += numbers.volumes_freed;
+        sleep(10 * SECOND).await;
+    }
+    assert!(made > 0 && freed > 0, "{made} groups made, {freed} volumes freed");
+
+    let mut opened = Vec::new();
+    for user in &users {
+        for index in 0..KEYS {
+            let found = user.ouroblob.get(format!("{}/{index}", user.index)).await.expect("the store works");
+            opened.push((user, found.expect("it is there")));
+        }
+    }
+    let started = Instant::now();
+    for user in &users {
+        for index in 0..KEYS {
+            let key = format!("{}/{index}", user.index);
+            if index % 2 == 0 {
+                user.put(&key).await;
+            } else {
+                user.replace(&key);
+                user.ouroblob.delete(&key).await.expect("it is there");
+            }
+        }
+    }
+    // The rest of the time is for the reads
+    while started.elapsed() < DELETE_DELAY / 2 {
+        compactor.round().await.expect("nothing fails");
+        sleep(2 * SECOND).await;
+    }
+    join_all(opened.into_iter().map(|(user, found)| user.check(found))).await;
+    assert!(started.elapsed() < DELETE_DELAY, "they were read too late to tell anything");
+
+    // Later it goes, so it was only kept for them
+    let mut freed = 0;
+    for _ in 0..10 {
+        sleep(10 * SECOND).await;
+        freed += compactor.round().await.expect("nothing fails").volumes_freed;
+    }
+    assert!(freed > 0, "nothing is freed");
+}
+
+#[test]
+fn test_values_stay_for_those_who_read_them_when_they_are_replaced() {
+    long("values_stay_for_readers", values_stay_for_readers);
+}
+
+async fn moves(fails_nodes: bool) {
+    let (scene, users, compactor) = old_values(30 * SECOND).await;
     let (is_over, made, freed) = (Cell::new(false), Cell::new(0), Cell::new(0));
     let compact = async {
         for _ in 0..60 {
