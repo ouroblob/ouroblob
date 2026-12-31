@@ -45,12 +45,36 @@ fn test_a_signal_ends_a_gateway_that_waits_for_oxia() {
     assert_eq!(gateway.exit().code(), Some(0));
 }
 
+/// As after a crash of the last one.
+#[test]
+fn test_a_gateway_waits_a_moment_for_its_port() {
+    let taken = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let listen = taken.local_addr().expect("its address").to_string();
+    let mut gateway = Node::start_gateway(&config(&listen, address()));
+    gateway.wait_for("another process still listens there");
+    drop(taken);
+    gateway.wait_for("the gateway runs");
+    gateway.signal(Signal::TERM);
+    assert_eq!(gateway.exit().code(), Some(0));
+}
+
+/// Also while it waits.
+#[test]
+fn test_a_signal_ends_a_gateway_that_waits_for_its_port() {
+    let taken = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let listen = taken.local_addr().expect("its address").to_string();
+    let mut gateway = Node::start_gateway(&config(&listen, NOBODY));
+    gateway.wait_for("another process still listens there");
+    gateway.signal(Signal::TERM);
+    assert_eq!(gateway.exit().code(), Some(0));
+}
+
 #[test]
 fn test_a_gateway_that_cannot_start_ends() {
     let taken = TcpListener::bind("127.0.0.1:0").expect("a free port");
     let listen = taken.local_addr().expect("its address").to_string();
     let mut gateway = Node::start_gateway(&config(&listen, NOBODY));
-    gateway.wait_for(&format!("ouroblob: can't listen at {listen}"));
+    gateway.wait_for(&format!("ouroblob: can't listen at {listen}: Address already in use"));
     assert_eq!(gateway.exit().code(), Some(1));
 
     let mut gateway = Node::start_gateway("[oxia]\naddress = \"oxia:6648\"\n");

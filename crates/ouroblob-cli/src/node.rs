@@ -24,6 +24,7 @@ use crate::metrics::certificates;
 use crate::stop::Hangups;
 use crate::stop::stop_signal;
 use crate::wait::unless_stopped;
+use crate::wait::until_free;
 use crate::wait::until_possible;
 
 /// How much longer than a session to wait for the id of the node, as Oxia needs a
@@ -66,6 +67,10 @@ async fn run_node(path: &Path, config: Config, shown: &Shown) -> Result<(), Erro
             }
             if matches!(trust.tls_step(), Some(TlsStep::AcceptBoth | TlsStep::Use)) {
                 tracing::warn!("those without TLS still get in, as the `step` in `[cluster.tls]` says");
+            }
+            until_free(listener.listen).await;
+            if let Some(address) = listener.internal_listen {
+                until_free(address).await;
             }
             server = Some(Server::start(listener, options.id, trust.clone()).await?);
             tracing::info!(address = options.data_address, slots = listener.slots, "serves its users");
