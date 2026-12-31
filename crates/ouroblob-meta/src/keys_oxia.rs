@@ -29,6 +29,15 @@ use crate::keys::around_hidden;
 use crate::oxia::connect;
 use crate::oxia::store;
 
+/// Comes after all keys of an index, in both orders: no level of the hierarchical one is higher.
+/// Oxia takes an empty end of a range as none, but not in an index.
+fn index_end(order: KeyOrder) -> String {
+    match order {
+        KeyOrder::Natural => "\u{10ffff}".repeat(16),
+        KeyOrder::Hierarchical => "/".repeat(1 << 15),
+    }
+}
+
 /// A hidden key, only written to find out how a namespace is sorted.
 const PROBE: &str = "__ouroblob/order";
 
@@ -164,6 +173,14 @@ impl Keys for OxiaKeys {
         end: &str,
         place: &KeyPlace,
     ) -> Result<LocalBoxStream<'static, Result<String, Error>>, Error> {
+        if place.index.is_some() && place.partition.is_none() {
+            // The client puts what the shards list in the order of the keys, not of those in the
+            // index, which it isn't told
+            let found = self.scan(start, end, place).await?;
+            return Ok(found.map_ok(|found| found.key).boxed_local());
+        }
+        let end =
+            if place.index.is_some() && end.is_empty() { index_end(self.order) } else { end.to_owned() };
         let mut list = self.client.list(start, end);
         if let Some(partition) = &place.partition {
             list = list.partition_key(partition);
@@ -183,6 +200,8 @@ impl Keys for OxiaKeys {
         end: &str,
         place: &KeyPlace,
     ) -> Result<LocalBoxStream<'static, Result<KeyRecord, Error>>, Error> {
+        let end =
+            if place.index.is_some() && end.is_empty() { index_end(self.order) } else { end.to_owned() };
         let mut scan = self.client.range_scan(start, end);
         if let Some(partition) = &place.partition {
             scan = scan.partition_key(partition);
