@@ -122,8 +122,11 @@ async fn test_a_page_may_read_the_answers_that_a_rule_allows() {
     let answer = client.send("PUT", "/bucket/a", &[origin], "data");
     assert_eq!((answer.status, allowed(&answer)[0]), (200, Some("https://a.test")));
     // Also when something is wrong
+    let answer = client.send("PUT", "/bucket/a", &[origin, ("if-match", "\"other\"")], "data");
+    assert_eq!((answer.status, allowed(&answer)[0]), (412, Some("https://a.test")));
+    // But nobody asks the store for those who aren't known
     let answer = client.send_unsigned("PUT", "/bucket/a", &[("host", "localhost"), origin], "data");
-    assert_eq!((answer.status, allowed(&answer)[0]), (403, Some("https://a.test")));
+    assert_eq!((answer.status, allowed(&answer)[0]), (403, None));
     let answer = client.send("GET", "/bucket/a", &[origin], "");
     assert_eq!((answer.status, answer.body.as_str(), allowed(&answer)), (200, "data", [None; 3]));
     assert_eq!(allowed(&client.send("PUT", "/bucket/a", &[], "data")), [None; 3]);

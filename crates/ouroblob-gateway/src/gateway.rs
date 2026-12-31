@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::PoisonError;
 use std::sync::RwLock;
@@ -88,6 +89,8 @@ pub(crate) struct Settings {
     pub(crate) region: Option<String>,
     /// How connections are encrypted, if they are.
     pub(crate) tls: Option<RwLock<Arc<ServerConfig>>>,
+    /// When the certificate for that counts.
+    pub(crate) validity: RwLock<Option<Range<SystemTime>>>,
 }
 
 /// Answers the requests of one thread.
@@ -121,7 +124,7 @@ impl<S: Store> Gateway<S> {
         if path == HEALTHY && method == Method::GET && bucket_of_host(host, domain).is_none() {
             return Answer::new("ok\n".to_owned().into());
         }
-        let (since, calls) = (Instant::now(), Cell::new(&OTHERS));
+        let (since, calls, is_signed) = (Instant::now(), Cell::new(&OTHERS), Cell::new(false));
         let request_id = Uuid::new_v4().simple().to_string()[..16].to_ascii_uppercase();
         let mut body = RequestBody::new(body, head.headers.contains_key(EXPECT));
 
@@ -143,6 +146,10 @@ impl<S: Store> Gateway<S> {
             let now = SystemTime::now();
             let keys = self.settings.keys.read().unwrap_or_else(PoisonError::into_inner).clone();
             let access = keys.check(method, &decoded_path, &query, &head.headers, now)?;
+            is_signed.set(true);
+            if let Some(wrong_time) = access.wrong_time {
+                return Err(wrong_time);
+            }
             let mut headers = head.headers.clone();
             if access.is_presigned {
                 auth::take_headers(&mut query, &mut headers)?;
@@ -305,8 +312,10 @@ impl<S: Store> Gateway<S> {
                 answer::error(&error, path, &request_id)
             }
         };
-        // Pages of other origins see even an error only if a rule of the bucket allows it
+        // Pages of other origins see even an error only if a rule of the bucket allows it. For those
+        // without a key, nobody asks for the bucket: they could keep the store busy
         if method != Method::OPTIONS
+            && is_signed.get()
             && let Some(origin) = head.headers.get(ORIGIN)
             && let Some(path) = decode_path(path)
             && let Ok(Address::Bucket(bucket) | Address::Object(bucket, _)) =

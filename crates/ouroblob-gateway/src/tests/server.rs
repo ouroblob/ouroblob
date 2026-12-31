@@ -8,8 +8,9 @@ use futures_rustls::rustls::ClientConfig;
 use futures_rustls::rustls::RootCertStore;
 use futures_util::AsyncReadExt;
 use futures_util::AsyncWriteExt;
-use rcgen::CertifiedKey;
-use rcgen::generate_simple_self_signed;
+use rcgen::CertificateParams;
+use rcgen::KeyPair;
+use rcgen::date_time_ymd;
 
 use super::*;
 use crate::client::Client;
@@ -138,10 +139,12 @@ async fn test_a_client_that_asks_first_sends_no_body_in_vain() {
     assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
 }
 
-fn certificate() -> ServerCertificate {
-    let CertifiedKey { cert, signing_key } =
-        generate_simple_self_signed(["s3.test".to_owned()]).expect("makes it");
-    ServerCertificate { certificate: cert.pem().into(), key: signing_key.serialize_pem().into() }
+fn certificate(until: i32) -> ServerCertificate {
+    let mut params = CertificateParams::new(["s3.test".to_owned()]).expect("a name");
+    params.not_after = date_time_ymd(until, 1, 1);
+    let key = KeyPair::generate().expect("a key");
+    let certificate = params.self_signed(&key).expect("signs it").pem();
+    ServerCertificate { certificate: certificate.into(), key: key.serialize_pem().into() }
 }
 
 /// Asks over TLS whether the server is healthy, and trusts only that certificate.
@@ -167,7 +170,7 @@ async fn ask_encrypted(server: &Server, trusted: &ServerCertificate) -> io::Resu
 
 #[compio::test]
 async fn test_with_a_certificate_connections_are_encrypted() {
-    let (first, second) = (certificate(), certificate());
+    let (first, second) = (certificate(4000), certificate(4000));
     let mut options = options(2);
     options.certificate = Some(first.clone());
     let server = start(options).await;
@@ -187,7 +190,12 @@ async fn test_with_a_certificate_connections_are_encrypted() {
     let mixed = ServerCertificate { key: first.key.clone(), ..second.clone() };
     assert!(matches!(server.set_certificate(&mixed), Err(Error::Certificate(_))));
     ask_encrypted(&server, &first).await.expect("the first one stays");
+    let old = server.set_certificate(&certificate(2020)).expect_err("it has expired").to_string();
+    assert!(old.contains("has expired"), "{old}");
+    ask_encrypted(&server, &first).await.expect("the first one stays");
     server.set_certificate(&second).expect("they belong together");
+    let until = server.validity().expect("there is one").end;
+    assert!(until > SystemTime::now() + Duration::from_secs(1 << 32));
     ask_encrypted(&server, &second).await.expect("it trusts it");
     ask_encrypted(&server, &first).await.expect_err("it is another one now");
     server.stop().await;
@@ -196,7 +204,7 @@ async fn test_with_a_certificate_connections_are_encrypted() {
 #[compio::test]
 async fn test_a_wrong_certificate_is_an_error() {
     for (certificate, key) in
-        [(&b""[..], &b""[..]), (&certificate().certificate, b"a"), (b"a", &certificate().key)]
+        [(&b""[..], &b""[..]), (&certificate(4000).certificate, b"a"), (b"a", &certificate(4000).key)]
     {
         let mut options = options(1);
         options.certificate = Some(ServerCertificate { certificate: certificate.into(), key: key.into() });

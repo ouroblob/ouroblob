@@ -4,6 +4,7 @@ use std::future::pending;
 use std::io;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::pin::Pin;
 use std::pin::pin;
 use std::rc::Rc;
@@ -17,6 +18,7 @@ use std::task::Poll;
 use std::task::ready;
 use std::thread;
 use std::time::Duration;
+use std::time::SystemTime;
 
 use compio::io::compat::AsyncStream;
 use compio::net::TcpSocket;
@@ -44,6 +46,7 @@ use hyper::rt::ReadBufCursor;
 use hyper::rt::Write;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
+use ouroblob_trust::validity;
 use rustix::net::Shutdown;
 use rustix::net::shutdown;
 
@@ -149,6 +152,11 @@ impl fmt::Debug for ServerCertificate {
 }
 
 impl ServerCertificate {
+    /// Returns from when until when it counts.
+    fn validity(&self) -> Result<Range<SystemTime>, Error> {
+        validity(&self.certificate).map_err(|error| Error::Certificate(error.to_string()))
+    }
+
     fn config(&self) -> Result<Arc<ServerConfig>, Error> {
         let chain: Result<Vec<_>, _> = CertificateDer::pem_slice_iter(&self.certificate).collect();
         let chain = chain.map_err(|error| Error::Certificate(error.to_string()))?;
@@ -230,11 +238,18 @@ impl Server {
         let (stop_sender, stop) = oneshot::channel();
         let stop = stop.shared();
         let open = Arc::new(open);
+        let validity = options.certificate.as_ref().map(ServerCertificate::validity).transpose()?;
+        if validity.as_ref().is_some_and(|validity| !validity.contains(&SystemTime::now())) {
+            tracing::error!(
+                "the certificate of the gateway has expired, or isn't valid yet: clients won't trust it"
+            );
+        }
         let settings = Arc::new(Settings {
             keys: RwLock::new(Arc::new(Keys::new(options.keys))),
             domain: options.domain,
             region: options.region,
             tls: options.certificate.map(|certificate| certificate.config()).transpose()?.map(RwLock::new),
+            validity: RwLock::new(validity),
         });
         let mut server = Self { address: options.address, settings, _stop: stop_sender, ended: Vec::new() };
         for index in 0..threads.map_or(1, NonZeroUsize::get) {
@@ -281,12 +296,23 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// When it can't be read, or the key isn't that of the certificate. The last one stays then.
+    /// When it can't be read, isn't valid now, or the key isn't that of the certificate. The last
+    /// one stays then.
     pub fn set_certificate(&self, certificate: &ServerCertificate) -> Result<(), Error> {
         if let Some(tls) = &self.settings.tls {
+            let validity = certificate.validity()?;
+            if !validity.contains(&SystemTime::now()) {
+                return Err(Error::Certificate("it has expired, or isn't valid yet".to_owned()));
+            }
             *tls.write().unwrap_or_else(PoisonError::into_inner) = certificate.config()?;
+            *self.settings.validity.write().unwrap_or_else(PoisonError::into_inner) = Some(validity);
         }
         Ok(())
+    }
+
+    /// Returns from when until when its certificate counts, if it has one.
+    pub fn validity(&self) -> Option<Range<SystemTime>> {
+        self.settings.validity.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Stops it: requests that run may end, but not if they take too long.

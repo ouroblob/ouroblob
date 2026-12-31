@@ -41,7 +41,9 @@ fn check(query: &str, headers: &HeaderMap, later: i64) -> Result<Access<'static>
     let shift = Duration::from_secs(later.unsigned_abs());
     let now = if later < 0 { time - shift } else { time + shift };
     let query = Query::parse(query).expect("a query");
-    keys.check(&Method::GET, "/test.txt", &query, headers, now).map_err(|error| error.code)
+    let mut access =
+        keys.check(&Method::GET, "/test.txt", &query, headers, now).map_err(|error| error.code)?;
+    access.wrong_time.take().map_or(Ok(access), |error| Err(error.code))
 }
 
 #[test]
