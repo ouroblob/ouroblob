@@ -16,6 +16,9 @@ on:
       jobs:
         description: How many of these jobs
         default: "8"
+      seconds:
+        description: How long each of the consistency tests runs, up to 6000 seconds
+        default: "3600"
       tests:
         description: Only the simulated tests with such names, separated by blanks, and nothing else
         default: ""
@@ -54,9 +57,12 @@ jobs:
           COUNT: ${{ inputs.seeds || '16' }}
           JOBS: ${{ inputs.jobs || '8' }}
           TESTS: ${{ inputs.tests }}
+          LENGTH: ${{ inputs.seconds || '3600' }}
           NIGHT: ${{ github.run_number }}
         run: |
           case "$FIRST$COUNT$JOBS" in *[!0-9]*) echo "a seed is a number"; exit 1 ;; esac
+          case "$LENGTH" in "" | *[!0-9]* | ?????*) echo "this is no number of seconds"; exit 1 ;; esac
+          if [ "$LENGTH" -gt 6000 ]; then echo "the jobs end before"; exit 1; fi
           case "$TESTS" in *[!A-Za-z0-9_:\ ]*) echo "no test has such a name"; exit 1 ;; esac
           # Far from those of ci.yml and of the long runs in a cluster
           first=${FIRST:-$((1000000 + NIGHT * 10000))}
@@ -129,11 +135,11 @@ jobs:
       matrix:
         include:
           - name: consistency
-            run: just consistency 3600
+            run: just consistency "$SECONDS_EACH"
           - name: values-consistency
-            run: just values-consistency 3600
+            run: just values-consistency "$SECONDS_EACH"
           - name: leaders-consistency
-            run: just leaders-consistency 3600
+            run: just leaders-consistency "$SECONDS_EACH"
           - name: keys-test
             run: just keys-test 1000 "$SEED"
           - name: ranges-test
@@ -147,6 +153,7 @@ jobs:
     env:
       # Each test tries less than this in its time, so no two nights have the same input
       SEED: ${{ needs.seeds.outputs.first }}000000
+      SECONDS_EACH: ${{ inputs.seconds || '3600' }}
       # The last version whose data this one has to take
       OLD: 0.2.0
     steps:
