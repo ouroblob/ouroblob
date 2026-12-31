@@ -10,7 +10,7 @@ You need [Rust](https://rustup.rs), [`just`](https://github.com/casey/just), and
 | Command | What it does |
 |---|---|
 | `just check` | What every change must pass: format, lints, tests, simulated tests, docs and the Helm chart |
-| `just check 32` | The same with more seeds, as in CI |
+| `just check 32` | The same with more seeds. CI does this in several jobs, of which each has 4 of the 32 seeds. If a simulated test fails there, the end of the log has the command that runs it again |
 | `just aws-test` | Everything that the AWS command line does in the tests |
 | `just consistency 600` | Clients of three gateways for 600 seconds, while nodes and gateways are killed and the network fails. All that they are told must be true |
 | `just random 60` | Random input for all parsers, 60 seconds for each test |
