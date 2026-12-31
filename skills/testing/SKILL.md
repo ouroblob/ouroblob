@@ -64,6 +64,7 @@ The clients write, read, list and delete the same few objects, with and without 
 | `OUROBLOB_CONSISTENCY_SECONDS` | How long to go on: 600 |
 | `OUROBLOB_CONSISTENCY_CLIENTS`, `_OBJECTS` | How many clients share how many objects: 12 and 6 |
 | `OUROBLOB_CONSISTENCY_PATIENCE` | For how many seconds something may be away after a round: 600 |
+| `OUROBLOB_CONSISTENCY_REST_SECONDS` | How long to wait between two rounds: 0. Without a rest, it writes some hundred GiB in a day |
 
 ## For long, in a cluster
 
@@ -85,3 +86,39 @@ while sleep 40; do
     kubectl get pod -o name -l app.kubernetes.io/instance=ouroblob | shuf -n 1 | xargs kubectl delete --force --wait=false
 done
 ```
+
+## A day under load and faults
+
+`tests/cluster/day.sh` prints all that this needs: a cluster of its own from the chart, clients, and a pod that disturbs the cluster. It takes 26 hours, as the compactor only frees space of data that is a day old. **It costs money until you delete it**: about 12 cores, 25 GiB of memory and 5 volumes of 150 GiB. One command starts it, in a namespace where nothing else has the label below:
+
+```sh
+tests/cluster/day.sh my-namespace IMAGE TESTS_IMAGE UPGRADE=NEWER_IMAGE | kubectl apply -n my-namespace -f -
+kubectl -n my-namespace logs -f job/ouroblob-day        # the last lines say `result: OK` or `result: FAILED`
+```
+
+You need Helm, and the right to make a role in that namespace: the pod may delete pods, run others, and change the number and the image of the nodes there, and nothing elsewhere. Nothing needs rights on the machines. The volumes must be real ones, so that a pod next to a node can use its disk. For a try, `MINUTES=10 SETTLE=0 PAUSE=20 LONGEST=30 TELL=60` is over soon, but doesn't wait until the compactor has looked at all copies. The file says what else can be set.
+
+- **`ouroblob-day-load`** writes small and large objects through all gateways, also in parts, and copies, reads, lists and deletes them. It knows what must be in each, and reads all of them again at the end, byte by byte.
+- **`ouroblob-day-consistency`** is the program above, with a rest between rounds.
+- **`ouroblob-day`** makes one fault after the other, with pauses. It kills or stops a node, a gateway, the compactor or Oxia, makes a disk slow or full, or drains a node and takes it back, if this version can. After a quarter of the time it adds a node, and after half of it all pods get the image `UPGRADE`. After each, everything must run again in time.
+
+It can't disturb the network or make a disk return errors, which needs rights on the machines. The simulated tests do that.
+
+Every hour there is a line with `state:`: how many objects were written and checked, wrong answers, and for each process its memory and open files. If one of these goes up from hour to hour, it leaks. A pod that was killed starts from the beginning. The compactor also says how many chunks had too few copies when it last looked at all.
+
+It has FAILED if an answer was wrong, an object is lost, a program has crashed or had too little memory, something didn't run again, or the compactor doesn't find all copies within 4 hours after the last fault. All reasons are at the end of the log. Look at the pods before you delete everything, also the volumes:
+
+```sh
+kubectl -n my-namespace delete job,statefulset,deployment,pod,service,configmap,secret,pdb,networkpolicy,role,rolebinding,serviceaccount,pvc -l app.kubernetes.io/part-of=ouroblob-day
+```
+
+The variables of `ouroblob-day` in the image, which `day.sh` takes without `OUROBLOB_`:
+
+| Variable | |
+|---|---|
+| `OUROBLOB_DAY_CLIENTS` | How many clients there are: 16 |
+| `OUROBLOB_DAY_KEEP_MIB` | How much they keep, about: 20480 |
+| `OUROBLOB_DAY_KIB_PER_SECOND` | How much they write, about: 1024. The disks must have room for all of it, three times |
+| `OUROBLOB_DAY_LARGEST_MIB` | The size of the largest objects: 256 |
+| `OUROBLOB_DAY_PAUSE_MS` | How long each waits at most before its next request: 1000 |
+| `OUROBLOB_DAY_PATIENCE` | For how many seconds an object may be away at the end: 3600 |
