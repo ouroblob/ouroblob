@@ -4,14 +4,16 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 use std::time::Instant;
 
 use bytes::Bytes;
 use compio::time::sleep;
-use compio::time::timeout;
 use futures_util::StreamExt;
+use futures_util::future::Either;
+use futures_util::future::select;
 use futures_util::stream;
 use futures_util::stream::LocalBoxStream;
 use ouroblob_types::NodeId;
@@ -176,8 +178,9 @@ async fn in_time<T>(
     limit: Duration,
     call: impl Future<Output = Result<T, Error>>,
 ) -> (Result<T, Error>, Outcome) {
-    match timeout(limit, call).await {
-        Ok(result) => {
+    // An answer in the last moment counts. `timeout` would look at the two in a random order
+    match select(pin!(call), pin!(sleep(limit))).await {
+        Either::Left((result, _)) => {
             let outcome = match &result {
                 Err(Error::Node(_)) => Outcome::Failed,
                 // It was not even asked
@@ -187,7 +190,7 @@ async fn in_time<T>(
             };
             (result, outcome)
         }
-        Err(_) => (Err(Error::Node("no answer".to_owned())), Outcome::Costly),
+        Either::Right(_) => (Err(Error::Node("no answer".to_owned())), Outcome::Costly),
     }
 }
 
