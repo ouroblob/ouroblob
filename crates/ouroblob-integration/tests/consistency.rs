@@ -23,6 +23,8 @@ use ouroblob_integration::StorageNode;
 use ouroblob_meta::BUCKET_REPLICAS;
 use ouroblob_meta::MemoryStore;
 use ouroblob_meta::Meta;
+use ouroblob_sdk::CatalogError;
+use ouroblob_sdk::Error;
 use ouroblob_test_history::Round;
 use ouroblob_test_history::Workload;
 use ouroblob_test_history::check;
@@ -114,11 +116,11 @@ async fn run(is_mixed: bool, repeats_new: bool) {
         sleep(Duration::from_millis(100)).await;
     }
     let gateways: Vec<_> = (1..=GATEWAYS).map(|id| GatewayProcess::start(&store, id)).collect();
-    while gateways[0]
-        .ask(async |gateway| gateway.bucket_create(BUCKET).await)
-        .await
-        .is_none_or(|made| made.is_err())
-    {
+    // A try without an answer may have made it
+    while !matches!(
+        gateways[0].ask(async |gateway| gateway.bucket_create(BUCKET).await).await,
+        Some(Ok(_) | Err(Error::Catalog(CatalogError::BucketExists { .. })))
+    ) {
         sleep(Duration::from_millis(100)).await;
     }
 
