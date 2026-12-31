@@ -45,6 +45,8 @@ fn all<T>(operation: impl Future<Output = T>) -> T {
 /// Starts an upload with parts, in a store of its own.
 fn upload() -> (MemoryCatalog, Uuid) {
     let catalog = RecordCatalog::new(MemoryStore::new().connect());
+    // There are fewer guards then
+    all(catalog.store.config_set(ouroblob_meta::CLUSTER_FORMAT, 2)).expect("works");
     all(catalog.bucket_create(BUCKET)).expect("creates it");
     let upload = all(start(&catalog, BUCKET, "a", &PARTS));
     (catalog, upload)

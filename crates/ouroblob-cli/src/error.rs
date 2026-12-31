@@ -58,6 +58,9 @@ pub(crate) enum Error {
     /// The cluster state can't be read or changed.
     #[error(transparent)]
     Meta(#[from] ouroblob_meta::Error),
+    /// Some namespaces of users can't be reached. All others are done.
+    #[error("the loss is accepted, but not for these namespaces with keys of users. Do it again later: {0}")]
+    NamespacesNotAccepted(String),
     /// Something can't be done with a shelf.
     #[error("{0}")]
     Shelf(String),

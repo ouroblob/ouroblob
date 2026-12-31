@@ -1,0 +1,76 @@
+use std::time::Duration;
+use std::time::Instant;
+
+use futures_util::StreamExt;
+use futures_util::TryStreamExt;
+use ouroblob::Error;
+use ouroblob::Event;
+use ouroblob::Ouroblob;
+use ouroblob_test_oxia::users_address;
+
+use crate::cluster::Cluster;
+use crate::stored::CHUNK;
+use crate::stored::data;
+
+/// The server takes requests a moment after it was started.
+async fn connect(namespace: &str) -> Ouroblob {
+    let started = Instant::now();
+    loop {
+        let builder = Ouroblob::builder().cluster("default").namespace(namespace).identity("a test");
+        match builder.connect(users_address()).await {
+            Ok(ouroblob) => return ouroblob,
+            Err(error) => assert!(started.elapsed() < Duration::from_secs(60), "{error}"),
+        }
+        compio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+#[compio::test]
+async fn test_values_with_a_real_oxia() {
+    // Until it has both namespaces
+    connect("users").await.close().await.expect("closes it");
+    let Some(cluster) = Cluster::start_with(3, false, users_address().to_owned()).await else { return };
+    let own = Ouroblob::builder().cluster("default").connect(cluster.oxia()).await;
+    assert!(matches!(own, Err(Error::Invalid(_))), "it has the state of the cluster: {own:?}");
+
+    let (ouroblob, other) = (connect("users").await, connect("users").await);
+    let mut events = ouroblob.watch("a/").prefix().with_current().await.expect("Oxia works");
+    assert_eq!(events.next().await, Some(Event::Current));
+    for size in [0, 1, 4096, CHUNK + 1, 17 * CHUNK] {
+        let put = ouroblob.put("a/value", data(size)).attribute("size", size.to_string());
+        let version = put.index("size", size.to_string()).await.expect("stores it").version;
+        let event = events.next().await.expect("the client is open");
+        assert_eq!(event, Event::Put { key: "a/value".to_owned(), version, size: size as u64 });
+        let get = other.get(size.to_string()).by_index("size").await.expect("Oxia works");
+        let found = get.expect("it is there");
+        assert_eq!(found.record.attributes["size"], size.to_string());
+        let bytes = found.value.bytes_up_to(size as u64).await.expect("reads it");
+        assert!(bytes == data(size), "{size}");
+    }
+    let last = other.head("a/value").fresh().await.expect("Oxia works").expect("it is there").version;
+    other.update("a/value").attribute("more", "1").if_version(last.id).await.expect("it is there");
+    let old = other.put("a/value", "x").if_version(last.id).await;
+    assert!(matches!(old, Err(Error::Conflict { .. })), "{old:?}");
+    assert!(matches!(events.next().await, Some(Event::Put { version, .. }) if version.id != last.id));
+    other.delete("a/value").await.expect("it is there");
+    assert_eq!(events.next().await, Some(Event::Delete { key: "a/value".to_owned() }));
+
+    // With numbers, and those that go away
+    for name in ["one", "two"] {
+        ouroblob.put("log", name).sequence("logs", [1]).await.expect("stores it");
+    }
+    let last = ouroblob.get("log-~").before().partition("logs").await.expect("Oxia works");
+    assert_eq!(last.expect("it is there").value.bytes().await.expect("reads it"), "two");
+    let journal = ouroblob.journal("days");
+    let first = journal.append("monday").await.expect("stores it");
+    journal.append("tuesday").await.expect("stores it");
+    let entries: Vec<_> = journal.read(first).try_collect().await.expect("reads it");
+    let days: Vec<_> = entries.iter().map(|entry| &entry.value[..]).collect();
+    assert_eq!(days, [&b"monday"[..], b"tuesday"]);
+
+    ouroblob.put("short", "").ephemeral().await.expect("stores it");
+    let short = other.head("short").await.expect("Oxia works").expect("it is there");
+    assert_eq!(short.version.identity.as_deref(), Some("a test"));
+    ouroblob.close().await.expect("closes it");
+    assert_eq!(other.head("short").fresh().await.expect("Oxia works"), None);
+}

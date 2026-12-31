@@ -39,6 +39,10 @@ static MISSES: Counter = Counter::new();
 /// process has written: whatever reads or writes a record goes through it, and if two do
 /// that at once and don't end with the same version, then none is remembered.
 ///
+/// A key can have a 0 byte with something after it. All of these are told of the changes of the key
+/// before it, and of each other: the keys of users are remembered with their partition there, and
+/// the changes don't say it.
+///
 /// Its lock is only held for a few steps, never while something is waited for.
 #[derive(Clone, Debug)]
 pub struct MetaCache(Arc<Mutex<State>>);
@@ -173,12 +177,14 @@ impl MetaCache {
                 MISSES.add(u64::from(is_first));
                 is_first = false;
                 let era = state.is_on.then_some(state.era);
-                // One that may have read what is old by now is of no use
-                let joined = state.calls.get_mut(key).and_then(|calls| {
-                    calls
-                        .iter_mut()
-                        .find(|call| call.waiting.is_some() && call.seen == Seen::Nothing && call.era == era)
-                });
+                // One that may have read what is old by now is of no use. Nor is one that hangs
+                let is_fine = |call: &Call| {
+                    call.seen == Seen::Nothing && call.era == era && call.since.elapsed() < MAX_AGE
+                };
+                let joined = state
+                    .calls
+                    .get_mut(key)
+                    .and_then(|calls| calls.iter_mut().find(|call| call.waiting.is_some() && is_fine(call)));
                 joined.and_then(|call| call.waiting.as_mut()).map(|waiting| {
                     let (sender, receiver) = oneshot::channel();
                     waiting.push(sender);
@@ -188,7 +194,8 @@ impl MetaCache {
             let Some(answer) = answer else { return self.read_now(key, real).await };
             match answer.await {
                 Ok(Ok(Some(record))) => return Ok(Some(record)),
-                // It may have been created since that read began. The next one begins now
+                // It may have been created since that read began. All others that were on their way
+                // then are of no use any more, so the next one begins now
                 Ok(Ok(None)) if !has_waited => has_waited = true,
                 Ok(Ok(None)) => return Ok(None),
                 Ok(Err(())) => return Err(Error::Unreachable("another read of it has failed".into())),
@@ -304,7 +311,21 @@ impl State {
         if self.records.peek(key).is_some_and(|record| Some(record.version.0) != version) {
             self.forget(key);
         }
-        for call in self.calls.get_mut(key).into_iter().flatten() {
+        // Those with a 0 byte after it come right behind it
+        let is_with = |other: &str| other.starts_with(key) && other.as_bytes().get(key.len()) == Some(&0);
+        let from = (Bound::Excluded(key), Bound::Unbounded);
+        let with = self.keys.range::<str, _>(from).take_while(|other| is_with(other));
+        let is_old = |other: &&Arc<str>| {
+            self.records.peek(&***other).is_some_and(|record| Some(record.version.0) != version)
+        };
+        for other in with.filter(is_old).cloned().collect::<Vec<_>>() {
+            self.forget(&other);
+        }
+        let here = (Bound::Included(key), Bound::Unbounded);
+        let calls = self.calls.range_mut::<str, _>(here);
+        for call in
+            calls.take_while(|(other, _)| *other == key || is_with(other)).flat_map(|(_, calls)| calls)
+        {
             call.seen = match (call.seen, version) {
                 (Seen::Nothing, Some(version)) => Seen::One(version),
                 (Seen::One(seen), Some(version)) if seen == version => call.seen,
@@ -340,7 +361,8 @@ impl Begun<'_> {
             Outcome::Dropped => call.waiting.is_some(),
         };
         if !says_nothing {
-            state.note_changed(self.key, version);
+            let all = self.key.split_once('\0').map_or(self.key, |(before, _)| before);
+            state.note_changed(all, version);
         }
         if let Outcome::Is(record) = outcome {
             let is_newest = match call.seen {

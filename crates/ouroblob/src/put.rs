@@ -99,6 +99,10 @@ impl Put {
     /// as much higher than in the last key of this kind as its step says, and the first step isn't
     /// 0. The keys keep to the partition: see [`partition`](Self::partition).
     ///
+    /// No other key may start with this one, `-` and a digit, such as `log-1` next to `log`: Oxia
+    /// takes the next number from whatever comes last there. The numbers would be wrong then, and a
+    /// key could come again and replace an older value.
+    ///
     /// If the answer is lost, and the key can't be found, it may still be written later. Whoever
     /// puts the value again after [`Error::Unknown`] can have it twice.
     pub fn sequence(

@@ -26,6 +26,7 @@ use crate::Scan;
 use crate::Update;
 use crate::Walk;
 use crate::Watch;
+use crate::journal::Journals;
 use crate::objects::Client;
 
 /// The state of the cluster and the records of its data.
@@ -54,6 +55,7 @@ pub(crate) struct Inner {
     pub(crate) keys: UserKeys,
     /// The id of the namespace of the keys.
     pub(crate) namespace: Uuid,
+    pub(crate) journals: Journals,
 }
 
 impl fmt::Debug for Ouroblob {
@@ -66,7 +68,7 @@ impl Ouroblob {
     /// Makes a client of its parts. The namespace of the keys has this id.
     #[doc(hidden)]
     pub fn new(client: Client<Catalog, Meta>, meta: Meta, keys: UserKeys, namespace: Uuid) -> Self {
-        Self(Rc::new(Inner { client, meta, keys, namespace }))
+        Self(Rc::new(Inner { client, meta, keys, namespace, journals: Journals::default() }))
     }
 
     /// Stores a value under a key, and replaces the one that is there. Nobody sees it before all
@@ -133,6 +135,11 @@ impl Ouroblob {
 
     /// Deletes all keys from `start` to before `end`, in the order of the namespace. An empty `end`
     /// is none. Others can see some of them gone and others not yet.
+    ///
+    /// Look at the order first: unless the namespace has `keySorting: natural`, all keys with fewer
+    /// `/` come before those with more, whatever they begin with. So from `x:a` to `x:a/` are also
+    /// `x:b` and `y:a`, which may belong to somebody else. A range from `x:a/` to
+    /// `x:a/~`, with as many `/` in both, only has keys that begin with `x:a/`.
     ///
     /// # Errors
     ///

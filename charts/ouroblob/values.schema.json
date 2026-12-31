@@ -148,6 +148,8 @@
         "size": {},
         "emptyDir": {"type": "boolean"},
         "shards": {},
+        "usersNamespace": {"type": "boolean"},
+        "openPort": {"type": "boolean"},
         "nodeSelector": {"type": "object"},
         "resources": {"type": "object"}
       }

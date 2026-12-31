@@ -4,6 +4,8 @@
 
 mod archives;
 mod buffer_budget;
+#[cfg(not(any(test, compio_sim)))]
+mod builder;
 mod chunk_writer;
 mod client;
 #[cfg(not(compio_sim))]
@@ -17,6 +19,7 @@ mod exchange;
 mod failure;
 mod find;
 mod groups;
+mod journal;
 mod list;
 mod nodes;
 mod object;
@@ -25,7 +28,6 @@ mod object_writer;
 #[doc(hidden)]
 pub mod objects;
 mod ouroblob;
-#[allow(dead_code, reason = "for the journal that is still to come")]
 mod put;
 mod record;
 mod restores;
@@ -34,6 +36,8 @@ mod value;
 mod watch;
 mod write;
 
+#[cfg(not(any(test, compio_sim)))]
+pub use builder::Builder;
 pub use delete::Delete;
 pub use delete::DeleteRange;
 pub use failure::Error;
@@ -43,6 +47,11 @@ pub use find::Get;
 pub use find::Head;
 pub use groups::Grouped;
 pub use groups::Groups;
+pub use journal::Append;
+pub use journal::Entries;
+pub use journal::Entry;
+pub use journal::Journal;
+pub use journal::Sequence;
 pub use list::List;
 pub use list::Scan;
 pub use list::Walk;
@@ -66,3 +75,8 @@ pub use value::Whole;
 pub use watch::Event;
 pub use watch::Events;
 pub use watch::Watch;
+
+/// The examples of the guide, which are compiled with the tests of the documentation.
+#[cfg(doctest)]
+#[doc = include_str!("../../../skills/key-value/SKILL.md")]
+struct Guide;

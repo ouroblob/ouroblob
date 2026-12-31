@@ -406,7 +406,9 @@ impl Meta for MemoryMeta {
             records.any(|(_, record)| !record.value.is_empty())
         };
         if state.value(key::SHELF_SEQUENCE).is_none()
-            && (has(key::SHELVES, key::SHELVES_END) || has(key::GUARDS, key::GUARDS_END))
+            && (has(key::SHELVES, key::SHELVES_END)
+                || has(key::GUARDS, key::GUARDS_END)
+                || has(key::EVEN_GUARDS, key::EVEN_GUARDS_END))
         {
             return Err(Error::SequenceLost);
         }
@@ -723,7 +725,7 @@ fn away() -> Error {
 }
 
 /// Lets other tasks go first, as if the store took a while to answer.
-async fn wait_a_turn() {
+pub(crate) async fn wait_a_turn() {
     let mut waited = false;
     poll_fn(|context| {
         if waited {

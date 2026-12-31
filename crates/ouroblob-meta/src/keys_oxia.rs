@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use ::oxia::ComparisonType;
@@ -6,14 +7,22 @@ use ::oxia::Notification;
 use ::oxia::OxiaClient;
 use ::oxia::OxiaError;
 use ::oxia::Version;
+use bytes::Bytes;
+use compio::runtime::JoinHandle;
+use compio::runtime::spawn;
 use futures_util::StreamExt;
 use futures_util::TryStreamExt;
 use futures_util::stream::LocalBoxStream;
 use ouroblob_types::Uuid;
+use prost::Message;
 
 use crate::Error;
 use crate::KeyOrder;
+use crate::MetaCache;
 use crate::OxiaOptions;
+use crate::RecordVersion;
+use crate::StoredRecord;
+use crate::encoding::invalid;
 use crate::keys::Deleted;
 use crate::keys::Expected;
 use crate::keys::HIDDEN;
@@ -26,7 +35,9 @@ use crate::keys::KeyVersion;
 use crate::keys::Keys;
 use crate::keys::Nearest;
 use crate::keys::around_hidden;
+use crate::meta_cache::Outcome;
 use crate::oxia::connect;
+use crate::oxia::listen;
 use crate::oxia::store;
 
 /// Comes after all keys of an index, in both orders: no level of the hierarchical one is higher.
@@ -47,6 +58,53 @@ pub struct OxiaKeys {
     client: OxiaClient,
     order: KeyOrder,
     identity: Rc<str>,
+    cache: MetaCache,
+    /// The task that tells the cache what has changed, until this is closed or the last clone is
+    /// gone. Without it, nothing is remembered.
+    listener: Rc<RefCell<Option<JoinHandle<()>>>>,
+}
+
+/// Forgets everything when it is dropped.
+struct Forget<'a>(&'a MetaCache);
+
+impl Drop for Forget<'_> {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// A key as it is remembered.
+#[derive(Clone, PartialEq, Message)]
+struct Remembered {
+    #[prost(bytes = "bytes", tag = "1")]
+    value: Bytes,
+    #[prost(int64, tag = "2")]
+    modifications: i64,
+    #[prost(uint64, tag = "3")]
+    created_ms: u64,
+    #[prost(uint64, tag = "4")]
+    modified_ms: u64,
+    #[prost(int64, optional, tag = "5")]
+    session: Option<i64>,
+    #[prost(string, optional, tag = "6")]
+    identity: Option<String>,
+}
+
+/// Returns what a key is remembered under. The few with a 0 byte aren't.
+fn cache_key(key: &str, partition: Option<&str>) -> Option<String> {
+    let parts = [Some(key), partition];
+    let has_zero = parts.iter().flatten().any(|part| part.contains('\0'));
+    (!has_zero).then(|| parts.into_iter().flatten().collect::<Vec<_>>().join("\0"))
+}
+
+fn remember(cache_key: &str, value: Bytes, version: &KeyVersion) -> StoredRecord {
+    let KeyVersion { id, modifications, created_ms, modified_ms, session, identity } = version.clone();
+    let remembered = Remembered { value, modifications, created_ms, modified_ms, session, identity };
+    StoredRecord {
+        key: cache_key.to_owned(),
+        value: remembered.encode_to_vec().into(),
+        version: RecordVersion(id),
+    }
 }
 
 impl OxiaKeys {
@@ -57,6 +115,32 @@ impl OxiaKeys {
     ///
     /// When Oxia can't be reached or doesn't have the namespace.
     pub async fn connect(options: OxiaOptions, identity: Option<String>) -> Result<Self, Error> {
+        Self::connect_to(options, identity, MetaCache::new(0)).await
+    }
+
+    /// Like [`connect`](Self::connect), but remembers the keys that it reads until they change. All
+    /// threads of a process should share the cache, but only for the same namespace: then each sees
+    /// at once what the others have written.
+    ///
+    /// # Errors
+    ///
+    /// When Oxia can't be reached or doesn't have the namespace.
+    pub async fn connect_with(
+        options: OxiaOptions,
+        identity: Option<String>,
+        cache: MetaCache,
+    ) -> Result<Self, Error> {
+        let keys = Self::connect_to(options, identity, cache).await?;
+        let listener = spawn(listen(keys.client.clone(), keys.cache.clone()));
+        keys.listener.replace(Some(listener));
+        Ok(keys)
+    }
+
+    async fn connect_to(
+        options: OxiaOptions,
+        identity: Option<String>,
+        cache: MetaCache,
+    ) -> Result<Self, Error> {
         let identity = identity.unwrap_or_else(|| Uuid::new_v4().to_string());
         let client = connect(options, identity.clone()).await?;
         match client.put(PROBE, "").expected_record_not_exists().await {
@@ -67,13 +151,43 @@ impl OxiaKeys {
         let found = client.list("__ouroblob0", HIDDEN_END).await.map_err(store)?;
         let is_hierarchical = found.iter().any(|key| key == PROBE);
         let order = if is_hierarchical { KeyOrder::Hierarchical } else { KeyOrder::Natural };
-        Ok(Self { client, order, identity: identity.into() })
+        Ok(Self { client, order, identity: identity.into(), cache, listener: Rc::default() })
     }
 
     /// Returns what tells this client's sessions from those of others.
     pub fn identity(&self) -> &str {
         &self.identity
     }
+
+    /// Reads a key from Oxia, as it is to be remembered.
+    async fn get_real(
+        &self,
+        key: &str,
+        partition: Option<&str>,
+        cache_key: &str,
+    ) -> Result<Option<StoredRecord>, Error> {
+        let mut get = self.client.get(key);
+        if let Some(partition) = partition {
+            get = get.partition_key(partition);
+        }
+        match get.await {
+            Ok(found) => {
+                let KeyRecord { value, version, .. } = record(found);
+                Ok(Some(remember(cache_key, value, &version)))
+            }
+            Err(OxiaError::KeyNotFound) => Ok(None),
+            Err(error) => Err(store(error)),
+        }
+    }
+}
+
+/// Returns a key that was remembered.
+fn remembered(key: &str, stored: StoredRecord) -> Result<KeyRecord, Error> {
+    let Remembered { value, modifications, created_ms, modified_ms, session, identity } =
+        Remembered::decode(stored.value).map_err(|error| invalid(key, error.to_string()))?;
+    let version =
+        KeyVersion { id: stored.version.0, modifications, created_ms, modified_ms, session, identity };
+    Ok(KeyRecord { key: key.to_owned(), value, version, index_key: None })
 }
 
 impl Keys for OxiaKeys {
@@ -83,7 +197,10 @@ impl Keys for OxiaKeys {
 
     async fn put(&self, put: KeyPut) -> Result<Option<(String, KeyVersion)>, Error> {
         let KeyPut { key, value, expected, partition, steps, indexes, is_ephemeral } = put;
-        let mut put = self.client.put(key, value);
+        // Nobody knows the name of one that gets numbers yet
+        let cache_key = cache_key(&key, partition.as_deref()).filter(|_| steps.is_empty());
+        let write = cache_key.as_deref().map(|cache_key| (cache_key, self.cache.begin(cache_key, false)));
+        let mut put = self.client.put(key, value.clone());
         put = match expected {
             Expected::Any => put,
             Expected::Absent => put.expected_record_not_exists(),
@@ -102,13 +219,28 @@ impl Keys for OxiaKeys {
             put = put.ephemeral();
         }
         match put.await {
-            Ok(put) => Ok(Some((put.key, version(put.version)))),
+            Ok(put) => {
+                let version = version(put.version);
+                if let Some((cache_key, write)) = write {
+                    write.end(Outcome::Is(&remember(cache_key, value, &version)));
+                }
+                Ok(Some((put.key, version)))
+            }
             Err(OxiaError::UnexpectedVersionId) => Ok(None),
             Err(error) => Err(store(error)),
         }
     }
 
     async fn get(&self, key: &str, nearest: Nearest, place: &KeyPlace) -> Result<Option<KeyRecord>, Error> {
+        let partition = place.partition.as_deref();
+        if nearest == Nearest::Equal
+            && place.index.is_none()
+            && let Some(cache_key) = cache_key(key, partition)
+        {
+            let real = async || self.get_real(key, partition, &cache_key).await;
+            let found = self.cache.read_now(&cache_key, real).await?;
+            return found.map(|found| remembered(key, found)).transpose();
+        }
         let mut from = key;
         loop {
             let mut get = self.client.get(from).comparison(match nearest {
@@ -133,6 +265,8 @@ impl Keys for OxiaKeys {
                 Err(error) => return Err(store(error)),
             };
             if !found.key.starts_with(HIDDEN) || key.starts_with(HIDDEN) || place.index.is_some() {
+                // Whoever has seen it must not get an older one from the cache
+                self.cache.note_changed(&found.key, Some(found.version.id));
                 return Ok(Some(found));
             }
             // On to the next one that isn't ours
@@ -140,7 +274,20 @@ impl Keys for OxiaKeys {
         }
     }
 
+    async fn get_cached(&self, key: &str, partition: Option<&str>) -> Result<Option<KeyRecord>, Error> {
+        let Some(cache_key) = cache_key(key, partition) else {
+            let place = KeyPlace { partition: partition.map(str::to_owned), index: None };
+            return self.get(key, Nearest::Equal, &place).await;
+        };
+        let real = async || self.get_real(key, partition, &cache_key).await;
+        let found = self.cache.read(&cache_key, real).await?;
+        found.map(|found| remembered(key, found)).transpose()
+    }
+
     async fn delete(&self, key: &str, expected: Expected, partition: Option<&str>) -> Result<Deleted, Error> {
+        let cache_key = cache_key(key, partition);
+        // It forgets the key when it is dropped, whatever has become of it
+        let _write = cache_key.as_deref().map(|cache_key| self.cache.begin(cache_key, false));
         let mut delete = self.client.delete(key);
         if let Expected::Version(id) = expected {
             delete = delete.expected_version_id(id);
@@ -157,6 +304,8 @@ impl Keys for OxiaKeys {
     }
 
     async fn delete_range(&self, start: &str, end: &str, partition: Option<&str>) -> Result<(), Error> {
+        // Also if it fails or is dropped, as some may be gone. It is told of all of them only later
+        let _forget = Forget(&self.cache);
         for (start, end) in around_hidden(self.order, start, end) {
             let mut delete = self.client.delete_range(start, end);
             if let Some(partition) = partition {
@@ -211,7 +360,12 @@ impl Keys for OxiaKeys {
         }
         let with_ours = start.starts_with(HIDDEN);
         let is_wanted = move |found: &KeyRecord| with_ours || !found.key.starts_with(HIDDEN);
-        let found = scan.stream().await.map_err(store)?.map_ok(record).map_err(store);
+        let cache = self.cache.clone();
+        let found =
+            scan.stream().await.map_err(store)?.map_ok(record).map_err(store).inspect_ok(move |found| {
+                // Whoever has seen it must not get an older one from the cache
+                cache.note_changed(&found.key, Some(found.version.id));
+            });
         Ok(found.try_filter(move |found| std::future::ready(is_wanted(found))).boxed_local())
     }
 
@@ -235,6 +389,7 @@ impl Keys for OxiaKeys {
     }
 
     async fn close(&self) -> Result<(), Error> {
+        self.listener.take();
         self.client.close().await.map_err(store)
     }
 }

@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::pin::Pin;
+use std::pin::pin;
 use std::rc::Rc;
 use std::task::Context;
 use std::task::Poll;
@@ -142,6 +143,49 @@ fn test_several_reads_at_once_are_one() {
     assert!(matches!(reads[1].as_mut().now_or_never(), Some(Ok(Some(_)))));
 }
 
+#[test]
+fn test_a_new_record_is_found_also_while_older_reads_go_on() {
+    let (cache, _listening) = cache(10_000);
+    let real = async |found: Option<StoredRecord>| {
+        step().await;
+        Ok(found)
+    };
+    // Both have asked before the record was there
+    let mut old = pin!(cache.read(KEY, async || real(None).await));
+    let mut fresh = pin!(cache.read_now(KEY, async || real(None).await));
+    assert!(old.as_mut().now_or_never().is_none() && fresh.as_mut().now_or_never().is_none());
+    let mut new = pin!(cache.read(KEY, async || real(Some(record(KEY, 1))).await));
+    assert!(new.as_mut().now_or_never().is_none());
+    assert!(matches!(old.as_mut().now_or_never(), Some(Ok(None))));
+    assert!(new.as_mut().now_or_never().is_none());
+    assert!(matches!(fresh.as_mut().now_or_never(), Some(Ok(None))));
+    assert!(matches!(new.as_mut().now_or_never(), Some(Ok(Some(_)))));
+}
+
+#[test]
+fn test_nobody_waits_for_a_read_that_is_too_old() {
+    let (cache, _listening) = cache(10_000);
+    let asked = Cell::new(0);
+    let real = async || {
+        asked.set(asked.get() + 1);
+        std::future::pending().await
+    };
+    let mut stuck = pin!(cache.read(KEY, real));
+    assert!(stuck.as_mut().now_or_never().is_none());
+    let age = |age| {
+        let mut state = cache.lock();
+        state.calls.get_mut(KEY).expect("it goes on")[0].since = Stopwatch::started_before(age);
+    };
+    age(MAX_AGE / 2);
+    let mut second = pin!(cache.read(KEY, real));
+    assert!(second.as_mut().now_or_never().is_none());
+    assert_eq!(asked.get(), 1, "it waits for the first one");
+    age(MAX_AGE);
+    let mut third = pin!(cache.read(KEY, real));
+    assert!(third.as_mut().now_or_never().is_none());
+    assert_eq!(asked.get(), 2, "it asks itself");
+}
+
 const KEYS: [&str; 4] = ["a", "b", "c", "d"];
 
 /// A store with some records, which another process writes too.
@@ -151,6 +195,8 @@ struct Store {
     count: Cell<i64>,
     /// The number of the last write of each, and whether the record is there.
     last: RefCell<[(i64, bool); 4]>,
+    /// The number of the last write that has deleted each.
+    gone: Cell<[i64; 4]>,
     /// The changes that this process hasn't heard of yet.
     unheard: RefCell<VecDeque<(&'static str, Option<i64>)>>,
 }
@@ -160,6 +206,11 @@ impl Store {
         let last = self.count.get() + 1;
         self.count.set(last);
         self.last.borrow_mut()[index] = (last, is_there);
+        if !is_there {
+            let mut gone = self.gone.get();
+            gone[index] = last;
+            self.gone.set(gone);
+        }
         let version = is_there.then_some(last);
         self.unheard.borrow_mut().push_back((KEYS[index], version));
         self.get(index)
@@ -186,9 +237,11 @@ fn test_it_never_returns_what_is_older_than_what_was_returned_or_written_before(
         // The newest of each that this process has returned, listed or written, or that it is gone
         let newest = Rc::new([(); 4].map(|()| Cell::new(0)));
         let mut running: Vec<Pin<Box<dyn Future<Output = bool>>>> = Vec::new();
+        // With few keys, more happens to each at once
+        let keys = 1 + next(4);
         for _ in 0..60 {
             match next(6) {
-                0 => drop(store.write(next(4), next(4) > 0)),
+                0 => drop(store.write(next(keys), next(4) > 0)),
                 1 => {
                     let change = store.unheard.borrow_mut().pop_front();
                     if let Some((key, change)) = change {
@@ -200,10 +253,11 @@ fn test_it_never_returns_what_is_older_than_what_was_returned_or_written_before(
                 2 if running.len() < 6 => {
                     let (cache, store, newest) = (cache.clone(), Rc::clone(&store), Rc::clone(&newest));
                     let (kind, is_there) = (next(5), next(4) > 0);
-                    let (index, limit) = (next(4), 1 + next(3));
+                    let (index, limit) = (next(keys), 1 + next(3));
                     let end = index + 1 + next(4 - index);
                     let (key, before) = (KEYS[index], newest[index].get());
                     running.push(Box::pin(async move {
+                        let (count, was_there) = (store.count.get(), store.get(index).is_some());
                         let is_asked = Cell::new(false);
                         let real = async || {
                             is_asked.set(true);
@@ -249,6 +303,10 @@ fn test_it_never_returns_what_is_older_than_what_was_returned_or_written_before(
                         if let Some(version) = found {
                             assert!(version >= before, "{version} after {before} in round {round}");
                             newest[index].set(newest[index].get().max(version));
+                        } else {
+                            // That is never remembered, so it was so at some time since the read began
+                            let was_gone = !was_there || store.gone.get()[index] > count;
+                            assert!(was_gone, "nothing, but {key} was there all the time in round {round}");
                         }
                         !is_asked.get()
                     }));
@@ -313,4 +371,26 @@ fn test_it_shows_how_often_it_was_of_use() {
     assert!(shown(&cache, HIT) >= before.0 + 1.0);
     assert!(shown(&cache, MISS) >= before.1 + 1.0);
     assert_eq!(shown(&cache, "ouroblob_cache_bytes"), 202.0);
+}
+
+#[test]
+fn test_a_change_of_a_key_counts_for_all_its_partitions() {
+    let (cache, _listening) = cache(10_000);
+    let keys = ["a", "a\0p", "a\0q", "a0", "ab\0p", "b"];
+    let fill = || keys.iter().for_each(|key| _ = read(&cache, key, Some(1)));
+    let left = || keys.map(|key| cache.lock().get(key).is_some());
+    fill();
+    assert_eq!(left(), [true; 6]);
+    cache.note_changed("a", Some(1));
+    assert_eq!(left(), [true; 6], "they know that one");
+    cache.note_changed("a", Some(2));
+    assert_eq!(left(), [false, false, false, true, true, true]);
+
+    // A write with one partition can be one of the same record as that with another one
+    fill();
+    let read = cache.begin("a\0q", true);
+    cache.begin("a\0p", false).end(Outcome::Is(&record("a\0p", 3)));
+    read.end(Outcome::Is(&record("a\0q", 1)));
+    // Nobody knows which of the two is newer
+    assert_eq!(left(), [false, false, false, true, true, true]);
 }

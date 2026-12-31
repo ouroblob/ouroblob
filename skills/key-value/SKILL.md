@@ -1,0 +1,220 @@
+---
+name: key-value
+description: Store and read values of any size under keys with the Rust crate ouroblob, with conditions, lists, watchers and journals. Use when writing a program against ouroblob without S3, or when one of its calls returns an error such as Unknown or Conflict.
+---
+
+# Keys and values from Rust
+
+> **This is for 0.3.0, which isn't published yet.**
+
+The crate `ouroblob` stores values from a few bytes to terabytes under keys. It does what [Oxia](https://github.com/oxia-db/oxia) does with small ones, and works without a gateway. S3 has data of its own: neither sees that of the other.
+
+## Before the first value
+
+- **Two namespaces in Oxia:** one for the state of the cluster, as in the config of its nodes, and one for the keys. The config of Oxia's coordinator lists them. `oxia standalone` only has one, so it isn't enough.
+- **The runtime is compio** 0.19. A client stays on the thread that made it. For several threads, give each a clone of the same `Builder`: they share what they remember.
+- **An open network only:** the client has no TLS, no token for Oxia and no secret of the cluster yet. So it can't use nodes or an Oxia that ask for them. It also can't restore data by itself when all its copies are lost, and has to wait until the compactor has done it.
+
+```rust
+use ouroblob::Ouroblob;
+
+async fn hello() -> ouroblob::Result<()> {
+    let builder = Ouroblob::builder().cluster("ouroblob").namespace("default");
+    let ouroblob = builder.connect("oxia:6648").await?;
+    ouroblob.put("greetings/en", "hello").attribute("language", "English").await?;
+    if let Some(found) = ouroblob.get("greetings/en").await? {
+        println!("{:?}: {:?}", found.record.attributes, found.value.bytes().await?);
+    }
+    ouroblob.close().await
+}
+```
+
+These two namespaces are the defaults, so `Ouroblob::connect("oxia:6648")` does the same.
+
+## Put and get
+
+A value is bytes, a text, or a stream of `Bytes` or `Result<Bytes, E>`. **If a stream can be cut off, it must yield an error then.** Otherwise the value looks whole.
+
+```rust
+use bytes::Bytes;
+use futures_util::{Stream, TryStreamExt};
+use ouroblob::{Ouroblob, Result};
+
+async fn copy(ouroblob: &Ouroblob, data: impl Stream<Item = std::io::Result<Bytes>> + 'static) -> Result<()> {
+    ouroblob.put("large", data).await?;                          // never all of it in memory
+    let Some(found) = ouroblob.get("large").range(..1 << 20).await? else { return Ok(()) };
+    let mut value = found.value;
+    while let Some(bytes) = value.try_next().await? {            // or value.bytes(), up to 64 MiB
+        println!("{} bytes", bytes.len());
+    }
+    Ok(())
+}
+```
+
+- **All or nothing:** a value is there once all of it is stored. If the put fails, or is dropped, the old one stays.
+- **A reader keeps its version,** also if the key is written or deleted meanwhile. After an hour or more it can end with `Gone`.
+- **Others see a new value** some milliseconds later, or up to 10 seconds if their connection to Oxia hangs. `.fresh()` asks Oxia in any case. Your own writes you always see.
+- **`head`** returns the record without data. **`update`** changes attributes without writing the data again.
+
+## Conditions
+
+Each write makes a new `version.id`. It only means something together with its key.
+
+```rust
+use ouroblob::{Error, Ouroblob, Result};
+
+/// Adds a line, also while others do the same.
+async fn add(ouroblob: &Ouroblob, line: &str) -> Result<()> {
+    loop {
+        let put = match ouroblob.get("lines").fresh().await? {
+            None => ouroblob.put("lines", line.to_owned()).if_absent(),
+            Some(found) => {
+                let old = found.value.bytes().await?;
+                let new = [&old[..], b"\n", line.as_bytes()].concat();
+                ouroblob.put("lines", new).if_version(found.record.version.id)
+            }
+        };
+        match put.await {
+            Err(Error::Conflict { .. }) => {}                    // somebody was faster: again
+            result => return result.map(drop),
+        }
+    }
+}
+```
+
+## Errors
+
+| Error | What has happened | What to do |
+|---|---|---|
+| `Conflict`, `NotFound`, `Input`, `TooLarge` | Nothing has changed | It is up to you |
+| `Unavailable` | Nothing has changed | Try again later |
+| **`Unknown`** | **The answer was lost: it may be done or not, or be done a moment later** | See below |
+| `Trimmed` | These records of a journal were freed | Go on from `first` |
+| `Gone` | The version that was read is gone | Read it again |
+| `Invalid`, `NotSupported` | It can't be done like this | Change the call, or the cluster |
+| `Unreadable` | The record is damaged, from a newer version, or not from ouroblob. From `connect`: Oxia has lost keys | Look at it, and at [backup](../backup/SKILL.md) |
+
+After `Unknown`, don't just do the same again: it could replace what others have written since. **Look first.** An attribute with an id of your own shows whether it was you:
+
+```rust
+use ouroblob::{Error, Ouroblob, Result};
+
+async fn put_once(ouroblob: &Ouroblob, key: &str, value: &str, id: &str) -> Result<bool> {
+    match ouroblob.put(key, value).attribute("id", id).if_absent().await {
+        Ok(_) => Ok(true),
+        Err(Error::Conflict { .. }) => Ok(false),
+        Err(Error::Unknown(_)) => {
+            let found = ouroblob.head(key).fresh().await?;
+            // If there is nothing, it can still come: try again, with if_absent
+            Ok(found.is_some_and(|found| found.attributes.get("id").is_some_and(|other| other == id)))
+        }
+        Err(error) => Err(error),
+    }
+}
+```
+
+**When a connection to Oxia breaks,** its client sends a write again by itself, for up to 30 seconds. `if_version` rules out any harm. Without it, two things can happen in that time:
+
+- A key that was put for the first time, and that others have deleted at once, can come back.
+- A `delete` or `delete_range` can also delete what others have written since it began.
+
+## Lists, and the order of keys
+
+`list(start, end)` returns the keys from `start` to before `end`, `scan` also the values. An empty `end` is none.
+
+**The order is Oxia's, and by default it isn't that of the bytes:** keys with fewer `/` come first. So `b` comes before `a/1`. The range from `a/` to `a0`, which has all of a folder in the order of the bytes, is empty there: the keys right in the folder are from `a/` to `a//`, and `a/b/c` is somewhere else. For most programs, make the namespace with `keySorting: natural`. It can't be changed later. `delete_range` goes by the same order, so be sure of it before you delete.
+
+```rust
+use futures_util::TryStreamExt;
+use ouroblob::{Grouped, Ouroblob, Result};
+
+async fn folder(ouroblob: &Ouroblob) -> Result<()> {
+    let mut found = ouroblob.list("cats/", "cats0").limit(1000).group_by("/");   // 0 comes right after /
+    while let Some(found) = found.try_next().await? {
+        match found {
+            Grouped::One(key) => println!("{key}"),
+            Grouped::Group(start) => println!("{start}..."),                     // jumps over it
+        }
+    }
+    Ok(())
+}
+```
+
+`group_by` needs the natural order. The nearest key to another one: `get(key).before()`, `.at_or_before()`, `.at_or_after()`, `.after()`.
+
+**Several programs in one namespace:** a prefix doesn't keep them apart by itself.
+
+- The nearest key can be one of another program. With the default order, `get("x:a/c").at_or_before()` can find `y:a`, as all keys without `/` come before it. So compare the key that comes back with your prefix.
+- `delete_range("x:a", "x:a/")` also deletes `x:b` and `y:a` there. Use a start and an end with as many `/`, such as `x:a/` to `x:a/~`, or give each program a namespace of its own.
+
+## Partitions, indexes, and keys that go away
+
+- **`partition(p)`** keeps keys together on one shard of Oxia. Every later call for the key has to name the partition, or it finds nothing. For `list`, `scan` and `delete_range` it only chooses the shard: they also take in other keys there.
+- **`index(name, key)`** lets a value be found by a second key: `get(key).by_index(name)`, `list(start, end).by_index(name)`.
+- **`ephemeral()`** lets the key go away when the client is closed, or isn't heard of for 15 seconds (`session_timeout`).
+- **`sequence(partition, steps)`** adds numbers to the key. No other key may start with this key, `-` and a digit, or the numbers are wrong and values can be replaced: `log-1` next to `log` is such a one. For a log, take a journal.
+
+## Watch
+
+```rust
+use futures_util::StreamExt;
+use ouroblob::{Event, Ouroblob, Result};
+
+async fn follow(ouroblob: &Ouroblob) -> Result<()> {
+    let mut events = ouroblob.watch("cats/").prefix().with_current().await?;
+    while let Some(event) = events.next().await {
+        match event {
+            Event::Put { key, version, size } => println!("{key} is {} with {size} bytes", version.id),
+            Event::Delete { key } => println!("{key} is gone"),
+            Event::DeleteRange { start, end } => println!("{start} to {end} are gone"),
+            Event::Current => println!("that was all there is now"),
+            Event::Missed => println!("read everything again"),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+```
+
+- The changes of one key come in order. Of many quick ones, only the last is sure to come, and one can come twice.
+- **`Missed`** comes when the client was away for longer than Oxia keeps the changes, an hour by default.
+- Each watcher gets every change of the whole namespace from Oxia, and chooses then. Keep them few in a busy one.
+- With the default order, `with_current` for a prefix reads all keys that come after it.
+
+## Journals
+
+A journal has records with growing numbers. It begins with its first record.
+
+```rust
+use futures_util::TryStreamExt;
+use ouroblob::{Ouroblob, Result, Sequence};
+
+async fn log(ouroblob: &Ouroblob) -> Result<()> {
+    let journal = ouroblob.journal("visits");
+    let (first, second) = (journal.append("tom"), journal.append("kim"));        // stored together
+    let (first, _) = (first.await?, second.await?);
+    let mut entries = journal.follow(Sequence::START);                           // read() ends at the last one
+    while let Some(entry) = entries.try_next().await? {
+        println!("{}: {:?}", entry.sequence, entry.value);
+    }
+    journal.trim(first).await
+}
+```
+
+- **There are gaps** in the numbers. Whoever sees a record sees all before it.
+- **After `Unknown`,** the record may be there. If you append it again, it can be there twice.
+- **`Trimmed { first }`:** the records before `first` are gone. Go on from there.
+- All keys that begin with the name and `:journal-` belong to it. Whoever writes or deletes one breaks it, also with a `delete_range` over everything.
+
+## Limits
+
+| | |
+|---|---|
+| Key with its partition | about 4000 bytes |
+| Time for one put | 12 hours |
+| `value.bytes()` | 64 MiB. `bytes_up_to` takes more, and the stream any size |
+| Record of a journal | 8 MiB |
+| Keys that start with `__ouroblob/`, indexes with a `/` or that start with `__ouroblob` | not allowed |
+| Copies of each value | 3, for all values at once |
+| Space of what is deleted or replaced | comes back after about two days |
+| Several keys in one change | not possible |

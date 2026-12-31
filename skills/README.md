@@ -12,6 +12,7 @@ Each skill is a folder with a `SKILL.md`: a short guide for one task, readable h
 | [kubernetes](kubernetes/SKILL.md) | Install it with the Helm chart |
 | [disks](disks/SKILL.md) | Give a node its disks, move them, and choose how safe a write is |
 | [s3-gateway](s3-gateway/SKILL.md) | Configure the gateway, and see what works compared to S3 |
+| [key-value](key-value/SKILL.md) | Store and read values of any size from Rust, without S3 |
 | [compactor](compactor/SKILL.md) | Free the space of deleted objects, and repair lost data |
 | [archive](archive/SKILL.md) | Move old objects to a bucket of another S3 server |
 | [backup](backup/SKILL.md) | Go back to a snapshot of Oxia after its data was lost |

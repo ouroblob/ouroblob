@@ -50,12 +50,13 @@ impl Delete {
             Ok(Deleted::Done) => Ok(()),
             Ok(Deleted::Nothing) if was_repeated => Ok(()),
             Ok(Deleted::Nothing) => Err(Error::NotFound),
+            // What is there now can be from after our delete, however often it was written
+            Ok(Deleted::Unexpected) if was_repeated => {
+                Err(Error::Unknown("no answer came at first, and this version is gone now".to_owned()))
+            }
             Ok(Deleted::Unexpected) => {
                 let place = KeyPlace { partition, index: None };
                 let found = keys.get(&key, Nearest::Equal, &place).await?;
-                if was_repeated && found.as_ref().is_none_or(|found| found.version.modifications == 0) {
-                    return Err(Error::Unknown("no answer came, and this version is gone now".to_owned()));
-                }
                 Err(Error::Conflict { found: found.map(|found| found.version.into()) })
             }
             Err(error) => Err(Error::Unknown(error.to_string())),

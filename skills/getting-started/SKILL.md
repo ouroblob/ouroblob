@@ -12,10 +12,20 @@ You need Docker for [Oxia](https://github.com/oxia-db/oxia), which keeps the sta
 ## 1. Oxia and the program
 
 ```sh
-docker run -d --name oxia -p 6648:6648 oxia/oxia:0.18.0 oxia standalone
+cat > oxia.yaml <<EOF
+namespaces:
+  - {name: ouroblob, initialShardCount: 1, replicationFactor: 1}                       # what the cluster knows
+  - {name: default, initialShardCount: 1, replicationFactor: 1, keySorting: natural}   # keys of your programs
+servers:
+  - {public: "localhost:6648", internal: "localhost:6649"}
+EOF
+docker run -d --name oxia -p 6648:6648 -v "$PWD/oxia.yaml:/oxia.yaml" oxia/oxia:0.18.0 sh -c \
+  "oxia coordinator --conf /oxia.yaml --internal-addr 127.0.0.1:6652 --metrics-addr 127.0.0.1:8081 & exec oxia server"
 curl -L https://github.com/ouroblob/ouroblob/releases/latest/download/ouroblob-linux-$(uname -m).tar.gz | tar xz
 export PATH=$PWD/ouroblob-linux-$(uname -m):$PATH
 ```
+
+**Never take a namespace out of `oxia.yaml`:** Oxia deletes it then, with all that is in it. The one for programs must be another one than that of the cluster, also in an Oxia of yours. `keySorting` can only be chosen when a namespace is made.
 
 The program runs on Linux with glibc 2.34 or later, such as Ubuntu 22.04, Debian 12 or RHEL 9. The [release](https://github.com/ouroblob/ouroblob/releases/latest) also has its `SHA256SUMS`.
 
@@ -41,7 +51,7 @@ allow_unmounted = true                # only to try it: a disk must be mounted t
 server.listen = "127.0.0.1:700$id"
 server.internal_listen = "127.0.0.1:701$id"   # for the compactor
 cluster.secret = "$CLUSTER_SECRET"
-oxia = { address = "localhost:6648", namespace = "default" }
+oxia = { address = "localhost:6648" }
 EOF
 ouroblob node node$id.toml &
 done
@@ -51,7 +61,7 @@ done
 
 ```sh
 cat > gateway.toml <<EOF
-oxia = { address = "localhost:6648", namespace = "default" }
+oxia = { address = "localhost:6648" }
 cluster.secret = "$CLUSTER_SECRET"
 
 [gateway]
@@ -78,12 +88,16 @@ It gives the space of deleted objects back, and repairs what is lost:
 
 ```sh
 cat > compactor.toml <<EOF
-oxia = { address = "localhost:6648", namespace = "default" }
+oxia = { address = "localhost:6648" }
 cluster.secret = "$CLUSTER_SECRET"
 EOF
 ouroblob compactor compactor.toml &
 ouroblob status compactor.toml    # after some seconds: all disks, and what is wrong
 ```
+
+## 6. A program without S3
+
+Programs in Rust can store values under keys, in the second namespace: see [key-value](../key-value/SKILL.md). Here, `Ouroblob::connect("localhost:6648")` is all that they need.
 
 ## Start over
 
