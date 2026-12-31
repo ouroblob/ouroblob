@@ -242,6 +242,9 @@ impl MetaCache {
 
     /// Says what the first `limit` records from `start` to before `end` are now. Whoever has
     /// seen them must not get older ones after that, nor any that is gone.
+    ///
+    /// The list of all nodes is remembered under a key that the store doesn't have. So a list of a
+    /// range with that key would always make it forgotten, and it would be read again.
     pub(crate) fn note_listed(&self, start: &str, end: &str, limit: usize, found: &[StoredRecord]) {
         let mut state = self.lock();
         for record in found {

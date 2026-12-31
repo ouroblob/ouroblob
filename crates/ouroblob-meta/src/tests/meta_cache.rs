@@ -142,22 +142,32 @@ fn test_several_reads_at_once_are_one() {
     assert!(matches!(reads[1].as_mut().now_or_never(), Some(Ok(Some(_)))));
 }
 
-/// A store with one record, which another process writes too.
+const KEYS: [&str; 4] = ["a", "b", "c", "d"];
+
+/// A store with some records, which another process writes too.
 #[derive(Default)]
 struct Store {
-    /// The number of the last write, and whether the record is there.
-    last: Cell<(i64, bool)>,
+    /// The number of the last write of all.
+    count: Cell<i64>,
+    /// The number of the last write of each, and whether the record is there.
+    last: RefCell<[(i64, bool); 4]>,
     /// The changes that this process hasn't heard of yet.
-    unheard: RefCell<VecDeque<Option<i64>>>,
+    unheard: RefCell<VecDeque<(&'static str, Option<i64>)>>,
 }
 
 impl Store {
-    fn write(&self, is_there: bool) -> Option<StoredRecord> {
-        let last = self.last.get().0 + 1;
-        self.last.set((last, is_there));
+    fn write(&self, index: usize, is_there: bool) -> Option<StoredRecord> {
+        let last = self.count.get() + 1;
+        self.count.set(last);
+        self.last.borrow_mut()[index] = (last, is_there);
         let version = is_there.then_some(last);
-        self.unheard.borrow_mut().push_back(version);
-        version.map(|version| record(KEY, version))
+        self.unheard.borrow_mut().push_back((KEYS[index], version));
+        self.get(index)
+    }
+
+    fn get(&self, index: usize) -> Option<StoredRecord> {
+        let (last, is_there) = self.last.borrow()[index];
+        is_there.then(|| record(KEYS[index], last))
     }
 }
 
@@ -171,55 +181,74 @@ fn test_it_never_returns_what_is_older_than_what_was_returned_or_written_before(
         usize::try_from(state >> 40).expect("it has 24 bits") % end
     };
     let mut remembered = 0;
-    for round in 0..3000 {
+    for round in 0..30_000 {
         let ((cache, _listening), store) = (cache(10_000), Rc::new(Store::default()));
-        // The newest that this process has returned or written
-        let newest = Rc::new(Cell::new(0));
+        // The newest of each that this process has returned, listed or written, or that it is gone
+        let newest = Rc::new([(); 4].map(|()| Cell::new(0)));
         let mut running: Vec<Pin<Box<dyn Future<Output = bool>>>> = Vec::new();
         for _ in 0..60 {
             match next(6) {
-                0 => drop(store.write(next(4) > 0)),
+                0 => drop(store.write(next(4), next(4) > 0)),
                 1 => {
                     let change = store.unheard.borrow_mut().pop_front();
-                    if let Some(change) = change {
-                        cache.note_changed(KEY, change);
+                    if let Some((key, change)) = change {
+                        cache.note_changed(key, change);
                     }
                 }
                 // It is given up, whatever it has done
                 2 if next(10) == 0 && !running.is_empty() => drop(running.swap_remove(next(running.len()))),
                 2 if running.len() < 6 => {
                     let (cache, store, newest) = (cache.clone(), Rc::clone(&store), Rc::clone(&newest));
-                    let (kind, is_there) = (next(4), next(4) > 0);
-                    let before = newest.get();
+                    let (kind, is_there) = (next(5), next(4) > 0);
+                    let (index, limit) = (next(4), 1 + next(3));
+                    let end = index + 1 + next(4 - index);
+                    let (key, before) = (KEYS[index], newest[index].get());
                     running.push(Box::pin(async move {
                         let is_asked = Cell::new(false);
                         let real = async || {
                             is_asked.set(true);
                             step().await;
-                            let (last, is_there) = store.last.get();
+                            let found = store.get(index);
                             step().await;
-                            Ok(is_there.then(|| record(KEY, last)))
+                            Ok(found)
                         };
                         let found = match kind {
                             0 => {
-                                let write = cache.begin(KEY, false);
+                                let write = cache.begin(key, false);
                                 step().await;
-                                let written = store.write(is_there);
-                                let version = store.last.get().0;
+                                let written = store.write(index, is_there);
+                                let version = store.count.get();
                                 step().await;
                                 if let Some(written) = &written {
                                     write.end(Outcome::Is(written));
                                 }
-                                newest.set(newest.get().max(version));
+                                newest[index].set(newest[index].get().max(version));
                                 return false;
                             }
-                            1 => cache.read_now(KEY, real).await,
-                            _ => cache.read(KEY, real).await,
+                            1 => {
+                                // One page of a list. Others may write before its answer is here
+                                step().await;
+                                let found = (index..end).filter_map(|index| store.get(index));
+                                let found: Vec<_> = found.take(limit).collect();
+                                let seen = *store.last.borrow();
+                                step().await;
+                                let after = KEYS.get(end).copied().unwrap_or("e");
+                                cache.note_listed(key, after, limit, &found);
+                                let last = found.last().filter(|_| found.len() == limit);
+                                for index in index..end {
+                                    if last.is_none_or(|last| KEYS[index] <= last.key.as_str()) {
+                                        newest[index].set(newest[index].get().max(seen[index].0));
+                                    }
+                                }
+                                return false;
+                            }
+                            2 => cache.read_now(key, real).await,
+                            _ => cache.read(key, real).await,
                         };
                         let found = found.expect("it works").map(|found| found.version.0);
                         if let Some(version) = found {
                             assert!(version >= before, "{version} after {before} in round {round}");
-                            newest.set(newest.get().max(version));
+                            newest[index].set(newest[index].get().max(version));
                         }
                         !is_asked.get()
                     }));
@@ -239,7 +268,7 @@ fn test_it_never_returns_what_is_older_than_what_was_returned_or_written_before(
         drop(running);
         assert!(cache.lock().calls.is_empty());
     }
-    assert!(remembered > 1000, "{remembered}");
+    assert!(remembered > 10_000, "{remembered}");
 }
 
 #[test]
