@@ -37,6 +37,11 @@ use crate::slot::VolumeRequest;
 /// How long the calls have to end when the node stops, and then the volumes to be
 /// closed.
 const GRACE: Duration = Duration::from_secs(10);
+/// How long a connection stays, as the certificate or the CA of the other side may not count any
+/// more. Calls that run may end first.
+const MAX_AGE: Duration = Duration::from_secs(60 * 60);
+/// How long they have for that.
+const MAX_AGE_GRACE: Duration = Duration::from_secs(10 * 60);
 /// How long a client may be silent before it is asked whether it is still there.
 const KEEPALIVE: Duration = Duration::from_secs(60);
 
@@ -111,7 +116,10 @@ impl Server {
         }
         let encrypted = trust.clone();
         let builder = move || {
-            let builder = grpc_compio::server::Server::builder().http2_keepalive_interval(KEEPALIVE);
+            let builder = grpc_compio::server::Server::builder()
+                .http2_keepalive_interval(KEEPALIVE)
+                .max_connection_age(MAX_AGE)
+                .max_connection_age_grace(MAX_AGE_GRACE);
             match encrypted.server_tls() {
                 Some(tls) => builder.tls_config(tls).expect("it was tried above"),
                 None => builder,

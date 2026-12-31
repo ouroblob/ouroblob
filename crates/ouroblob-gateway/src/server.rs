@@ -411,6 +411,11 @@ const HANDSHAKE_WITHIN: Duration = Duration::from_secs(10);
 const WRITE_PATIENCE: Duration = Duration::from_secs(60);
 /// The most room for the headers of a request.
 const MAX_HEADERS: usize = 64 << 10;
+/// How old a connection gets, as the certificate of the server may be another one by now.
+#[cfg(not(test))]
+const MAX_AGE: Duration = Duration::from_secs(60 * 60);
+#[cfg(test)]
+const MAX_AGE: Duration = Duration::from_secs(2);
 /// How long requests may still take once the server stops.
 const GRACE: Duration = Duration::from_secs(10);
 /// How long the changes may still take after that whose clients have gone.
@@ -460,14 +465,23 @@ async fn serve<S: Store>(stream: TcpStream, gateway: Rc<Gateway<S>>, mut stop: S
         .max_buf_size(MAX_HEADERS)
         .serve_connection(stream, service);
     let mut connection = pin!(connection);
-    let result = match select(connection.as_mut(), stop).await {
-        Either::Left((result, _)) => result,
-        Either::Right(_) => {
-            connection.as_mut().graceful_shutdown();
-            match compio::time::timeout(GRACE, connection).await {
-                Ok(result) => result,
-                Err(_) => return tracing::warn!("a request didn't end in time, and is cut off"),
+    let result = 'served: {
+        let age = pin!(compio::time::sleep(MAX_AGE));
+        match select(connection.as_mut(), select(&mut stop, age)).await {
+            Either::Left((result, _)) => break 'served result,
+            Either::Right((Either::Left(_), _)) => {}
+            Either::Right((Either::Right(_), _)) => {
+                // A request that runs may take as long as it needs
+                connection.as_mut().graceful_shutdown();
+                if let Either::Left((result, _)) = select(connection.as_mut(), &mut stop).await {
+                    break 'served result;
+                }
             }
+        }
+        connection.as_mut().graceful_shutdown();
+        match compio::time::timeout(GRACE, connection).await {
+            Ok(result) => result,
+            Err(_) => return tracing::warn!("a request didn't end in time, and is cut off"),
         }
     };
     if let Err(error) = result {

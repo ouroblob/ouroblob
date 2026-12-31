@@ -216,3 +216,19 @@ async fn test_keys_can_change_while_it_runs() {
     client.server.set_keys(vec![AccessKey::new("key", "secret")]);
     assert_eq!(client.send("GET", "/", &[], "").status, 200);
 }
+
+#[compio::test]
+async fn test_no_connection_lives_forever() {
+    let server = start(options(1)).await;
+    let (mut idle, mut busy) = (connect(&server), connect(&server));
+    ask(&mut idle, HEALTHY, "ok\n");
+    // One whose request takes longer
+    busy.write_all(b"PUT /bucket/a HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\n\r\n12").expect("sends");
+    std::thread::sleep(MAX_AGE + Duration::from_millis(500));
+    assert!(is_closed(idle));
+    busy.write_all(b"34").expect("it is still open");
+    let mut answer = String::new();
+    busy.read_to_string(&mut answer).expect("it is closed after that");
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+    ask(&mut connect(&server), HEALTHY, "ok\n");
+}
