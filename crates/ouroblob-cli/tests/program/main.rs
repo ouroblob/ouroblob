@@ -6,6 +6,7 @@ mod accept_loss;
 mod arguments;
 mod client;
 mod compactor;
+mod finish_upgrade;
 mod gateway;
 mod metrics;
 mod node;

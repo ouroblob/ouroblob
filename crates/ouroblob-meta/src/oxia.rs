@@ -186,7 +186,8 @@ impl OxiaMeta {
     /// # Errors
     ///
     /// [`Error::NoCluster`] before the first node has started. When Oxia can't be reached or doesn't
-    /// have the namespace, or the cluster needs a newer version.
+    /// have the namespace, or the cluster needs a newer version. [`Error::Skipped`] if the last
+    /// upgrade isn't finished.
     pub async fn connect(options: OxiaOptions) -> Result<Self, Error> {
         Self::connect_with(options, MetaCache::new(CACHE_LIMIT)).await
     }
@@ -207,8 +208,8 @@ impl OxiaMeta {
     ///
     /// # Errors
     ///
-    /// [`Error::NamespaceTaken`] if there is no cluster, but keys of users. When Oxia can't be
-    /// reached or doesn't have the namespace, or the cluster needs a newer version.
+    /// [`Error::NamespaceTaken`] if there is no cluster, but keys of users. Otherwise like those
+    /// of [`Self::connect`].
     pub async fn connect_or_create(options: OxiaOptions) -> Result<Self, Error> {
         Self::open(options, MetaCache::new(CACHE_LIMIT), true).await
     }
@@ -608,15 +609,28 @@ impl Meta for OxiaMeta {
     }
 
     async fn compactor_claim(&self) -> Result<Claim, Error> {
-        // While one of them still has the old claim, it may work
-        let key = if self.config_get(CLUSTER_FORMAT).await? < 3 {
-            key::OLD_COMPACTOR
-        } else if self.old_compactors_stop().await? {
-            key::COMPACTOR
-        } else {
-            return Err(Error::CompactorClaimed);
+        let claim = async |key| {
+            self.claim(key, encoding::encode_compactor()).await?.map_err(|_| Error::CompactorClaimed)
         };
-        self.claim(key, encoding::encode_compactor()).await?.map_err(|_| Error::CompactorClaimed)
+        if self.config_get(CLUSTER_FORMAT).await? < 3 {
+            return claim(key::OLD_COMPACTOR).await;
+        }
+        // Whoever has worked with the old claim takes the new one before that is gone. So nobody else
+        // can begin in between
+        let old = self.get(key::OLD_COMPACTOR).await?;
+        let is_ours = old.is_some_and(|old| old.version.session_id.is_some() && self.is_ours(&old));
+        let taken = if is_ours { Some(claim(key::COMPACTOR).await?) } else { None };
+        if !self.old_compactors_stop().await? {
+            // It was lost to an old one just now, which may work
+            if is_ours {
+                self.release(key::COMPACTOR).await?;
+            }
+            return Err(Error::CompactorClaimed);
+        }
+        match taken {
+            Some(taken) => Ok(taken),
+            None => claim(key::COMPACTOR).await,
+        }
     }
 
     async fn compactor_report(&self, stats: CompactorStats) -> Result<(), Error> {

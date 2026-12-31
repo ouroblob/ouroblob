@@ -48,7 +48,13 @@ async fn test_no_old_compactor_works_once_the_upgrade_is_finished() {
         || first.config_get(CLUSTER_FORMAT).await.expect("works") != 3
     {}
     assert!(is_taken(second.compactor_claim().await));
-    assert_eq!(first.compactor_claim().await.expect("it has it"), Claim::New);
+    let others = async {
+        for _ in 0..50 {
+            assert!(is_taken(second.compactor_claim().await), "not even for a moment");
+        }
+    };
+    let (claim, ()) = futures_util::future::join(first.compactor_claim(), others).await;
+    assert_eq!(claim.expect("it has it"), Claim::New);
     assert_eq!(first.compactor_claim().await.expect("it has it"), Claim::Kept);
     assert!(is_taken(second.compactor_claim().await));
     assert_eq!(person.compactor_format().await.expect("works"), Some(3));
