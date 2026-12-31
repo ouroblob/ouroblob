@@ -21,7 +21,8 @@ fn chunk(shelf: u64) -> Chunk {
 }
 
 fn piece(shelf: u64) -> PieceRecord {
-    let holder = Holder { namespace: Uuid::from_u128(3), partition: None, key: "key".to_owned() };
+    let holder =
+        Holder { namespace: Uuid::from_u128(3), partition: None, key: "key".to_owned(), is_numbered: false };
     PieceRecord { extents: vec![chunk(shelf).into()], holders: vec![holder] }
 }
 
