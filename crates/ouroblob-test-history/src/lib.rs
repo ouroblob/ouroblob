@@ -6,6 +6,7 @@ mod content;
 mod event;
 mod journal;
 mod key;
+mod watch;
 mod workload;
 
 pub use check::Wrong;
@@ -25,6 +26,10 @@ pub use key::KeyEvent;
 pub use key::KeyRequest;
 pub use key::Written;
 pub use key::check_keys;
+pub use watch::Heard;
+pub use watch::Last;
+pub use watch::Watched;
+pub use watch::check_watch;
 pub use workload::Round;
 pub use workload::Target;
 pub use workload::Workload;
