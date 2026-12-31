@@ -1,15 +1,21 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::collections::HashSet;
+use std::convert::Infallible;
+use std::fmt::Debug;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::ops::Range;
+use std::str::FromStr;
 use std::time::Duration;
+use std::time::Instant;
 
 use bytes::Bytes;
 use compio::io::AsyncRead;
 use compio::io::AsyncWriteExt;
 use compio::net::TcpStream;
+use compio::net::ToSocketAddrsAsync;
 use compio::time::sleep;
 use compio::time::timeout;
 use hmac::Hmac;
@@ -27,6 +33,8 @@ use time::OffsetDateTime;
 const LEAST_PART: u64 = 5 << 20;
 /// How long a client waits for an answer.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// How often the addresses of the gateways are looked up.
+const LOOK_UP: Duration = Duration::from_secs(1);
 
 /// Clients that speak S3 with some gateways, over a new connection for each request.
 #[derive(Debug)]
@@ -51,8 +59,8 @@ pub struct Response {
     /// The status of HTTP.
     pub status: u16,
     /// In lower case.
-    head: String,
-    body: Vec<u8>,
+    pub(crate) head: String,
+    pub(crate) body: Vec<u8>,
 }
 
 impl Response {
@@ -61,7 +69,7 @@ impl Response {
     }
 
     /// Returns the texts of all elements with this name.
-    fn texts(&self, element: &str) -> Vec<String> {
+    pub(crate) fn texts(&self, element: &str) -> Vec<String> {
         let body = String::from_utf8_lossy(&self.body);
         let start = format!("<{element}>");
         let parts = body.split(&start).skip(1);
@@ -82,14 +90,14 @@ impl Response {
     }
 }
 
-fn hex(bytes: impl AsRef<[u8]>) -> String {
+pub(crate) fn hex(bytes: impl AsRef<[u8]>) -> String {
     bytes.as_ref().iter().fold(String::new(), |mut text, byte| {
         write!(text, "{byte:02x}").expect("a string takes everything");
         text
     })
 }
 
-fn encode(text: &str, kept: &str) -> String {
+pub(crate) fn encode(text: &str, kept: &str) -> String {
     text.bytes().fold(String::new(), |mut text, byte| {
         match char::from(byte) {
             plain if plain.is_ascii_alphanumeric() || kept.contains(plain) => text.push(plain),
@@ -100,6 +108,76 @@ fn encode(text: &str, kept: &str) -> String {
 }
 
 impl S3Clients {
+    /// Makes clients for a cluster that runs already, as the environment says, and returns the
+    /// endpoints to [`follow`](Self::follow).
+    ///
+    /// # Panics
+    ///
+    /// When a variable is missing or wrong.
+    pub fn from_environment(bucket: &str, seed: u64) -> (Self, Vec<String>) {
+        let endpoints: String = variable("OUROBLOB_ENDPOINTS", None);
+        let endpoints: Vec<_> = endpoints
+            .split(',')
+            .map(|endpoint| endpoint.trim().trim_start_matches("http://").trim_end_matches('/').to_owned())
+            .collect();
+        let clients = Self {
+            gateways: RefCell::new(vec![None; variable("OUROBLOB_GATEWAYS", Some(endpoints.len()))]),
+            bucket: bucket.to_owned(),
+            access_key: variable("AWS_ACCESS_KEY_ID", None),
+            secret_key: variable("AWS_SECRET_ACCESS_KEY", None),
+            random: RefCell::new(fastrand::Rng::with_seed(seed)),
+            versions: RefCell::default(),
+        };
+        (clients, endpoints)
+    }
+
+    /// Looks up the addresses of the gateways again and again, and never ends. Each endpoint is
+    /// a host and a port, and may have the addresses of several.
+    ///
+    /// Each address is the same gateway for good, so that it can't be taken for another one that
+    /// knows less. A new one takes the place of one that is gone.
+    pub async fn follow(&self, endpoints: &[String]) -> Infallible {
+        let count = self.gateways.borrow().len();
+        let mut places = HashMap::<SocketAddr, usize>::new();
+        loop {
+            let mut found = HashSet::new();
+            for endpoint in endpoints {
+                // It may have none right now
+                if let Ok(addresses) = endpoint.to_socket_addrs_async().await {
+                    found.extend(addresses);
+                }
+            }
+            let mut now = vec![None; count];
+            let (known, new): (Vec<_>, Vec<_>) =
+                found.into_iter().partition(|address| places.contains_key(address));
+            for address in known.into_iter().chain(new) {
+                let free = || now.iter().position(Option::is_none);
+                let Some(place) = places.get(&address).copied().or_else(free) else { continue };
+                if now[place].is_none() {
+                    now[place] = Some(address);
+                    if places.insert(address, place).is_none() {
+                        eprintln!("gateway {place} is at {address}");
+                    }
+                }
+            }
+            self.gateways.replace(now);
+            sleep(LOOK_UP).await;
+        }
+    }
+
+    /// Makes the bucket, unless it is there. Returns whether that works in time.
+    pub async fn make_bucket(&self, patience: Duration) -> bool {
+        let end = Instant::now() + patience;
+        while Instant::now() < end {
+            let made = self.send(0, "PUT", "", &[], &[], Vec::new()).await;
+            if made.is_some_and(|made| [200, 409].contains(&made.status)) {
+                return true;
+            }
+            sleep(Duration::from_secs(1)).await;
+        }
+        false
+    }
+
     /// Sends a request about an object, or about the bucket if `name` is empty. Returns nothing
     /// if no whole answer comes.
     pub async fn send(
@@ -125,11 +203,14 @@ impl S3Clients {
         let time = format!("{date}T{:02}{:02}{:02}Z", now.hour(), now.minute(), now.second());
         let content =
             if self.below(2) == 0 { "UNSIGNED-PAYLOAD".to_owned() } else { hex(Sha256::digest(&body)) };
-        let names = "host;x-amz-content-sha256;x-amz-date";
-        let signed = format!(
-            "{method}\n{path}\n{query}\nhost:{host}\nx-amz-content-sha256:{content}\nx-amz-date:{time}\n\n\
-             {names}\n{content}"
+        let mut signed = vec![("host", &host), ("x-amz-content-sha256", &content), ("x-amz-date", &time)];
+        signed.extend(
+            headers.iter().filter(|(name, _)| name.starts_with("x-amz-")).map(|(name, value)| (*name, value)),
         );
+        signed.sort();
+        let names = signed.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(";");
+        let signed: String = signed.iter().map(|(name, value)| format!("{name}:{value}\n")).collect();
+        let signed = format!("{method}\n{path}\n{query}\n{signed}\n{names}\n{content}");
         let scope = format!("{date}/any/s3/aws4_request");
         let text = format!("AWS4-HMAC-SHA256\n{time}\n{scope}\n{}", hex(Sha256::digest(signed)));
         let mut key = format!("AWS4{}", self.secret_key).into_bytes();
@@ -331,5 +412,17 @@ impl Target for S3Clients {
                 return Some(found);
             }
         }
+    }
+}
+
+/// Returns a variable of the environment, or what it is without it.
+///
+/// # Panics
+///
+/// When it makes no sense, or must be there and isn't.
+pub fn variable<T: FromStr<Err: Debug>>(name: &str, default: Option<T>) -> T {
+    match std::env::var(name) {
+        Ok(value) => value.parse().unwrap_or_else(|error| panic!("{name}={value}: {error:?}")),
+        Err(_) => default.unwrap_or_else(|| panic!("{name} must be set")),
     }
 }

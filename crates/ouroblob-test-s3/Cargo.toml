@@ -10,7 +10,7 @@ repository.workspace = true
 
 [[bin]]
 name = "ouroblob-consistency"
-path = "src/main.rs"
+path = "src/consistency.rs"
 
 [lints]
 workspace = true
