@@ -60,7 +60,7 @@ These have no alert, but are worth a look:
 | Metric | |
 |---|---|
 | `ouroblob_clocks_apart` | 1: the clocks of Oxia, the nodes and the compactor are more than 5 minutes apart, or one of them doesn't answer. No lifecycle rule deletes anything until that is over. The log of the compactor says which it is |
-| `ouroblob_clock_ahead_seconds` | More than 300, or less than -300: the clock of the machine of a gateway is wrong. From 15 minutes on, it refuses its clients. What it stores has a wrong time, by which [lifecycle rules](../s3-gateway/SKILL.md) delete |
+| `ouroblob_clock_ahead_seconds` | More than 300, or less than -300: the clock of the machine of a gateway and that of Oxia are apart. If all gateways are off by the same, that of Oxia is wrong. It is left out while Oxia doesn't answer. From 15 minutes on, it refuses its clients. What it stores has a wrong time, by which [lifecycle rules](../s3-gateway/SKILL.md) delete |
 | `ouroblob_chunks_sharing_node`, `ouroblob_groups_sharing_node` | More than 0 for a day: a node has several copies of the same data, as a disk came from another node, and no other node has room for one. Add a node |
 | `ouroblob_groups_waiting` | More than 0: so many groups lack a volume, or should leave a disk, and there are too few nodes with room to write them anew. They can still lose a disk. Bring the node back, or add one |
 | `ouroblob_records_unread` | More than 0: a record in Oxia is damaged or of a newer version, and nobody looks after its data. The log of the compactor names it |

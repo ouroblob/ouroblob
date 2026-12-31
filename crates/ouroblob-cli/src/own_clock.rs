@@ -1,8 +1,9 @@
 //! Whether the clock of this machine is right, as far as that of Oxia tells.
 
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicI64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 use std::time::Instant;
@@ -21,19 +22,20 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// How far it may be off. The nodes refuse those that are further away, and the time of each object
 /// is that of the gateway that has stored it.
 const MOST: Duration = Duration::from_secs(5 * 60);
-/// Says that nobody has looked yet.
-const UNKNOWN: i64 = i64::MIN;
+/// For how long an answer counts. Oxia may be away, and nobody knows then.
+const COUNTS_FOR: Duration = Duration::from_secs(5 * 60);
 
 /// How far the clock of this machine is ahead of that of Oxia.
 #[derive(Debug)]
 pub(crate) struct OwnClock {
-    ahead_ms: AtomicI64,
+    /// In milliseconds, and when somebody has looked last.
+    ahead: Mutex<Option<(i64, Instant)>>,
     is_watched: AtomicBool,
 }
 
 impl OwnClock {
     pub(crate) fn new() -> Arc<Self> {
-        Arc::new(Self { ahead_ms: AtomicI64::new(UNKNOWN), is_watched: AtomicBool::new(false) })
+        Arc::new(Self { ahead: Mutex::default(), is_watched: AtomicBool::new(false) })
     }
 
     /// Looks now and then for as long as this thread works, unless another one does so already.
@@ -50,7 +52,8 @@ impl OwnClock {
                     // It has said that at some time since it was asked
                     let own_ms = own_ms + asked.elapsed().as_millis() as u64 / 2;
                     let ahead_ms = own_ms as i64 - store_ms as i64;
-                    this.ahead_ms.store(ahead_ms, Relaxed);
+                    *this.ahead.lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some((ahead_ms, Instant::now()));
                     let is_wrong = is_wrong(ahead_ms);
                     if is_wrong && !was_wrong {
                         let ahead_s = ahead_ms / 1000;
@@ -70,10 +73,10 @@ impl OwnClock {
         spawn(look).detach();
     }
 
-    /// Writes how far it is off, once that is known.
+    /// Writes how far it is off, if that is known now.
     pub(crate) fn metrics(&self, page: &mut Page) {
-        let ahead_ms = self.ahead_ms.load(Relaxed);
-        if ahead_ms != UNKNOWN {
+        let last = *self.ahead.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((ahead_ms, _)) = last.filter(|(_, at)| at.elapsed() < COUNTS_FOR) {
             let help = "How far the clock of this machine is ahead of that of Oxia.";
             page.gauge("ouroblob_clock_ahead_seconds", help, [(String::new(), ahead_ms as f64 / 1e3)]);
         }
