@@ -110,7 +110,8 @@ fn test_an_upload_can_be_aborted_until_its_object_is_there() {
         all(catalog.bucket_delete(BUCKET)).expect("it is empty");
         all(catalog.part_clean(Duration::ZERO)).expect("cleans up");
         let left = all(catalog.store.record_scan("", "\u{ff}", usize::MAX)).expect("lists them");
-        let is_fine = |key: &str| key.starts_with("config:") || key.starts_with("guard:");
+        let is_fine =
+            |key: &str| ["config:", "guard:", "shelf:sequence"].iter().any(|start| key.starts_with(start));
         assert!(left.iter().all(|record| is_fine(&record.key)), "{count}: {left:?}");
     }
 }

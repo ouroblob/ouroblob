@@ -1,7 +1,10 @@
 use std::time::Duration;
 
 use ouroblob_meta::MemoryStore;
+use ouroblob_meta::NewShelf;
 use ouroblob_meta::WriteFault;
+use ouroblob_types::Disk;
+use ouroblob_types::Uuid;
 
 use super::*;
 use crate::Condition;
@@ -100,4 +103,34 @@ async fn test_a_loss_is_noticed_once_one_guard_is_confirmed() {
     assert!(catalog.store.record_delete(&last, version).await.expect("works"));
     assert!(is_lost(catalog.guards_check().await));
     assert!(is_lost(catalog.guards_check().await), "it isn't written again");
+}
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_no_disk_gets_the_number_of_another_after_a_loss() {
+    let store = MemoryStore::new();
+    let meta = store.connect();
+    let catalog = MemoryCatalog::new(meta.clone());
+    let register = async |uuid: u128| {
+        let shelf = NewShelf {
+            uuid: Uuid::from_u128(uuid),
+            disk: Disk::Ssd,
+            zone: String::new(),
+            capacity_bytes: 1,
+            serial: String::new(),
+            filesystem: String::new(),
+            device: String::new(),
+        };
+        meta.shelf_register(shelf).await.map(|shelf| shelf.id.get())
+    };
+    catalog.guards_check().await.expect("works");
+    for uuid in 1..=20 {
+        assert_eq!(register(uuid).await.expect("works"), uuid as u64 + 1);
+    }
+    store.lose_shard("shelf:sequence", 64);
+    for _ in 0..2 {
+        assert!(matches!(register(21).await, Err(ouroblob_meta::Error::SequenceLost)));
+    }
+    catalog.guards_renew().await.expect("works");
+    assert!(register(21).await.expect("works") > 10_000);
 }
