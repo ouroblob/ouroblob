@@ -91,3 +91,8 @@ unwrap_used = "warn"
 [profile.sim]
 inherits = "dev"
 opt-level = 1
+
+# All that is not our own code, such as the simulator: it is compiled once, and the tests take a
+# quarter less time.
+[profile.sim.package."*"]
+opt-level = 3
