@@ -136,8 +136,14 @@ async fn test_a_namespace_of_users_is_whole_until_it_loses_a_mark() {
     assert_eq!(namespace_adopt(&meta, &users, "users").await.expect("adopts it"), id);
     assert_eq!(namespace_open(&meta, &users, "users").await.expect("opens it"), id);
     let nope = OxiaOptions { namespace: "nope".to_owned(), ..options() };
-    let result = OxiaKeys::connect(nope, None).await.map(drop);
+    let result = OxiaKeys::connect(nope.clone(), None).await.map(drop);
     assert!(matches!(result, Err(Error::NoNamespace { .. })), "{result:?}");
+    // Only after it was told so for a while
+    let (started, time) = (Instant::now(), Duration::from_secs(6));
+    assert!(OxiaKeys::connect_or_gone(&meta, nope, time).await.expect("Oxia answers").is_none());
+    assert!(started.elapsed() >= time);
+    let there = OxiaOptions { namespace: "users".to_owned(), ..options() };
+    assert!(OxiaKeys::connect_or_gone(&meta, there, time).await.expect("Oxia answers").is_some());
     let found = keys.get("a", Nearest::Equal, &KeyPlace::default()).await.expect("works");
     assert_eq!(found, None);
     assert!(meta.namespace_keys(ouroblob_types::Uuid::from_u128(1)).await.expect("works").is_none());

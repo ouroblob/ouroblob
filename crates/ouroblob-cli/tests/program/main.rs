@@ -7,6 +7,7 @@ mod arguments;
 mod client;
 mod compactor;
 mod finish_upgrade;
+mod forget_namespace;
 mod gateway;
 mod metrics;
 mod node;

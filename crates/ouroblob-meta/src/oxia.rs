@@ -55,6 +55,7 @@ use crate::keys::HIDDEN;
 use crate::keys::HIDDEN_END;
 use crate::keys::Keys;
 use crate::marks::marks_lost;
+use crate::marks::namespace_given_up;
 use crate::marks::namespaces;
 use crate::meta_cache::MetaCache;
 use crate::meta_cache::Outcome;
@@ -708,11 +709,14 @@ impl Namespaces for OxiaMeta {
     type Keys = OxiaKeys;
 
     async fn namespace_list(&self) -> Result<Vec<Uuid>, Error> {
-        Ok(namespaces(self).await?.into_iter().map(|namespace| namespace.id).collect())
+        let all: Vec<_> = namespaces(self).await?.into_iter().map(|namespace| namespace.id).collect();
+        // Those that were given up, whose names may be those of others by now
+        self.users.borrow_mut().retain(|id, _| all.contains(id));
+        Ok(all)
     }
 
     async fn namespace_keys(&self, namespace: Uuid) -> Result<Option<OxiaKeys>, Error> {
-        // Their names stay the same for good
+        // Their names stay the same for as long as they are known
         if let Some(keys) = self.users.borrow().get(&namespace) {
             return Ok(Some(keys.clone()));
         }
@@ -727,7 +731,12 @@ impl Namespaces for OxiaMeta {
 
     async fn namespaces_are_whole(&self, namespaces: &BTreeSet<Uuid>) -> Result<bool, Error> {
         for namespace in namespaces {
-            let Some(keys) = self.namespace_keys(*namespace).await? else { return Ok(false) };
+            let Some(keys) = self.namespace_keys(*namespace).await? else {
+                if namespace_given_up(self, *namespace).await? {
+                    continue;
+                }
+                return Ok(false);
+            };
             if marks_lost(&keys, *namespace).await? > 0 {
                 return Ok(false);
             }

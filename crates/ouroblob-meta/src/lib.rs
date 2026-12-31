@@ -62,10 +62,18 @@ pub use keys_memory::MemoryKeys;
 pub use keys_memory::MemoryNamespace;
 #[cfg(not(compio_sim))]
 pub use keys_oxia::OxiaKeys;
+pub use marks::ClosedNamespace;
+pub use marks::GiveUp;
+pub use marks::GivenUp;
 pub use marks::guard_keys;
 pub use marks::marks_renew;
 pub use marks::namespace_adopt;
+pub use marks::namespace_give_up;
+pub use marks::namespace_given_up;
 pub use marks::namespace_open;
+pub use marks::namespace_stay;
+pub use marks::namespace_take_back;
+pub use marks::namespaces_closed;
 pub use memory::MemoryMeta;
 pub use memory::MemoryStore;
 pub use memory::StoreSnapshot;

@@ -14,6 +14,7 @@ mod duration;
 mod error;
 mod files;
 mod follow;
+mod forget_namespace;
 mod gateway;
 mod gateway_config;
 mod logs;

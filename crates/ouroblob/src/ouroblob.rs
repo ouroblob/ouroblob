@@ -1,7 +1,9 @@
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
+use compio::runtime::JoinHandle;
 use ouroblob_meta::HIDDEN;
 use ouroblob_meta::Keys;
 #[cfg(any(test, compio_sim))]
@@ -65,6 +67,8 @@ pub(crate) struct Inner {
     /// With more chunks, a piece has a record of its own from the start, so that of the key stays
     /// small.
     pub(crate) max_listed: Cell<usize>,
+    /// The task that shows that this client uses the namespace. It ends when this is dropped.
+    presence: RefCell<Option<JoinHandle<()>>>,
 }
 
 impl fmt::Debug for Ouroblob {
@@ -77,8 +81,9 @@ impl Ouroblob {
     /// Makes a client of its parts. The namespace of the keys has this id.
     #[doc(hidden)]
     pub fn new(client: Client<Catalog, Meta>, meta: Meta, keys: UserKeys, namespace: Uuid) -> Self {
-        let (journals, max_listed) = (Journals::default(), Cell::new(MAX_LISTED));
-        Self(Rc::new(Inner { client, meta, keys, namespace, journals, max_listed }))
+        let (journals, presence) = (Journals::default(), RefCell::default());
+        let max_listed = Cell::new(MAX_LISTED);
+        Self(Rc::new(Inner { client, meta, keys, namespace, journals, max_listed, presence }))
     }
 
     /// Lets the record of a key list only so many chunks, so that tests need no large values for
@@ -87,6 +92,13 @@ impl Ouroblob {
     #[doc(hidden)]
     pub fn set_max_listed(&self, chunks: usize) {
         self.0.max_listed.set(chunks);
+    }
+
+    /// Keeps the task that shows that this client uses the namespace.
+    #[cfg(not(any(test, compio_sim)))]
+    pub(crate) fn with_presence(self, presence: JoinHandle<()>) -> Self {
+        self.0.presence.replace(Some(presence));
+        self
     }
 
     /// Stores a value under a key, and replaces the one that is there. Nobody sees it before all
@@ -217,6 +229,7 @@ impl Ouroblob {
     /// [`Error::Unknown`] when Oxia can't be reached. Then the session ends by itself after its
     /// timeout, and the client is closed all the same.
     pub async fn close(&self) -> Result<()> {
+        self.0.presence.take();
         let keys = self.0.keys.close().await;
         self.0.meta.close().await.and(keys).map_err(|error| Error::Unknown(error.to_string()))
     }
