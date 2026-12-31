@@ -33,6 +33,11 @@ impl Delete {
         Self { expected: Expected::Version(id), ..self }
     }
 
+    /// Looks for the key in this partition.
+    pub fn partition(self, partition: impl Into<String>) -> Self {
+        Self { partition: Some(partition.into()), ..self }
+    }
+
     async fn run(self) -> Result<()> {
         let Self { ouroblob, key, partition, expected } = self;
         check_key(&key)?;
@@ -80,6 +85,11 @@ pub struct DeleteRange {
 impl DeleteRange {
     pub(crate) fn new(ouroblob: Ouroblob, start: String, end: String) -> Self {
         Self { ouroblob, start, end, partition: None }
+    }
+
+    /// Only deletes keys on the server that has this partition. There can be some of others, too.
+    pub fn partition(self, partition: impl Into<String>) -> Self {
+        Self { partition: Some(partition.into()), ..self }
     }
 }
 

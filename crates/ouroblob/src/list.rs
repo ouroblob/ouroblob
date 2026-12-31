@@ -7,6 +7,7 @@ use futures_util::Stream;
 use futures_util::StreamExt;
 use futures_util::TryFutureExt;
 use futures_util::TryStreamExt;
+use futures_util::stream;
 use futures_util::stream::LocalBoxStream;
 use ouroblob_meta::KeyPlace;
 use ouroblob_meta::Keys;
@@ -15,6 +16,7 @@ use crate::GetResult;
 use crate::Ouroblob;
 use crate::Record;
 use crate::Result;
+use crate::ouroblob::check_index;
 
 /// The keys of a range: see [`Ouroblob::list`].
 pub type List = Walk<String>;
@@ -48,10 +50,23 @@ impl<T> Walk<T> {
     pub fn limit(self, records: usize) -> Self {
         Self { limit: records, ..self }
     }
+
+    /// Goes through the keys of the index with this name, in their order: see
+    /// [`Put::index`](crate::Put::index).
+    pub fn by_index(mut self, name: impl Into<String>) -> Self {
+        self.place.index = Some(name.into());
+        self
+    }
+
+    /// Only asks the server that has this partition. It can have keys of others, too.
+    pub fn partition(mut self, partition: impl Into<String>) -> Self {
+        self.place.partition = Some(partition.into());
+        self
+    }
 }
 
 /// What a [`Walk`] can find.
-trait Found: Sized {
+trait Found: Sized + 'static {
     fn open(walk: &Walk<Self>) -> LocalBoxStream<'static, Result<Self>>;
 }
 
@@ -86,7 +101,11 @@ impl<T: Found> Stream for Walk<T> {
             return Poll::Ready(None);
         }
         if self.found.is_none() {
-            self.found = Some(T::open(&self));
+            let is_fine = self.place.index.iter().try_for_each(|name| check_index(name));
+            self.found = Some(match is_fine {
+                Ok(()) => T::open(&self),
+                Err(error) => stream::iter([Err(error)]).boxed_local(),
+            });
         }
         let found = self.found.as_mut().expect("it was opened above");
         let next = std::task::ready!(found.poll_next_unpin(cx));

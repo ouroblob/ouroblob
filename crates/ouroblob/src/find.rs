@@ -25,6 +25,7 @@ use crate::ValueStream;
 use crate::object_reader::ChunkSource;
 use crate::object_reader::DataReader;
 use crate::ouroblob::Inner;
+use crate::ouroblob::check_index;
 use crate::ouroblob::check_key;
 
 /// Finds a value: see [`Ouroblob::get`].
@@ -62,9 +63,42 @@ impl<T> Find<T> {
         Self { is_fresh: true, ..self }
     }
 
+    /// Finds the key, or the last one before it.
+    pub fn at_or_before(self) -> Self {
+        Self { nearest: Nearest::AtOrBefore, ..self }
+    }
+
+    /// Finds the last key before this one.
+    pub fn before(self) -> Self {
+        Self { nearest: Nearest::Before, ..self }
+    }
+
+    /// Finds the key, or the first one after it.
+    pub fn at_or_after(self) -> Self {
+        Self { nearest: Nearest::AtOrAfter, ..self }
+    }
+
+    /// Finds the first key after this one.
+    pub fn after(self) -> Self {
+        Self { nearest: Nearest::After, ..self }
+    }
+
+    /// Looks for the key in the index with this name: see [`Put::index`](crate::Put::index).
+    pub fn by_index(mut self, name: impl Into<String>) -> Self {
+        self.place.index = Some(name.into());
+        self
+    }
+
+    /// Looks where the keys of this partition are, and nowhere else.
+    pub fn partition(mut self, partition: impl Into<String>) -> Self {
+        self.place.partition = Some(partition.into());
+        self
+    }
+
     async fn find(&self) -> Result<Option<(Record, ValueRecord)>> {
         let Self { ouroblob, key, nearest, place, is_fresh, .. } = self;
         let keys = &ouroblob.0.keys;
+        place.index.iter().try_for_each(|name| check_index(name))?;
         let found = if *nearest == Nearest::Equal && place.index.is_none() {
             check_key(key)?;
             match is_fresh {

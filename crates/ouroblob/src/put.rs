@@ -70,6 +70,13 @@ impl Put {
         Self(Box::new(request), PhantomData)
     }
 
+    /// Keeps the key together with all others of this partition, on one server. Whoever reads or
+    /// deletes it has to name the partition, too.
+    pub fn partition(mut self, partition: impl Into<String>) -> Self {
+        self.0.partition = Some(partition.into());
+        self
+    }
+
     /// Only stores it if the version with this [id](crate::Version::id) is there.
     pub fn if_version(mut self, id: i64) -> Put<If> {
         self.0.expected = Expected::Version(id);
@@ -83,10 +90,32 @@ impl Put {
     }
 }
 
+impl Put<If> {
+    /// Keeps the key together with all others of this partition, on one server. Whoever reads or
+    /// deletes it has to name the partition, too.
+    pub fn partition(mut self, partition: impl Into<String>) -> Self {
+        self.0.partition = Some(partition.into());
+        self
+    }
+}
+
 impl<C> Put<C> {
     /// Says something about the value. The same name again replaces what it said.
     pub fn attribute(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.0.attributes.insert(name.into(), value.into());
+        self
+    }
+
+    /// Lets the value be found by another key, too, in the index with this name: see
+    /// [`Find::by_index`](crate::Find::by_index). Several values can have the same key there.
+    pub fn index(mut self, name: impl Into<String>, key: impl Into<String>) -> Self {
+        self.0.indexes.push((name.into(), key.into()));
+        self
+    }
+
+    /// Lets the key go away once this client is closed, or isn't heard of for some seconds.
+    pub fn ephemeral(mut self) -> Self {
+        self.0.is_ephemeral = true;
         self
     }
 }
