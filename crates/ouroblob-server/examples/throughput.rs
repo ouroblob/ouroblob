@@ -21,6 +21,7 @@ use grpc_compio::client::Endpoint;
 use ouroblob_meta::MemoryStore;
 use ouroblob_node::Ctl;
 use ouroblob_node::NodeOptions;
+use ouroblob_node::Reserve;
 use ouroblob_proto::MAX_CHUNK;
 use ouroblob_proto::Offset;
 use ouroblob_proto::ReadRequest;
@@ -80,6 +81,7 @@ fn options(dir: &Path) -> NodeOptions {
         replica_address: String::new(),
         dir: dir.into(),
         allow_unmounted: true,
+        reserve: Reserve::default(),
     }
 }
 

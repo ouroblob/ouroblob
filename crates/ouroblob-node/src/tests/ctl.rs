@@ -100,6 +100,7 @@ fn options() -> NodeOptions {
         replica_address: "node:7001".into(),
         dir: "/ouroblob".into(),
         allow_unmounted: false,
+        reserve: Reserve::Bytes(0),
     }
 }
 
@@ -1584,4 +1585,30 @@ async fn test_a_node_shows_how_its_shelves_are() {
     unplug(2).await;
     sleep(SOON).await;
     process.ctl.ready().expect_err("it has no disk");
+}
+
+/// What users leave free is for whoever frees space.
+#[compio_sim::test]
+async fn test_users_leave_room_on_a_full_disk_for_what_frees_space() {
+    plug(1).await;
+    let store = MemoryStore::new();
+    let options = NodeOptions { reserve: Reserve::Bytes(20 * GIB), ..options() };
+    let ctl = Rc::new(Ctl::start(store.connect(), options).await.expect("starts"));
+    let running = ctl.clone();
+    let run = compio::runtime::spawn(async move { running.run().await });
+    let shelf = ctl.shelves().remove(0);
+    shelf.set_free_bytes(20 * GIB - 1);
+    sleep(MEASURED + SOON).await;
+    assert_no_shelf(&ctl, Disk::Ssd);
+    ctl.reserve_elsewhere(Disk::Ssd, 0, &[]).expect("there is room for that");
+    let stats = store.node_stats(NODE).expect("was reported").ssd;
+    assert_eq!((stats.writable, stats.free_bytes), (0, 20 * GIB - 1));
+
+    shelf.set_free_bytes(GIB - 1);
+    assert!(ctl.reserve_elsewhere(Disk::Ssd, 0, &[]).is_err(), "the disk needs the rest");
+    shelf.set_free_bytes(21 * GIB);
+    sleep(MEASURED + SOON).await;
+    assert_eq!(writable(&store), 1);
+    ctl.reserve(Disk::Ssd).expect("there is room again");
+    drop(run);
 }

@@ -1,3 +1,4 @@
+use ouroblob_node::Reserve;
 use ouroblob_types::NodeId;
 
 use super::*;
@@ -10,6 +11,7 @@ fn node(zone: &str) -> NodeOptions {
         replica_address: String::new(),
         dir: "/data".into(),
         allow_unmounted: false,
+        reserve: Reserve::default(),
     }
 }
 

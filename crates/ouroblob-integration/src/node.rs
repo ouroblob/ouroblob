@@ -3,6 +3,7 @@ use std::io;
 use compio::fs::File;
 use compio::io::AsyncWriteAtExt;
 use ouroblob_node::NodeOptions;
+use ouroblob_node::Reserve;
 use ouroblob_types::Disk;
 use ouroblob_types::NodeId;
 use ouroblob_types::Uuid;
@@ -94,5 +95,6 @@ pub fn node_options(id: u64) -> NodeOptions {
         replica_address: String::new(),
         dir: "/ouroblob".into(),
         allow_unmounted: false,
+        reserve: Reserve::default(),
     }
 }

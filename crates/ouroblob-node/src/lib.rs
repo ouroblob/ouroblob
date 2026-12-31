@@ -9,3 +9,4 @@ mod stats;
 pub use ctl::Ctl;
 pub use ctl::NodeOptions;
 pub use error::Error;
+pub use stats::Reserve;
