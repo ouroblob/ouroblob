@@ -124,6 +124,8 @@ impl VolumeHeader {
 }
 
 const FOOTER_MAGIC: &[u8; 8] = b"OUROEND\0";
+/// Older versions take a footer with a higher one for none, and the volume for one that was never
+/// closed. So whoever changes this also gives the header another version, which they refuse.
 const FOOTER_VERSION: u16 = 1;
 /// A flag.
 const HAS_PARITY: u16 = 1;
