@@ -177,6 +177,9 @@ if [ -n "$tls" ]; then
             - name: OUROBLOB_CA
               valueFrom: {secretKeyRef: {name: $release-tls, key: ca.crt}}"
 fi
+# 0.1.0 refuses tags, and rules for a bucket
+[ -z "$from" ] || access="$access
+            - {name: OUROBLOB_TAGS, value: \"0\"}"
 job "$release-load" day '"2"' 2Gi 'automountServiceAccountToken: false' "$access
             - {name: OUROBLOB_DAY_SECONDS, value: \"$seconds\"}$clients"
 # Few at a time, as nobody deletes for good what it writes before a day is over
