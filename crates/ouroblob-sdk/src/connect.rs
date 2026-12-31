@@ -3,6 +3,8 @@ use std::time::Duration;
 use ouroblob_catalog::OxiaCatalog;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
+use ouroblob_meta::OxiaTls;
+use ouroblob_meta::OxiaToken;
 
 use crate::Client;
 use crate::Error;
@@ -22,6 +24,10 @@ pub struct ClientOptions {
     pub namespace: String,
     /// The zone that the client is in, or empty. It reads from nodes there if it can.
     pub zone: String,
+    /// What it shows to Oxia to be let in.
+    pub token: Option<OxiaToken>,
+    /// Without it, the connection to Oxia isn't encrypted.
+    pub tls: Option<OxiaTls>,
 }
 
 impl OxiaClient {
@@ -31,9 +37,9 @@ impl OxiaClient {
     ///
     /// When Oxia can't be reached.
     pub async fn connect(options: ClientOptions) -> Result<Self, Error> {
-        let ClientOptions { address, namespace, zone } = options;
-        let meta =
-            OxiaMeta::connect(OxiaOptions { address, namespace, session_timeout: SESSION_TIMEOUT }).await?;
+        let ClientOptions { address, namespace, zone, token, tls } = options;
+        let options = OxiaOptions { address, namespace, session_timeout: SESSION_TIMEOUT, token, tls };
+        let meta = OxiaMeta::connect(options).await?;
         Ok(Self::new(OxiaCatalog::new(meta.clone()), meta, &zone))
     }
 }

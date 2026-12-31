@@ -1,6 +1,10 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::fmt;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::PoisonError;
+use std::sync::RwLock;
 use std::time::Duration;
 
 use ::oxia::Bytes;
@@ -8,6 +12,7 @@ use ::oxia::GetResult;
 use ::oxia::Notification;
 use ::oxia::OxiaClient;
 use ::oxia::OxiaError;
+use ::oxia::TlsOptions;
 use compio::net::TcpStream;
 use compio::runtime::JoinHandle;
 use compio::runtime::spawn;
@@ -65,16 +70,76 @@ pub struct OxiaOptions {
     pub namespace: String,
     /// How long the claims of a process stay when Oxia doesn't hear from it.
     pub session_timeout: Duration,
+    /// What this shows to be let in. Whoever sees the connection can read it, unless there is TLS.
+    pub token: Option<OxiaToken>,
+    /// Without it, nothing is encrypted.
+    pub tls: Option<OxiaTls>,
+}
+
+/// A token that Oxia knows a program by, such as a JWT. It can change while the program is
+/// connected. Clones are the same one.
+#[derive(Clone)]
+pub struct OxiaToken(Arc<RwLock<String>>);
+
+impl OxiaToken {
+    /// Makes one from what is sent to Oxia.
+    pub fn new(token: impl Into<String>) -> Self {
+        Self(Arc::new(RwLock::new(token.into())))
+    }
+
+    /// Shows the other one from now on.
+    pub fn set(&self, other: &Self) {
+        let token = other.get();
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = token;
+    }
+
+    fn get(&self) -> String {
+        self.0.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+impl PartialEq for OxiaToken {
+    fn eq(&self, other: &Self) -> bool {
+        self.get() == other.get()
+    }
+}
+
+impl Eq for OxiaToken {}
+
+/// Without the token.
+impl fmt::Debug for OxiaToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OxiaToken")
+    }
+}
+
+/// How to encrypt the connection to Oxia. All of it is PEM.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct OxiaTls {
+    /// Whose certificates count: those that the system trusts, or only those of this CA.
+    pub ca: Option<String>,
+    /// The certificate that this shows, and its key, if Oxia asks for one.
+    pub identity: Option<(String, String)>,
+}
+
+/// Without the key.
+impl fmt::Debug for OxiaTls {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let has_identity = self.identity.is_some();
+        f.debug_struct("OxiaTls").field("ca", &self.ca).field("has_identity", &has_identity).finish()
+    }
 }
 
 impl OxiaOptions {
     /// Returns the options for the service at `address`, with the defaults for
-    /// the rest: namespace `ouroblob`, and 15 seconds.
+    /// the rest: namespace `ouroblob`, and 15 seconds, without a token and TLS.
     pub fn new(address: impl Into<String>) -> Self {
         Self {
             address: address.into(),
             namespace: "ouroblob".to_owned(),
             session_timeout: Duration::from_secs(15),
+            token: None,
+            tls: None,
         }
     }
 }
@@ -125,14 +190,25 @@ impl OxiaMeta {
     pub async fn connect_with(options: OxiaOptions, cache: MetaCache) -> Result<Self, Error> {
         reach(&options.address).await?;
         let identity = Uuid::new_v4().to_string();
-        let client = OxiaClient::builder()
+        let mut client = OxiaClient::builder()
             .service_address(options.address)
             .namespace(options.namespace)
             .session_timeout(options.session_timeout)
-            .identity(identity.clone())
-            .build()
-            .await
-            .map_err(store)?;
+            .identity(identity.clone());
+        if let Some(token) = options.token {
+            client = client.auth_token_provider(move || token.get());
+        }
+        if let Some(OxiaTls { ca, identity }) = options.tls {
+            let mut tls = TlsOptions::new();
+            if let Some(ca) = ca {
+                tls = tls.trusted_ca_pem(ca);
+            }
+            if let Some((certificate, key)) = identity {
+                tls = tls.identity_pem(certificate, key);
+            }
+            client = client.tls(tls);
+        }
+        let client = client.build().await.map_err(store)?;
         for (key, value) in config::defaults() {
             match client.put(key, value).expected_record_not_exists().await {
                 // Somebody has set it already
