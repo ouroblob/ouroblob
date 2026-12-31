@@ -93,8 +93,8 @@ pub struct Compactor<C, M, N> {
     pub(crate) keys_failed: RefCell<HashMap<Uuid, Instant>>,
     /// When none of them had lost any the last time.
     pub(crate) keys_checked: Cell<Option<Instant>>,
-    /// When there was a chunk the last time that has data for a namespace that nobody here knows.
-    pub(crate) strangers: Cell<Option<Instant>>,
+    /// The namespaces that chunks have data for, and when one of these was found the last time.
+    pub(crate) namespaces_seen: RefCell<HashMap<Uuid, Instant>>,
     pub(crate) mended: RefCell<Option<Mended>>,
     /// When it was last known of all damaged volumes whether the catalog lists them.
     pub(crate) listed: Cell<Option<Instant>>,
@@ -176,7 +176,7 @@ impl<C, M, N> Compactor<C, M, N> {
             namespaces: RefCell::default(),
             keys_failed: RefCell::default(),
             keys_checked: Cell::default(),
-            strangers: Cell::default(),
+            namespaces_seen: RefCell::default(),
             shelves: Shelves::new(options.repair_after),
             mended: RefCell::default(),
             listed: Cell::default(),
