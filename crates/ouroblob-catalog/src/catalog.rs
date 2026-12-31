@@ -19,6 +19,7 @@ use crate::NewUpload;
 use crate::ObjectRecord;
 use crate::PartRecord;
 use crate::PartRef;
+use crate::Pieces;
 use crate::Upload;
 use crate::UploadRecord;
 
@@ -77,7 +78,7 @@ pub struct WalkPage<T> {
 /// stop at any point. After an error of the store, it may be done all the same. To
 /// commit an object again is a new write then, which replaces whatever is there.
 #[allow(async_fn_in_trait, reason = "it is used on one thread, so its futures need no Send")]
-pub trait Catalog: Archives + Checks + Groups {
+pub trait Catalog: Archives + Checks + Groups + Pieces {
     /// Creates a bucket. Its number of replicas is what the config of the cluster
     /// says now.
     ///
