@@ -123,3 +123,7 @@ impl<S: Meta + Records> Guards for RecordCatalog<S> {
         Ok(lost)
     }
 }
+
+#[cfg(test)]
+#[path = "tests/guard.rs"]
+mod tests;
