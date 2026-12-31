@@ -51,6 +51,9 @@ async fn test_the_window_follows_from_how_long_chunks_take() {
         slow(may_enter(&door, MIB).expect("there is room"));
     }
     // A quarter of the window was fast
+    may_enter(&door, 8 * MIB).expect("there is room").stored();
+    assert_eq!(door.window.get(), MAX_WINDOW / 2 + 2 * MIB);
+    // That one fails soon doesn't make the nodes faster
     drop(may_enter(&door, 8 * MIB).expect("there is room"));
     assert_eq!(door.window.get(), MAX_WINDOW / 2 + 2 * MIB);
 }
