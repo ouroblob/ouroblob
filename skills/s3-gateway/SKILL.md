@@ -9,6 +9,8 @@ description: Configure the S3 gateway of ouroblob, connect clients, and see whic
 oxia = { address = "oxia:6648", namespace = "default" }
 cluster.secret = "${CLUSTER_SECRET}"   # the one that the nodes have: needed to restore lost data
 
+# zone = "a"                   # it reads from nodes in the same zone if it can
+
 [gateway]
 listen = "0.0.0.0:9000"
 # domain = "s3.example.com"    # its subdomains are the buckets then, not only the paths
