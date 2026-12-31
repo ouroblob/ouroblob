@@ -88,7 +88,8 @@ impl ArchiveScene {
         let bucket = catalog.bucket_get(BUCKET, Read::Fresh).await.expect("the store works");
         let bucket = bucket.expect("it is there").id;
         let mut lists: Vec<(ChunkOwner, Vec<Chunk>, Bytes)> = Vec::new();
-        for name in scene.written.borrow().keys() {
+        let names: Vec<_> = scene.written.borrow().keys().cloned().collect();
+        for name in &names {
             let object = catalog.object_get(BUCKET, name, Read::Fresh).await.expect("the store works");
             let mut reader =
                 scene.client.object_reader(BUCKET, name, ReaderOptions::default()).await.expect("opens it");
