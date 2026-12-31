@@ -381,7 +381,8 @@ async fn write_while_old() {
         sleep(Duration::from_millis(1500)).await;
         chunk
     });
-    let chunks = chunks.take_while(move |_| ready(start.elapsed() < MINUTE * 70));
+    // The node ends each connection after 70 minutes, and closes the volume after 60
+    let chunks = chunks.take_while(move |_| ready(start.elapsed() < MINUTE * 65));
     let acks = client.write(chunks).await.expect("starts it").into_inner();
     let offsets: Vec<_> =
         acks.map(|ack| ack.expect("nothing fails").offset.expect("has one")).collect().await;
