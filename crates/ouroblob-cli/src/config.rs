@@ -123,7 +123,7 @@ impl Config {
         self.cluster.trust()
     }
 
-    /// Has `trust` be as this config says, from now on.
+    /// Has `trust` show and trust the certificates of this config from now on.
     pub(crate) fn apply(&self, trust: &Trust) -> Result<(), Error> {
         self.cluster.apply(trust)
     }

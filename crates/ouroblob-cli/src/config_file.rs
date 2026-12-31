@@ -5,6 +5,7 @@ use std::net::Ipv6Addr;
 use std::net::SocketAddr;
 use std::num::NonZeroU16;
 use std::path::Path;
+use std::path::PathBuf;
 
 use ouroblob_meta::OxiaOptions;
 use ouroblob_trust::Certificates;
@@ -19,38 +20,100 @@ use serde::de::Error as _;
 use crate::error::Error;
 use crate::variables;
 
-/// Reads a config file. `${NAME}` in it is a variable of the environment, and
-/// `${file:/path}` the content of a file. `check` says what is wrong with a config that has the
-/// right form.
+/// Reads the text of a config file. `${NAME}` in it is a variable of the environment, and
+/// `${file:/path}` the content of a file. Those that are missing are `instead`, or an error.
+async fn read_text(path: &Path, instead: Option<&str>) -> Result<String, Error> {
+    let text = compio::fs::read(path).await;
+    let text = text.and_then(|text| String::from_utf8(text).map_err(io::Error::other));
+    let text = text.map_err(|source| Error::ReadConfig { path: path.to_path_buf(), source })?;
+    let find = async |name: &str| {
+        let found = match name.strip_prefix("file:") {
+            Some(path) => {
+                let text = compio::fs::read(path).await.ok().and_then(|text| String::from_utf8(text).ok());
+                // Most editors end a file with a new line
+                text.map(|text| text.strip_suffix('\n').map(str::to_owned).unwrap_or(text))
+            }
+            None => env::var(name).ok(),
+        };
+        found.or_else(|| instead.map(str::to_owned))
+    };
+    variables::fill(&text, find).await.map_err(|name| Error::Variable { path: path.to_path_buf(), name })
+}
+
+/// Says what is wrong with a config, but nothing of what it has in it: there may be a secret.
+fn wrong_config(path: &Path, text: &str, error: &toml::de::Error) -> Error {
+    let line = error.span().map(|span| text.get(..span.start).unwrap_or_default().matches('\n').count() + 1);
+    let place = line.map(|line| format!("line {line}: ")).unwrap_or_default();
+    let message = error.message();
+    // Such as ``invalid type: integer `7`, expected a string``
+    let reason = match message.rsplit_once(", expected ") {
+        Some((found, expected)) if found.starts_with("invalid ") => {
+            let kind = found.split(['`', '"']).next().unwrap_or_default().trim_end();
+            format!("{kind}, expected {expected}")
+        }
+        _ => message.to_owned(),
+    };
+    Error::Config { path: path.to_path_buf(), reason: format!("{place}{reason}") }
+}
+
+/// Reads a config file. `check` says what is wrong with a config that has the right form.
 pub(crate) async fn read<T: DeserializeOwned>(
     path: &Path,
     check: impl FnOnce(&T) -> Result<(), &'static str>,
 ) -> Result<T, Error> {
-    let text = compio::fs::read(path).await;
-    let text = text.and_then(|text| String::from_utf8(text).map_err(io::Error::other));
-    let text = text.map_err(|source| Error::ReadConfig { path: path.to_path_buf(), source })?;
-    let find = async |name: &str| match name.strip_prefix("file:") {
-        Some(path) => {
-            let text = String::from_utf8(compio::fs::read(path).await.ok()?).ok()?;
-            // Most editors end a file with a new line
-            Some(text.strip_suffix('\n').unwrap_or(&text).to_owned())
+    let text = read_text(path, None).await?;
+    let config = toml::from_str(&text).and_then(|config| match check(&config) {
+        Ok(()) => Ok(config),
+        Err(error) => Err(toml::de::Error::custom(error)),
+    });
+    config.map_err(|error| wrong_config(path, &text, &error))
+}
+
+/// What a config file says about who may use the program. The rest of it may be wrong, as long
+/// as it is TOML.
+#[derive(PartialEq)]
+pub(crate) struct Access {
+    path: PathBuf,
+    config: toml::Table,
+}
+
+/// Stands for what is missing.
+const MISSING: &str = "\0missing\0";
+
+impl Access {
+    pub(crate) async fn read(path: &Path) -> Result<Self, Error> {
+        let text = read_text(path, Some(MISSING)).await?;
+        let config = toml::from_str(&text).map_err(|error| wrong_config(path, &text, &error))?;
+        Ok(Self { path: path.to_path_buf(), config })
+    }
+
+    /// Reads what the config has under a name, unless something is missing in it.
+    fn parse<T: DeserializeOwned>(&self, name: &str, value: toml::Value) -> Result<T, Error> {
+        if format!("{value:?}").contains(&*MISSING.escape_debug().to_string()) {
+            let reason = format!("a variable or a file is missing in `{name}`");
+            return Err(Error::Config { path: self.path.clone(), reason });
         }
-        None => env::var(name).ok(),
-    };
-    let text = variables::fill(&text, find)
-        .await
-        .map_err(|name| Error::Variable { path: path.to_path_buf(), name })?;
-    toml::from_str(&text)
-        .and_then(|config| match check(&config) {
-            Ok(()) => Ok(config),
-            Err(error) => Err(toml::de::Error::custom(error)),
-        })
-        .map_err(|error| {
-            // What it writes by itself has the whole line, and there may be a secret in it
-            let line = error.span().map(|span| text[..span.start].matches('\n').count() + 1);
-            let place = line.map(|line| format!("line {line}: ")).unwrap_or_default();
-            Error::Config { path: path.to_path_buf(), reason: format!("{place}{}", error.message()) }
-        })
+        value.try_into().map_err(|error| wrong_config(&self.path, "", &error))
+    }
+
+    /// Returns the keys of a gateway.
+    pub(crate) fn keys<T: DeserializeOwned>(&self) -> Result<T, Error> {
+        let keys = self.config.get("gateway").and_then(|gateway| gateway.get("keys")).cloned();
+        let missing = || Error::Config { path: self.path.clone(), reason: "missing field `keys`".to_owned() };
+        self.parse("keys", keys.ok_or_else(missing)?)
+    }
+
+    /// Has `trust` go by the secrets that the config has now.
+    pub(crate) fn apply(&self, trust: &Trust) -> Result<(), Error> {
+        let mut cluster = self.config.get("cluster").cloned().unwrap_or(toml::Table::new().into());
+        // The certificates may be wrong
+        cluster.as_table_mut().map(|cluster| cluster.remove("tls"));
+        let cluster: Cluster = self.parse("cluster", cluster)?;
+        let wrong = |reason: &str| Error::Config { path: self.path.clone(), reason: reason.to_owned() };
+        cluster.check().map_err(wrong)?;
+        trust.set_secrets(cluster.secrets());
+        Ok(())
+    }
 }
 
 /// How to reach the cluster state.
@@ -129,7 +192,7 @@ impl Cluster {
         }
     }
 
-    /// Has `trust` be as this says, from now on.
+    /// Has `trust` show and trust the certificates of this from now on.
     pub(crate) fn apply(&self, trust: &Trust) -> Result<(), Error> {
         let certificates = self.certificates();
         if certificates.is_some() != trust.server_tls().is_some() {
@@ -138,7 +201,6 @@ impl Cluster {
         if let Some(certificates) = certificates {
             trust.set_certificates(certificates).map_err(Error::Certificates)?;
         }
-        trust.set_secrets(self.secrets());
         Ok(())
     }
 
