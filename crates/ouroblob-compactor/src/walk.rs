@@ -451,7 +451,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let margin = u64::try_from(self.options.repair_after.as_millis()).unwrap_or(u64::MAX);
         let written_ms = created_ms.saturating_add(margin);
         let is_meant = |chunk: &&Chunk| walk.aim == Aim::All || self.copies_left(chunk, written_ms) <= 1;
-        let meant = chunks.iter().filter(|chunk| !is_grouped(chunk) && is_meant(chunk));
+        // The server that has an archive looks after it
+        let is_ours = |chunk: &&Chunk| !is_grouped(chunk) && !self.is_archived(chunk);
+        let meant = chunks.iter().filter(|chunk| is_ours(chunk) && is_meant(chunk));
         let repairs = meant.map(|chunk| async move {
             if self.copies_left(chunk, written_ms) >= walk.replicas
                 && chunk.offsets.len() == self.copies_left(chunk, written_ms)
