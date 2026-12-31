@@ -20,9 +20,9 @@ use grpc_compio::Code;
 use grpc_compio::Status;
 use ouroblob_archive::Error as ArchiveError;
 use ouroblob_catalog::Catalog;
-use ouroblob_catalog::Chunk;
 use ouroblob_catalog::Contents;
 use ouroblob_catalog::Error as CatalogError;
+use ouroblob_catalog::Extent;
 use ouroblob_catalog::PartRef;
 use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
@@ -57,12 +57,18 @@ const READ_TIMEOUT: Duration = Duration::from_secs(3);
 /// replaced meanwhile.
 #[derive(Debug)]
 pub struct ObjectReader<C, K> {
-    client: Client<C, K>,
     object: Object,
+    data: DataReader<C, K>,
+}
+
+/// Reads the bytes of an object or a value.
+#[derive(Debug)]
+pub(crate) struct DataReader<C, K> {
+    client: Client<C, K>,
     /// What is still to be read, in order.
     chunks: VecDeque<PlannedRead>,
-    /// The parts after them, with their chunks.
-    parts: VecDeque<(ChunkSource, Vec<Chunk>, Range<u64>)>,
+    /// The parts or pieces after them, each with which of its bytes to read.
+    parts: VecDeque<(ChunkSource, Vec<Extent>, Range<u64>)>,
     reading: VecDeque<ChunkReader>,
     /// How far to read ahead now.
     ahead: u64,
@@ -79,13 +85,14 @@ struct PlannedRead {
     /// The record that lists the chunk, and the place of the chunk in its list.
     source: Rc<ChunkSource>,
     index: usize,
-    chunk: Chunk,
+    extent: Extent,
+    /// Which bytes of the chunk.
     range: Range<u64>,
 }
 
 /// The record that lists a chunk.
 #[derive(Clone, Debug)]
-enum ChunkSource {
+pub(crate) enum ChunkSource {
     /// An object that isn't from an upload.
     Object {
         bucket: Rc<str>,
@@ -137,31 +144,24 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Client<C, K> {
                 (Some(range), Contents::Chunks(chunks)) => {
                     let id = record.id;
                     let source = ChunkSource::Object { bucket: bucket.into(), name: name.into(), id };
-                    Some((plan(source, chunks.clone(), range), VecDeque::new()))
+                    let extents = chunks.iter().cloned().map(Into::into).collect();
+                    Some(VecDeque::from([(source, extents, range)]))
                 }
                 (Some(range), Contents::Parts { upload, parts }) => {
                     let parts: Vec<_> = cut(parts.clone(), |part| part.size, range).collect();
                     let find = async |(_, part, range)| {
                         let source = ChunkSource::Part { upload: *upload, part };
-                        let chunks = source.chunks(&*self.catalog, Read::Cached).await?;
-                        Ok::<_, CatalogError>(chunks.map(|chunks| (source, chunks, range)))
+                        let extents = source.extents(&*self.catalog, Read::Cached).await?;
+                        Ok::<_, CatalogError>(extents.map(|extents| (source, extents, range)))
                     };
                     let parts: Vec<_> = stream::iter(parts).map(find).buffered(LOOKUPS).try_collect().await?;
-                    let parts: Option<_> = parts.into_iter().collect();
-                    parts.map(|parts| (VecDeque::new(), parts))
+                    parts.into_iter().collect()
                 }
             };
-            if let Some((chunks, parts)) = planned {
+            if let Some(parts) = planned {
                 return Ok(ObjectReader {
-                    client: self.clone(),
                     object: record.into(),
-                    chunks,
-                    parts,
-                    reading: VecDeque::new(),
-                    ahead: MIN_AHEAD,
-                    untaken: 0,
-                    taken: 0,
-                    has_failed: false,
+                    data: DataReader::new(self.clone(), parts),
                 });
             }
             // Another one is there now, or none, or only this process didn't know it
@@ -186,6 +186,19 @@ impl<C: Catalog + 'static, K: Cluster + 'static> ObjectReader<C, K> {
     /// When no copy of the next bytes can be read, or the catalog fails. Nothing more
     /// can be read then.
     pub async fn read(&mut self) -> Result<Option<Bytes>, Error> {
+        self.data.read().await
+    }
+}
+
+impl<C: Catalog + 'static, K: Cluster + 'static> DataReader<C, K> {
+    /// Reads these bytes of parts or pieces, one after the other.
+    pub(crate) fn new(client: Client<C, K>, parts: VecDeque<(ChunkSource, Vec<Extent>, Range<u64>)>) -> Self {
+        let (chunks, reading) = Default::default();
+        Self { client, chunks, parts, reading, ahead: MIN_AHEAD, untaken: 0, taken: 0, has_failed: false }
+    }
+
+    /// See [`ObjectReader::read`].
+    pub(crate) async fn read(&mut self) -> Result<Option<Bytes>, Error> {
         if self.has_failed {
             return Err(Error::Broken);
         }
@@ -225,9 +238,14 @@ impl<C: Catalog + 'static, K: Cluster + 'static> ObjectReader<C, K> {
         let size = (self.ahead / 4).clamp(PIECE, MAX_CHUNK as u64);
         loop {
             while self.chunks.is_empty()
-                && let Some((source, chunks, range)) = self.parts.pop_front()
+                && let Some((source, extents, range)) = self.parts.pop_front()
             {
-                self.chunks = plan(source, chunks, range);
+                let source = Rc::new(source);
+                let reads = cut(extents, |extent| extent.size, range).map(|(index, extent, range)| {
+                    let range = extent.start + range.start..extent.start + range.end;
+                    PlannedRead { source: source.clone(), index, extent, range }
+                });
+                self.chunks = reads.collect();
             }
             let Some(first) = self.chunks.front_mut() else { return };
             let mut length = size.min(first.range.end - first.range.start);
@@ -267,20 +285,25 @@ impl ChunkReader {
 }
 
 impl ChunkSource {
-    /// Reads the chunks that it has now, or nothing if it is gone.
-    async fn chunks<C: Catalog>(&self, catalog: &C, read: Read) -> Result<Option<Vec<Chunk>>, CatalogError> {
-        match self {
+    /// Reads where its data is now, or nothing if it is gone.
+    async fn extents<C: Catalog>(
+        &self,
+        catalog: &C,
+        read: Read,
+    ) -> Result<Option<Vec<Extent>>, CatalogError> {
+        let chunks = match self {
             Self::Object { bucket, name, id } => {
                 let object = catalog.object_get(bucket, name, read).await?;
-                Ok(object.filter(|object| object.id == *id).and_then(|object| match object.contents {
+                object.filter(|object| object.id == *id).and_then(|object| match object.contents {
                     Contents::Chunks(chunks) => Some(chunks),
                     Contents::Parts { .. } => None,
-                }))
+                })
             }
             Self::Part { upload, part } => {
-                Ok(catalog.part_get(*upload, part, read).await?.map(|record| record.part.chunks))
+                catalog.part_get(*upload, part, read).await?.map(|record| record.part.chunks)
             }
-        }
+        };
+        Ok(chunks.map(|chunks| chunks.into_iter().map(Into::into).collect()))
     }
 }
 
@@ -295,12 +318,13 @@ async fn chunk_read<C: Catalog + 'static, K: Cluster + 'static>(
     pieces: mpsc::UnboundedSender<Result<Bytes, Error>>,
 ) {
     let Client { catalog, nodes, archives, .. } = &client;
-    let PlannedRead { source, index, mut chunk, mut range } = read;
+    let PlannedRead { source, index, mut extent, mut range } = read;
     let mut error = Error::Unreadable { reason: None };
     for round in 0..ROUNDS {
         if round > 0 {
             sleep(PAUSE * 2_u32.pow(round - 1)).await;
         }
+        let chunk = &extent.chunk;
         let copies = nodes.copies(&chunk.offsets).await.unwrap_or_else(|failure| {
             error = failure.into();
             Vec::new()
@@ -364,15 +388,16 @@ async fn chunk_read<C: Catalog + 'static, K: Cluster + 'static>(
         }
         let is_gone = missing == chunk.offsets.len();
         // If the catalog fails, the copies may still be where they were
-        let Ok(now) = source.chunks(&**catalog, Read::Fresh).await else {
+        let Ok(now) = source.extents(&**catalog, Read::Fresh).await else {
             if has_archive_failed {
                 break;
             }
             continue;
         };
-        match now.and_then(|chunks| chunks.into_iter().nth(index)) {
-            Some(now) if now != chunk => {
-                chunk = now;
+        match now.and_then(|extents| extents.into_iter().nth(index)) {
+            // It is always the same data
+            Some(now) if now != extent && (now.start, now.size) == (extent.start, extent.size) => {
+                extent = now;
                 continue;
             }
             None if is_gone => {
@@ -384,7 +409,7 @@ async fn chunk_read<C: Catalog + 'static, K: Cluster + 'static>(
             _ => {}
         }
         // Each time, as others of the group may be back
-        let mut restored = Box::pin(client.chunk_restore(&chunk, range.clone()));
+        let mut restored = Box::pin(client.chunk_restore(chunk, range.clone()));
         while let Some(Some(data)) = restored.next().await {
             range.start += data.len() as u64;
             if pieces.unbounded_send(Ok(data)).is_err() {
@@ -409,12 +434,6 @@ async fn chunk_read<C: Catalog + 'static, K: Cluster + 'static>(
 async fn in_time<T>(answer: Pin<&mut impl Future<Output = Result<T, Status>>>) -> Result<T, Status> {
     let too_slow = |_| Err(Status::deadline_exceeded("the node doesn't answer"));
     timeout(READ_TIMEOUT, answer).await.unwrap_or_else(too_slow)
-}
-
-fn plan(source: ChunkSource, chunks: Vec<Chunk>, range: Range<u64>) -> VecDeque<PlannedRead> {
-    let source = Rc::new(source);
-    let reads = cut(chunks, |chunk| chunk.length, range);
-    reads.map(|(index, chunk, range)| PlannedRead { source: source.clone(), index, chunk, range }).collect()
 }
 
 /// Returns the pieces that have some of the bytes in `range`, each with its place in
