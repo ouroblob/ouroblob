@@ -103,6 +103,28 @@ async fn test_bad_copies_are_found_and_replaced() {
 }
 
 #[compio_sim::test]
+async fn test_a_copy_that_the_disk_cannot_read_is_replaced() {
+    let scene = objects(5, 12).await;
+    for node in scene.nodes() {
+        node.close().await;
+    }
+    let (_, chunk) = chunk_of(&scene, "1").await;
+    let bad = chunk.offsets[1];
+    let node = scene.nodes().iter().find(|node| node.shelf_id() == bad.shelf).expect("there is one");
+    node.break_page(bad.volume, bad.position);
+    let (_, compactor) = scene.compactor(comparing(), 0.0);
+    rounds(&compactor, 60).await;
+    let found = sums(&scene).await;
+    // Others can begin in the same page
+    assert!(found.damaged > 0 && found.damaged == found.mended, "{found:?}");
+    assert_eq!((found.other, found.missing), (0, 0));
+    // What only has data there is found when all data is read
+    let (_, chunk) = chunk_of(&scene, "1").await;
+    assert!(chunk.offsets.len() == 3 && !chunk.offsets.contains(&bad));
+    scene.read_once("1", Duration::ZERO).await;
+}
+
+#[compio_sim::test]
 async fn test_nothing_changes_if_all_copies_are_bad() {
     let scene = objects(5, 6).await;
     let compared = scene.check(3).await.len() as u64;
@@ -276,11 +298,11 @@ async fn test_a_check_goes_on_whoever_does_it() {
 /// The file system of a node was repaired, and most is gone.
 #[compio_sim::test]
 async fn test_a_shelf_that_has_lost_much_gets_it_back() {
-    let scene = objects(5, 60).await;
+    let scene = objects(5, 300).await;
     let lost = scene.nodes()[2].shelf_id();
     let catalog = &scene.client.catalog;
     let mut missing = 0;
-    for index in 0..60 {
+    for index in 0..300 {
         let name = format!("{index}");
         let object = scene.client.object_get(&name).await.expect("it is there");
         for (owner, chunk) in scene.client.chunks(&name, &object).await.expect("they are there") {
@@ -300,10 +322,14 @@ async fn test_a_shelf_that_has_lost_much_gets_it_back() {
         }
     }
     let (_, compactor) = scene.compactor(comparing(), 0.0);
-    let numbers = rounds(&compactor, 60).await;
+    let mut numbers = Vec::new();
+    while catalog.check_list().await.expect("the store works").is_empty() {
+        numbers.extend(rounds(&compactor, 5).await);
+    }
     let found = sums(&scene).await;
     assert_eq!((found.missing, found.mended), (missing, missing));
-    // It is told once, besides, that something is wrong with the shelf
-    assert_eq!(numbers.iter().map(|numbers| numbers.problems).sum::<u64>(), u64::from(missing >= 100));
+    // It is told once that something is wrong with the whole shelf
+    assert!(missing >= 100, "{missing} are too few to say so");
+    assert_eq!(numbers.iter().map(|numbers| numbers.problems).sum::<u64>(), 1);
     scene.check(3).await;
 }

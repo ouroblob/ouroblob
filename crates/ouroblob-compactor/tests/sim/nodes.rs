@@ -272,8 +272,14 @@ impl Nodes for RemoteNodes {
             let count = if chance(0.1) { 1 + below(copies.len() as u64) as usize } else { copies.len() };
             for (state, copy) in states.iter_mut().zip(copies).take(count) {
                 let read = async {
-                    let volume = running.shelf.volume_open(copy.offset.volume).await?;
-                    volume.read_expected(copy.offset, copy.crc32c, Some(0..0)).await
+                    match running.shelf.volume_open_raw(copy.offset.volume).await {
+                        Ok(volume) => volume.check_header(copy.offset.position, copy.crc32c).await,
+                        Err(ouroblob_shelf::Error::NotClosed { .. }) => {
+                            let volume = running.shelf.volume_open(copy.offset.volume).await?;
+                            volume.read_expected(copy.offset, copy.crc32c, Some(0..0)).await.map(|_| ())
+                        }
+                        Err(error) => Err(error),
+                    }
                 };
                 use ouroblob_shelf::Error::*;
                 *state = match read.await {

@@ -259,6 +259,13 @@ impl Node {
         self.rot_at(volume, 4096 + 68).await;
     }
 
+    /// Lets the disk fail to read a page of a volume, as a bad sector does.
+    pub fn break_page(&self, volume: VolumeId, position: u64) {
+        let path = format!("{}/volumes/{volume}.vol", self.dir());
+        let page = position / PAGE as u64 * PAGE as u64;
+        compio_sim::fs::Disk::current().latent_error(path, page, PAGE as u64).expect("it is there");
+    }
+
     /// Changes a byte of a volume.
     pub async fn rot_at(&self, volume: VolumeId, position: u64) {
         let path = format!("{}/volumes/{volume}.vol", self.dir());
