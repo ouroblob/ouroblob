@@ -135,7 +135,7 @@ async fn run(meta: MemoryMeta, disks: u32, sync: bool, state: Rc<RefCell<State>>
     let listen = ([0, 0, 0, 0], PORT).into();
     let slots = SLOTS.try_into().expect("isn't zero");
     let mut server = Server::start(
-        ServerOptions { listen, slots, internal_listen: None, sync },
+        ServerOptions { listen, slots, internal_listen: None, sync, max_waiting: 64 << 20 },
         NodeId::new(1),
         Trust::default(),
     )

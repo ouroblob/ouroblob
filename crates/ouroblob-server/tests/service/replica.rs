@@ -317,8 +317,13 @@ async fn test_only_those_who_know_the_secret_are_served() {
 #[compio::test]
 async fn test_without_a_secret_nobody_is_served() {
     let any = "127.0.0.1:0".parse().expect("an address");
-    let options =
-        ServerOptions { listen: any, slots: NonZeroUsize::MIN, internal_listen: Some(any), sync: false };
+    let options = ServerOptions {
+        listen: any,
+        slots: NonZeroUsize::MIN,
+        internal_listen: Some(any),
+        sync: false,
+        max_waiting: 64 << 20,
+    };
     let error =
         Server::start(options, NodeId::new(1), Trust::default()).await.expect_err("anyone could call it");
     assert!(matches!(error, ouroblob_server::Error::NoSecret), "{error}");
