@@ -11,6 +11,7 @@ use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
 
 use crate::chunk_writer::ChunkWriter;
+use crate::chunk_writer::LateOwner;
 use crate::chunk_writer::Written;
 use crate::objects::Client;
 use crate::objects::Condition;
@@ -108,7 +109,7 @@ impl<C: Catalog + 'static, K: Cluster + 'static> ObjectWriter<C, K> {
             }
             result => result?,
         };
-        client.add_late(owner, late).await;
+        client.add_late(LateOwner::Record(owner), late).await;
         let NewObject { size, etag, checksum, headers, metadata, tags, .. } = object;
         Ok(Object { size, etag, checksum, created, headers, metadata, tags, parts: Vec::new() })
     }
@@ -167,7 +168,7 @@ impl<C: Catalog + 'static, K: Cluster + 'static> PartWriter<C, K> {
         let part = NewPart { size, etag: etag.into(), checksum, chunks, started };
         let created = SystemTime::now();
         client.catalog.part_commit(bucket, name, *id, number, part.clone()).await?;
-        client.add_late(ChunkOwner::part(*id, number)?, late).await;
+        client.add_late(LateOwner::Record(ChunkOwner::part(*id, number)?), late).await;
         let NewPart { size, etag, checksum, .. } = part;
         Ok(Part { number, size, etag, checksum, created })
     }

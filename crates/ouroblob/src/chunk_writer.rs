@@ -17,6 +17,8 @@ use futures_util::future::select;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Chunk;
 use ouroblob_catalog::ChunkOwner;
+use ouroblob_catalog::Error as CatalogError;
+use ouroblob_catalog::PieceRecord;
 use ouroblob_meta::Cluster;
 use ouroblob_proto::MAX_CHUNK;
 use ouroblob_proto::WriteRequest;
@@ -24,6 +26,7 @@ use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::Offset;
 use ouroblob_types::SMALL_CHUNK;
 use ouroblob_types::Stopwatch;
+use ouroblob_types::Uuid;
 use ouroblob_types::crc32c;
 
 use crate::buffer_budget::Buffers;
@@ -179,7 +182,7 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
         self.note_copies();
         let late = self.copying.into_iter().map(|(index, chunk)| {
             let offsets = self.written[index].offsets.clone();
-            LateChunk { offsets, chunk }
+            LateChunk { index, offsets, chunk }
         });
         let late = late.collect();
         Ok(Written {
@@ -312,6 +315,8 @@ pub(crate) struct LateChunks {
 /// A chunk that may still get copies.
 #[derive(Debug)]
 struct LateChunk {
+    /// Its place among the chunks of its writer.
+    index: usize,
     /// Where [`Written`] says that it is.
     offsets: Vec<Offset>,
     chunk: ChunkWrite,
@@ -356,6 +361,21 @@ impl ChunkWrite {
     }
 }
 
+/// What lists the chunks that may still get copies.
+#[derive(Debug)]
+pub(crate) enum LateOwner {
+    /// The record of an object or a part.
+    Record(ChunkOwner),
+    /// A piece of a value, whose chunks are these so far.
+    Piece {
+        id: Uuid,
+        record: PieceRecord,
+        /// Its record in the store, or nothing if it has none. Then it only gets one if there are
+        /// more copies.
+        stored: Option<PieceRecord>,
+    },
+}
+
 /// Counts the objects and parts that wait for their last copies.
 #[derive(Debug, Default)]
 pub(crate) struct LateCopies(Cell<usize>);
@@ -385,7 +405,7 @@ impl<C: Catalog + 'static, K> Client<C, K> {
     /// background. If there are too many, or their data takes too much memory, it waits a few
     /// seconds for them, and so does the client. The compactor makes those that don't come, or
     /// that others need the memory of.
-    pub(crate) async fn add_late(&self, owner: ChunkOwner, late: LateChunks) {
+    pub(crate) async fn add_late(&self, mut owner: LateOwner, late: LateChunks) {
         let LateChunks { chunks, started } = late;
         if chunks.is_empty() {
             return;
@@ -399,16 +419,40 @@ impl<C: Catalog + 'static, K> Client<C, K> {
         let (catalog, running) = (self.catalog.clone(), LateCopy(self.late.clone()));
         self.late.0.update(|count| count + 1);
         let add = async move {
-            for LateChunk { offsets, mut chunk } in chunks {
+            let mut is_changed = false;
+            for LateChunk { index, offsets, mut chunk } in chunks {
                 chunk.until_done().await;
                 left.update(|left| left - chunk.length);
                 let all = chunk.chunk().offsets;
                 // What nobody refers to for so long may be deleted
-                if all.len() > offsets.len() {
+                if all.len() <= offsets.len() {
+                    continue;
+                }
+                match &mut owner {
                     // It changes nothing unless the chunk still is as it was committed. After an
                     // error, the compactor makes another copy
-                    _ = catalog.chunk_replace(&owner, &offsets, &all, started, MAX_WRITE_TIME).await;
+                    LateOwner::Record(owner) => {
+                        _ = catalog.chunk_replace(owner, &offsets, &all, started, MAX_WRITE_TIME).await;
+                    }
+                    LateOwner::Piece { record, .. } => {
+                        record.extents[index].chunk.offsets = all;
+                        is_changed = true;
+                    }
                 }
+            }
+            if let LateOwner::Piece { id, record, stored } = &owner
+                && is_changed
+            {
+                let write = async {
+                    let found = if stored.is_some() { catalog.piece_find(*id).await? } else { None };
+                    // If somebody else has written it, the data has moved, and nobody needs the copies
+                    if found.as_ref().map(|found| &found.record) == stored.as_ref() {
+                        catalog.piece_put(*id, record, found.as_ref(), started, MAX_WRITE_TIME).await?;
+                    }
+                    Ok::<_, CatalogError>(())
+                };
+                // After an error, the compactor makes other copies
+                _ = write.await;
             }
             drop(running);
         };
