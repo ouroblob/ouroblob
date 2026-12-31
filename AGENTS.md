@@ -24,6 +24,7 @@ These remain, and nothing else should be added to them:
 
 - **Names of hosts** are looked up with `getaddrinfo` in the thread pool of compio, whenever the Oxia client, the SDK or the compactor connects to an address with a name. A slow DNS server delays that connection, but no runtime thread. grpc-compio has a DNS client of its own over UDP, behind its feature `dns-records`, but nobody else can call it yet, and it reads `/etc/resolv.conf` with calls that block.
 - **Without io_uring**, compio does all work with files in its thread pool. The programs warn about that when they start.
+- **The MD5 of large bodies** is made by a few threads of the gateway, as many as there are cores at most. They only compute, and no other thread waits for them.
 - **Closing a file** that is dropped happens on the runtime thread.
 - **Calls that the kernel answers from memory** are made directly, each with a comment: `fstatvfs`, `fstat`, the UUID of a file system, a lock that doesn't wait, and small files in `/proc` and `/sys`.
 
