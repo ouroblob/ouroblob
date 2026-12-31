@@ -26,6 +26,7 @@ mod quiet;
 mod repair;
 mod scatter;
 mod scene;
+mod spread;
 mod told;
 mod walk;
 mod zones;

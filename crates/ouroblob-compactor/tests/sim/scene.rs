@@ -70,10 +70,31 @@ impl Scene {
 
     /// Starts a node in each of these zones, of which some can be the same.
     pub async fn in_zones(zones: &[&str]) -> Rc<Self> {
+        Self::start(zones, 1 << 40, false).await
+    }
+
+    /// Starts nodes whose disks have so many bytes, as far as anybody knows.
+    pub async fn with_disks(nodes: u64, size: u64) -> Rc<Self> {
+        Self::start(&vec![""; nodes as usize], size, false).await
+    }
+
+    /// Like [`Self::with_disks`], but the last one is a hard disk in the node before it.
+    pub async fn with_a_hard_disk(disks: u64, size: u64) -> Rc<Self> {
+        Self::start(&vec![""; disks as usize], size, true).await
+    }
+
+    async fn start(zones: &[&str], size: u64, has_hdd: bool) -> Rc<Self> {
         let store = MemoryStore::new();
         let nodes: Vec<_> = (1..=zones.len() as u64).map(|id| Node::new(id, &store)).collect();
+        if let [.., owner, last] = &nodes[..]
+            && has_hdd
+        {
+            last.owner.set(owner.id);
+            last.is_hdd.set(true);
+        }
         for (node, zone) in nodes.iter().zip(zones) {
             node.zone.replace((*zone).to_owned());
+            node.size.set(size);
             node.start().await;
         }
         let catalog = MemoryCatalog::new(store.connect());
