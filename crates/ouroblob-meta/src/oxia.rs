@@ -722,7 +722,7 @@ fn value(record: &GetResult) -> &[u8] {
 /// on with the change after the last one, and until then nothing comes. It only
 /// tells when Oxia has already deleted some of the changes in between. So it takes
 /// the age limit of the cache to bound how old a record can be.
-async fn listen(client: OxiaClient, cache: MetaCache) {
+pub(crate) async fn listen(client: OxiaClient, cache: MetaCache) {
     loop {
         if let Some(listening) = cache.listen() {
             match client.notifications().await {
