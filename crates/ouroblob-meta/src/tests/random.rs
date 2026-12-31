@@ -1,6 +1,7 @@
 //! Records in the store that hold anything.
 
 use bytes::Bytes;
+use futures_util::TryStreamExt;
 use ouroblob_test_random::Random;
 use ouroblob_test_random::run;
 use ouroblob_types::Disk;
@@ -79,6 +80,44 @@ async fn test_no_record_stops_who_reads_it() {
         let _ = encoding::decode_shelves_online(&records);
         records.sort_by(|one, other| one.key.cmp(&other.key));
         let _ = encoding::decode_nodes(&encoding::encode_list(records));
+    })
+    .await;
+}
+
+/// Whoever opens a namespace gets the id that it has, or an error.
+#[compio::test]
+async fn test_no_mark_gives_a_namespace_another_id() {
+    const NAME: &str = "a/b";
+    let (ours, theirs) =
+        (MemoryStore::new().connect(), MemoryNamespace::new(KeyOrder::Natural).connect("it"));
+    ours.config_set(CLUSTER_FORMAT, 3).await.expect("writes it");
+    let id = namespace_open(&ours, &theirs, NAME).await.expect("makes it");
+    let record = ours.record_scan("namespace:", "namespace;", 2).await.expect("lists them").remove(0);
+    let start = format!("{HIDDEN}mark-");
+    let place = KeyPlace::default();
+    let marks = theirs.scan(&start, &format!("{HIDDEN}mark."), &place).await.expect("lists them");
+    let marks: Vec<_> = marks.try_collect().await.expect("lists them");
+    // It reads thousands of marks
+    run(16 << 20, async |random: &mut Random| {
+        let mut stored = record.value.to_vec();
+        if random.once_in(2) {
+            random.damage(&mut stored);
+        }
+        let expected = ours.record_get(&record.key).await.expect("reads it").map(|found| found.version);
+        ours.record_put(&record.key, stored, expected).await.expect("writes it");
+        let mark = &marks[random.below(marks.len())];
+        let mut value = mark.value.to_vec();
+        if random.once_in(2) {
+            random.damage(&mut value);
+        }
+        // Each has a partition that puts it on its own part, which nobody tells, so this is one more
+        let put = KeyPut { key: mark.key.clone(), value: value.into(), ..KeyPut::default() };
+        theirs.put(put).await.expect("writes it");
+        if let Ok(found) = namespace_open(&ours, &theirs, NAME).await {
+            assert_eq!(found, id);
+        }
+        let _ = marks::namespaces(&ours).await;
+        theirs.delete(&mark.key, Expected::Any, None).await.expect("deletes it");
     })
     .await;
 }

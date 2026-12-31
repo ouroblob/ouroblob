@@ -125,3 +125,154 @@ async fn test_no_record_stops_who_reads_it() {
     })
     .await;
 }
+
+fn random_extents(random: &mut Random) -> Vec<Extent> {
+    let mut extent = |_| {
+        let offset = |random: &mut Random| Offset {
+            shelf: ShelfId::new(random.number()),
+            volume: VolumeId::new(random.number()),
+            position: random.number(),
+        };
+        let offsets = (0..random.below(4)).map(|_| offset(random)).collect();
+        let chunk = Chunk { length: random.number(), crc32c: random.number() as u32, offsets };
+        if random.once_in(2) {
+            chunk.into()
+        } else {
+            Extent { chunk, start: random.number(), size: random.number() }
+        }
+    };
+    (0..3).map(&mut extent).collect()
+}
+
+fn random_text(random: &mut Random) -> Option<String> {
+    if random.once_in(3) { None } else { Some(random.text(12)) }
+}
+
+/// Makes a record that nobody would write: its numbers can be anything.
+fn random_value(random: &mut Random) -> ValueRecord {
+    let pieces = (0..random.below(4)).map(|_| {
+        // One with a record of its own lists no places, and may say any size
+        let extents = if random.once_in(2) { Vec::new() } else { random_extents(random) };
+        let sum = extents.iter().fold(0_u64, |sum, extent| sum.wrapping_add(extent.size));
+        let size = if extents.is_empty() || random.once_in(8) { random.number() } else { sum };
+        Piece { id: Uuid::from_u128(random.number().into()), size, extents }
+    });
+    let pieces = pieces.collect();
+    ValueRecord {
+        attributes: (0..random.below(3)).map(|_| (random.text(8), random.text(8))).collect(),
+        pieces,
+        indexes: (0..random.below(3)).map(|_| (random.text(8), random.text(8))).collect(),
+        partition: random_text(random),
+        write: Uuid::from_u128(random.number().into()),
+        replaced: (0..random.below(9)).map(|_| Uuid::from_u128(random.number().into())).collect(),
+    }
+}
+
+/// What can be read of a value or a piece makes sense in itself, and is read as the same again.
+#[compio::test]
+async fn test_no_value_or_piece_stops_who_reads_it() {
+    let store = MemoryStore::new().connect();
+    let catalog = MemoryCatalog::new(store.clone());
+    let object = ObjectRecord {
+        id: Uuid::from_u128(5),
+        created_ms: 1,
+        size: 10,
+        etag: "etag".into(),
+        checksum: None,
+        headers: Headers::default(),
+        metadata: Headers::default(),
+        tags: Headers::default(),
+        contents: Contents::Chunks(Vec::new()),
+        replaced: Default::default(),
+        tagged: Default::default(),
+    };
+    let foreign = [
+        encoding::encode_object(&object, &[]),
+        ValueRecord::default().encode(&[]),
+        PieceRecord::default().encode(&[]),
+        b"text".to_vec(),
+    ];
+    run(MOST_BYTES, async |random: &mut Random| {
+        let value = random_value(random);
+        let holder = |random: &mut Random| Holder {
+            namespace: Uuid::from_u128(random.number().into()),
+            partition: random_text(random),
+            key: random.text(12),
+            is_numbered: random.once_in(2),
+        };
+        let holders = (0..random.below(3)).map(|_| holder(random)).collect();
+        let piece = PieceRecord { extents: random_extents(random), holders };
+        let mut stored = match random.below(5) {
+            0 | 1 => value.encode(&[]),
+            2 | 3 => piece.encode(&[]),
+            _ => foreign[random.below(foreign.len())].clone(),
+        };
+        if random.once_in(2) {
+            random.damage(&mut stored);
+        }
+
+        let is_whole = |extents: &[Extent]| {
+            let sum = extents.iter().try_fold(0_u64, |sum, extent| sum.checked_add(extent.size));
+            let is_inside = |extent: &Extent| {
+                extent.start.checked_add(extent.size).is_some_and(|end| end <= extent.chunk.length)
+            };
+            sum.filter(|_| extents.iter().all(is_inside))
+        };
+        if let Ok(value) = ValueRecord::decode("key", &stored) {
+            let sum = value.pieces.iter().try_fold(0_u64, |sum, piece| sum.checked_add(piece.size));
+            assert_eq!(sum, Some(value.size()), "nobody can say how large it is");
+            for piece in value.pieces.iter().filter(|piece| !piece.extents.is_empty()) {
+                assert_eq!(is_whole(&piece.extents), Some(piece.size), "{piece:?}");
+            }
+            assert_eq!(ValueRecord::decode("key", &value.encode(&stored)).expect("it is one"), value);
+        }
+        if let Ok(piece) = PieceRecord::decode("key", &stored) {
+            assert!(is_whole(&piece.extents).is_some(), "nobody can say how large it is: {piece:?}");
+            assert_eq!(PieceRecord::decode("key", &piece.encode(&stored)).expect("it is one"), piece);
+        }
+        let _ = encoding::decode_object("key", &stored);
+
+        // Everything that reads records of pieces
+        let id = Uuid::from_u128(1);
+        let key = format!("piece:{id}");
+        store.record_put(&key, stored, None).await.expect("writes it");
+        for read in [Read::Fresh, Read::Cached] {
+            let found = catalog.piece_get(id, read).await;
+            let known = catalog.piece_known(id);
+            assert!(known.is_none() || found.is_ok_and(|found| found == known));
+        }
+        let found = catalog.piece_find(id).await;
+        let page = catalog.piece_walk(None, 10).await.expect("it goes on behind what is damaged");
+        assert_eq!((page.found.len(), page.damaged.len()), if found.is_ok() { (1, 0) } else { (0, 1) });
+        catalog.record_remove(&key).await.expect("deletes it");
+    })
+    .await;
+}
+
+/// Whoever finds a chunk looks for the key that its owner names.
+#[compio::test]
+async fn test_no_owner_of_a_value_stops_who_reads_it() {
+    run(MOST_BYTES, async |random: &mut Random| {
+        let (key, partition) = (random.text(30), random_text(random));
+        let owner = ValueOwner {
+            namespace: Uuid::from_u128(random.number().into()),
+            pieces: (0..=random.below(3)).map(|_| Uuid::from_u128(random.number().into())).collect(),
+            partition: partition.as_deref(),
+            key: &key,
+            is_numbered: random.once_in(2),
+        };
+        let text = ChunkOwner::value(&owner).expect("it is short");
+        assert_eq!(text.as_value().as_ref(), Some(&owner));
+        let text = random
+            .damage_text(text.as_str(), &["value:", "numbered:", ":", ",", "-", "18446744073709551615"]);
+        if let Ok(read) = text.parse::<ChunkOwner>()
+            && let Some(owner) = read.as_value()
+        {
+            assert_eq!(read.as_str(), text);
+            if let Ok(again) = ChunkOwner::value(&owner) {
+                assert_eq!(again.as_value(), Some(owner));
+            }
+        }
+    })
+    .await;
+}

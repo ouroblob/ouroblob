@@ -37,3 +37,4 @@ compio-dst = { workspace = true, features = ["time"] }
 
 [target.'cfg(not(compio_sim))'.dev-dependencies]
 compio = { workspace = true, features = ["macros"] }
+ouroblob-test-random.workspace = true
