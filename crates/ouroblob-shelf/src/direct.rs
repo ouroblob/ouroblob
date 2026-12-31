@@ -41,6 +41,7 @@ use crate::format::now_ms;
 use crate::lock::Lock;
 use crate::shelf::NEW;
 use crate::shelf::Shelf;
+use crate::shelf::go_on;
 use crate::shelf::volume_name;
 use crate::volume::read_at;
 
@@ -231,7 +232,7 @@ impl RawVolume {
 ///
 /// It goes past the page cache of the system, so that it doesn't push out what is
 /// read. The volume is there only once it is [closed](Self::close). If this is dropped
-/// before, nothing stays.
+/// before that, nothing stays. Closing goes on if nobody waits for it any more.
 ///
 /// [`Reservation::data_writer`]: crate::Reservation::data_writer
 #[derive(Debug)]
@@ -276,7 +277,7 @@ impl DataWriter {
     ///
     /// Same as [`write`](Self::write), but for a chunk.
     pub async fn close(self) -> Result<u64, Error> {
-        self.pieces.finish(&self.builder.footer()).await
+        self.pieces.finish(self.builder.footer()).await
     }
 }
 
@@ -422,7 +423,7 @@ impl ParityWriter {
         self.pieces.append(&[&self.crcs]).await?;
         let (shelf, id, end) = (self.shelf, self.id, self.pieces.len());
         let footer = VolumeFooter { shelf, id, closed_ms: now_ms(), chunks: 0, end, parity: Some(self.len) };
-        self.pieces.finish(&footer.encode()).await
+        self.pieces.finish(footer.encode()).await
     }
 }
 
@@ -514,26 +515,32 @@ impl PieceWriter {
         self.append(&[&[0; PAGE][..len as usize]]).await
     }
 
-    /// Puts all on disk, and then `footer`, which must be a page. Now the volume is there.
-    async fn finish(mut self, footer: &[u8]) -> Result<u64, Error> {
-        self.fill_up(PAGE).await?;
-        self.sync().await?;
-        self.append(&[footer]).await?;
-        self.sync().await?;
-        let finished = async {
-            let (volumes, name) = (self.shelf.volumes(), volume_name(self.id));
-            let new_name = name.clone() + NEW;
-            // Not a rename, which would replace a volume that is there
-            volumes.hard_link(&new_name, &name).await?;
-            self.shelf.names().created(self.id);
-            volumes.remove_file(&new_name).await?;
-            self.shelf.names().finished(self.id);
-            self.is_done = true;
-            volumes.sync().await
+    /// Puts all on disk, and then `footer`, which must be a page. Now the volume is there. If
+    /// nobody waits for it any more, it goes on all the same: the file could have its name without
+    /// anybody knowing it.
+    async fn finish(self, footer: Vec<u8>) -> Result<u64, Error> {
+        let mut this = self;
+        let finish = async move {
+            this.fill_up(PAGE).await?;
+            this.sync().await?;
+            this.append(&[&footer]).await?;
+            this.sync().await?;
+            let finished = async {
+                let (volumes, name) = (this.shelf.volumes(), volume_name(this.id));
+                let new_name = name.clone() + NEW;
+                // Not a rename, which would replace a volume that is there
+                volumes.hard_link(&new_name, &name).await?;
+                this.shelf.names().created(this.id);
+                volumes.remove_file(&new_name).await?;
+                this.shelf.names().finished(this.id);
+                this.is_done = true;
+                volumes.sync().await
+            };
+            let finished = finished.await;
+            finished.inspect_err(|error| this.shelf.note(error))?;
+            Ok(this.position)
         };
-        let finished = finished.await;
-        finished.inspect_err(|error| self.shelf.note(error))?;
-        Ok(self.position)
+        go_on(finish).await
     }
 
     /// Writes what is left, and waits until all is on disk.

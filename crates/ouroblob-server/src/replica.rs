@@ -358,7 +358,8 @@ impl Replica for ReplicaService {
 
     type VolumeWriteStream = LocalBoxStream<'static, Result<VolumeWriteResponse, Status>>;
 
-    /// If the stream is dropped before the end, or fails, nothing stays of the volume.
+    /// If the stream is dropped before the end, or fails, nothing stays of the volume. Once the end
+    /// has come, the volume is finished also if nobody waits for that.
     async fn volume_write(
         &self,
         request: Request<Streaming<VolumeWriteRequest>>,
