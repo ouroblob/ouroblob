@@ -6,6 +6,8 @@ use ouroblob_meta::MemoryStore;
 use ouroblob_meta::MetaCache;
 
 use super::*;
+use crate::ObjectReader;
+use crate::Writer;
 
 /// A client without nodes, so that all its objects are empty. It has methods with the same
 /// names itself.
