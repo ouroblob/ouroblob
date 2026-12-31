@@ -219,8 +219,17 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         group.volumes().any(|volume| matches!(self.known.get(key(volume)), Some(Known::Damaged { .. })))
     }
 
+    /// Whether a group can lose one more volume than those that are lost, or damaged.
+    pub(crate) fn can_wait(&self, group: &GroupRecord) -> bool {
+        let states = self.group_states(group).into_iter();
+        let is_missing = |(volume, state): &(&GroupVolume, State)| {
+            matches!(state, State::Lost) || matches!(self.known.get(key(volume)), Some(Known::Damaged { .. }))
+        };
+        group.volumes().zip(states).filter(is_missing).count() < group.parity.len()
+    }
+
     /// Whether a volume of a group is on a shelf that should become empty.
-    fn is_leaving(&self, group: &GroupRecord) -> bool {
+    pub(crate) fn is_leaving(&self, group: &GroupRecord) -> bool {
         let view = self.view();
         group.volumes().any(|volume| view.leaving.contains_key(&volume.shelf))
     }
@@ -280,9 +289,10 @@ fn key(volume: &GroupVolume) -> VolumeKey {
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Writes anew what is used of the groups that have lost or damaged volumes, or some on
     /// shelves that should become empty, first of those with the fewest volumes left, or only of
-    /// those that can't lose one more. One
-    /// that fails doesn't stop the others, and is tried again later and later. Returns
-    /// whether it got to the end before more shelves were lost.
+    /// those that can't lose one more. If there are too few nodes for a new group, only the
+    /// latter become copies, and all others wait. One that fails doesn't stop the others, and
+    /// is tried again later and later. Returns whether it got to the end before more shelves
+    /// were lost.
     pub(crate) async fn groups_rescue(&self, shelves: &BTreeSet<ShelfId>, only_last: bool) -> bool {
         let mut damaged = Vec::new();
         let groups = self.survey.borrow().all_groups();
@@ -327,6 +337,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                                 Some(writer) => {
                                     self.group_make(writer, &mut left, &RefCell::default()).await?
                                 }
+                                // Copies would take twice the space, on fewer nodes
+                                None if scheme.is_some() && self.can_wait(&group) => {
+                                    return Err(Error::Waits);
+                                }
                                 None => {
                                     self.note_problem();
                                     tracing::warn!(
@@ -359,6 +373,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             };
             match rescue.await {
                 Ok(true) => self.troubles.forget(group.id),
+                // The look at all copies tells how many there are. It costs nothing to try again
+                Err(Error::Waits) => tracing::debug!(group = %group.id, lost, "a group waits for a node"),
                 failed => {
                     self.troubles.note(group.id, lost, self.options.repair_interval);
                     self.note_problem();

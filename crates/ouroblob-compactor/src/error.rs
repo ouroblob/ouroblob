@@ -83,6 +83,10 @@ pub enum Error {
     /// Somebody else has taken over the archive.
     #[error("somebody else has taken over the archive")]
     NotMine,
+    /// There are too few nodes for a new group. The old one can still lose a volume, so it waits
+    /// for another node.
+    #[error("too few nodes with room for a new group, so the old one waits for another node")]
+    Waits,
     /// It took too long to tell the catalog about new data, which may be deleted soon.
     #[error("it took too long to write new data")]
     TooSlow,

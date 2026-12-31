@@ -24,6 +24,7 @@ use ouroblob_catalog::ExpiryRule;
 use ouroblob_catalog::GroupRecord;
 use ouroblob_catalog::Read;
 use ouroblob_catalog::WalkPage;
+use ouroblob_group::Scheme;
 use ouroblob_meta::CLUSTER_FORMAT;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::CompactorStats;
@@ -317,6 +318,16 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     && !self.group_sources(group, true).is_empty()
             };
             let groups = self.survey.borrow().all_groups();
+            // Those that should be written anew, and can't be for now
+            let is_waiting = |group: &&Rc<GroupRecord>| {
+                (self.group_lost(group) > 0 || self.has_damaged(group) || self.is_leaving(group))
+                    && self.can_wait(group)
+                    && !self.group_sources(group, true).is_empty()
+            };
+            let has_nodes = scheme.is_none_or(|scheme| {
+                self.group_begin(scheme, self.options.group_volume, false, false).is_some()
+            });
+            let groups_waiting = if has_nodes { 0 } else { groups.iter().filter(is_waiting).count() as u64 };
             let stats = CompactorStats {
                 checked_ms: now_ms(),
                 chunks_short: short.get(),
@@ -326,7 +337,16 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 clocks_apart: self.clocks_apart.get(),
                 chunks_sharing: sharing.get(),
                 groups_sharing: groups.iter().filter(is_sharing).count() as u64,
+                groups_waiting,
             };
+            if groups_waiting > 0 {
+                self.note_problem();
+                let needed = scheme.map_or(0, Scheme::volumes);
+                tracing::warn!(
+                    groups = groups_waiting,
+                    "some groups lack a volume or should leave a shelf, and wait: there are fewer than {needed} nodes with room"
+                );
+            }
             if stats.chunks_sharing + stats.groups_sharing > 0 {
                 let (chunks, groups) = (stats.chunks_sharing, stats.groups_sharing);
                 tracing::warn!(
