@@ -63,7 +63,8 @@ enum State {
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Deletes the groups that nothing uses, and returns the volumes of those that are hardly
-    /// used, or are small or have too many volumes in one zone, if there can be better ones.
+    /// used, or are small, or have several volumes on one node, or too many in one zone if there
+    /// can be better ones.
     /// Their chunks should go into new groups.
     pub(crate) async fn groups_look(&self, scheme: Option<Scheme>) -> VecDeque<Source> {
         let groups = self.survey.borrow().all_groups();
@@ -80,8 +81,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
 
             let is_here = self.group_states(group).iter().all(|state| matches!(state, State::Here(_)));
-            let shelves = group.volumes().map(|volume| volume.shelf);
-            if is_safe && is_here && !self.view().zones.is_safe(shelves, group.data.len()) {
+            // A disk may have moved to a node with another volume of it
+            let shelves = || group.volumes().map(|volume| volume.shelf);
+            let view = self.view();
+            let is_unsafe = is_safe && !view.zones.is_safe(shelves(), group.data.len());
+            if is_here && (is_unsafe || view.share_node(shelves())) {
                 let mut sources = self.group_sources(group, true);
                 sources.iter_mut().for_each(|source| source.must_move = true);
                 return sources;

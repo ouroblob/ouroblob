@@ -5,6 +5,7 @@ use ouroblob_catalog::GroupRecord;
 use ouroblob_catalog::GroupVolume;
 use ouroblob_catalog::MemoryCatalog;
 use ouroblob_catalog::RunningCheck;
+use ouroblob_meta::CompactorStats;
 use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MemoryStore;
 use ouroblob_meta::NewShelf;
@@ -128,6 +129,8 @@ async fn test_what_is_wrong_is_a_problem() {
         records_unread: 1,
         keeps_copies: true,
         clocks_apart: true,
+        chunks_sharing: 6,
+        groups_sharing: 7,
     };
     first.compactor_report(stats).await.expect("works");
     let found = ShelfCheck { damaged: 1, other: 2, missing: 3, mended: 2, ..ShelfCheck::default() };
@@ -152,6 +155,8 @@ async fn test_what_is_wrong_is_a_problem() {
         "3 chunks have too few copies",
         "2 chunks could not be repaired",
         "1 records can't be read",
+        "6 chunks have several copies on one node",
+        "7 groups have several volumes on one node",
         "4 copies are bad and could not be replaced",
         "the clocks of the machines are apart",
         "the last daily check of a shelf began 31d 0h ago",
@@ -159,7 +164,7 @@ async fn test_what_is_wrong_is_a_problem() {
         let is_there = status.problems.iter().any(|problem| problem.contains(expected));
         assert!(is_there, "{expected} is not in {:#?}", status.problems);
     }
-    assert_eq!(status.problems.len(), 12, "{:#?}", status.problems);
+    assert_eq!(status.problems.len(), 14, "{:#?}", status.problems);
     assert!(status.text(NOW).contains("Copies of chunks: 5 had too few, 7h 0m ago\n"));
     assert!(status.text(NOW).contains("Old data stays as copies"));
 

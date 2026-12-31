@@ -117,6 +117,10 @@ pub struct CompactorStats {
     pub keeps_copies: bool,
     /// Whether the clocks of the cluster are apart, so that nothing old is deleted.
     pub clocks_apart: bool,
+    /// How many chunks have several copies on one node, as one of its disks came from another.
+    pub chunks_sharing: u64,
+    /// The same for groups with several volumes on one node.
+    pub groups_sharing: u64,
 }
 
 /// How a shelf is doing.

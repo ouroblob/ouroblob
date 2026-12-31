@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::pin::pin;
+use std::rc::Rc;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -20,6 +21,7 @@ use ouroblob_catalog::ChunkOwner;
 use ouroblob_catalog::Contents;
 use ouroblob_catalog::Error as CatalogError;
 use ouroblob_catalog::ExpiryRule;
+use ouroblob_catalog::GroupRecord;
 use ouroblob_catalog::Read;
 use ouroblob_catalog::WalkPage;
 use ouroblob_meta::CLUSTER_FORMAT;
@@ -85,6 +87,8 @@ struct Walk<'a> {
     unread: &'a Cell<u64>,
     /// How many have copies that should be in another zone.
     misplaced: &'a Cell<u64>,
+    /// How many have several copies on one node.
+    sharing: &'a Cell<u64>,
     /// How many would be gone if one zone was lost, though there are several.
     in_one_zone: &'a Cell<u64>,
     has_zones: bool,
@@ -134,7 +138,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         }
         let (is_complete, short) = (Cell::new(true), Cell::new(0));
         let (failed, unread) = (Cell::new(0), Cell::new(0));
-        let (misplaced, in_one_zone) = (Cell::new(0), Cell::new(0));
+        let (misplaced, in_one_zone, sharing) = (Cell::new(0), Cell::new(0), Cell::new(0));
         let has_zones = self.view().has_zones();
         let zones = self.view().nodes.iter().map(|node| node.record.zone.clone()).collect();
         if aim == Aim::All {
@@ -187,6 +191,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 unread: &unread,
                 misplaced: &misplaced,
                 in_one_zone: &in_one_zone,
+                sharing: &sharing,
                 has_zones,
                 zones: &zones,
                 bucket: &bucket,
@@ -306,6 +311,12 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         }
         if aim == Aim::All {
             let scheme = self.scheme().await.ok().flatten();
+            // Those whose data has moved to others are only still there
+            let is_sharing = |group: &&Rc<GroupRecord>| {
+                self.view().share_node(group.volumes().map(|volume| volume.shelf))
+                    && !self.group_sources(group, true).is_empty()
+            };
+            let groups = self.survey.borrow().all_groups();
             let stats = CompactorStats {
                 checked_ms: now_ms(),
                 chunks_short: short.get(),
@@ -313,7 +324,17 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 records_unread: unread.get(),
                 keeps_copies: scheme.is_some_and(|scheme| self.layout(scheme) == Layout::Copies),
                 clocks_apart: self.clocks_apart.get(),
+                chunks_sharing: sharing.get(),
+                groups_sharing: groups.iter().filter(is_sharing).count() as u64,
             };
+            if stats.chunks_sharing + stats.groups_sharing > 0 {
+                let (chunks, groups) = (stats.chunks_sharing, stats.groups_sharing);
+                tracing::warn!(
+                    chunks,
+                    groups,
+                    "a node has several copies or volumes that would be lost with it"
+                );
+            }
             self.found.set(Some(stats));
             // The same for the groups, whose volumes were just listed
             let view = self.view();
@@ -491,7 +512,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             if self.copies_left(chunk, written_ms) >= walk.replicas
                 && chunk.offsets.len() == self.copies_left(chunk, written_ms)
             {
-                // All are there. But some may be in a zone with two more than another one has
+                // All are there. But a disk may have moved to a node with another copy, or some may
+                // be in a zone with two more than another one has
                 let view = self.view();
                 let shelves = chunk.offsets.iter().map(|offset| offset.shelf);
                 if walk.has_zones && walk.replicas > 1 && !view.zones.is_safe(shelves, 1) {
@@ -503,13 +525,18 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 let crowded =
                     chunk.offsets.iter().filter_map(|offset| view.zones.get(offset.shelf)).map(in_zone);
                 let most = crowded.max().unwrap_or_default();
+                let is_sharing = view.share_node(chunk.offsets.iter().map(|offset| offset.shelf));
                 let is_known = chunk.offsets.iter().all(|offset| view.zones.get(offset.shelf).is_some());
-                if walk.aim == Aim::All && is_known && walk.zones.iter().any(|zone| in_zone(zone) + 2 <= most)
-                {
-                    walk.misplaced.set(walk.misplaced.get() + 1);
+                let is_crowded = is_known && walk.zones.iter().any(|zone| in_zone(zone) + 2 <= most);
+                if walk.aim == Aim::All && (is_sharing || is_crowded) {
+                    walk.sharing.set(walk.sharing.get() + u64::from(is_sharing));
+                    walk.misplaced.set(walk.misplaced.get() + u64::from(is_crowded));
                     let mut misplaced = self.misplaced.borrow_mut();
-                    if misplaced.len() < MAX_MISPLACED {
-                        misplaced.push(Misplaced { owner: owner.clone(), chunk: chunk.clone(), written_ms });
+                    // The others leave room for those that a single node can lose
+                    let most = if is_sharing { 2 * MAX_MISPLACED } else { MAX_MISPLACED };
+                    if misplaced.len() < most {
+                        let (owner, chunk) = (owner.clone(), chunk.clone());
+                        misplaced.push(Misplaced { owner, chunk, written_ms, is_sharing });
                     }
                 }
                 return;

@@ -74,8 +74,13 @@ fn test_the_bytes_of_the_records_do_not_change() {
         records_unread: 4,
         keeps_copies: true,
         clocks_apart: true,
+        chunks_sharing: 5,
+        groups_sharing: 6,
     };
-    assert_eq!(encode_compactor_stats(stats), b"\x08\x01\x10\x02\x18\x03\x20\x04\x28\x01\x30\x01");
+    assert_eq!(
+        encode_compactor_stats(stats),
+        b"\x08\x01\x10\x02\x18\x03\x20\x04\x28\x01\x30\x01\x38\x05\x40\x06"
+    );
     assert_eq!(decode_compactor_stats(KEY, &encode_compactor_stats(stats)).expect("reads it"), stats);
     assert_eq!(encode_shelf_stats(shelf_stats(ShelfStatus::Full)), b"\x08\x02\x10\x09\x18\x08\x20\x07");
 }
