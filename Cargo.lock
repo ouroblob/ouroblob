@@ -2621,6 +2621,7 @@ dependencies = [
  "compio",
  "compio-dst",
  "compio-sim",
+ "fastrand",
  "futures-channel",
  "futures-util",
  "lru",
@@ -2632,6 +2633,7 @@ dependencies = [
  "prost 0.14.6",
  "thiserror 2.0.27",
  "uuid",
+ "xxhash-rust",
 ]
 
 [[package]]

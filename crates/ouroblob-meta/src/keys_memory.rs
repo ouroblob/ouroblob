@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -8,6 +9,7 @@ use futures_channel::mpsc;
 use futures_util::StreamExt;
 use futures_util::stream;
 use futures_util::stream::LocalBoxStream;
+use xxhash_rust::xxh3::xxh3_64;
 
 use crate::Error;
 use crate::KeyOrder;
@@ -24,6 +26,29 @@ use crate::keys::Keys;
 use crate::keys::Nearest;
 use crate::keys::around_hidden;
 
+/// How many shards it has. A record is on that of its partition, or of its key without one.
+const SHARDS: u64 = 4;
+
+/// Returns the shard of a partition, or of a key without one, as Oxia does with as many: they cut
+/// the low 32 bits of the hash into equal ranges.
+fn shard_of(partition: &str) -> u64 {
+    ((xxh3_64(partition.as_bytes()) & u64::from(u32::MAX)) * SHARDS) >> 32
+}
+
+/// Returns what Oxia sorts an entry of an index by. A key that ends with `//` counts as if it had
+/// one more `/` than outside of an index, and the key of the record is escaped as in a URL.
+fn entry(index_key: &str, key: &str) -> String {
+    let mut entry = format!("{index_key}\x01");
+    for byte in key.bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => entry.push(char::from(byte)),
+            byte if b"-_.~$&+=:@".contains(&byte) => entry.push(char::from(byte)),
+            byte => entry += &format!("%{byte:02X}"),
+        }
+    }
+    entry
+}
+
 /// A namespace of users in memory, for tests. Clones are the same one.
 #[derive(Clone, Debug)]
 pub struct MemoryNamespace {
@@ -33,8 +58,9 @@ pub struct MemoryNamespace {
 
 #[derive(Debug, Default)]
 struct State {
-    /// By the key and what it is kept together by: its partition, or the key itself.
-    records: BTreeMap<(String, String), Record>,
+    /// By the key and the shard. So whoever asks for a partition also finds what else is on its
+    /// shard, and a key with two partitions can be one record or two, all as in Oxia.
+    records: BTreeMap<(String, u64), Record>,
     writes: i64,
     sessions: i64,
     is_away: bool,
@@ -83,40 +109,45 @@ impl MemoryNamespace {
         if state.is_away { Err(Error::Unreachable("the test says so".into())) } else { Ok(state) }
     }
 
-    /// Returns all records from `start` to before `end` in their order, with the key that they
-    /// have in the index, if one is asked for.
-    fn range(&self, state: &State, start: &str, end: &str, place: &KeyPlace) -> Vec<KeyRecord> {
-        let of_partition = state
-            .records
-            .iter()
-            .filter(|((_, beside), _)| place.partition.as_ref().is_none_or(|it| it == beside));
-        let mut found: Vec<_> = of_partition
-            .flat_map(|((key, _), record)| {
-                let names: Vec<_> = match &place.index {
-                    None => vec![None],
-                    Some(index) => {
-                        let indexes = record.put.indexes.iter().filter(|(name, _)| name == index);
-                        indexes.map(|(_, key)| Some(key.clone())).collect()
+    /// Returns what each shard has from `start` to before `end`, in its order, with the key that the
+    /// records have in the index, if one is asked for.
+    fn range(&self, state: &State, start: &str, end: &str, place: &KeyPlace) -> Vec<Vec<KeyRecord>> {
+        let asked = place.partition.as_deref().map(shard_of);
+        let shards = (0..SHARDS).filter(|shard| asked.is_none_or(|asked| asked == *shard));
+        let found = shards.map(|shard| {
+            let mut found = Vec::new();
+            for ((key, _), record) in state.records.iter().filter(|((_, of), _)| *of == shard) {
+                let mut add = |sorted_by: String, index_key| {
+                    let is_in = self.order.compare(&sorted_by, start).is_ge()
+                        && (end.is_empty() || self.order.compare(&sorted_by, end).is_lt());
+                    if is_in {
+                        let (key, value, version) =
+                            (key.clone(), record.put.value.clone(), record.version.clone());
+                        found.push((sorted_by, KeyRecord { key, value, version, index_key }));
                     }
                 };
-                names.into_iter().map(move |index_key| KeyRecord {
-                    key: key.clone(),
-                    value: record.put.value.clone(),
-                    version: record.version.clone(),
-                    index_key,
-                })
-            })
-            .collect();
-        let sorted_by = |found: &KeyRecord| found.index_key.clone().unwrap_or_else(|| found.key.clone());
-        found.retain(|found| {
-            let by = sorted_by(found);
-            self.order.compare(&by, start).is_ge() && (end.is_empty() || self.order.compare(&by, end).is_lt())
+                match &place.index {
+                    None => add(key.clone(), None),
+                    Some(index) => {
+                        for (_, index_key) in record.put.indexes.iter().filter(|(name, _)| name == index) {
+                            add(entry(index_key, key), Some(index_key.clone()));
+                        }
+                    }
+                }
+            }
+            found.sort_by(|(a, _), (b, _)| self.order.compare(a, b));
+            found.into_iter().map(|(_, found)| found).collect()
         });
-        found.sort_by(|a, b| {
-            let by_index = self.order.compare(&sorted_by(a), &sorted_by(b));
-            by_index.then_with(|| self.order.compare(&a.key, &b.key))
-        });
-        found
+        found.collect()
+    }
+
+    /// Compares records of two shards, as the client of Oxia does.
+    fn compare(&self, a: &KeyRecord, b: &KeyRecord) -> Ordering {
+        let by_index = match (&a.index_key, &b.index_key) {
+            (Some(a), Some(b)) => self.order.compare(a, b),
+            _ => Ordering::Equal,
+        };
+        by_index.then_with(|| self.order.compare(&a.key, &b.key))
     }
 }
 
@@ -157,20 +188,20 @@ impl Keys for MemoryKeys {
 
     async fn put(&self, mut put: KeyPut) -> Result<Option<(String, KeyVersion)>, Error> {
         let mut state = self.namespace.reach()?;
-        let beside = put.partition.clone().unwrap_or_else(|| put.key.clone());
+        let shard = shard_of(put.partition.as_deref().unwrap_or(&put.key));
         if !put.steps.is_empty() {
             let is_allowed = put.partition.is_some() && put.expected == Expected::Any && put.steps[0] > 0;
             if !is_allowed {
                 return Err(Error::Store("steps need a partition, no condition, and more than 0".into()));
             }
-            let same = state.records.keys().filter(|(_, other)| *other == beside);
+            let same = state.records.keys().filter(|(_, other)| *other == shard);
             let last = same.filter_map(|(key, _)| numbers(&put.key, key)).max().unwrap_or_default();
             for (index, step) in put.steps.iter().enumerate() {
                 let next = last.get(index).copied().unwrap_or_default() + step;
                 put.key += &format!("-{next:020}");
             }
         }
-        let place = (put.key.clone(), beside);
+        let place = (put.key.clone(), shard);
         let old = state.records.get(&place).map(|record| record.version.clone());
         let is_expected = match put.expected {
             Expected::Any => true,
@@ -204,26 +235,34 @@ impl Keys for MemoryKeys {
             // It is only looked for where it would be
             place.partition.get_or_insert_with(|| key.to_owned());
         }
-        let mut found = self.namespace.range(&state, "", "", &place);
-        found.retain(|found| {
-            let is_shown = !found.key.starts_with(HIDDEN) || key.starts_with(HIDDEN) || !no_index;
-            let compared = order.compare(found.index_key.as_deref().unwrap_or(&found.key), key);
-            is_shown
-                && match nearest {
-                    Nearest::Equal => compared.is_eq(),
-                    Nearest::AtOrBefore => compared.is_le(),
-                    Nearest::AtOrAfter => compared.is_ge(),
-                    Nearest::Before => compared.is_lt(),
-                    Nearest::After => compared.is_gt(),
-                }
-        });
+        let is_shown =
+            |found: &KeyRecord| !found.key.starts_with(HIDDEN) || key.starts_with(HIDDEN) || !no_index;
         let is_last = matches!(nearest, Nearest::AtOrBefore | Nearest::Before);
-        Ok(if is_last { found.pop() } else { found.into_iter().next() })
+        // Each shard tells its nearest
+        let of_shards = self.namespace.range(&state, "", "", &place).into_iter().filter_map(|mut found| {
+            found.retain(is_shown);
+            let compared = |found: &KeyRecord| match &found.index_key {
+                Some(index_key) => order.compare(&entry(index_key, ""), &entry(key, "")),
+                None => order.compare(&found.key, key),
+            };
+            let equal = found.iter().position(|found| compared(found).is_eq());
+            let before = found.iter().rposition(|found| compared(found).is_lt());
+            let after = found.iter().position(|found| compared(found).is_gt());
+            let nearest = match nearest {
+                Nearest::Equal => equal,
+                Nearest::AtOrBefore => equal.or(before),
+                Nearest::AtOrAfter => equal.or(after),
+                Nearest::Before => before,
+                Nearest::After => after,
+            };
+            nearest.map(|at| found.swap_remove(at))
+        });
+        Ok(of_shards.reduce(|a, b| if self.namespace.compare(&a, &b).is_lt() == is_last { b } else { a }))
     }
 
     async fn delete(&self, key: &str, expected: Expected, partition: Option<&str>) -> Result<Deleted, Error> {
         let mut state = self.namespace.reach()?;
-        let place = (key.to_owned(), partition.unwrap_or(key).to_owned());
+        let place = (key.to_owned(), shard_of(partition.unwrap_or(key)));
         let Some(found) = state.records.get(&place) else { return Ok(Deleted::Nothing) };
         if matches!(expected, Expected::Version(id) if id != found.version.id) {
             return Ok(Deleted::Unexpected);
@@ -237,10 +276,10 @@ impl Keys for MemoryKeys {
         let mut state = self.namespace.reach()?;
         let order = self.namespace.order;
         for (start, end) in around_hidden(order, start, end) {
-            state.records.retain(|(key, beside), _| {
+            state.records.retain(|(key, shard), _| {
                 let is_in = order.compare(key, &start).is_ge()
                     && (end.is_empty() || order.compare(key, &end).is_lt())
-                    && partition.is_none_or(|partition| partition == beside);
+                    && partition.is_none_or(|partition| shard_of(partition) == *shard);
                 !is_in
             });
             let end = Some(end).filter(|end| !end.is_empty());
@@ -266,7 +305,16 @@ impl Keys for MemoryKeys {
         place: &KeyPlace,
     ) -> Result<LocalBoxStream<'static, Result<KeyRecord, Error>>, Error> {
         let state = self.namespace.reach()?;
-        let mut found = self.namespace.range(&state, start, end, place);
+        let shards = self.namespace.range(&state, start, end, place).into_iter();
+        let mut shards: Vec<_> = shards.map(|found| found.into_iter().peekable()).collect();
+        let mut found = Vec::new();
+        // The first ones that they have left are compared, as they come
+        while let Some((_, shard)) = (0..shards.len())
+            .filter_map(|shard| Some((shards[shard].peek()?.clone(), shard)))
+            .min_by(|(a, _), (b, _)| self.namespace.compare(a, b))
+        {
+            found.extend(shards[shard].next());
+        }
         found.retain(|found| start.starts_with(HIDDEN) || !found.key.starts_with(HIDDEN));
         Ok(stream::iter(found).map(Ok).boxed_local())
     }
@@ -278,11 +326,11 @@ impl Keys for MemoryKeys {
     }
 
     async fn sequence(&self, key: &str, partition: &str) -> Result<LocalBoxStream<'static, String>, Error> {
-        let (namespace, key, partition) = (self.namespace.clone(), key.to_owned(), partition.to_owned());
+        let (namespace, key, shard) = (self.namespace.clone(), key.to_owned(), shard_of(partition));
         let last = move |change| {
             let KeyChange::Put { key: found, .. } = change else { return std::future::ready(None) };
             let is_one = numbers(&key, &found).is_some()
-                && namespace.lock().records.contains_key(&(found.clone(), partition.clone()));
+                && namespace.lock().records.contains_key(&(found.clone(), shard));
             std::future::ready(is_one.then_some(found))
         };
         Ok(self.changes().await?.filter_map(last).boxed_local())
