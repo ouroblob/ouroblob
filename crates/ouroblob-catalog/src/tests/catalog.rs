@@ -51,6 +51,8 @@ macro_rules! catalog_tests {
         }
         crate::catalog::tests::catalog_tests! { @each archive, $store, { $(#[$attr])+ },
             test_an_archive_is_registered_once
+            test_an_archive_changes_only_over_what_was_read
+            test_the_volumes_of_an_archive_are_noted
         }
         crate::catalog::tests::catalog_tests! { @each record_groups, $store, { $(#[$attr])+ },
             test_a_group_is_found_by_each_of_its_volumes
@@ -86,6 +88,7 @@ macro_rules! catalog_tests {
         crate::catalog::tests::catalog_tests! { @each chunk, $store, { $(#[$attr])+ },
             test_a_chunk_is_used_while_its_owner_lists_it
             test_the_copies_of_a_part_can_move
+            test_a_record_with_a_place_in_an_archive_has_its_format
             test_only_old_parts_that_nobody_has_are_cleaned_up
         }
     };
