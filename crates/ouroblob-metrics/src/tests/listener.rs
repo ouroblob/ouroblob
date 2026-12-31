@@ -1,8 +1,5 @@
 use std::cell::Cell;
 
-use futures_util::future::Either;
-use futures_util::future::select;
-
 use super::*;
 
 /// Sends a request, and returns all that is answered.
@@ -50,8 +47,9 @@ async fn test_it_tells_what_is_asked() {
 #[compio::test]
 async fn test_a_bad_client_disturbs_no_other() {
     with_listener(&Cell::new(true), async |address| {
+        let started = std::time::Instant::now();
         let mut slow = Vec::new();
-        for _ in 0..CONNECTIONS - 1 {
+        for _ in 0..3 * CONNECTIONS {
             slow.push(TcpStream::connect(address).await.expect("connects"));
         }
         let long = format!("GET /{} HTTP/1.1\r\n", "x".repeat(2 * MAX_REQUEST));
@@ -61,6 +59,7 @@ async fn test_a_bad_client_disturbs_no_other() {
         drop(stream);
         let answer = ask(address, "GET /-/healthy HTTP/1.1\r\n\r\n").await;
         assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+        assert!(started.elapsed() < PATIENCE, "it had to wait for the others");
     })
     .await;
 }

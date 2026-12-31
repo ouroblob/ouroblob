@@ -13,6 +13,7 @@ workspace = true
 
 [target.'cfg(not(compio_sim))'.dependencies]
 compio = { workspace = true, features = ["net", "time"] }
+futures-channel.workspace = true
 futures-util = { workspace = true, features = ["std"] }
 tracing.workspace = true
 

@@ -1,5 +1,9 @@
+use std::collections::VecDeque;
+use std::convert::Infallible;
+use std::future::pending;
 use std::io;
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::time::Duration;
 
 use compio::BufResult;
@@ -9,13 +13,17 @@ use compio::io::AsyncWriteExt;
 use compio::net::TcpListener;
 use compio::net::TcpStream;
 use compio::time::timeout;
+use futures_channel::oneshot;
 use futures_util::StreamExt;
-use futures_util::stream;
+use futures_util::future::Either;
+use futures_util::future::select;
+use futures_util::stream::FuturesUnordered;
 
 use crate::Page;
 
-/// How many are answered at the same time. The others wait.
-const CONNECTIONS: usize = 8;
+/// How many connections there are at the same time. The oldest one is closed for one more: whoever
+/// asks for something has its answer long before.
+const CONNECTIONS: usize = 64;
 /// How long a request and its answer may take.
 const PATIENCE: Duration = Duration::from_secs(5);
 /// The most bytes that a request has.
@@ -50,18 +58,7 @@ impl Listener {
     /// Answers all requests, and never ends. `ready` says why the program can't do its work now,
     /// if it can't.
     pub async fn serve(&self, page: impl Fn() -> Page, ready: impl Fn() -> Result<(), String>) {
-        let connections = stream::repeat(()).then(|()| async {
-            match self.0.accept().await {
-                Ok((stream, _)) => Some(stream),
-                Err(error) => {
-                    tracing::debug!(%error, "can't accept a connection for the metrics");
-                    compio::time::sleep(RETRY_AFTER).await;
-                    None
-                }
-            }
-        });
-        let answer = async |stream: Option<TcpStream>| {
-            let Some(mut stream) = stream else { return };
+        let answer = async |mut stream: TcpStream| {
             let work = async {
                 let mut request = Vec::with_capacity(MAX_REQUEST);
                 while !request.windows(4).any(|end| end == b"\r\n\r\n") {
@@ -98,7 +95,35 @@ impl Listener {
                 failed => tracing::debug!(?failed, "can't answer who asks for the metrics"),
             }
         };
-        connections.for_each_concurrent(CONNECTIONS, answer).await;
+        let (mut running, mut closers) = (FuturesUnordered::new(), VecDeque::new());
+        loop {
+            let accepted = {
+                // Meanwhile it answers those that are there
+                let work = async {
+                    while running.next().await.is_some() {}
+                    pending::<Infallible>().await
+                };
+                match select(pin!(self.0.accept()), pin!(work)).await {
+                    Either::Left((accepted, _)) => accepted,
+                    Either::Right((never, _)) => match never {},
+                }
+            };
+            let stream = match accepted {
+                Ok((stream, _)) => stream,
+                Err(error) => {
+                    tracing::debug!(%error, "can't accept a connection for the metrics");
+                    compio::time::sleep(RETRY_AFTER).await;
+                    continue;
+                }
+            };
+            let (closer, closed) = oneshot::channel::<Infallible>();
+            closers.retain(|closer: &oneshot::Sender<_>| !closer.is_canceled());
+            if closers.len() == CONNECTIONS {
+                closers.pop_front();
+            }
+            closers.push_back(closer);
+            running.push(async { _ = select(pin!(answer(stream)), closed).await });
+        }
     }
 }
 
