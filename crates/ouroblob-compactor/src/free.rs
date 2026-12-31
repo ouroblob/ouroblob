@@ -61,6 +61,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             self.note_problem();
             tracing::warn!(%error, "can't find out which nodes there are now");
         }
+        // Also for those that look at the catalog now
+        if self.guards_check(Instant::now()).await.is_err() {
+            self.paused.set(Some(Instant::now()));
+            return;
+        }
 
         // Deletes what needs only the last look, and puts off what fails
         let is_due = |volume: VolumeKey| {
@@ -125,6 +130,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             return;
         }
         let free = async {
+            self.guards_check(Instant::now()).await?;
             // The others of a group may need it, whatever is in it
             if self.volume_is_grouped(volume.key).await? { Ok(()) } else { self.volume_delete(volume).await }
         };
@@ -272,7 +278,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Deletes a volume. Nothing in it was used when it was looked at twice.
     pub(crate) async fn volume_delete(&self, volume: &VolumeInfo) -> Result<(), Error> {
         // What refers to it may be lost
-        self.again.call(async || self.catalog.guards_check().await).await?;
+        self.guards_check(Instant::now()).await?;
         self.nodes.volume_delete(volume.key).await?;
         if let Some(volumes) = self.survey.borrow_mut().volumes.get_mut(&volume.key.shelf) {
             volumes.remove(&volume.key);
@@ -309,6 +315,10 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         if !self.nodes.can_read(volume.key.shelf) {
             return false;
         }
+        let began = Instant::now();
+        if self.guards_check(began).await.is_err() {
+            return false;
+        }
         self.count(|numbers| numbers.volumes_read += 1);
         let mut usage = Usage::default();
         let mut chunks = pin!(self.all_chunks(volume.key));
@@ -331,6 +341,9 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         let now = Instant::now();
         if usage.chunks > 0 {
             self.known.set(volume.key, Known::Used { at: now, usage });
+            return false;
+        }
+        if self.guards_check(began).await.is_err() {
             return false;
         }
         if matches!(known, Some(Known::Unused { .. })) {

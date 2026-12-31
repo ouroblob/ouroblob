@@ -162,20 +162,24 @@ impl<S: Meta + Records> RecordCatalog<S> {
                     let over = self.upload_over(&part.object, upload, is_old).await;
                     object = unread.skip(over)?.flatten();
                 }
-                let Some(object) = &object else { continue };
+                let Some(found) = &object else { continue };
                 // Most are just what their object needs
-                let etag = object.as_ref().and_then(|object| object.part_etag(upload, number));
+                let etag = found.as_ref().and_then(|object| object.part_etag(upload, number));
                 let is_needed = etag.is_some_and(|etag| part.sealed(etag).is_some());
                 if (is_needed && part.versions.len() == 1)
                     || !part.versions.iter().all(|version| is_old(version.record.created_ms))
                 {
                     continue;
                 }
-                // The upload or the object may only be lost
+                // The upload or the object may only be lost, or have been until a moment ago
                 if !is_checked {
+                    self.guards_check().await?;
+                    let over = self.upload_over(&part.object, upload, is_old).await;
+                    object = unread.skip(over)?.flatten();
                     self.guards_check().await?;
                     is_checked = true;
                 }
+                let Some(object) = &object else { continue };
                 deleted += usize::from(self.part_trim(stored, object.as_ref()).await?);
             }
         }
