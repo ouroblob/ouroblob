@@ -176,6 +176,30 @@ async fn test_all_wait_for_their_turn_when_the_disks_are_slow() {
 }
 
 #[compio_sim::test]
+async fn test_one_slow_disk_costs_no_copies() {
+    // With a fourth node, that one may take the place of the slow one
+    for nodes in [3, 4] {
+        let scene = ObjectScene::start(nodes, 3).await;
+        for number in 0..10 {
+            write(&scene.client, &format!("first{number}"), 1000).await;
+        }
+        scene.client.until_copied().await;
+        let slow = DiskFaults::new().slow(1.0, Duration::from_secs(3));
+        Disk::from_machine(scene.nodes[0].machine()).set_faults(slow);
+        // Many more than it may be late with until it would count as silent
+        for number in 0..40 {
+            let size = if number % 10 == 0 { 8 * MIB } else { 1000 };
+            write(&scene.client, &format!("a{number}"), size).await;
+        }
+        scene.client.until_copied().await;
+        for number in 0..40 {
+            let copies = copies(&scene, &format!("a{number}")).await;
+            assert_eq!(copies, [3], "a{number} of {nodes} nodes");
+        }
+    }
+}
+
+#[compio_sim::test]
 async fn test_a_write_fails_soon_when_two_nodes_hang() {
     let scene = ObjectScene::start(3, 3).await;
     write(&scene.client, "first", 1000).await;

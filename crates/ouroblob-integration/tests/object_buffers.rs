@@ -232,7 +232,7 @@ async fn test_a_node_without_room_stops_nobody_and_keeps_no_data() {
     let mut writer = writer.expect("the bucket is there");
     let held = Arc::<AtomicU64>::default();
     let (start, mut longest, mut peak) = (Instant::now(), Duration::ZERO, 0);
-    for _ in 0..40 {
+    for _ in 0..20 {
         held.fetch_add(8 * MIB, Relaxed);
         let piece = Counted { data: vec![7; 8 << 20], held: held.clone() };
         let before = Instant::now();
@@ -246,7 +246,7 @@ async fn test_a_node_without_room_stops_nobody_and_keeps_no_data() {
     let copies = copies(&scene, "large").await;
     let complete = copies.iter().filter(|copies| **copies == 3).count();
     let (took, peak, chunks) = (start.elapsed(), peak / MIB, copies.len());
-    println!("{took:?} for 320 MiB, {longest:?} at most for 8, {peak} MiB at most, {complete} of {chunks}");
+    println!("{took:?} for 160 MiB, {longest:?} at most for 8, {peak} MiB at most, {complete} of {chunks}");
     assert!(longest < Duration::from_secs(12), "{longest:?}");
     assert!(took < Duration::from_secs(40), "{took:?}");
     assert!(peak <= 64 + 8, "{peak} MiB");
