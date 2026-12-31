@@ -43,7 +43,7 @@ async fn test_after_a_loss_it_is_as_before_once_that_is_accepted() {
     let config = temp.path().join("any.toml");
     let text = format!("oxia = {{ address = \"{}\", namespace = \"default\" }}\n", users_address());
     std::fs::write(&config, text).expect("writes it");
-    let meta = OxiaMeta::connect(options("default")).await.expect("connects");
+    let meta = OxiaMeta::connect_or_create(options("default")).await.expect("connects");
     let catalog = OxiaCatalog::new(meta.clone());
     catalog.guards_check().await.expect("makes them");
     let users = OxiaKeys::connect(options("users"), None).await.expect("connects");

@@ -196,7 +196,7 @@ impl Cluster {
             ..OxiaOptions::new(ouroblob_test_oxia::address())
         };
         // Whoever connects first says which format a new cluster has, and this is a new version
-        let meta = OxiaMeta::connect(oxia).await.expect("connects");
+        let meta = OxiaMeta::connect_or_create(oxia).await.expect("connects");
         if stage == Stage::Old {
             meta.config_set(CLUSTER_FORMAT, 1).await.expect("Oxia works");
         }

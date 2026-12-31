@@ -5,9 +5,9 @@ use std::net::TcpListener;
 use std::net::TcpStream;
 use std::process::Command;
 
-use ouroblob_test_oxia::address;
 use rustix::process::Signal;
 
+use crate::client::cluster_address;
 use crate::client::free_address;
 use crate::process::Node;
 
@@ -25,7 +25,7 @@ fn config(listen: &str, oxia: &str) -> String {
 #[test]
 fn test_a_signal_ends_a_gateway_cleanly() {
     let listen = free_address();
-    let mut gateway = Node::start_gateway(&config(&listen, address()));
+    let mut gateway = Node::start_gateway(&config(&listen, cluster_address()));
     gateway.wait_for("the gateway runs");
     let mut stream = TcpStream::connect(&listen).expect("connects");
     stream.write_all(b"GET /-/healthy HTTP/1.1\r\nHost: a\r\n\r\n").expect("sends it");
@@ -50,7 +50,7 @@ fn test_a_signal_ends_a_gateway_that_waits_for_oxia() {
 fn test_a_gateway_waits_a_moment_for_its_port() {
     let taken = TcpListener::bind("127.0.0.1:0").expect("a free port");
     let listen = taken.local_addr().expect("its address").to_string();
-    let mut gateway = Node::start_gateway(&config(&listen, address()));
+    let mut gateway = Node::start_gateway(&config(&listen, cluster_address()));
     gateway.wait_for("another process still listens there");
     drop(taken);
     gateway.wait_for("the gateway runs");
@@ -109,7 +109,7 @@ fn test_a_gateway_follows_its_config() {
     fs::write(&key, "first\n").expect("writes it");
     let listen = free_address();
     let from_file = format!("access_key = \"${{file:{}}}\"", key.display());
-    let config = config(&listen, address()).replace("access_key = \"key\"", &from_file);
+    let config = config(&listen, cluster_address()).replace("access_key = \"key\"", &from_file);
     let gateway = Node::start_gateway(&config);
     gateway.wait_for("the gateway runs");
     let (known, unknown) = ("SignatureDoesNotMatch", "InvalidAccessKeyId");
@@ -137,7 +137,7 @@ fn test_a_gateway_follows_its_config() {
 #[test]
 fn test_a_key_that_is_taken_away_is_gone_whatever_else_is_wrong() {
     let listen = free_address();
-    let config = config(&listen, address());
+    let config = config(&listen, cluster_address());
     let gateway = Node::start_gateway(&config);
     gateway.wait_for("the gateway runs");
     assert_eq!(code_of(&listen, "key"), "SignatureDoesNotMatch");
@@ -152,7 +152,7 @@ fn test_a_key_that_is_taken_away_is_gone_whatever_else_is_wrong() {
 #[test]
 fn test_keys_that_cannot_be_read_stay_and_the_logs_say_so() {
     let listen = free_address();
-    let config = config(&listen, address());
+    let config = config(&listen, cluster_address());
     let gateway = Node::start_gateway(&config);
     gateway.wait_for("the gateway runs");
     // No TOML, a key with a typo, and one whose file is missing

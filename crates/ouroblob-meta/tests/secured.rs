@@ -5,6 +5,7 @@
 use std::time::Duration;
 use std::time::Instant;
 
+use futures_util::StreamExt;
 use ouroblob_meta::BUCKET_REPLICAS;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Error;
@@ -40,7 +41,7 @@ fn options() -> OxiaOptions {
 async fn connect() -> OxiaMeta {
     let started = Instant::now();
     loop {
-        match OxiaMeta::connect(options()).await {
+        match OxiaMeta::connect_or_create(options()).await {
             Ok(meta) => return meta,
             Err(error) => assert!(started.elapsed() < Duration::from_secs(60), "{error}"),
         }
@@ -77,6 +78,12 @@ async fn test_only_who_has_a_certificate_and_a_token_gets_in() {
 #[compio::test]
 async fn test_a_namespace_of_users_is_whole_until_it_loses_a_mark() {
     let meta = connect().await;
+    // Whoever only uses a cluster writes nothing, also with a wrong name
+    let wrong = OxiaOptions { namespace: "users".to_owned(), ..options() };
+    let result = OxiaMeta::connect(wrong.clone()).await.map(drop);
+    assert!(matches!(result, Err(Error::NoCluster { .. })), "{result:?}");
+    OxiaMeta::connect(options()).await.expect("there is a cluster").close().await.expect("closes it");
+
     let own = OxiaKeys::connect(options(), None).await.expect("connects");
     let result = namespace_open(&meta, &own, "default").await;
     assert!(matches!(result, Err(Error::NamespaceTaken { .. })), "{result:?}");
@@ -87,6 +94,22 @@ async fn test_a_namespace_of_users_is_whole_until_it_loses_a_mark() {
     let id = namespace_open(&meta, &users, "users").await.expect("opens it");
     assert_eq!(namespace_open(&meta, &users, "users").await.expect("opens it"), id);
     assert_eq!(meta.namespace_list().await.expect("works"), [id]);
+    // Nor does anybody make a cluster of it now that it has keys of users
+    for may_create in [false, true] {
+        let wrong = wrong.clone();
+        let result = if may_create {
+            OxiaMeta::connect_or_create(wrong).await
+        } else {
+            OxiaMeta::connect(wrong).await
+        };
+        match result.map(drop) {
+            Err(Error::NoCluster { .. }) if !may_create => {}
+            Err(Error::NamespaceTaken { .. }) if may_create => {}
+            result => panic!("{result:?}"),
+        }
+    }
+    let all = users.list("", "", &KeyPlace::default()).await.expect("works").collect::<Vec<_>>().await;
+    assert!(all.is_empty(), "{all:?}");
     let is_whole = async || meta.namespaces_are_whole(&[id].into()).await.expect("works");
     assert!(is_whole().await);
 
@@ -126,7 +149,7 @@ async fn test_another_token_counts_without_a_new_connection() {
     drop(connect().await);
     let options = options();
     let token = options.token.clone().expect("it has one");
-    let meta = OxiaMeta::connect(options).await.expect("connects");
+    let meta = OxiaMeta::connect_or_create(options).await.expect("connects");
     // It writes in a stream that Oxia has let in already, but asks anew each time
     let ask = async || meta.node_list().await;
     ask().await.expect("it works");
