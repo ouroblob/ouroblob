@@ -65,6 +65,8 @@ async fn test_a_namespace_is_forgotten_once_nobody_uses_it() {
     let gone = ouroblob_meta::MemoryNamespace::new(ouroblob_meta::KeyOrder::Natural).connect("a");
     let id = namespace_open(&meta, &gone, "gone").await.expect("opens it");
     let (is_done, told) = forget(&["gone", "--delete-data"]);
+    assert!(!is_done && told.contains("nobody can tell"), "{told}");
+    let (is_done, told) = forget(&["gone", "--delete-data", "--delete-keys"]);
     assert!(is_done && told.contains(&id.to_string()), "{told}");
     meta.close().await.expect("closes it");
 }

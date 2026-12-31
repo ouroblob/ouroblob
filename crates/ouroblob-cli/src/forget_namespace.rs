@@ -40,15 +40,16 @@ pub(crate) fn run(
         let options = OxiaOptions { namespace: name.to_owned(), ..config.oxia.options() };
         let keys = match OxiaKeys::connect(options, None).await {
             Ok(keys) => Some(keys),
-            // Somebody has taken it out of the config of Oxia, and its keys are gone
+            // Somebody has most likely taken it out of the config of Oxia, and its keys are gone
             Err(MetaError::NoNamespace { .. }) => None,
             Err(error) => return Err(error.into()),
         };
         let given_up = namespace_give_up(&meta, keys.as_ref(), name, deletes_keys).await;
+        // Whatever happens to the connections, this is what counts
         if let Some(keys) = keys {
-            keys.close().await?;
+            _ = keys.close().await;
         }
-        meta.close().await?;
+        _ = meta.close().await;
         let id = given_up?;
         Ok(format!(
             "the cluster has forgotten the namespace {name}, with the id {id}. Its data is gone after some days, \
