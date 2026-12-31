@@ -9,13 +9,18 @@ use std::time::Duration;
 
 use compio::time::sleep;
 use compio_sim::rand::below;
+use ouroblob_catalog::Catalog;
+use ouroblob_catalog::Condition;
 use ouroblob_catalog::GroupRecord;
+use ouroblob_catalog::NewObject;
 use ouroblob_compactor::CompactorOptions;
 use ouroblob_compactor::VolumeKey;
 use ouroblob_compactor::VolumeKind;
 use ouroblob_meta::WriteFault;
 use ouroblob_types::ShelfId;
 
+use crate::client::BUCKET;
+use crate::group::grouped;
 use crate::group::groups;
 use crate::group::old_objects;
 use crate::group::rounds;
@@ -165,6 +170,50 @@ async fn test_a_compactor_that_was_paused_makes_no_group() {
     rounds(&compactor, 250).await;
     assert!(!groups(&scene).await.is_empty(), "the next one is");
     assert_eq!(lonely_parity(&scene).await, 0);
+}
+
+/// Nothing in the group was used when it was looked at once. Then a disk is lost, and somebody
+/// uses a chunk on it again: only the group can restore that.
+#[compio_sim::test]
+async fn test_a_group_stays_while_it_could_restore_a_lost_volume_that_is_used_again() {
+    let (scene, compactor) = grouped(60).await;
+    let names: Vec<_> = (0..60).map(|index| index.to_string()).chain(["upload".to_owned()]).collect();
+    // An object with a single chunk
+    let mut found = None;
+    for name in &names[..60] {
+        let object = scene.client.object_get(name).await.expect("it is there");
+        let chunks = scene.client.chunks(name, &object).await.expect("nobody deletes it");
+        if let [(_, chunk)] = &chunks[..]
+            && scene.is_grouped(chunk.offsets[0]).await
+        {
+            found = Some((name, object, chunk.clone()));
+            break;
+        }
+    }
+    let (name, object, chunk) = found.expect("there are many");
+    for name in &names {
+        scene.delete(name).await;
+    }
+    compactor.round().await.expect("works");
+    let node = scene.nodes().iter().find(|node| node.shelf_id() == chunk.offsets[0].shelf);
+    let node = node.expect("a node has it");
+    node.kill();
+    node.end_session();
+    let again = NewObject {
+        size: object.size,
+        etag: object.etag.clone(),
+        chunks: vec![chunk],
+        ..NewObject::default()
+    };
+    scene.client.catalog.object_commit(BUCKET, name, again, Condition::None).await.expect("works");
+    scene.set(name, Some(object.etag));
+    rounds(&compactor, 300).await;
+    scene.check(3).await;
+
+    // Once nobody uses it any more, all of it goes away
+    scene.delete(name).await;
+    rounds(&compactor, 400).await;
+    assert_eq!(groups(&scene).await, []);
 }
 
 /// Polls the work only while it isn't held, as a process on a machine that is suspended.

@@ -141,7 +141,7 @@ impl Scene {
         })
     }
 
-    fn set(&self, name: &str, etag: Option<String>) {
+    pub fn set(&self, name: &str, etag: Option<String>) {
         self.writes.set(self.writes.get() + 1);
         self.expected.borrow_mut().insert(name.to_owned(), (self.writes.get(), etag));
     }
