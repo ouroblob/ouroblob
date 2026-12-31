@@ -11,10 +11,29 @@ mod connect;
 mod copies;
 mod door;
 mod error;
+mod failure;
 mod nodes;
 mod object;
 mod object_reader;
 mod object_writer;
 #[doc(hidden)]
 pub mod objects;
+#[allow(dead_code, reason = "for the client that is still to come")]
+mod record;
 mod restores;
+#[allow(dead_code, reason = "for the client that is still to come")]
+mod value;
+
+pub use failure::Error;
+pub use failure::Result;
+pub use record::Attributes;
+pub use record::GetResult;
+pub use record::PutResult;
+pub use record::Record;
+pub use record::Version;
+pub use value::IntoValue;
+pub use value::Pieces;
+pub use value::Results;
+pub use value::Value;
+pub use value::ValueStream;
+pub use value::Whole;
