@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::pin::pin;
 use std::time::Duration;
 use std::time::Instant;
@@ -13,6 +14,7 @@ use futures_util::stream::Stream;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Chunk;
 use ouroblob_catalog::ChunkOwner;
+use ouroblob_catalog::Place;
 use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Meta;
@@ -21,6 +23,7 @@ use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Stopwatch;
+use ouroblob_types::Uuid;
 
 use crate::Compactor;
 use crate::Error;
@@ -141,7 +144,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 return;
             }
             let Some(Known::Used { usage, .. }) = self.known.get(volume.key) else { return };
-            if usage.is_little(self.options.max_used) {
+            // Without any, it waits for those who may still read what has moved
+            if usage.chunks > 0 && usage.is_little(self.options.max_used) {
                 self.volume_empty(&volume, None).await;
             }
         };
@@ -308,10 +312,10 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             return false;
         }
         self.count(|numbers| numbers.volumes_read += 1);
-        let mut usage = Usage::default();
+        let (mut usage, mut namespaces, mut is_left) = (Usage::default(), BTreeSet::new(), false);
         let mut chunks = pin!(self.all_chunks(volume.key));
         while let Some(chunk) = chunks.next().await {
-            let (size, used) = match chunk {
+            let (size, looked_up) = match chunk {
                 Ok(chunk) => chunk,
                 Err(error) => {
                     self.note_unknown(volume, &error);
@@ -319,15 +323,31 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                 }
             };
             usage.all += size;
-            if let Some(used) = used {
+            namespaces.extend(looked_up.namespace);
+            is_left |= looked_up.is_left;
+            if let Some(used) = looked_up.used {
                 usage.chunks += 1;
                 usage.bytes += size;
                 usage.unique += size / used.chunk.offsets.len().max(1) as u64;
                 usage.largest = usage.largest.max(size);
             }
         }
+        // Only after the last key was read
+        if usage.chunks == 0 && !namespaces.is_empty() {
+            let is_whole = async || self.catalog.values_are_whole(&namespaces).await;
+            let error = match self.again.call(is_whole).await {
+                Ok(true) => None,
+                Ok(false) => Some(Error::KeysLost),
+                Err(error) => Some(error.into()),
+            };
+            if let Some(error) = error {
+                self.known.forget(volume.key);
+                self.note_unknown(volume, &error);
+                return false;
+            }
+        }
         let now = Instant::now();
-        if usage.chunks > 0 {
+        if usage.chunks > 0 || is_left {
             self.known.set(volume.key, Known::Used { at: now, usage });
             return false;
         }
@@ -377,6 +397,17 @@ const READ_AHEAD: u64 = 1 << 20;
 /// About what a chunk takes besides its data and its owner.
 pub(crate) const OVERHEAD: u64 = 64;
 
+/// What was found out about a chunk in a volume.
+#[derive(Debug, Default)]
+pub(crate) struct LookedUp {
+    /// The chunk if it is used there.
+    pub(crate) used: Option<UsedChunk>,
+    /// Whether its data has moved so lately that somebody may still read it there.
+    is_left: bool,
+    /// Where the keys are that were asked, if they are those of a user.
+    namespace: Option<Uuid>,
+}
+
 /// A chunk in a volume that its owner lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UsedChunk {
@@ -394,15 +425,12 @@ impl<C: Catalog, M, N: Nodes> Compactor<C, M, N> {
     /// they never will be. After an error, nobody knows: whatever can't be read or
     /// understood, or looked up, counts as used.
     pub(crate) fn used_chunks(&self, volume: VolumeKey) -> impl Stream<Item = Result<UsedChunk, Error>> {
-        self.all_chunks(volume).filter_map(async |found| found.map(|(_, used)| used).transpose())
+        self.all_chunks(volume).filter_map(async |found| found.map(|(_, found)| found.used).transpose())
     }
 
     /// Like [`Self::used_chunks`], but returns something for the others, too. The number is
     /// about how much of the volume a chunk takes.
-    pub(crate) fn all_chunks(
-        &self,
-        volume: VolumeKey,
-    ) -> impl Stream<Item = Result<(u64, Option<UsedChunk>), Error>> {
+    pub(crate) fn all_chunks(&self, volume: VolumeKey) -> impl Stream<Item = Result<(u64, LookedUp), Error>> {
         let paced = self.nodes.chunk_list(volume).then(move |listed| async move {
             if let Ok(ListedChunk { length, owner, .. }) = &listed {
                 // The node leaves out most of a large one
@@ -419,17 +447,29 @@ impl<C: Catalog, M, N: Nodes> Compactor<C, M, N> {
     }
 
     /// Finds out whether a chunk that is in a volume is used.
-    pub(crate) async fn look_up(
-        &self,
-        volume: VolumeKey,
-        listed: ListedChunk,
-    ) -> Result<Option<UsedChunk>, Error> {
+    pub(crate) async fn look_up(&self, volume: VolumeKey, listed: ListedChunk) -> Result<LookedUp, Error> {
         let owner = str::from_utf8(&listed.owner).ok().and_then(|owner| owner.parse::<ChunkOwner>().ok());
         let owner = owner.ok_or_else(|| Error::Unknown {
             volume,
             reason: format!("nobody knows whose the chunk at {} is", listed.offset),
         })?;
-        let found = self.again.call(async || self.catalog.chunk_find(&owner, listed.offset).await).await?;
-        Ok(found.map(|chunk| UsedChunk { listed, owner, chunk }))
+        let namespace = owner.as_value().map(|value| value.namespace);
+        let at = listed.offset;
+        let (found, is_left) = if namespace.is_some() {
+            let old_ms = self.old_ms.get();
+            match self.again.call(async || self.catalog.place_find(&owner, at, old_ms).await).await? {
+                Place::Used(chunk) => (Some(chunk), false),
+                Place::Left => (None, true),
+                Place::Unused => (None, false),
+                Place::Unclear => {
+                    let reason = format!("nobody can tell whether the chunk at {at} is needed");
+                    return Err(Error::Unknown { volume, reason });
+                }
+            }
+        } else {
+            (self.again.call(async || self.catalog.chunk_find(&owner, at).await).await?, false)
+        };
+        let used = found.map(|chunk| UsedChunk { listed, owner, chunk });
+        Ok(LookedUp { used, is_left, namespace })
     }
 }

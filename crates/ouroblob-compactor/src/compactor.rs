@@ -29,6 +29,7 @@ use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
+use ouroblob_types::Uuid;
 
 use crate::Error;
 use crate::Nodes;
@@ -86,6 +87,12 @@ pub struct Compactor<C, M, N> {
     pub(crate) mended: RefCell<Option<Mended>>,
     /// When it was last known of all damaged volumes whether the catalog lists them.
     pub(crate) listed: Cell<Option<Instant>>,
+    /// `min_age` before this round began, by the clock of the store. Records of pieces that were
+    /// written since are new.
+    pub(crate) old_ms: Cell<u64>,
+    /// The pieces that no key has any more, since when, and when they were looked at last.
+    pub(crate) pieces_unneeded: RefCell<HashMap<Uuid, Instant>>,
+    pub(crate) pieces_looked: Cell<Option<Instant>>,
     /// Which was the last turn of a volume to be checked.
     pub(crate) checked: RefCell<HashMap<VolumeKey, u64>>,
     /// The copies that are being replaced, as their nodes have just said that they are bad.
@@ -157,6 +164,9 @@ impl<C, M, N> Compactor<C, M, N> {
             shelves: Shelves::new(options.repair_after),
             mended: RefCell::default(),
             listed: Cell::default(),
+            old_ms: Cell::default(),
+            pieces_unneeded: RefCell::default(),
+            pieces_looked: Cell::default(),
             checked: RefCell::default(),
             bad: RefCell::default(),
             compared: Cell::default(),
@@ -190,6 +200,10 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
     pub async fn round(&self) -> Result<Numbers, ouroblob_meta::Error> {
         self.numbers.take();
         self.look_around().await?;
+        // Until it is known, all of them count as new
+        let min_age = u64::try_from(self.options.min_age.as_millis()).unwrap_or(u64::MAX);
+        let store_ms = self.cluster.store_time().await.unwrap_or_default();
+        self.old_ms.set(store_ms.saturating_sub(min_age));
         let work = async {
             self.survey_take().await?;
             // What has lost copies goes first, and again before each thing that takes a while
@@ -222,6 +236,7 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
             self.copies_spread().await;
             self.disks_level(wanted).await;
             self.check_all().await;
+            self.pieces_clean().await;
             compared
         };
         if let Err(error) = work.await {

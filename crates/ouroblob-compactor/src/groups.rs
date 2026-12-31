@@ -260,6 +260,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             };
             all.bytes += usage.bytes;
             all.all += usage.all;
+            if usage.chunks == 0 {
+                // It waits for those who may still read what has moved
+                continue;
+            }
             if matches!(state, State::Away) || self.is_saved(key) {
                 continue;
             }

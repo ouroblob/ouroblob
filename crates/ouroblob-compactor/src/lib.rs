@@ -16,6 +16,7 @@ mod repair;
 mod restore;
 mod spread;
 mod survey;
+mod values;
 mod view;
 mod walk;
 mod watched;
