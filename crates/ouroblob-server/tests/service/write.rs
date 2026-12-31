@@ -10,6 +10,7 @@ use grpc_compio::client::Channel;
 use ouroblob_proto::MAX_CHUNK;
 use ouroblob_proto::Offset;
 use ouroblob_proto::ReadRequest;
+use ouroblob_proto::WriteAck;
 use ouroblob_proto::WriteRequest;
 use ouroblob_proto::ouroblob_client::OuroblobClient;
 
@@ -107,4 +108,29 @@ async fn test_a_full_volume_is_closed_and_the_next_one_goes_on() {
     for volume in volumes {
         assert!(volume.closed && volume.len < 260 << 20, "{volume:?}");
     }
+}
+
+#[compio::test]
+async fn test_a_node_that_knows_no_announcements_refuses_them() {
+    let Some(node) = Node::start(1).await else { return };
+    let client = node.client().await;
+    // What it sees of one
+    let request = WriteRequest { crc32c: 1, ..WriteRequest::default() };
+    let (offsets, ended) = write(&client, vec![request]).await;
+    assert_eq!(offsets, []);
+    assert_eq!(ended.expect_err("it is no chunk").code(), Code::InvalidArgument);
+    node.stop().await;
+}
+
+#[compio::test]
+async fn test_a_chunk_that_was_announced_can_come() {
+    let Some(node) = Node::start(1).await else { return };
+    let client = node.client().await;
+    let announced = WriteRequest { announced: 1000, crc32c: 1, ..WriteRequest::default() };
+    let requests = stream::iter([announced, chunk(1, 1000)]);
+    let mut acks = client.write(requests).await.expect("starts it").into_inner();
+    assert_eq!(acks.message().await.expect("works"), Some(WriteAck { offset: None, go: true }));
+    let ack = acks.message().await.expect("works").expect("an ack");
+    assert_eq!(read(&client, ack.offset.expect("it is there"), &chunk(1, 1000)).await, chunk(1, 1000).data);
+    node.stop().await;
 }
