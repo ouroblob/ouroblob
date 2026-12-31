@@ -13,6 +13,7 @@ use futures_util::future::LocalBoxFuture;
 use futures_util::future::ready;
 use futures_util::stream;
 use futures_util::stream::LocalBoxStream;
+use ouroblob_catalog::after;
 use ouroblob_meta::HIDDEN;
 use ouroblob_meta::KeyChange;
 use ouroblob_meta::KeyOrder;
@@ -144,7 +145,7 @@ impl Scope {
     fn range(&self) -> (String, String) {
         let end = match (self.is_prefix, self.order) {
             (false, _) => format!("{}\0", self.key),
-            (true, KeyOrder::Natural) => format!("{}\u{10ffff}", self.key),
+            (true, KeyOrder::Natural) => after(&self.key),
             // Those with more / come after many others
             (true, KeyOrder::Hierarchical) => String::new(),
         };

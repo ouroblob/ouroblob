@@ -47,6 +47,7 @@ pub use group::Groups;
 pub use implementation::MemoryCatalog;
 #[cfg(not(compio_sim))]
 pub use implementation::OxiaCatalog;
+pub use key::after;
 pub use owner::ChunkOwner;
 pub use owner::ValueOwner;
 pub use piece::FoundPiece;
