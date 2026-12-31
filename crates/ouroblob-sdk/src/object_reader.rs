@@ -368,7 +368,12 @@ async fn chunk_read<C: Catalog, K: Cluster>(
         }
         let is_gone = missing == chunk.offsets.len();
         // If the catalog fails, the copies may still be where they were
-        let Ok(now) = source.chunks(&*catalog, Read::Fresh).await else { continue };
+        let Ok(now) = source.chunks(&*catalog, Read::Fresh).await else {
+            if has_archive_failed {
+                break;
+            }
+            continue;
+        };
         match now.and_then(|chunks| chunks.into_iter().nth(index)) {
             Some(now) if now != chunk => {
                 chunk = now;
@@ -379,7 +384,7 @@ async fn chunk_read<C: Catalog, K: Cluster>(
                 break;
             }
             // It was tried several times already
-            Some(_) if has_archive_failed => break,
+            _ if has_archive_failed => break,
             _ => {}
         }
         // Each time, as others of the group may be back. This is rare and large, so not every

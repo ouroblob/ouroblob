@@ -25,19 +25,23 @@ pub(crate) struct Archives {
 
 impl<C: Catalog, K: Cluster> Client<C, K> {
     /// Reads objects also from the archive that is in this bucket, where the names of all its
-    /// objects start with `prefix`. Each call adds one more, also to all clones.
+    /// objects start with `prefix`. Each call adds one more, also to all clones, or replaces the
+    /// one in the same place, as with a new key.
     ///
-    /// While an archive is away, whoever reads from it waits for all attempts that the options
-    /// allow.
+    /// While an archive is away, whoever reads from it waits as long as the options allow.
     ///
     /// # Errors
     ///
     /// When the options make no sense. Nobody has asked the server yet.
     pub async fn with_archive(self, options: BucketOptions, prefix: &str) -> Result<Self, Error> {
-        let (endpoint, bucket) = (options.endpoint.clone(), options.bucket.clone());
-        let place = ArchivePlace { endpoint, bucket, prefix: prefix.to_owned() };
+        let (name, prefix) = (options.bucket.clone(), prefix.to_owned());
         let bucket = Bucket::new(options).await?;
-        self.archives.buckets.borrow_mut().push((place, bucket));
+        let place = ArchivePlace { endpoint: bucket.endpoint().to_owned(), bucket: name, prefix };
+        let mut buckets = self.archives.buckets.borrow_mut();
+        buckets.retain(|(known, _)| *known != place);
+        buckets.push((place, bucket));
+        drop(buckets);
+        self.archives.used.take();
         Ok(self)
     }
 }

@@ -36,7 +36,7 @@ pub struct ArchiveRecord {
 /// Where the volumes of an archive are. The keys for it are never in the catalog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArchivePlace {
-    /// The address of the server, such as `https://s3.example.com`.
+    /// The address of the server, such as `https://s3.example.com`, as a `Bucket` writes it.
     pub endpoint: String,
     /// The bucket.
     pub bucket: String,
