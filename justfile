@@ -102,7 +102,7 @@ random seconds="60" seed="":
     seed="{{seed}}"
     export OUROBLOB_RANDOM_SECONDS={{seconds}} OUROBLOB_RANDOM_SEED="${seed:-$(od -An -N4 -tu4 /dev/urandom | tr -d " ")000000}"
     echo "random input from seed $OUROBLOB_RANDOM_SEED"
-    cargo test -p ouroblob-catalog -p ouroblob-meta -p ouroblob-s3 -p ouroblob-server -p ouroblob-shelf random::
+    cargo test -p ouroblob -p ouroblob-catalog -p ouroblob-meta -p ouroblob-s3 -p ouroblob-server -p ouroblob-shelf random::
 
 # Upgrade a cluster from an older version of the program, which is at this path, to this one,
 # while clients use it. Needs Docker.

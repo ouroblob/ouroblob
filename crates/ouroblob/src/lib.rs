@@ -90,3 +90,7 @@ pub use watch::Watch;
 #[cfg(doctest)]
 #[doc = include_str!("../../../skills/key-value/SKILL.md")]
 struct Guide;
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/random.rs"]
+mod random;

@@ -2419,6 +2419,7 @@ dependencies = [
  "ouroblob-meta",
  "ouroblob-proto",
  "ouroblob-shelf",
+ "ouroblob-test-random",
  "ouroblob-trust",
  "ouroblob-types",
  "rustix",

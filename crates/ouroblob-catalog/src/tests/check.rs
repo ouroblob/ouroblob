@@ -28,7 +28,7 @@ async fn test_what_a_newer_version_has_written_stays() {
     meta.record_put(RUNNING, new.to_vec(), None).await.expect("works").expect("it is new");
     catalog.check_save(&running).await.expect("works");
     let found = meta.record_get(RUNNING).await.expect("works").expect("it is there");
-    assert_eq!(&found.value[..], b"\x08\x0a\x9a\x06\x01x");
+    assert_eq!(&found.value[..], b"\x9a\x06\x01x\x08\x0a");
     // Nobody here can know what it means
     let newer = ouroblob_meta::with_format(new.to_vec(), ouroblob_meta::FORMAT + 1);
     meta.record_put(RUNNING, newer.clone(), Some(found.version)).await.expect("works").expect("the same");

@@ -902,7 +902,7 @@ fn is_in_time(first_ms: u64, stored_ms: u64) -> bool {
 }
 
 /// Returns the records of a bundle, unless it is none.
-fn records(bundle: &Bytes) -> Option<Vec<Bytes>> {
+pub(crate) fn records(bundle: &Bytes) -> Option<Vec<Bytes>> {
     let (head, rest) = bundle.split_first_chunk::<5>()?;
     let [FORMAT, count @ ..] = *head else { return None };
     let (table, _) = rest.split_at_checked(4 * u32::from_le_bytes(count) as usize)?;
