@@ -67,6 +67,22 @@ The commands that ask for a config work in any pod, such as [`status`](../metric
 kubectl exec statefulset/ouroblob-node -- ouroblob status /etc/ouroblob/node.toml
 ```
 
+**The pod `ouroblob-node-0` is node 1**, `ouroblob-node-1` is node 2, and so on: `ouroblob status` has the numbers of the nodes.
+
+## Take a node away
+
+Only the last one can go, as Kubernetes counts them. Groups of old data need six nodes, and copies three. With four nodes, that is `ouroblob-node-3`, or node 4:
+
+```sh
+kubectl exec statefulset/ouroblob-node -- ouroblob drain /etc/ouroblob/node.toml node 4
+kubectl exec statefulset/ouroblob-node -- ouroblob shelves /etc/ouroblob/node.toml    # until all of its shelves are `drained`: a day or longer
+helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob --version 0.2.0 -f my-values.yaml --set node.replicas=3
+kubectl exec statefulset/ouroblob-node -- ouroblob forget /etc/ouroblob/node.toml 4   # each of its shelves, by the number of the shelf
+kubectl delete pvc disk0-ouroblob-node-3                                              # each of its volumes
+```
+
+Set `node.replicas` in your values, too, or the next upgrade brings the node back.
+
 ## Certificates
 
 With [cert-manager](https://cert-manager.io) and an issuer of your own, here `ouroblob-ca`, for a release `ouroblob` in the namespace `default`:
