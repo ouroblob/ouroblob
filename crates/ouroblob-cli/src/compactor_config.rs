@@ -40,6 +40,9 @@ pub(crate) struct CompactorConfig {
     /// Whether old data stays as copies where a lost zone would destroy its group.
     #[serde(default = "zone_safe_groups")]
     zone_safe_groups: bool,
+    /// How much fuller than the emptiest disk one can be, from 0 to 1, until data moves.
+    #[serde(default = "max_difference")]
+    max_difference: f64,
     /// How many MiB it reads from each node in a second, and writes to it.
     #[serde(default = "max_rate")]
     max_rate: NonZeroU32,
@@ -88,6 +91,10 @@ fn zone_safe_groups() -> bool {
     CompactorOptions::default().zone_safe_groups
 }
 
+fn max_difference() -> f64 {
+    CompactorOptions::default().max_difference
+}
+
 fn max_rate() -> NonZeroU32 {
     NonZeroU32::new(100).expect("not zero")
 }
@@ -116,6 +123,10 @@ impl CompactorConfig {
             config.oxia.check()?;
             if !(0.0..=1.0).contains(&config.max_used) {
                 return Err("`max_used` is from 0 to 1");
+            }
+            // Disks are never exactly as full as others
+            if !(0.02..=1.0).contains(&config.max_difference) {
+                return Err("`max_difference` is from 0.02 to 1");
             }
             if config.min_age < 2 * MAX_WRITE_TIME {
                 return Err("`min_age` must be at least `24h`, as writing an object may take 12 hours");
@@ -174,6 +185,7 @@ impl CompactorConfig {
             delete_delay: self.delete_delay,
             max_used: self.max_used,
             zone_safe_groups: self.zone_safe_groups,
+            max_difference: self.max_difference,
             max_rate: u64::from(self.max_rate.get()) << 20,
             repair_rate: u64::from(self.repair_rate.get()) << 20,
             max_memory: u64::from(self.max_memory.get()) << 20,

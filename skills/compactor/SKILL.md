@@ -24,6 +24,7 @@ What is placed badly, since a zone was away or the nodes got their zones later, 
 # delete_delay = "1h"     # and unused for so long
 # max_used = 0.5          # volumes of which less is used are emptied
 # zone_safe_groups = true  # keep copies where a lost zone would destroy their group
+# max_difference = 0.1    # a disk can be 10 points fuller than the emptiest one until data moves
 # max_rate = 100          # how many MiB it reads from each node in a second, and writes to it
 # repair_rate = 400       # the same while it repairs what was lost
 # max_memory = 1024       # how many MiB of memory it takes for the data that it moves
@@ -47,6 +48,12 @@ It must reach both ports of the nodes, `listen` and `internal_listen`. Several c
 ## When the space comes back
 
 After about two days: data must be `min_age` old and unused for `delete_delay`, and a deleted volume stays in the folder `trash` of its disk for one more day.
+
+## New disks and nodes
+
+New data goes to disks and nodes in proportion to their free space, so new ones get more of it. If a disk is more than 10 points fuller than the emptiest one, `max_difference`, the compactor also moves old data from the fullest disks to the emptiest: after all repairs, at `max_rate`, and never back and forth. What counts is the part of a disk that objects use, as deleted space comes back only days later.
+
+Data moves once it is `min_age` old. A group is written anew as a whole, also if only one of its volumes goes to a new disk. So with one or two new nodes in a large cluster, each TB that they get can cost up to 8 TB of reads and 6 TB of writes. `max_difference = 1` turns it off.
 
 ## How fast a lost disk is repaired
 
