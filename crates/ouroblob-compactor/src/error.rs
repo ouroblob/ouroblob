@@ -77,6 +77,12 @@ pub enum Error {
     /// There is no node for one more copy.
     #[error("no other node has room")]
     NoRoom,
+    /// The archive can't be used.
+    #[error(transparent)]
+    Archive(#[from] ouroblob_archive::Error),
+    /// Somebody else has taken over the archive.
+    #[error("somebody else has taken over the archive")]
+    NotMine,
     /// It took too long to tell the catalog about new data, which may be deleted soon.
     #[error("it took too long to write new data")]
     TooSlow,
