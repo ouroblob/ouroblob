@@ -352,12 +352,17 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             None => return Err(ArchiveError::NotFound("mark of its owner".to_owned()).into()),
             // The server has done an older write late, or not all of it know the last one yet
             Some(found) if owned.record.marks.contains(&found) => {
+                // Another cluster can take it over right before that is done, and nobody would
+                // notice: it has all of its time again. Also from before the write, as the server
+                // can do it long after this has got no answer
+                let wait_again = || {
+                    if let Some(now) = work.owned.borrow_mut().as_mut() {
+                        now.since = Instant::now();
+                    }
+                };
+                wait_again();
                 owned.archive.mark_write(work.mark).await?;
-                // Another cluster can have taken it over right before that, and nobody would have
-                // noticed: it has all of its time again
-                if let Some(now) = work.owned.borrow_mut().as_mut() {
-                    now.since = Instant::now();
-                }
+                wait_again();
                 return Err(ArchiveError::Unavailable("it had an older owner again".to_owned()).into());
             }
             Some(_) => self.archive_leave(&owned.archive, &owned.record).await?,
