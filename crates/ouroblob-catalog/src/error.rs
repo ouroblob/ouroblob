@@ -80,7 +80,15 @@ pub enum Error {
     /// An older version of the program may still run, which would read the record wrongly.
     #[error("the cluster can't do this before its upgrade is finished")]
     NotUpgraded,
-    /// The text isn't the owner of a chunk.
+    /// The key of a value is too long, together with its partition and the ids of its pieces.
+    #[error(
+        "a key with its partition must be shorter: all that is stored with a chunk has at most {most} bytes"
+    )]
+    KeyTooLong {
+        /// The most bytes, with the ids that are stored as well.
+        most: usize,
+    },
+    /// The text isn't the owner of a chunk, or this can't be done with the chunks of such an owner.
     #[error("{0:?} is not the owner of a chunk")]
     InvalidOwner(String),
     /// The store of the catalog failed.

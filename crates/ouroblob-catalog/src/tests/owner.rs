@@ -22,6 +22,24 @@ fn test_an_object_tells_its_bucket_and_a_part_does_not() {
 }
 
 #[test]
+fn test_the_owner_of_a_value_tells_where_it_is() {
+    let (namespace, one) = (Uuid::from_u128(1), vec![Uuid::from_u128(2)]);
+    let two = vec![Uuid::from_u128(2), Uuid::from_u128(3)];
+    for (pieces, partition, key) in
+        [(&one, None, "a:b/c"), (&two, Some(""), ""), (&one, Some("5:\u{e9}"), ":x"), (&two, None, "-")]
+    {
+        let value = ValueOwner { namespace, pieces: pieces.clone(), partition, key };
+        let owner = ChunkOwner::value(&value).expect("it is short");
+        assert_eq!(owner.as_value(), Some(value));
+        assert_eq!(owner.bucket(), None);
+        assert_eq!(owner.to_string().parse::<ChunkOwner>().expect("an owner"), owner);
+    }
+    let long = "k".repeat(4096);
+    let value = ValueOwner { namespace, pieces: one, partition: None, key: &long };
+    assert!(matches!(ChunkOwner::value(&value), Err(Error::KeyTooLong { .. })));
+}
+
+#[test]
 fn test_other_text_is_no_owner() {
     let id = Uuid::from_u128(1);
     let (part, short, object) = (format!("part:{id}:0"), format!("part:{id}:1"), format!("object:{id}:a/b"));
@@ -33,6 +51,12 @@ fn test_other_text_is_no_owner() {
         "object:abc:",
         "object:abc:a/b",
         "object:A:b",
+        "value:abc",
+        &format!("value:{id}:{id}"),
+        &format!("value:{id}::-:a"),
+        &format!("value:{id}:{id},?:-:a"),
+        &format!("value:{id}:{id}:9:abc"),
+        &format!("value:{id}:{id}:1:\u{e9}"),
         &object,
         &part,
         &short,

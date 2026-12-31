@@ -53,6 +53,10 @@ impl<S: Meta + Records> RecordCatalog<S> {
         owner: &ChunkOwner,
         offset: Offset,
     ) -> Result<Option<Chunk>, Error> {
+        // Never that there is none: the chunk would be deleted
+        if owner.as_value().is_some() {
+            return Err(Error::InvalidOwner(owner.to_string()));
+        }
         let key = owner.as_str();
         let Some((upload, number)) = key::parse_part(key) else {
             let found = self.object_find(key).await?.map(|found| found.object.contents);
@@ -91,6 +95,9 @@ impl<S: Meta + Records> RecordCatalog<S> {
         format: Option<u32>,
         (started, limit): (Stopwatch, Duration),
     ) -> Result<bool, Error> {
+        if owner.as_value().is_some() {
+            return Err(Error::InvalidOwner(owner.to_string()));
+        }
         let key = owner.as_str();
         loop {
             let (moved, value, version) = if key::parse_part(key).is_some() {

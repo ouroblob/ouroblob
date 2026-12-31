@@ -45,6 +45,7 @@ pub use implementation::MemoryCatalog;
 #[cfg(not(compio_sim))]
 pub use implementation::OxiaCatalog;
 pub use owner::ChunkOwner;
+pub use owner::ValueOwner;
 pub use record::BucketChange;
 pub use record::BucketRecord;
 pub use record::Chunk;
