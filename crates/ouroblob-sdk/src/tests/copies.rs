@@ -5,6 +5,7 @@ use super::*;
 /// Returns a stream with a chunk that isn't confirmed, although its turn is over.
 fn overdue() -> StreamState {
     let stream = StreamState {
+        opened: Instant::now(),
         waiting: RefCell::default(),
         sent: Cell::new(1),
         announced: Cell::default(),

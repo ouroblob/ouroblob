@@ -53,6 +53,9 @@ const STUCK: Duration = Duration::from_secs(10);
 /// How often to look for that. Not as long as [`LATE`], which would always come first.
 const LOOK_FOR_STUCK: Duration = Duration::from_millis(500);
 
+/// For how long a stream gets new chunks. Nodes end connections after about an hour, and what is
+/// still going on there 10 minutes later.
+const STREAM_AGE: Duration = Duration::from_secs(5 * 60);
 /// How often to look at a chunk that has waited for so long, whether it still has its turn.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
@@ -120,6 +123,13 @@ impl<K: Cluster> Copies<K> {
                 // Lets go of those that have failed, or are far behind the others
                 streams.retain(|(_, stream)| {
                     let health = match &*stream.state.failure.borrow() {
+                        // It was only old
+                        Some(failure)
+                            if failure.code() == Code::Cancelled
+                                && stream.state.opened.elapsed() >= STREAM_AGE =>
+                        {
+                            return false;
+                        }
                         Some(failure) if failure.code() == Code::DeadlineExceeded => Health::Silent,
                         // It has much to do, and nothing is wrong with it
                         Some(failure) if failure.code() == Code::Aborted => return false,
@@ -134,7 +144,9 @@ impl<K: Cluster> Copies<K> {
                     self.nodes.note(stream.node, health);
                     false
                 });
-                let open = streams.iter().position(|(_, stream)| !used.contains(&stream.node));
+                let open = streams.iter().position(|(_, stream)| {
+                    !used.contains(&stream.node) && stream.state.opened.elapsed() < STREAM_AGE
+                });
                 let index = match open {
                     Some(index) => index,
                     None => {
@@ -293,6 +305,7 @@ struct NodeStream {
 
 #[derive(Debug)]
 struct StreamState {
+    opened: Instant,
     /// The chunks that are not confirmed.
     waiting: RefCell<VecDeque<Waiting>>,
     /// How many of them were sent.
@@ -415,6 +428,7 @@ impl NodeStream {
     /// Begins a stream. It is not known yet whether the node can be reached.
     fn open(node: NodeClient) -> Self {
         let state = Rc::new(StreamState {
+            opened: Instant::now(),
             waiting: RefCell::default(),
             sent: Cell::default(),
             announced: Cell::default(),
@@ -461,7 +475,8 @@ impl NodeStream {
                     }
                 }
             };
-            // Until the node has done nothing for too long although it should
+            // Until the node has done nothing for too long although it should, or it is too old and
+            // has nothing to do
             let slow = async {
                 loop {
                     let first = shared.waiting.borrow().front().map(|chunk| chunk.since);
@@ -469,6 +484,9 @@ impl NodeStream {
                     let waited = dropped.or(first).map_or(Duration::ZERO, |since| since.elapsed());
                     if waited >= ACK_TIMEOUT && (dropped.is_some() || !shared.goes_on(ACK_TIMEOUT)) {
                         return Status::deadline_exceeded("the node doesn't answer");
+                    }
+                    if dropped.or(first).is_none() && shared.opened.elapsed() >= STREAM_AGE {
+                        return Status::cancelled("the stream is old");
                     }
                     // Longer than that, it has to look from time to time
                     sleep(ACK_TIMEOUT.saturating_sub(waited).max(LOOK_EVERY)).await;
