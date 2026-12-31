@@ -453,7 +453,7 @@ pub trait Catalog: Archives + Checks + Groups + Pieces + Values {
     ) -> Result<Vec<(Uuid, u32, Vec<Chunk>)>, Error>;
 
     /// Returns the chunks of up to `limit` objects or parts, with their owners, from where the
-    /// last page says. These are all chunks that any record lists: those of
+    /// last page says. These are all chunks that any record lists: those of values,
     /// [`Self::part_chunks`], and those of objects that weren't uploaded in parts.
     ///
     /// # Errors
