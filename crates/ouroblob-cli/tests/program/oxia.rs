@@ -4,13 +4,17 @@ use std::fs::File;
 use std::net::TcpListener;
 use std::os::fd::OwnedFd;
 use std::path::Path;
+use std::time::Duration;
+use std::time::Instant;
 
 use ::oxia::OxiaClient;
 use ::oxia::OxiaError;
 use ouroblob_shelf::Directory;
 use ouroblob_shelf::FileSystem;
 use ouroblob_shelf::Shelf;
+use ouroblob_test_oxia::Secured;
 use ouroblob_test_oxia::address;
+use ouroblob_test_oxia::secured;
 use rustix::process::Signal;
 use rustix::pty::OpenptFlags;
 use rustix::pty::grantpt;
@@ -234,4 +238,53 @@ async fn test_a_closed_terminal_leaves_no_claim() {
     node.signal(Signal::HUP);
     assert_eq!(node.exit().code(), Some(0));
     assert_eq!(present(&client, keys).await, [false]);
+}
+
+#[test]
+fn test_programs_show_a_certificate_and_a_token_to_oxia() {
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let oxia = secured();
+    let file = |name: &str, content: &str| {
+        let path = temp.path().join(name);
+        std::fs::write(&path, content).expect("writes it");
+        format!("\"${{file:{}}}\"", path.display())
+    };
+    let token = file("token", Secured::TOKEN);
+    let config = |token: &str| {
+        format!(
+            "[oxia]\naddress = \"{}\"\nnamespace = \"default\"\n{token}\n\
+             [oxia.tls]\nca = {}\ncertificate = {}\nkey = {}\n",
+            oxia.address(),
+            file("ca.crt", &oxia.ca),
+            file("tls.crt", &oxia.certificate),
+            file("tls.key", &oxia.key)
+        )
+    };
+    let path = temp.path().join("oxia.toml");
+    let status = |config: &str| {
+        std::fs::write(&path, config).expect("writes it");
+        let output = program().arg("status").arg(&path).output().expect("runs");
+        let told = String::from_utf8([output.stdout, output.stderr].concat()).expect("text");
+        (output.status.success(), told)
+    };
+    // The server needs a moment until it takes requests
+    let end = Instant::now() + Duration::from_secs(60);
+    let with_token = config(&format!("token = {token}"));
+    loop {
+        let (is_done, told) = status(&with_token);
+        if is_done {
+            break;
+        }
+        assert!(Instant::now() < end, "{told}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let (is_done, told) = status(&config(""));
+    assert!(!is_done && !told.contains("panicked"), "{told}");
+
+    // A program that runs takes a new token from the file
+    let compactor = Node::start_compactor(&with_token);
+    compactor.wait_for("this is the compactor now");
+    file("token", Secured::WRONG_TOKEN);
+    compactor.signal(Signal::HUP);
+    compactor.wait_for("has the keys, secrets and certificates that the config has now");
 }
