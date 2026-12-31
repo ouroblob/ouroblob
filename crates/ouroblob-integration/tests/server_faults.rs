@@ -381,8 +381,8 @@ async fn write_while_old() {
         sleep(Duration::from_millis(1500)).await;
         chunk
     });
-    // The node ends each connection after 70 minutes, and closes the volume after 60
-    let chunks = chunks.take_while(move |_| ready(start.elapsed() < MINUTE * 65));
+    // A call that runs may take 10 minutes more once its connection is about an hour old
+    let chunks = chunks.take_while(move |_| ready(start.elapsed() < MINUTE * 63));
     let acks = client.write(chunks).await.expect("starts it").into_inner();
     let offsets: Vec<_> =
         acks.map(|ack| ack.expect("nothing fails").offset.expect("has one")).collect().await;
@@ -395,6 +395,38 @@ async fn write_while_old() {
     for offset in &offsets[last - 20..last + 20] {
         read(&client, *offset, &data).await.expect("the chunk is there");
     }
+}
+
+#[test]
+fn test_no_call_fails_as_its_connection_gets_old() {
+    run_for_hours("test_no_call_fails_as_its_connection_gets_old", call_while_old);
+}
+
+async fn call_while_old() {
+    let node = ServerProcess::spawn(MemoryStore::new(), 1);
+    let clients = join_all((0..4).map(|_| node.client())).await;
+    net::add_latency(Group::outside(), node.machine(), Duration::from_millis(below(50)));
+    let data = Bytes::from_static(b"a chunk");
+    // They aren't kept, as there are many
+    let chunk =
+        || WriteRequest { crc32c: crc32c::crc32c(&data), data: data.clone(), ..WriteRequest::default() };
+    let write = async |client: &Client| {
+        let mut acks = client.write(stream::iter([chunk()])).await.expect("nothing fails").into_inner();
+        assert!(acks.message().await.expect("nothing fails").is_some());
+        assert_eq!(acks.message().await.expect("nothing fails"), None);
+    };
+    join_all(clients.iter().map(write)).await;
+    // The node ends each of them after 54 to 66 minutes
+    sleep(MINUTE * 53).await;
+    let start = Instant::now();
+    let write_often = async |client: &Client| {
+        while start.elapsed() < MINUTE * 14 {
+            write(client).await;
+            sleep(Duration::from_millis(below(500))).await;
+        }
+    };
+    // More calls than one on each connection
+    join_all(clients.iter().chain(&clients).map(write_often)).await;
 }
 
 #[compio_sim::test]
