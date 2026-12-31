@@ -26,6 +26,7 @@ pub use key::KeyEvent;
 pub use key::KeyRequest;
 pub use key::Written;
 pub use key::check_keys;
+pub use key::check_keys_sent_twice;
 pub use watch::Heard;
 pub use watch::Last;
 pub use watch::Watched;

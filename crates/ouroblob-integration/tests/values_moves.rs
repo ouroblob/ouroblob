@@ -47,8 +47,11 @@ struct User {
     last: Cell<u64>,
 }
 
+/// Some of the second client have two chunks.
 fn content(value: u64) -> Content {
-    Content { seed: value, size: (value * 7919) % (200 << 10) }
+    let size =
+        if value / 100_000 == 2 && value.is_multiple_of(8) { 9 << 20 } else { (value * 7919) % (200 << 10) };
+    Content { seed: value, size }
 }
 
 impl User {
@@ -116,6 +119,9 @@ async fn moves(fails_nodes: bool) {
     let user = |index| {
         let keys = namespace.connect(&format!("user {index}"));
         let ouroblob = Ouroblob::new(scene.client.clone(), scene.store.connect(), keys, HOME);
+        // The first one's values have records of their own from the start, and those of the second one if
+        // they have two chunks
+        ouroblob.set_max_listed([0, 1, 16][index as usize - 1]);
         let (values, replaced, last) = Default::default();
         User { ouroblob, index, values, replaced, last }
     };

@@ -437,7 +437,10 @@ async fn run(faults: Faults) {
         let meta = scene.store.connect();
         let client = Client::new(MemoryCatalog::new(meta.clone()), meta.clone(), "a").with_trust(trust());
         let keys = namespace.connect(&format!("process {process}"));
-        Process { ouroblob: Ouroblob::new(client, meta, keys, Uuid::from_u128(1)), ephemeral, session }
+        let ouroblob = Ouroblob::new(client, meta, keys, Uuid::from_u128(1));
+        // The values of some have records of their own
+        ouroblob.set_max_listed(process % 2 * 16);
+        Process { ouroblob, ephemeral, session }
     };
     let clients = Clients {
         order,

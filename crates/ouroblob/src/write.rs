@@ -33,8 +33,6 @@ use crate::objects;
 use crate::ouroblob::Inner;
 use crate::value::Data;
 
-/// With more chunks, a piece has a record of its own from the start, so that of the key stays small.
-const MAX_LISTED: usize = 16;
 /// The most bytes in a record of a key: its attributes, its indexes, and where the data is. Oxia
 /// takes up to 4 MiB in one call.
 const MAX_RECORD: usize = 1 << 20;
@@ -98,7 +96,7 @@ impl Inner {
         let holders = owner.as_value().iter().map(Into::into).collect();
         let record = PieceRecord { extents: extents.clone(), holders };
         let (mut piece, mut stored) = (Piece { id, size, extents }, None);
-        if piece.extents.len() > MAX_LISTED {
+        if piece.extents.len() > self.max_listed.get() {
             if !self.client.catalog.piece_put(id, &record, None, started, MAX_WRITE_TIME).await? {
                 return Err(Error::Unavailable("another piece has the same id".to_owned()));
             }

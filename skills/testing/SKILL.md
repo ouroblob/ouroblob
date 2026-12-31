@@ -14,6 +14,7 @@ You need [Rust](https://rustup.rs), [`just`](https://github.com/casey/just), and
 | `just aws-test` | Everything that the AWS command line does in the tests |
 | `just consistency 600` | Clients of three gateways for 600 seconds, while nodes and gateways are killed and the network fails. All that they are told must be true |
 | `just values-consistency 600` | The same for programs that use the crate: processes with keys, values and a journal, while nodes, programs and Oxia are killed |
+| `just leaders-consistency 600` | The same with three servers of Oxia, whose leaders are killed or stopped. It says how often the client of Oxia has sent a change twice |
 | `just random 60` | Random input for all parsers, 60 seconds for each test |
 | `just s3-tests` | The [S3 tests of Ceph](https://github.com/ceph/s3-tests), with three nodes. [expected.txt](../../tests/s3/expected.txt) says which don't pass, and why |
 | `just upgrade-test OLD` | Replaces an older program, whose path is `OLD`, by this one, part by part and under load. Nothing may be lost, and all answers must be right |
@@ -22,7 +23,7 @@ You need [Rust](https://rustup.rs), [`just`](https://github.com/casey/just), and
 
 ## Simulated tests
 
-`just sim-test` runs nodes, disks and the network in one process, with faults from a seed. A test that fails prints its seed. This runs it again, with exactly the same faults:
+`just sim-test` runs nodes, disks and the network in one process, with faults from a seed. The first seed is a new one each time, and it is printed at the start. `COMPIO_SIM_FIRST_SEED=0` begins at 0. A test that fails prints its seed. This runs it again, with exactly the same faults:
 
 ```sh
 RUSTFLAGS="--cfg compio_sim" COMPIO_SIM_SEED=7 cargo test -p ouroblob-integration --profile sim name_of_the_test

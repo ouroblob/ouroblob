@@ -26,6 +26,7 @@ doc:
 
 # Run the simulated tests over many seeds, each twice to check that it replays. Two of them take
 # most of the time and check time limits, so they get a quarter of the seeds, if no test is named.
+# The first seed is a new one each time, unless COMPIO_SIM_FIRST_SEED says which.
 [positional-arguments]
 sim-test seeds="32" *args: seeds-check
     #!/bin/sh
@@ -33,6 +34,10 @@ sim-test seeds="32" *args: seeds-check
     seeds=$1
     shift
     export RUSTFLAGS="--cfg compio_sim" CARGO_TARGET_DIR=target/sim COMPIO_SIM_CHECK_DETERMINISM=1
+    # Behind those of CI, of the nights and of the long runs in a cluster
+    new=$((1000000000 + $(od -An -N4 -tu4 /dev/urandom)))
+    export COMPIO_SIM_FIRST_SEED="${COMPIO_SIM_FIRST_SEED:-$new}"
+    echo "$seeds seeds from $COMPIO_SIM_FIRST_SEED"
     slow="test_a_slow_compactor_makes_groups test_a_read_ends_when_nodes_do_not_answer"
     sim() {
         COMPIO_SIM_SEEDS=$1
@@ -83,10 +88,21 @@ consistency seconds="600":
 values-consistency seconds="600":
     OUROBLOB_CONSISTENCY_SECONDS={{seconds}} cargo test -p ouroblob-cli --test consistency -- --ignored --nocapture test_all_programs_can_be_right
 
-# Give random input to all that parses what others have written, each test for so many seconds.
-random seconds="60" seed="0":
-    OUROBLOB_RANDOM_SECONDS={{seconds}} OUROBLOB_RANDOM_SEED={{seed}} \
-        cargo test -p ouroblob-catalog -p ouroblob-meta -p ouroblob-s3 -p ouroblob-server -p ouroblob-shelf random::
+# The same with three servers of Oxia, whose leaders are killed or stopped, so that another one takes
+# their place. It says how often Oxia's client has sent a write twice.
+leaders-consistency seconds="600":
+    OUROBLOB_CONSISTENCY_SECONDS=60 cargo test -p ouroblob-meta --test keys_leaders -- --ignored --nocapture --test-threads 1
+    OUROBLOB_CONSISTENCY_SECONDS={{seconds}} cargo test -p ouroblob-cli --test consistency -- --ignored --nocapture test_programs_are_right_while_leaders_change
+
+# Give random input to all that parses what others have written, each test for so many seconds. It
+# begins with another seed each time, unless one is given.
+random seconds="60" seed="":
+    #!/bin/sh
+    set -eu
+    seed="{{seed}}"
+    export OUROBLOB_RANDOM_SECONDS={{seconds}} OUROBLOB_RANDOM_SEED="${seed:-$(od -An -N4 -tu4 /dev/urandom | tr -d " ")000000}"
+    echo "random input from seed $OUROBLOB_RANDOM_SEED"
+    cargo test -p ouroblob-catalog -p ouroblob-meta -p ouroblob-s3 -p ouroblob-server -p ouroblob-shelf random::
 
 # Upgrade a cluster from an older version of the program, which is at this path, to this one,
 # while clients use it. Needs Docker.
