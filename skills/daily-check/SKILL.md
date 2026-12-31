@@ -18,7 +18,7 @@ SHELF    BEGUN          COMPARED     SKIPPED   DAMAGED     WRONG   MISSING  REPL
 3        never
 ```
 
-It ends with an error if copies are bad and not replaced, so a script can watch it.
+It ends with an error if copies are bad and not replaced, so a script can watch it. `ouroblob status` has the sum of it, and so have the [metrics](../metrics/SKILL.md) `ouroblob_check_bad_copies` and `ouroblob_check_age_seconds`.
 
 | Column | Copies that |
 |---|---|
@@ -31,8 +31,8 @@ It ends with an error if copies are bad and not replaced, so a script can watch 
 
 ## What it does and what it doesn't
 
-- **It reads only the headers of the chunks**, with the checksum of their data, not the data itself. Damage in the data is found by the full read every 30 days (`check_interval` of the compactor), and whenever a user reads it.
-- **It is slow on purpose:** it takes at most a quarter of the time of a disk. A hard disk with many small objects needs more than a day. Then the next check begins when this one ends.
+- **It reads only the headers of the chunks**, with the checksum of their data, not the data itself. It reads them from the disk, also if the system has them in memory. Damage in the data is found by the full read every 30 days (`check_interval` of the compactor), and whenever a user reads it.
+- **It is slow on purpose:** it takes at most a quarter of the time of a disk. A hard disk does about 25 chunks in a second then, or 2 million in a day, so one with many small objects needs several days. BEGUN shows how old the result is. Then the next check begins when this one ends.
 - **It never believes a node once.** Before anything changes, the record is read again and the node is asked again. A new copy is made from one whose data has the right checksum, and only then the record changes. If all copies are bad, nothing changes.
 - **If the compactor stops,** the next one goes on where it was.
 

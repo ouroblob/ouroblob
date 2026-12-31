@@ -42,17 +42,38 @@ const PAUSE: Duration = Duration::from_secs(1);
 /// than a tenth of all.
 const MANY: u64 = 100;
 
+/// What the metrics say about the daily check.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Compared {
+    /// When the oldest of the last checks of all shelves began, in milliseconds since 1970.
+    /// Nothing if a shelf had none yet.
+    pub(crate) began_ms: Option<u64>,
+    /// How many copies were bad and are still so.
+    pub(crate) bad_copies: u64,
+}
+
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Tells the nodes which copies the catalog lists on their shelves, and replaces those that
     /// aren't there or are something else. Stops after a while, for the other work, and goes on
     /// in the next round, or in another process.
     pub(crate) async fn compare_all(&self) -> Result<(), Error> {
         let running = self.again.call(async || self.catalog.check_running().await).await?;
+        let done = self.again.call(async || self.catalog.check_list().await).await?;
+        // For the metrics: the oldest result, and what is still bad by the last ones or this one
+        let note = |done: &BTreeMap<ShelfId, ShelfCheck>, running: &BTreeMap<ShelfId, ShelfCheck>| {
+            let view = self.view();
+            let began = view.shelves.keys().map(|shelf| done.get(shelf).map(|check| check.began_ms));
+            let left = |checks: &BTreeMap<_, ShelfCheck>| checks.values().map(ShelfCheck::left).sum::<u64>();
+            self.compared.set(Some(Compared {
+                began_ms: began.min().flatten(),
+                bad_copies: left(done).max(left(running)),
+            }));
+        };
         let mut check = match running {
             Some(running) => running,
             None => {
-                let last = self.again.call(async || self.catalog.check_list().await).await?;
-                let last = last.values().map(|check| check.began_ms).max();
+                note(&done, &BTreeMap::new());
+                let last = done.values().map(|check| check.began_ms).max();
                 let age = last.map(|last| Duration::from_millis(now_ms().saturating_sub(last)));
                 if age.is_some_and(|age| age < self.options.compare_interval) {
                     return Ok(());
@@ -60,6 +81,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 RunningCheck { began_ms: now_ms(), ..RunningCheck::default() }
             }
         };
+        note(&done, &check.shelves);
         let started = Instant::now();
         let mut is_done = false;
         loop {
@@ -165,6 +187,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     tracing::error!(%shelf, compared, missing, "a shelf has lost much of its data: look at its disk");
                 }
             }
+            note(&done, &check.shelves);
             // Only now: whoever goes on from here doesn't look at these again
             if is_done {
                 break;
@@ -178,8 +201,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             check.shelves.entry(*shelf).or_default();
         }
         self.again.call(async || self.catalog.check_end(&check, now_ms()).await).await?;
+        let done = self.again.call(async || self.catalog.check_list().await).await?;
+        note(&done, &BTreeMap::new());
         let sum = |count: fn(&ShelfCheck) -> u64| check.shelves.values().map(count).sum::<u64>();
-        let bad = sum(|found| found.damaged + found.other + found.missing);
+        let bad = sum(ShelfCheck::bad);
         let (compared, skipped, mended) =
             (sum(|found| found.compared), sum(|found| found.skipped), sum(|found| found.mended));
         tracing::info!(compared, skipped, bad, mended, "compared all copies with the catalog");

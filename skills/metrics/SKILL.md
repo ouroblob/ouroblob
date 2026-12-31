@@ -7,7 +7,7 @@ description: Watch a cluster with ouroblob status, Prometheus metrics and health
 
 ## At a glance
 
-`ouroblob status <config file>` shows the nodes, their disks, how much space is left, and whether data has fewer copies than it should. It takes the config of any node, gateway or compactor. With `--json` it is for programs.
+`ouroblob status <config file>` shows the nodes, their disks, how much space is left, whether data has fewer copies than it should, and what the last daily check has found. It takes the config of any node, gateway or compactor. With `--json` it is for programs.
 
 ## Metrics
 
@@ -38,6 +38,8 @@ There is no password: keep the port inside your network.
 | `ouroblob_sync_failed_total` | Goes up: chunks may be lost that were confirmed |
 | `ouroblob_claims_age_seconds` | More than 60: the node can't reach Oxia |
 | `ouroblob_chunks_short`, `ouroblob_chunks_not_repaired` | More than 0 for hours: data has too few copies, or can't be read |
+| `ouroblob_check_bad_copies` | More than 0: the [daily check](../daily-check/SKILL.md) has found copies that it can't replace |
+| `ouroblob_check_age_seconds` | More than some days: the daily check doesn't get to its end. With many small objects on hard disks, that is normal |
 | `ouroblob_compactor_at_work` | The sum over all compactors isn't 1: nobody repairs or frees space |
 | `ouroblob_copies_checked_age_seconds` | More than some hours: repairs take long |
 | `ouroblob_gateway_requests_total{result="failed"}` | Goes up: clients get errors that aren't their fault |

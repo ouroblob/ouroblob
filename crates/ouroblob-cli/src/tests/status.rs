@@ -3,13 +3,13 @@ use std::net::TcpListener;
 use ouroblob_catalog::GroupRecord;
 use ouroblob_catalog::GroupVolume;
 use ouroblob_catalog::MemoryCatalog;
+use ouroblob_catalog::RunningCheck;
 use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MemoryStore;
 use ouroblob_meta::NewShelf;
 use ouroblob_meta::NodeRecord;
 use ouroblob_meta::ShelfStats;
 use ouroblob_types::Disk;
-use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
 
@@ -66,6 +66,10 @@ async fn test_a_cluster_that_is_fine_has_no_problems() {
     let _second = node(&store, 2, "b", "").await;
     let stats = CompactorStats { checked_ms: NOW - 60_000, ..CompactorStats::default() };
     first.compactor_report(stats).await.expect("works");
+    let found = ShelfCheck { compared: 9, missing: 2, mended: 2, ..ShelfCheck::default() };
+    let shelves = [1, 2, 7].map(|shelf| (ShelfId::new(shelf), found)).into();
+    let check = RunningCheck { began_ms: NOW - 3_600_000, next: None, shelves };
+    MemoryCatalog::new(first.clone()).check_end(&check, NOW).await.expect("works");
 
     let status = look_at(&store).await;
     assert_eq!(status.problems, [""; 0]);
@@ -82,6 +86,8 @@ async fn test_a_cluster_that_is_fine_has_no_problems() {
         "2      2     b     ssd   online  4.0 GiB  10.0 GiB  7        vda2".to_owned(),
         String::new(),
         "Copies of chunks: all had enough, 1m ago".to_owned(),
+        // Shelf 7 is gone for good
+        "Daily check: 4 bad copies, of which 4 are replaced, begun 1h 0m ago".to_owned(),
         "No problems found".to_owned(),
     ];
     assert_eq!(text.lines().collect::<Vec<_>>(), expected);
@@ -91,6 +97,7 @@ async fn test_a_cluster_that_is_fine_has_no_problems() {
     assert_eq!(json["nodes"][0]["answers"], true);
     assert_eq!(json["nodes"][1]["answers"], serde_json::Value::Null);
     assert_eq!(json["free_bytes"], 8 * GIB);
+    assert_eq!((&json["check"]["compared"], &json["check"]["bad"]), (&18.into(), &4.into()));
 }
 
 #[compio::test]
@@ -120,6 +127,10 @@ async fn test_what_is_wrong_is_a_problem() {
         records_unread: 1,
     };
     first.compactor_report(stats).await.expect("works");
+    let found = ShelfCheck { damaged: 1, other: 2, missing: 3, mended: 2, ..ShelfCheck::default() };
+    let shelves = [(ShelfId::new(3), found)].into();
+    let check = RunningCheck { began_ms: NOW - 31 * 86_400_000, next: None, shelves };
+    catalog.check_end(&check, NOW).await.expect("works");
 
     let status = look_at(&store).await;
     let states: Vec<_> = status.shelves.iter().map(|shelf| shelf.state).collect();
@@ -137,11 +148,13 @@ async fn test_what_is_wrong_is_a_problem() {
         "3 chunks have too few copies",
         "2 chunks could not be repaired",
         "1 records can't be read",
+        "4 copies are bad and could not be replaced",
+        "the last daily check of a shelf began 31d 0h ago",
     ] {
         let is_there = status.problems.iter().any(|problem| problem.contains(expected));
         assert!(is_there, "{expected} is not in {:#?}", status.problems);
     }
-    assert_eq!(status.problems.len(), 9, "{:#?}", status.problems);
+    assert_eq!(status.problems.len(), 11, "{:#?}", status.problems);
     assert!(status.text(NOW).contains("Copies of chunks: 5 had too few, 7h 0m ago\n"));
 
     // Another one that is away is too much
