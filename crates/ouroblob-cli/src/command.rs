@@ -16,6 +16,7 @@ use crate::config::Config;
 use crate::error::Error;
 use crate::files;
 use crate::forget_namespace;
+use crate::forget_namespace::Forget;
 use crate::gateway;
 use crate::gateway_config::GatewayConfig;
 use crate::logs;
@@ -51,9 +52,13 @@ Usage:
                                       known again, and nothing else happens. Read
                                       skills/backup first
   ouroblob forget-namespace <config file> <namespace> --delete-data [--delete-keys]
-                                      Give up a namespace of Oxia with keys of users. All
-                                      data of its values is deleted. With --delete-keys
-                                      also if it still has keys, and these as well
+                                      Give up a namespace of Oxia with keys of users. It
+                                      is closed first, which takes a minute. A day later,
+                                      run it again: then all data of its values is deleted.
+                                      With --delete-keys also if it still has keys, and
+                                      these as well
+  ouroblob forget-namespace <config file> <namespace> --take-back
+                                      Open it again, as long as nothing is deleted
   ouroblob --help                     Print this help
   ouroblob --version                  Print the version
 
@@ -79,7 +84,7 @@ pub(crate) enum Command {
     Status { config: PathBuf, is_json: bool },
     FinishUpgrade { config: PathBuf },
     AcceptLoss { config: PathBuf, namespace: Option<String> },
-    ForgetNamespace { config: PathBuf, namespace: String, deletes_data: bool, deletes_keys: bool },
+    ForgetNamespace { config: PathBuf, namespace: String, forget: Forget },
     Check { config: PathBuf },
 }
 
@@ -101,13 +106,20 @@ impl Command {
                 Ok(Self::AcceptLoss { config: config.into(), namespace })
             }
             [forget, config, namespace, flags @ ..] if forget == "forget-namespace" => {
+                let namespace = namespace.to_str().ok_or(Error::Arguments)?.to_owned();
+                if let [flag] = flags
+                    && flag == "--take-back"
+                {
+                    let forget = Forget::TakeBack;
+                    return Ok(Self::ForgetNamespace { config: config.into(), namespace, forget });
+                }
                 let has = |flag: &str| flags.iter().any(|found| found == flag);
                 let (deletes_data, deletes_keys) = (has("--delete-data"), has("--delete-keys"));
                 if flags.len() != usize::from(deletes_data) + usize::from(deletes_keys) {
                     return Err(Error::Arguments);
                 }
-                let namespace = namespace.to_str().ok_or(Error::Arguments)?.to_owned();
-                Ok(Self::ForgetNamespace { config: config.into(), namespace, deletes_data, deletes_keys })
+                let forget = Forget::GiveUp { deletes_data, deletes_keys };
+                Ok(Self::ForgetNamespace { config: config.into(), namespace, forget })
             }
             [status, config] if status == "status" => {
                 Ok(Self::Status { config: config.into(), is_json: false })
@@ -181,10 +193,9 @@ impl Command {
                 logs::init()?;
                 print(&accept_loss::run(&runtime()?, &config, namespace.as_deref())?)
             }
-            Self::ForgetNamespace { config, namespace, deletes_data, deletes_keys } => {
+            Self::ForgetNamespace { config, namespace, forget } => {
                 logs::init()?;
-                let may = (deletes_data, deletes_keys);
-                print(&forget_namespace::run(&runtime()?, &config, &namespace, may)?)
+                print(&forget_namespace::run(&runtime()?, &config, &namespace, forget)?)
             }
             Self::Check { config } => {
                 logs::init()?;

@@ -22,9 +22,11 @@ use ouroblob_catalog::Values;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Meta;
 use ouroblob_meta::OxiaMeta;
+use ouroblob_meta::Records;
 use ouroblob_meta::ShelfState;
 use ouroblob_meta::ShelfStatus;
 use ouroblob_meta::Zones;
+use ouroblob_meta::namespaces_closed;
 use ouroblob_meta::now_ms;
 use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
@@ -155,7 +157,7 @@ pub(crate) fn run(runtime: &Runtime, config: &Path, is_json: bool) -> Result<Str
 }
 
 async fn look(
-    meta: &(impl Meta + Cluster),
+    meta: &(impl Meta + Cluster + Records),
     catalog: &(impl Groups + Checks + Archives + Guards + Values),
     now_ms: u64,
 ) -> Result<Status, Error> {
@@ -213,6 +215,24 @@ async fn look(
             "nobody can tell whether keys of users are lost, so no data of values is deleted: {}",
             unread.join("; ")
         ));
+    }
+    for closed in namespaces_closed(meta).await.map_err(failed)? {
+        let name = closed.name;
+        problems.push(match closed.closed_ms {
+            _ if closed.is_deleting => format!(
+                "the keys of the namespace {name} are being deleted: run `ouroblob forget-namespace` again if \
+                 nobody does"
+            ),
+            Some(closed_ms) => format!(
+                "the namespace {name} was given up {} ago, and nobody can use it. Nothing of it is deleted: after \
+                 a day, `ouroblob forget-namespace` does that, and until then --take-back opens it again",
+                ago(Duration::from_millis(now_ms.saturating_sub(closed_ms)))
+            ),
+            None => format!(
+                "somebody has begun to give up the namespace {name}, and no program can begin to use it: run \
+                 `ouroblob forget-namespace` again, or with --take-back"
+            ),
+        });
     }
 
     let nodes = join_all(nodes.into_iter().map(async |node| {
