@@ -79,7 +79,9 @@ impl Inner {
         let started = chunks.started();
         let Written { size, chunks, late } = chunks.finish().await?;
         let extents: Vec<_> = chunks.into_iter().map(Into::into).collect();
-        let record = PieceRecord { extents: extents.clone(), holders: Vec::new() };
+        // Once no chunk names the key any more, its record is the only thing that does
+        let holders = owner.as_value().iter().map(Into::into).collect();
+        let record = PieceRecord { extents: extents.clone(), holders };
         let (mut piece, mut stored) = (Piece { id, size, extents }, None);
         if piece.extents.len() > MAX_LISTED {
             if !self.client.catalog.piece_put(id, &record, None, started, MAX_WRITE_TIME).await? {
