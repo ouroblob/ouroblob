@@ -17,6 +17,7 @@ mod keys_oxia;
 mod memory;
 mod meta;
 mod meta_cache;
+mod namespaces;
 #[cfg(not(compio_sim))]
 mod oxia;
 mod record;
@@ -61,6 +62,7 @@ pub use memory::WriteFault;
 pub use meta::Claim;
 pub use meta::Meta;
 pub use meta_cache::MetaCache;
+pub use namespaces::Namespaces;
 #[cfg(not(compio_sim))]
 pub use oxia::OxiaMeta;
 #[cfg(not(compio_sim))]
