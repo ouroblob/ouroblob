@@ -83,6 +83,9 @@ pub struct Holder {
     pub partition: Option<String>,
     /// The key.
     pub key: String,
+    /// Whether it is still without the numbers that it got, as in
+    /// [`ValueOwner`](crate::ValueOwner::is_numbered).
+    pub is_numbered: bool,
 }
 
 impl PieceRecord {
@@ -93,6 +96,7 @@ impl PieceRecord {
             namespace: holder.namespace.as_bytes().to_vec(),
             partition: holder.partition.clone(),
             key: holder.key.clone(),
+            is_numbered: holder.is_numbered,
         };
         let piece = StoredPieceRecord {
             extents: from_extents(&self.extents),
@@ -109,8 +113,8 @@ impl PieceRecord {
     pub fn decode(key: &str, stored: &[u8]) -> Result<Self, Error> {
         let StoredPieceRecord { extents, holders } = read_record(key, stored)?;
         let holder = |holder: StoredHolder| {
-            let StoredHolder { namespace, partition, key: name } = holder;
-            Ok(Holder { namespace: id(key, &namespace)?, partition, key: name })
+            let StoredHolder { namespace, partition, key: name, is_numbered } = holder;
+            Ok(Holder { namespace: id(key, &namespace)?, partition, key: name, is_numbered })
         };
         let holders = holders.into_iter().map(holder).collect::<Result<_, Error>>()?;
         Ok(Self { extents: to_extents(key, extents)?, holders })
@@ -176,6 +180,10 @@ impl ValueRecord {
         let StoredValue { attributes, pieces, indexes } = read_record(key, stored)?;
         let piece = |piece: StoredPiece| {
             let (id, extents) = (id(key, &piece.id)?, to_extents(key, piece.extents)?);
+            let found = extents.iter().try_fold(0_u64, |sum, extent| sum.checked_add(extent.size));
+            if !extents.is_empty() && found != Some(piece.size) {
+                return Err(invalid(key, "it has a piece whose size isn't that of its data"));
+            }
             Ok(Piece { id, size: piece.size, extents })
         };
         let pieces = pieces.into_iter().map(piece).collect::<Result<_, Error>>()?;
@@ -242,6 +250,8 @@ struct StoredHolder {
     partition: Option<String>,
     #[prost(string, tag = "3")]
     key: String,
+    #[prost(bool, tag = "4")]
+    is_numbered: bool,
 }
 
 #[derive(Clone, PartialEq, Message)]

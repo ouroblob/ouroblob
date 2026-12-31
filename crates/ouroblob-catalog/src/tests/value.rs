@@ -33,8 +33,11 @@ fn test_values_are_read_as_they_were_written() {
 
 #[test]
 fn test_records_of_pieces_are_read_as_they_were_written() {
-    let holder = |partition| Holder { namespace: Uuid::from_u128(3), partition, key: "key".to_owned() };
-    let holders = vec![holder(None), holder(Some(String::new()))];
+    let holder = |partition, is_numbered| {
+        let (namespace, key) = (Uuid::from_u128(3), "key".to_owned());
+        Holder { namespace, partition, key, is_numbered }
+    };
+    let holders = vec![holder(None, false), holder(Some(String::new()), true)];
     for piece in [PieceRecord::default(), PieceRecord { extents: extents(), holders }] {
         assert_eq!(PieceRecord::decode("piece", &piece.encode(&[])).expect("it is one"), piece);
     }
@@ -46,6 +49,13 @@ fn test_a_place_outside_of_its_chunk_is_an_error() {
     extents[1].size = 5;
     let piece = PieceRecord { extents, holders: Vec::new() };
     assert!(PieceRecord::decode("piece", &piece.encode(&[])).is_err());
+}
+
+#[test]
+fn test_a_piece_with_another_size_than_its_data_is_an_error() {
+    let mut value = value();
+    value.pieces[0].size += 1;
+    assert!(ValueRecord::decode("key", &value.encode(&[])).is_err());
 }
 
 #[test]

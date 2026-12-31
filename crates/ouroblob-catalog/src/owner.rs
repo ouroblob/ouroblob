@@ -71,6 +71,9 @@ const NUMBERED: &str = "numbered:";
 const MAX_OWNER: usize = 4096;
 
 /// Where to look for the record that lists a chunk of a value.
+///
+/// All that comes after the last field is taken as a part of the key, so nothing can ever be added
+/// there: whoever needs more takes another start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValueOwner<'a> {
     /// The id of the namespace of the key. Another one that gets the same name has another id.
