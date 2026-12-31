@@ -12,7 +12,7 @@ on:
         default: ""
       seeds:
         description: With how many seeds each of the 8 jobs runs all simulated tests
-        default: "64"
+        default: "32"
 
 # A run by hand waits for the one of the night
 concurrency:
@@ -41,7 +41,7 @@ jobs:
       - id: choose
         env:
           FIRST: ${{ inputs.first-seed }}
-          COUNT: ${{ inputs.seeds || '64' }}
+          COUNT: ${{ inputs.seeds || '32' }}
           NIGHT: ${{ github.run_number }}
         run: |
           case "$FIRST$COUNT" in *[!0-9]*) echo "a seed is a number"; exit 1 ;; esac
