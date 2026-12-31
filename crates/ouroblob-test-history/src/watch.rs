@@ -98,9 +98,9 @@ pub fn check_watch(
     }
     for (key, last) in keys.iter().filter(|(key, _)| is_watched(key)) {
         let is_lost = missed.is_some_and(|missed| last.changed < missed);
-        // Without what was there, it only knows what has changed since
-        let is_known = watched.with_current || watched.since < last.changed;
         let believed = believed.get(key.as_str()).copied();
+        // Without what was there, it only knows what has changed since
+        let is_known = watched.with_current || watched.since < last.changed || believed.is_some();
         let is_right = match believed {
             Some(believed) => believed == last.version,
             // That there is none needs no telling if it never heard of one
