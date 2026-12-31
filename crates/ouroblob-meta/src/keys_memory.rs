@@ -77,7 +77,17 @@ struct State {
     fault: Option<(usize, KeyFault)>,
     /// Writes that are still on their way, and when they come.
     late: Vec<(Instant, LateWrite)>,
-    listeners: Vec<mpsc::UnboundedSender<KeyChange>>,
+    /// The shard whose changes are told late, and those that wait.
+    slow_shard: Option<u64>,
+    waiting: Vec<KeyChange>,
+    listeners: Vec<Listener>,
+}
+
+#[derive(Debug)]
+struct Listener {
+    sender: mpsc::UnboundedSender<KeyChange>,
+    /// How many of those that waited then are from before it listened.
+    skips: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -127,6 +137,9 @@ pub struct MemoryKeys {
 }
 
 impl MemoryNamespace {
+    /// How many shards it has.
+    pub const SHARDS: u64 = SHARDS;
+
     /// Makes one without keys.
     pub fn new(order: KeyOrder) -> Self {
         Self { order, state: Arc::default() }
@@ -165,8 +178,22 @@ impl MemoryNamespace {
     pub fn set_losing_changes(&self, is_losing: bool) {
         let mut state = self.lock();
         if std::mem::replace(&mut state.is_losing_changes, is_losing) && !is_losing {
-            state.tell(&KeyChange::Missed);
+            let missed = |listener: &Listener| listener.sender.unbounded_send(KeyChange::Missed).is_ok();
+            state.listeners.retain(missed);
         }
+    }
+
+    /// Tells the changes of this shard only once another one is slow, or none. As with Oxia, those
+    /// of several shards have no order: a range that was deleted is told by each, and one can still
+    /// tell it after another one has told of what was written since.
+    pub fn set_slow_shard(&self, shard: Option<u64>) {
+        let mut state = self.lock();
+        state.slow_shard = shard;
+        let waiting = std::mem::take(&mut state.waiting);
+        state.listeners.retain_mut(|Listener { sender, skips }| {
+            let mut new = waiting.iter().skip(std::mem::take(skips));
+            new.all(|change| sender.unbounded_send(change.clone()).is_ok())
+        });
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -240,11 +267,15 @@ impl State {
         Some(fault)
     }
 
-    fn tell(&mut self, change: &KeyChange) {
+    fn tell(&mut self, shard: u64, change: &KeyChange) {
         if self.is_losing_changes {
             return;
         }
-        self.listeners.retain(|listener| listener.unbounded_send(change.clone()).is_ok());
+        if self.slow_shard == Some(shard) {
+            self.waiting.push(change.clone());
+            return;
+        }
+        self.listeners.retain(|listener| listener.sender.unbounded_send(change.clone()).is_ok());
     }
 }
 
@@ -305,7 +336,7 @@ impl MemoryKeys {
         };
         let key = put.key.clone();
         state.records.insert(place, Record { put, version: version.clone() });
-        state.tell(&KeyChange::Put { key: key.clone(), version: version.id });
+        state.tell(shard, &KeyChange::Put { key: key.clone(), version: version.id });
         Ok(Some((key, version)))
     }
 
@@ -374,7 +405,7 @@ impl MemoryKeys {
             .collect();
         for place in ours {
             state.records.remove(&place);
-            state.tell(&KeyChange::Delete { key: place.0 });
+            state.tell(place.1, &KeyChange::Delete { key: place.0 });
         }
     }
 }
@@ -441,7 +472,7 @@ impl Keys for MemoryKeys {
                 return Ok(Deleted::Nothing);
             }
             state.records.remove(&place);
-            state.tell(&KeyChange::Delete { key: place.0.clone() });
+            state.tell(place.1, &KeyChange::Delete { key: place.0.clone() });
             Ok(Deleted::Done)
         };
         self.write(false, delete).await
@@ -459,7 +490,10 @@ impl Keys for MemoryKeys {
                     !is_in
                 });
                 let end = Some(end).filter(|end| !end.is_empty());
-                state.tell(&KeyChange::DeleteRange { start, end });
+                let change = KeyChange::DeleteRange { start, end };
+                (0..SHARDS).filter(|shard| asked.is_none_or(|asked| asked == *shard)).for_each(|shard| {
+                    state.tell(shard, &change);
+                });
             }
             Ok(())
         };
@@ -500,7 +534,10 @@ impl Keys for MemoryKeys {
 
     async fn changes(&self) -> Result<LocalBoxStream<'static, KeyChange>, Error> {
         let (sender, changes) = mpsc::unbounded();
-        self.namespace.reach()?.listeners.push(sender);
+        let mut state = self.namespace.reach()?;
+        let skips = state.waiting.len();
+        state.listeners.push(Listener { sender, skips });
+        drop(state);
         Ok(changes.boxed_local())
     }
 

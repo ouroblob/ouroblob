@@ -7,9 +7,9 @@ use std::time::Instant;
 use compio::time::sleep;
 use compio_sim::rand::below;
 use compio_sim::rand::chance;
-use futures_util::FutureExt;
 use futures_util::StreamExt;
 use futures_util::TryStreamExt;
+use futures_util::future::join;
 use futures_util::future::join_all;
 use ouroblob::Entries;
 use ouroblob::Error;
@@ -19,6 +19,7 @@ use ouroblob::Result;
 use ouroblob::Sequence;
 use ouroblob_catalog::ValueRecord;
 use ouroblob_integration::ObjectScene;
+use ouroblob_meta::KeyFault;
 use ouroblob_meta::KeyOrder;
 use ouroblob_meta::KeyPlace;
 use ouroblob_meta::KeyPut;
@@ -26,17 +27,15 @@ use ouroblob_meta::Keys;
 use ouroblob_meta::MemoryKeys;
 use ouroblob_meta::MemoryNamespace;
 use ouroblob_meta::Nearest;
-use ouroblob_meta::now_ms;
 use ouroblob_types::Uuid;
 
 /// The most bytes in a record.
 const MAX_RECORD: usize = 8 << 20;
-/// How long a second copy is hidden after the first one.
-const TWICE: Duration = Duration::from_secs(10 * 60);
+const MINUTE: Duration = Duration::from_secs(60);
 
 /// A client, and what else is needed. All journals here have the name `a`.
 struct Setup {
-    _scene: ObjectScene,
+    scene: ObjectScene,
     namespace: MemoryNamespace,
     keys: MemoryKeys,
     ouroblob: Ouroblob,
@@ -50,7 +49,7 @@ async fn start(order: KeyOrder) -> Setup {
     let ouroblob =
         Ouroblob::new(scene.client.clone(), scene.store.connect(), keys.clone(), Uuid::from_u128(1));
     let journal = ouroblob.journal("a");
-    Setup { _scene: scene, namespace, keys, ouroblob, journal }
+    Setup { scene, namespace, keys, ouroblob, journal }
 }
 
 fn key(number: u64) -> String {
@@ -95,6 +94,18 @@ async fn again(keys: &MemoryKeys, number: u64, count: u64) {
     keys.put(KeyPut { value: found.value, steps: vec![count], ..put("a:journal") }).await.expect("works");
 }
 
+/// Lets so many writes have no answer, and lets them all be done after this time.
+async fn hold(namespace: &MemoryNamespace, writes: usize, done: Duration) {
+    let fault = KeyFault::Late { answer: Duration::from_millis(5), done };
+    for _ in 0..writes {
+        namespace.fail_write(0, fault);
+        while namespace.clear_fault() {
+            namespace.fail_write(0, fault);
+            sleep(Duration::from_millis(1)).await;
+        }
+    }
+}
+
 /// Waits until an entry comes, for at most a moment.
 async fn soon(entries: &mut Entries) -> Option<Result<ouroblob::Entry>> {
     compio::time::timeout(Duration::from_millis(500), entries.next()).await.ok().flatten()
@@ -102,9 +113,10 @@ async fn soon(entries: &mut Entries) -> Option<Result<ouroblob::Entry>> {
 
 #[compio_sim::test]
 async fn test_what_is_appended_comes_back_in_order() {
-    let Setup { keys, ouroblob, journal, _scene, .. } = &start(KeyOrder::Hierarchical).await;
+    let Setup { keys, ouroblob, journal, scene: _scene, .. } = &start(KeyOrder::Hierarchical).await;
     assert_eq!(all(journal.read(Sequence::START)).await.expect("works"), []);
-    assert_eq!(all(journal.read(Sequence(3))).await.expect("works"), []);
+    assert_eq!(all(journal.read(Sequence(1))).await.expect("works"), []);
+    assert!(matches!(all(journal.read(Sequence(2))).await, Err(Error::Restarted)));
     journal.trim(Sequence::END).await.expect("there is nothing to do");
 
     assert_eq!(append(journal, &["a", "", "c"]).await, [1, 2, 3]);
@@ -114,10 +126,11 @@ async fn test_what_is_appended_comes_back_in_order() {
     let numbers = (e.await.expect("works"), d.await.expect("works"), other);
     assert_eq!(numbers, (Sequence(5), Sequence(4), Sequence(1)));
     let expected = numbered(&[(1, "a"), (2, ""), (3, "c"), (4, "d"), (5, "e")]);
-    for from in 0..8 {
+    for from in 0..=6 {
         let found = all(journal.read(Sequence(from))).await.expect("works");
-        assert_eq!(found, expected[(from.max(1) as usize - 1).min(5)..]);
+        assert_eq!(found, expected[from.max(1) as usize - 1..]);
     }
+    assert!(matches!(all(journal.read(Sequence(7))).await, Err(Error::Restarted)));
     assert_eq!(all(journal.read(Sequence::END)).await.expect("works"), []);
     assert_eq!(keys.list("", "", &place()).await.expect("works").count().await, 2);
 
@@ -131,7 +144,7 @@ async fn test_what_is_appended_comes_back_in_order() {
 
 #[compio_sim::test]
 async fn test_a_bundle_has_only_so_much() {
-    let Setup { keys, journal, _scene, .. } = &start(KeyOrder::Natural).await;
+    let Setup { keys, journal, scene: _scene, .. } = &start(KeyOrder::Natural).await;
     let sizes = [MAX_RECORD, 5 << 20, 3 << 20, 0, MAX_RECORD - 9, 0, 0];
     let waiting: Vec<_> = sizes.iter().map(|size| journal.append(vec![7; *size])).collect();
     let too_large = journal.append(vec![7; MAX_RECORD + 1]).await;
@@ -155,7 +168,7 @@ async fn test_a_bundle_has_only_so_much() {
 
 #[compio_sim::test]
 async fn test_what_waits_behind_a_failure_fails_too() {
-    let Setup { namespace, journal, _scene, .. } = &start(KeyOrder::Natural).await;
+    let Setup { namespace, journal, scene: _scene, .. } = &start(KeyOrder::Natural).await;
     append(journal, &["a"]).await;
     let sent = [journal.append("b"), journal.append("c")];
     sleep(Duration::from_micros(1)).await;
@@ -175,24 +188,22 @@ async fn test_what_waits_behind_a_failure_fails_too() {
 
 #[compio_sim::test]
 async fn test_a_follower_gets_what_comes_later() {
-    let Setup { namespace, journal, _scene, .. } = &start(KeyOrder::Natural).await;
+    let Setup { namespace, journal, scene: _scene, .. } = &start(KeyOrder::Natural).await;
     let mut from_start = journal.follow(Sequence::START);
-    assert!(from_start.next().now_or_never().is_none());
+    assert!(soon(&mut from_start).await.is_none());
     append(journal, &["a", "b"]).await;
     let mut from_end = journal.follow(Sequence::END);
-    assert!(from_end.next().now_or_never().is_none());
-    // Not there yet
-    let mut from_later = journal.follow(Sequence(4));
-    assert!(from_later.next().now_or_never().is_none());
+    assert!(soon(&mut from_end).await.is_none());
+    let mut from_later = journal.follow(Sequence(3));
+    assert!(soon(&mut from_later).await.is_none());
     append(journal, &["c", "d"]).await;
     append(journal, &["e"]).await;
     let started = Instant::now();
-    for (entries, first) in [(&mut from_start, 1), (&mut from_end, 3), (&mut from_later, 4)] {
+    for (entries, first) in [(&mut from_start, 1), (&mut from_end, 3), (&mut from_later, 3)] {
         for number in first..=5 {
             let entry = entries.next().await.expect("it never ends").expect("works");
             assert_eq!(entry.sequence, Sequence(number));
         }
-        assert!(entries.next().now_or_never().is_none());
     }
     assert!(started.elapsed() < Duration::from_millis(500), "it was told: {:?}", started.elapsed());
     namespace.set_away(true);
@@ -203,7 +214,7 @@ async fn test_a_follower_gets_what_comes_later() {
 
 #[compio_sim::test]
 async fn test_a_bundle_that_came_twice_is_shown_once() {
-    let Setup { keys, journal, _scene, .. } = &start(KeyOrder::Natural).await;
+    let Setup { keys, journal, scene: _scene, .. } = &start(KeyOrder::Natural).await;
     append(journal, &["a"]).await;
     append(journal, &["b", "c"]).await;
     append(journal, &["d"]).await;
@@ -211,13 +222,13 @@ async fn test_a_bundle_that_came_twice_is_shown_once() {
     append(journal, &["e"]).await;
     again(keys, 1, 1).await;
     let expected = numbered(&[(1, "a"), (2, "b"), (3, "c"), (4, "d"), (7, "e")]);
-    for from in 0..10 {
+    for from in 0..=9 {
         let expected: Vec<_> = expected.iter().filter(|(number, _)| *number >= from).cloned().collect();
         assert_eq!(all(journal.read(Sequence(from))).await.expect("works"), expected, "from {from}");
     }
     // The first one was there before it began
     let mut entries = journal.follow(Sequence::END);
-    assert!(entries.next().now_or_never().is_none());
+    assert!(soon(&mut entries).await.is_none());
     again(keys, 4, 1).await;
     append(journal, &["f"]).await;
     let entry = entries.next().await.expect("it never ends").expect("works");
@@ -226,7 +237,7 @@ async fn test_a_bundle_that_came_twice_is_shown_once() {
 
 #[compio_sim::test]
 async fn test_what_is_trimmed_under_a_reader_is_told() {
-    let Setup { keys, journal, _scene, .. } = &start(KeyOrder::Natural).await;
+    let Setup { keys, journal, scene: _scene, .. } = &start(KeyOrder::Natural).await;
     for _ in 0..400 {
         append(journal, &["a", "b"]).await;
     }
@@ -272,39 +283,38 @@ async fn test_what_is_trimmed_under_a_reader_is_told() {
 
     // The data alone is gone, and the entry isn't
     lose(802).await;
-    assert!(matches!(all(journal.read(Sequence::START)).await, Err(Error::Gone)));
+    let lost = all(journal.read(Sequence::START)).await;
+    assert!(matches!(lost, Err(Error::Lost { next: Sequence(803) })), "{lost:?}");
+    append(journal, &["e"]).await;
+    assert_eq!(all(journal.read(Sequence(803))).await.expect("works"), numbered(&[(803, "e")]));
 }
 
 /// Whatever comes twice, and whenever, all readers show the same.
 #[test]
 fn test_all_readers_show_the_same() {
     long("all_readers", || async {
-        let Setup { keys, journal, _scene, .. } = &start(KeyOrder::Natural).await;
+        let Setup { keys, journal, scene: _scene, .. } = &start(KeyOrder::Natural).await;
         let mut follow = journal.follow(Sequence::START);
-        // Each bundle with its number, its records, and when it came last
-        let (mut followed, mut last, mut shown) = (Vec::new(), Vec::<(u64, u64, u64)>::new(), 0);
+        // Each bundle with its number and its records
+        let (mut followed, mut last, mut shown) = (Vec::new(), Vec::<(u64, u64)>::new(), 0);
         for round in 0..40 {
             let count = 1 + below(3);
             let records = (0..count).map(|index| journal.append(format!("{round} {index}")));
             let stored = join_all(records).await.pop().expect("there is one").expect("works").0;
-            let time = keys.get(&key(stored), Nearest::Equal, &place()).await.expect("works");
-            last.push((stored, count, time.expect("it is there").version.modified_ms));
+            last.push((stored, count));
             shown += count;
             sleep(Duration::from_secs(below(200))).await;
             while chance(0.33) {
                 let index = last.len() - 1 - below(last.len().min(5) as u64) as usize;
-                let (number, count, before) = &mut last[index];
-                again(keys, *number, *count).await;
-                // It is only taken for the same one for ten minutes
-                shown += if now_ms() - *before > TWICE.as_millis() as u64 { *count } else { 0 };
-                *before = now_ms();
+                let (number, count) = last[index];
+                again(keys, number, count).await;
                 sleep(Duration::from_secs(below(60))).await;
             }
             while let Some(entry) = soon(&mut follow).await {
                 let entry = entry.expect("works");
                 followed.push((entry.sequence.0, String::from_utf8_lossy(&entry.value).into_owned()));
             }
-            let from = below(followed.last().map_or(1, |(last, _)| last + 3));
+            let from = below(followed.last().map_or(1, |(last, _)| last + 2));
             let expected: Vec<_> = followed.iter().filter(|(number, _)| *number >= from).cloned().collect();
             assert_eq!(all(journal.read(Sequence(from))).await.expect("works"), expected, "from {from}");
         }
@@ -315,11 +325,10 @@ fn test_all_readers_show_the_same() {
 #[test]
 fn test_trim_keeps_what_tells_a_second_copy() {
     long("trim_keeps", || async {
-        let Setup { keys, journal, _scene, .. } = &start(KeyOrder::Natural).await;
-        let minute = Duration::from_secs(60);
+        let Setup { keys, journal, scene: _scene, .. } = &start(KeyOrder::Natural).await;
         for _ in 0..30 {
             append(journal, &["a", "b"]).await;
-            sleep(minute - Duration::from_secs(1)).await;
+            sleep(MINUTE - Duration::from_secs(1)).await;
         }
         let first = async || all(journal.read(Sequence::START)).await.expect("works")[0].0;
         // Its own bundle came after 9 minutes, and the ten before that begin before all
@@ -332,15 +341,17 @@ fn test_trim_keeps_what_tells_a_second_copy() {
         journal.trim(Sequence::END).await.expect("works");
         assert_eq!(first().await, 39);
 
-        // A second copy is only hidden for that long
+        // A second copy is hidden, however late it comes
+        again(keys, 60, 2).await;
+        sleep(MINUTE * 11).await;
         again(keys, 60, 2).await;
         assert_eq!(all(journal.read(Sequence(61))).await.expect("works"), []);
-        sleep(minute * 11).await;
-        again(keys, 60, 2).await;
-        let expected = numbered(&[(63, "a"), (64, "b")]);
-        assert_eq!(all(journal.read(Sequence(61))).await.expect("works"), expected);
+        // The first one that is left doesn't count, and tells that others were before it
+        keys.delete_range(&key(0), &key(64), Some("a")).await.expect("works");
+        let trimmed = all(journal.read(Sequence(50))).await;
+        assert!(matches!(trimmed, Err(Error::Trimmed { first: Sequence(63) })), "{trimmed:?}");
         // However long nothing came, the last one stays, and the numbers go on
-        sleep(minute * 100).await;
+        sleep(MINUTE * 100).await;
         append(journal, &["c"]).await;
         journal.trim(Sequence::END).await.expect("works");
         assert_eq!(all(journal.read(Sequence::START)).await.expect("works"), numbered(&[(65, "c")]));
@@ -351,7 +362,7 @@ fn test_trim_keeps_what_tells_a_second_copy() {
 #[compio_sim::test]
 async fn test_other_keys_and_names() {
     for order in [KeyOrder::Natural, KeyOrder::Hierarchical] {
-        let Setup { keys, ouroblob, journal, _scene, .. } = &start(order).await;
+        let Setup { keys, ouroblob, journal, scene: _scene, .. } = &start(order).await;
         for name in ["", "__ouroblob/a", "a:journal-1", "a:journal-"] {
             let journal = ouroblob.journal(name);
             assert!(matches!(journal.append("a").await, Err(Error::Invalid(_))), "{name:?}");
@@ -383,18 +394,121 @@ async fn test_other_keys_and_names() {
         append(journal, &["a", "b"]).await;
         append(journal, &["c"]).await;
         let expected = numbered(&[(1, "a"), (2, "b"), (3, "c")]);
-        for from in 0..5 {
+        for from in 0..=4 {
             let found = all(journal.read(Sequence(from))).await.expect("works");
-            assert_eq!(found, expected[(from.max(1) as usize - 1).min(3)..], "{order:?}");
+            assert_eq!(found, expected[from.max(1) as usize - 1..], "{order:?}");
         }
         let mut follow = journal.follow(Sequence::END);
-        assert!(follow.next().now_or_never().is_none());
+        assert!(soon(&mut follow).await.is_none());
         assert_eq!(append(journal, &["d"]).await, [4]);
         assert_eq!(follow.next().await.expect("it never ends").expect("works").sequence, Sequence(4));
 
-        // One that somebody else has made
+        // One that somebody else has made doesn't count
         keys.put(put(&key(5))).await.expect("works");
-        let found: Vec<_> = journal.read(Sequence(4)).collect().await;
-        assert!(matches!(&found[..], [Ok(_), Err(Error::Unreadable(_))]), "{found:?}");
+        assert_eq!(append(journal, &["e"]).await, [6]);
+        let found = all(journal.read(Sequence(4))).await.expect("works");
+        assert_eq!(found, numbered(&[(4, "d"), (6, "e")]));
     }
+}
+
+/// What has had no answer, and what comes behind it.
+#[compio_sim::test]
+async fn test_a_bundle_without_an_answer_comes_once_or_never_and_in_order() {
+    for (arrives, comes) in [(3, true), (7, false)] {
+        let Setup { namespace, ouroblob, journal, scene: _scene, .. } = &start(KeyOrder::Natural).await;
+        append(journal, &["a"]).await;
+        // All tries are still on their way
+        let (unknown, ()) = join(journal.append("b"), hold(namespace, 3, MINUTE * arrives)).await;
+        assert!(matches!(unknown, Err(Error::Unknown(_))), "{unknown:?}");
+        let started = Instant::now();
+        // Another one of the same client keeps the order, too, but another client doesn't wait
+        let next = ouroblob.journal("a").append("c");
+        let other = Ouroblob::new(
+            _scene.client.clone(),
+            _scene.store.connect(),
+            namespace.connect("other"),
+            Uuid::from_u128(1),
+        );
+        assert_eq!(append(&other.journal("a"), &["x"]).await, [2]);
+        let arrive = async {
+            sleep(MINUTE * arrives).await;
+            // They have come one after the other, and a reader begins in between
+            all(journal.read(Sequence(4))).await.expect("works")
+        };
+        let next = async { (next.await, started.elapsed()) };
+        let ((next, waited), between) = join(next, arrive).await;
+        assert!(waited < MINUTE * 6 + Duration::from_secs(5), "{waited:?}");
+        assert!(waited > MINUTE * if comes { 3 } else { 5 }, "{waited:?}");
+        // One that is held for longer than it waits comes behind
+        let c = if comes { 6 } else { 3 };
+        assert_eq!(next.expect("works"), Sequence(c));
+        assert!(between.iter().all(|(_, value)| value == "c"), "{between:?}");
+        let mut expected = numbered(&[(1, "a"), (2, "x"), (c, "c")]);
+        if comes {
+            expected.insert(2, (3, "b".to_owned()));
+        }
+        assert_eq!(all(journal.read(Sequence::START)).await.expect("works"), expected);
+    }
+}
+
+#[test]
+fn test_a_wrong_clock_costs_no_record_and_doubles_none() {
+    long("wrong_clock", || async {
+        // Without any answer, it doesn't even know that the clock is wrong
+        for (off, held) in [(-10_i64, 1), (10, 1), (-10, 3), (10, 3)] {
+            let Setup { scene, namespace, journal, .. } = &start(KeyOrder::Natural).await;
+            // That of the cluster, which is asked first
+            scene.store.set_clock_off(off * 60_000);
+            // It is written anew at once, as the first one doesn't count
+            assert_eq!(append(journal, &["a"]).await, [2]);
+            assert_eq!(append(journal, &["b"]).await, [3]);
+            assert_eq!(all(journal.read(Sequence(1))).await.expect("works"), numbered(&[(2, "a"), (3, "b")]));
+
+            // Without an answer, nobody knows whether another one still comes, and then counts
+            let client = Ouroblob::new(
+                scene.client.clone(),
+                scene.store.connect(),
+                namespace.connect("other"),
+                Uuid::from_u128(1),
+            );
+            let other = client.journal("a");
+            // If the clock was ahead, this one counts just when it comes, and must not come behind the next
+            let (unknown, ()) = join(other.append("c"), hold(namespace, held, MINUTE * 12)).await;
+            assert!(matches!(unknown, Err(Error::Unknown(_))), "{unknown:?}");
+            other.append("d").await.expect("the answers tell the time");
+            sleep(MINUTE * 13).await;
+            let found = all(journal.read(Sequence(4))).await.expect("works");
+            let found: Vec<_> = found.iter().map(|(_, value)| &value[..]).collect();
+            assert_eq!(found, if off > 0 { vec!["c", "d"] } else { vec!["d"] }, "{off} minutes, {held} held");
+        }
+    });
+}
+
+#[compio_sim::test]
+async fn test_readers_are_told_that_a_journal_was_deleted() {
+    let Setup { ouroblob, journal, scene: _scene, .. } = &start(KeyOrder::Natural).await;
+    for _ in 0..300 {
+        append(journal, &["a"]).await;
+    }
+    // One in the middle, one that waits for the next one, and one that has read nothing
+    let mut reading = journal.read(Sequence(1));
+    reading.next().await.expect("it goes on").expect("works");
+    let mut waiting = journal.follow(Sequence::END);
+    assert!(soon(&mut waiting).await.is_none());
+    let mut fresh = journal.follow(Sequence::START);
+    assert_eq!(soon(&mut fresh).await.expect("is there").expect("works").sequence, Sequence(1));
+    ouroblob.delete_range("", "").await.expect("works");
+    let is_told = |found: &Result<Vec<_>>| matches!(found, Err(Error::Restarted));
+    for entries in [reading, waiting, fresh] {
+        let found = compio::time::timeout(MINUTE, all(entries)).await.expect("it is told soon");
+        assert!(is_told(&found), "{found:?}");
+    }
+    let mut again = journal.follow(Sequence::START);
+    assert!(soon(&mut again).await.is_none());
+    // Also if there are new ones, but not as many yet
+    assert_eq!(append(journal, &["b"]).await, [1]);
+    assert_eq!(soon(&mut again).await.expect("is there").expect("works").sequence, Sequence(1));
+    assert!(is_told(&all(journal.read(Sequence(301))).await));
+    assert!(is_told(&all(journal.follow(Sequence(301))).await));
+    assert_eq!(all(journal.read(Sequence::START)).await.expect("works"), numbered(&[(1, "b")]));
 }

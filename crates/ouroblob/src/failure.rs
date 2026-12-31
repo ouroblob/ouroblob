@@ -42,6 +42,16 @@ pub enum Error {
         /// Its first record.
         first: Sequence,
     },
+    /// The journal ends before the number to read from. Its keys were deleted, and its numbers begin
+    /// at 1 again, or there has never been such a number.
+    #[error("the journal was deleted, or has never been so long")]
+    Restarted,
+    /// The data of some records of a journal is lost.
+    #[error("the data of some records is lost, and the next ones begin at {next}")]
+    Lost {
+        /// Where to go on.
+        next: Sequence,
+    },
     /// The value is longer than this.
     #[error("the value has more than {limit} bytes")]
     TooLarge {

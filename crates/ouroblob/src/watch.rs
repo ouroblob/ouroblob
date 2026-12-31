@@ -9,7 +9,9 @@ use futures_util::FutureExt;
 use futures_util::Stream;
 use futures_util::StreamExt;
 use futures_util::TryFutureExt;
+use futures_util::TryStreamExt;
 use futures_util::future::LocalBoxFuture;
+use futures_util::future::Shared;
 use futures_util::future::ready;
 use futures_util::stream;
 use futures_util::stream::LocalBoxStream;
@@ -52,7 +54,8 @@ pub enum Event {
         key: String,
     },
     /// All keys from `start` to before `end` were deleted, or all from `start` on if `end` is empty.
-    /// It can come several times.
+    /// It can come several times, also late, so a [`Put`](Self::Put) follows for each key that is
+    /// there.
     DeleteRange {
         /// The first key.
         start: String,
@@ -124,9 +127,26 @@ impl Watch {
         // Before it looks what is there. It returns once all shards listen
         let changes = keys.changes().await?;
         let current = with_current.then(|| current(keys.clone(), scope.clone()));
-        let is_wanted = move |change: &KeyChange| ready(scope.has(change));
-        let events = changes.filter(is_wanted).map(move |change| event(keys.clone(), change));
-        let events = events.buffered(LOOKUPS).filter_map(ready);
+        let wanted = scope.clone();
+        let is_wanted = move |change: &KeyChange| ready(wanted.has(change));
+        let mut range = None::<Shared<LocalBoxFuture<'static, Vec<Event>>>>;
+        let events = changes.filter(is_wanted).map(move |change| {
+            let is_range = matches!(change, KeyChange::DeleteRange { .. });
+            let (before, event) = (range.clone(), event(keys.clone(), scope.clone(), change));
+            // What follows a range is only looked up after what is told with it, or it could be older
+            let event = async move {
+                if let Some(before) = before {
+                    before.await;
+                }
+                event.await
+            };
+            let event = event.boxed_local().shared();
+            if is_range {
+                range = Some(event.clone());
+            }
+            event
+        });
+        let events = events.buffered(LOOKUPS).map(stream::iter).flatten();
         Ok(Events(stream::iter(current).flatten().chain(events).boxed_local()))
     }
 }
@@ -202,14 +222,34 @@ fn current(keys: UserKeys, scope: Scope) -> impl Stream<Item = Event> {
 }
 
 /// Oxia only tells the id of a new version. If there is a newer one, that is told next.
-async fn event(keys: UserKeys, change: KeyChange) -> Option<Event> {
+async fn event(keys: UserKeys, scope: Scope, change: KeyChange) -> Vec<Event> {
     let (key, id) = match change {
         KeyChange::Put { key, version } => (key, version),
-        KeyChange::Delete { key } => return Some(Event::Delete { key }),
+        KeyChange::Delete { key } => return vec![Event::Delete { key }],
         KeyChange::DeleteRange { start, end } => {
-            return Some(Event::DeleteRange { start, end: end.unwrap_or_default() });
+            let end = end.unwrap_or_default();
+            // Each shard tells it for itself. Others may have told already what was written since
+            let there = async || {
+                let is_before = |a: &str, b: &str| scope.order.compare(a, b).is_lt();
+                let (first, last) = scope.range();
+                let from = if is_before(&start, &first) { &first } else { &start };
+                let is_last = end.is_empty() || !last.is_empty() && is_before(&last, &end);
+                let to = if is_last { &last } else { &end };
+                keys.scan(from, to, &KeyPlace::default()).await?.try_collect::<Vec<_>>().await
+            };
+            let there = loop {
+                match there().await {
+                    Ok(there) => break there,
+                    Err(_) => sleep(PAUSE).await,
+                }
+            };
+            let puts = there.into_iter().filter(|found| scope.has_key(&found.key)).filter_map(put_event);
+            return [Event::DeleteRange { start: start.clone(), end: end.clone() }]
+                .into_iter()
+                .chain(puts)
+                .collect();
         }
-        KeyChange::Missed => return Some(Event::Missed),
+        KeyChange::Missed => return vec![Event::Missed],
     };
     let look = async || {
         let place = KeyPlace::default();
@@ -228,7 +268,7 @@ async fn event(keys: UserKeys, change: KeyChange) -> Option<Event> {
     };
     loop {
         match look().await {
-            Ok(found) => return found.and_then(put_event),
+            Ok(found) => return found.and_then(put_event).into_iter().collect(),
             Err(_) => sleep(PAUSE).await,
         }
     }

@@ -149,48 +149,44 @@ impl Inner {
     }
 
     /// Writes a key that gets numbers. Oxia takes no condition for that, so if no answer comes, it
-    /// looks for the key by its piece. If there is none, it writes it again if it `can_be_twice`.
-    /// The data is there since `started`.
+    /// only looks for the key by its piece. The data is there since `started`.
     pub(crate) async fn numbered_write(
         &self,
         put: &KeyPut,
         piece: Uuid,
         started: Stopwatch,
-        can_be_twice: bool,
     ) -> Result<PutResult> {
-        let (index, start) = piece_index(piece);
-        let (place, end) =
-            (KeyPlace { partition: put.partition.clone(), index: Some(index) }, format!("{start}~"));
-        let mut failure = None;
-        for _ in 0..if can_be_twice { TRIES } else { 1 } {
-            if started.elapsed() >= MAX_WRITE_TIME {
-                break;
-            }
-            let asked = Stopwatch::start();
-            let done = match self.keys.put(put.clone()).await {
-                Ok(Some((key, version))) if failure.is_none() && asked.elapsed() < REPEATED_AFTER => {
-                    return Ok(PutResult { key, version: version.into() });
-                }
-                Ok(done) => done,
-                Err(error) => {
-                    failure = Some(error.to_string());
-                    None
-                }
-            };
-            let look = async { self.keys.scan(&start, &end, &place).await?.try_collect::<Vec<_>>().await };
-            let found = look.await.map_err(|error| Error::Unknown(error.to_string()))?;
-            // Readers take the first one for the only one
-            if let Some(first) = found.into_iter().min_by(|a, b| a.key.cmp(&b.key)) {
-                return Ok(PutResult { key: first.key, version: first.version.into() });
-            }
-            // Somebody has replaced or deleted it already
-            if let Some((key, version)) = done {
-                return Ok(PutResult { key, version: version.into() });
-            }
+        if started.elapsed() >= MAX_WRITE_TIME {
+            return Err(objects::Error::TooSlow.into());
         }
-        Err(match failure {
-            Some(failure) => Error::Unknown(failure),
-            None => objects::Error::TooSlow.into(),
-        })
+        let asked = Stopwatch::start();
+        let done = self.keys.put(put.clone()).await;
+        if let Ok(Some((key, version))) = &done
+            && asked.elapsed() < REPEATED_AFTER
+        {
+            return Ok(PutResult { key: key.clone(), version: version.clone().into() });
+        }
+        let found = self.piece_keys(put.partition.as_deref(), piece).await;
+        let found = found.map_err(|error| Error::Unknown(error.to_string()))?;
+        // The client of Oxia may have written it twice
+        if let Some(first) = found.into_iter().next() {
+            return Ok(PutResult { key: first.key, version: first.version.into() });
+        }
+        match done {
+            // Somebody has replaced or deleted it already
+            Ok(Some((key, version))) => Ok(PutResult { key, version: version.into() }),
+            Ok(None) => Err(Error::Unknown("Oxia has asked for a condition".to_owned())),
+            Err(error) => Err(Error::Unknown(error.to_string())),
+        }
+    }
+
+    /// Returns the keys with numbers that have this piece, the first one first.
+    pub(crate) async fn piece_keys(&self, partition: Option<&str>, piece: Uuid) -> Result<Vec<KeyRecord>> {
+        let (index, start) = piece_index(piece);
+        let place = KeyPlace { partition: partition.map(str::to_owned), index: Some(index) };
+        let found = self.keys.scan(&start, &format!("{start}~"), &place).await?;
+        let mut found: Vec<_> = found.try_collect().await?;
+        found.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(found)
     }
 }
