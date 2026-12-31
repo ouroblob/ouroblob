@@ -106,7 +106,7 @@ impl<C: Catalog + 'static, K: Cluster + 'static> ObjectWriter<C, K> {
             }
             result => result?,
         };
-        client.add_late(owner, late);
+        client.add_late(owner, late).await;
         let NewObject { size, etag, checksum, headers, metadata, .. } = object;
         Ok(Object { size, etag, checksum, created, headers, metadata, parts: Vec::new() })
     }
@@ -164,7 +164,7 @@ impl<C: Catalog + 'static, K: Cluster + 'static> PartWriter<C, K> {
         let part = NewPart { size, etag: etag.into(), checksum, chunks };
         let created = SystemTime::now();
         client.catalog.part_commit(bucket, name, *id, number, part.clone()).await?;
-        client.add_late(ChunkOwner::part(*id, number)?, late);
+        client.add_late(ChunkOwner::part(*id, number)?, late).await;
         let NewPart { size, etag, checksum, .. } = part;
         Ok(Part { number, size, etag, checksum, created })
     }

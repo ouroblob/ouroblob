@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::future::pending;
 use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
@@ -43,8 +44,12 @@ const SIGNED: Duration = Duration::from_secs(4);
 const LATE: Duration = Duration::from_secs(1);
 /// How long to ask a node with too much to do again whether it has room for a last copy.
 const PATIENCE: Duration = Duration::from_secs(10 * 60);
-/// With so many chunks to do, a node is too far behind the others.
+/// With so many chunks to do, a node is too far behind the others, unless it goes on.
 const MAX_BEHIND: usize = 16;
+/// If a node doesn't go on for so long, its last copies give way when others need the memory.
+const STUCK: Duration = Duration::from_secs(10);
+/// How often to look for that. Not as long as [`LATE`], which would always come first.
+const LOOK_FOR_STUCK: Duration = Duration::from_millis(500);
 
 /// How often to look at a chunk that has waited for so long, whether it still has its turn.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
@@ -65,17 +70,30 @@ impl<K: Cluster> Copies<K> {
         Self { nodes, count, streams: RefCell::default(), last_number: Cell::default() }
     }
 
+    /// Lets go of the chunks for which nobody waits any more, and ends the streams that have
+    /// no others.
+    fn let_go(&self) {
+        self.streams.borrow_mut().retain(|(_, stream)| {
+            stream.state.let_go();
+            let waiting = stream.state.waiting.borrow();
+            waiting.is_empty() || waiting.iter().any(|chunk| !chunk.confirmed.is_canceled())
+        });
+    }
+
     /// Writes a chunk. Adds the places of the copies to `offsets` as they are confirmed,
     /// and says in `stored` when a majority of the nodes has it, or that it fails.
     ///
     /// Before that, each node that fails is replaced by another one, if there is one. Then
     /// it goes on until all copies are there, but replaces only one more node: one that
-    /// fails, or that takes much longer than the majority.
+    /// fails, or that takes much longer than the majority. It ends without them when
+    /// their memory `is_wanted`, and the nodes that still have to store it don't
+    /// go on.
     pub(crate) async fn write(
         &self,
         request: WriteRequest,
         offsets: &RefCell<Vec<Offset>>,
         stored: oneshot::Sender<Result<(), Error>>,
+        is_wanted: impl Fn() -> bool,
     ) {
         if let Err(error) = self.nodes.refresh().await {
             return drop(stored.send(Err(error.into())));
@@ -101,7 +119,11 @@ impl<K: Cluster> Copies<K> {
                         // It has much to do, and nothing is wrong with it
                         Some(failure) if failure.code() == Code::Aborted => return false,
                         Some(_) => Health::Failed,
-                        None if stream.state.waiting.borrow().len() >= MAX_BEHIND => Health::Silent,
+                        None if stream.state.waiting.borrow().len() >= MAX_BEHIND
+                            && stream.state.turns.is_idle(STUCK) =>
+                        {
+                            Health::Silent
+                        }
                         None => return true,
                     };
                     self.nodes.note(stream.node, health);
@@ -129,27 +151,47 @@ impl<K: Cluster> Copies<K> {
                 let (confirmed, receiver) = oneshot::channel();
                 let turn_end = state.turns.take();
                 state.waiting.borrow_mut().push_back(Waiting {
+                    request: Some(request.clone()),
                     confirmed,
                     turn_end,
                     since: Instant::now(),
                     sign: None,
                 });
                 // If nobody takes it any more, the stream fails, which tells the one who waits
-                let _ = stream.requests.unbounded_send(request.clone());
+                let _ = stream.requests.unbounded_send(());
                 writes.push(async move {
                     let failure = || state.failure.borrow().clone();
                     let dropped = || Status::cancelled("it was dropped");
                     (number, node, receiver.await.map_err(|_| failure().unwrap_or_else(dropped)))
                 });
             }
-            let next = if stored.is_some() || !has_spare {
+            let next = if stored.is_some() {
                 writes.next().await
             } else {
+                let late =
+                    pin!(async move { if has_spare { sleep(late_after).await } else { pending().await } });
+                let give_way = pin!(async {
+                    loop {
+                        sleep(LOOK_FOR_STUCK).await;
+                        let streams = self.streams.borrow();
+                        let mut last = streams.iter().filter(|(number, _)| waiting.contains(number));
+                        if is_wanted() && last.all(|(_, stream)| stream.state.turns.is_idle(STUCK)) {
+                            break;
+                        }
+                    }
+                });
                 // An answer that comes just in time counts. `timeout` would look at the two in a
                 // random order, which a simulation can't repeat.
-                match select(writes.next(), pin!(sleep(late_after))).await {
+                match select(writes.next(), select(late, give_way)).await {
                     Either::Left((next, _)) => next,
-                    Either::Right(_) => {
+                    Either::Right((Either::Right(_), _)) => {
+                        let streams = self.streams.borrow();
+                        for (_, stream) in streams.iter().filter(|(number, _)| waiting.contains(number)) {
+                            self.nodes.note_stuck(stream.node, &stream.state.turns);
+                        }
+                        break;
+                    }
+                    Either::Right((Either::Left(_), _)) => {
                         let mut streams = self.streams.borrow_mut();
                         // One that is busy with what came before isn't late, and a copy elsewhere
                         // would only be more work for all
@@ -158,7 +200,6 @@ impl<K: Cluster> Copies<K> {
                         {
                             if !stream.state.goes_on(late_after) {
                                 waiting_late.push(*number);
-                                self.nodes.note_late(stream.node);
                             }
                         }
                         if waiting_late.is_empty() {
@@ -169,7 +210,13 @@ impl<K: Cluster> Copies<K> {
                         has_spare = other.is_some_and(|node| self.nodes.health(node.id) == Health::Good);
                         if has_spare {
                             // Its write fails now
-                            streams.retain(|(number, _)| !waiting_late.contains(number));
+                            streams.retain(|(number, stream)| {
+                                let is_late = waiting_late.contains(number);
+                                if is_late {
+                                    self.nodes.note_late(stream.node);
+                                }
+                                !is_late
+                            });
                         }
                         continue;
                     }
@@ -201,6 +248,8 @@ impl<K: Cluster> Copies<K> {
             let error = Error::NotStored { confirmed: confirmed(), needed, reason };
             _ = stored.send(Err(if is_busy { Error::Busy } else { error }));
         }
+        drop(writes);
+        self.let_go();
     }
 }
 
@@ -212,7 +261,8 @@ impl<K: Cluster> Copies<K> {
 #[derive(Debug)]
 struct NodeStream {
     node: NodeId,
-    requests: mpsc::UnboundedSender<WriteRequest>,
+    /// Tells the stream that there is another chunk.
+    requests: mpsc::UnboundedSender<()>,
     state: Rc<StreamState>,
     task: Option<JoinHandle<()>>,
 }
@@ -221,8 +271,10 @@ struct NodeStream {
 struct StreamState {
     /// The chunks that are not confirmed.
     waiting: RefCell<VecDeque<Waiting>>,
-    /// How many of them were sent. The next one may only be announced.
+    /// How many of them were sent.
     sent: Cell<usize>,
+    /// Whether the next one was announced.
+    announced: Cell<bool>,
     turns: Rc<Turns>,
     /// When the node has confirmed a chunk of this stream last.
     confirmed: Cell<Option<Instant>>,
@@ -233,6 +285,8 @@ struct StreamState {
 /// A chunk that a node hasn't confirmed yet.
 #[derive(Debug)]
 struct Waiting {
+    /// Until it is sent, or nobody waits for it any more.
+    request: Option<WriteRequest>,
     confirmed: oneshot::Sender<Offset>,
     /// See [`Turns::take`].
     turn_end: u64,
@@ -265,6 +319,7 @@ impl StreamState {
             if ack.go {
                 // It has waited for room until now, and others are before it again
                 (announced.since, announced.turn_end) = (Instant::now(), self.turns.end());
+                self.turns.go_on();
             }
             return Ok(ack.go);
         };
@@ -284,6 +339,45 @@ impl StreamState {
         Ok(false)
     }
 
+    /// Lets go of the chunks that nobody waits for, unless they are sent.
+    fn let_go(&self) {
+        let mut waiting = self.waiting.borrow_mut();
+        let sent = self.sent.get();
+        // The node still answers for the one that was announced
+        if self.announced.get()
+            && let Some(chunk) = waiting.get_mut(sent)
+            && chunk.confirmed.is_canceled()
+        {
+            chunk.request = None;
+        }
+        let first = (sent + usize::from(self.announced.get())).min(waiting.len());
+        let mut left = waiting.split_off(first);
+        let before = left.len();
+        left.retain(|chunk| !chunk.confirmed.is_canceled());
+        self.turns.give_up(before - left.len());
+        waiting.append(&mut left);
+    }
+
+    /// Takes what comes next in the stream, if there is something. `may_go` says whether the
+    /// node has room for the one that was announced.
+    fn next(&self, may_go: bool) -> Option<WriteRequest> {
+        let is_gone = |chunk: &Waiting| chunk.confirmed.is_canceled();
+        let sent = self.sent.get();
+        let may_go = may_go && !self.waiting.borrow().get(sent).is_none_or(is_gone);
+        self.announced.set(false);
+        self.let_go();
+        let mut waiting = self.waiting.borrow_mut();
+        let request = &mut waiting.get_mut(sent)?.request;
+        let announced = request.as_ref()?.data.len();
+        if announced > ANNOUNCED && !may_go {
+            self.announced.set(true);
+            // The checksum is wrong for no data, so that a node that doesn't know this refuses it
+            return Some(WriteRequest { announced: announced as u64, crc32c: 1, ..WriteRequest::default() });
+        }
+        self.sent.set(sent + 1);
+        request.take()
+    }
+
     /// Lets go of all chunks that aren't confirmed, and returns whether there were any.
     fn give_up(&self) -> bool {
         self.sent.set(0);
@@ -299,6 +393,7 @@ impl NodeStream {
         let state = Rc::new(StreamState {
             waiting: RefCell::default(),
             sent: Cell::default(),
+            announced: Cell::default(),
             turns: node.turns.clone(),
             confirmed: Cell::default(),
             dropped: Cell::default(),
@@ -306,28 +401,19 @@ impl NodeStream {
         });
         let (requests, receiver) = mpsc::unbounded();
         let (go, gone) = mpsc::unbounded();
-        let start = (receiver, gone, None, state.clone());
+        let start = (receiver, gone, state.clone());
         // Before a large chunk, it asks the node, and waits until it may go on
-        let messages = stream::unfold(start, async |(mut requests, mut gone, next, state)| {
-            let chunk: WriteRequest = match next {
-                Some(chunk) => {
+        let messages = stream::unfold(start, async |(mut requests, mut gone, state)| {
+            loop {
+                let may_go = state.announced.get();
+                if may_go {
                     () = gone.next().await?;
-                    chunk
                 }
-                None => {
-                    let chunk: WriteRequest = requests.next().await?;
-                    if chunk.data.len() > ANNOUNCED {
-                        // The checksum is wrong for no data, so that a node that doesn't know
-                        // this refuses it
-                        let announced = chunk.data.len() as u64;
-                        let request = WriteRequest { announced, crc32c: 1, ..WriteRequest::default() };
-                        return Some((request, (requests, gone, Some(chunk), state)));
-                    }
-                    chunk
+                if let Some(request) = state.next(may_go) {
+                    return Some((request, (requests, gone, state)));
                 }
-            };
-            state.sent.update(|sent| sent + 1);
-            Some((chunk, (requests, gone, None, state)))
+                () = requests.next().await?;
+            }
         });
         let id = node.id;
         let shared = state.clone();
