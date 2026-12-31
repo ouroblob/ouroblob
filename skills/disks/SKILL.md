@@ -121,6 +121,8 @@ ouroblob shelves node.toml           # all shelves: their state, their node and 
 ouroblob drain node.toml shelf 5     # or `node 2`, for all shelves that node 2 has now
 ```
 
+All parts of the cluster must have version 0.2.0 or newer, and `ouroblob finish-upgrade` must have run. **Stop every older gateway first:** it could still write to the shelf, and nothing in the cluster can see it.
+
 A drained shelf gets nothing new after about half a minute. What is on it can still be read, and the compactor copies it to other disks, as fast as `repair_rate` allows. It needs room there, and as many other nodes as an object has copies. Its state goes from `draining` to `drained` once nothing needs the disk any more, which takes a day or longer: a slow writer may still be about to finish an object there. Then
 
 1. `ouroblob forget node.toml 5`: the shelf is gone for good, and no node uses its disk again until it has a new file system. Its node lets go of it after some seconds, also while it runs. If a whole node goes, stop it first, and then forget each of its shelves.

@@ -56,7 +56,8 @@ pub enum ShelfState {
     Active,
     /// It gets no new data and is being emptied.
     Draining,
-    /// It is empty: nothing refers to it any more, so its disk can be taken away.
+    /// It is empty: nothing refers to it any more, so its disk can be taken away. Only a cluster
+    /// with format 2 has such shelves.
     Drained,
     /// It is gone. Its id stays taken.
     Removed,

@@ -336,7 +336,15 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         // Notes what was found out about damaged volumes. A record that can't be read may list
         // anything
         if aim != Aim::LastCopies && is_complete.get() {
-            for (shelf, is_listed) in listed.shelves.into_inner() {
+            // Older versions don't know that state, and go on writing to nodes that they last heard
+            // of long ago
+            let format = async || self.cluster.config_get(CLUSTER_FORMAT).await.map_err(Error::Cluster);
+            let mut shelves = listed.shelves.into_inner();
+            if !shelves.is_empty() && format().await? < 2 {
+                tracing::warn!("no shelf counts as drained before the upgrade of the cluster is finished");
+                shelves.clear();
+            }
+            for (shelf, is_listed) in shelves {
                 let is_grouped = {
                     let survey = self.survey.borrow();
                     survey.has_unread_groups || survey.grouped.keys().any(|volume| volume.shelf == shelf)
