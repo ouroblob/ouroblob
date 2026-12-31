@@ -15,10 +15,12 @@ use futures_channel::oneshot;
 use futures_util::StreamExt;
 use futures_util::future::Either;
 use futures_util::future::select;
+use futures_util::stream;
 use futures_util::stream::FuturesUnordered;
 use grpc_compio::Code;
 use grpc_compio::Status;
 use ouroblob_meta::Cluster;
+use ouroblob_proto::WriteAck;
 use ouroblob_proto::WriteRequest;
 use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
@@ -32,6 +34,11 @@ use crate::nodes::NodeClient;
 use crate::nodes::Nodes;
 use crate::nodes::Turns;
 
+/// Larger chunks than this are only sent once the node says that it has room for them.
+const ANNOUNCED: usize = 64 << 10;
+/// How long a node counts as there after it has said that it has no room yet, which it says
+/// every 3 seconds.
+const SIGNED: Duration = Duration::from_secs(4);
 /// How long after a majority the other nodes count as late, if the majority was faster than
 /// that. Otherwise they have as long as it took.
 const LATE: Duration = Duration::from_secs(1);
@@ -124,7 +131,12 @@ impl<K: Cluster> Copies<K> {
                 let (number, state) = (*number, stream.state.clone());
                 let (confirmed, receiver) = oneshot::channel();
                 let turn_end = state.turns.take();
-                state.waiting.borrow_mut().push_back(Waiting { confirmed, turn_end, since: Instant::now() });
+                state.waiting.borrow_mut().push_back(Waiting {
+                    confirmed,
+                    turn_end,
+                    since: Instant::now(),
+                    sign: None,
+                });
                 // If nobody takes it any more, the stream fails, which tells the one who waits
                 let _ = stream.requests.unbounded_send(request.clone());
                 writes.push(async move {
@@ -221,6 +233,8 @@ struct NodeStream {
 struct StreamState {
     /// The chunks that are not confirmed.
     waiting: RefCell<VecDeque<Waiting>>,
+    /// How many of them were sent. The next one may only be announced.
+    sent: Cell<usize>,
     turns: Rc<Turns>,
     /// When the node has confirmed a chunk of this stream last.
     confirmed: Cell<Option<Instant>>,
@@ -234,7 +248,10 @@ struct Waiting {
     confirmed: oneshot::Sender<Offset>,
     /// See [`Turns::take`].
     turn_end: u64,
+    /// Since when it is up to the node to confirm it, or to let it come.
     since: Instant,
+    /// When the node has said last that it has no room for it yet.
+    sign: Option<Instant>,
 }
 
 impl StreamState {
@@ -242,15 +259,46 @@ impl StreamState {
     /// first chunk that isn't confirmed.
     fn goes_on(&self, within: Duration) -> bool {
         self.confirmed.get().is_some_and(|last| last.elapsed() < within)
-            || self
-                .waiting
-                .borrow()
-                .front()
-                .is_some_and(|chunk| self.turns.is_waiting(chunk.turn_end, within))
+            || self.waiting.borrow().front().is_some_and(|chunk| {
+                let is_told = chunk.sign.is_some_and(|last| last.elapsed() < within.max(SIGNED));
+                is_told || self.turns.is_waiting(chunk.turn_end, within)
+            })
+    }
+
+    /// Takes an answer of the node. Returns whether the chunk that was announced may be sent.
+    fn answer(&self, ack: WriteAck) -> Result<bool, Status> {
+        let mut waiting = self.waiting.borrow_mut();
+        let sent = self.sent.get();
+        let Some(offset) = ack.offset else {
+            let Some(announced) = waiting.get_mut(sent) else {
+                return Err(Status::internal("the node has answered what nobody asked"));
+            };
+            announced.sign = (!ack.go).then(Instant::now);
+            if ack.go {
+                // It has waited for room until now, and others are before it again
+                (announced.since, announced.turn_end) = (Instant::now(), self.turns.end());
+            }
+            return Ok(ack.go);
+        };
+        // One that was only announced can't be there
+        let Some(chunk) = (if sent > 0 { waiting.pop_front() } else { None }) else {
+            return Err(Status::internal("the node has confirmed what it didn't get"));
+        };
+        self.sent.set(sent - 1);
+        self.turns.confirm();
+        self.confirmed.set(Some(Instant::now()));
+        // It is fine if nobody waits for it any more
+        let _ = chunk.confirmed.send(Offset {
+            shelf: ShelfId::new(offset.shelf),
+            volume: VolumeId::new(offset.volume),
+            position: offset.position,
+        });
+        Ok(false)
     }
 
     /// Lets go of all chunks that aren't confirmed, and returns whether there were any.
     fn give_up(&self) -> bool {
+        self.sent.set(0);
         let chunks = self.waiting.take().len();
         self.turns.give_up(chunks);
         chunks > 0
@@ -262,39 +310,57 @@ impl NodeStream {
     fn open(node: NodeClient) -> Self {
         let state = Rc::new(StreamState {
             waiting: RefCell::default(),
+            sent: Cell::default(),
             turns: node.turns.clone(),
             confirmed: Cell::default(),
             dropped: Cell::default(),
             failure: RefCell::default(),
         });
         let (requests, receiver) = mpsc::unbounded();
+        let (go, gone) = mpsc::unbounded();
+        let start = (receiver, gone, None, state.clone());
+        // Before a large chunk, it asks the node, and waits until it may go on
+        let messages = stream::unfold(start, async |(mut requests, mut gone, next, state)| {
+            let chunk: WriteRequest = match next {
+                Some(chunk) => {
+                    () = gone.next().await?;
+                    chunk
+                }
+                None => {
+                    let chunk: WriteRequest = requests.next().await?;
+                    if chunk.data.len() > ANNOUNCED {
+                        // The checksum is wrong for no data, so that a node that doesn't know
+                        // this refuses it
+                        let announced = chunk.data.len() as u64;
+                        let request = WriteRequest { announced, crc32c: 1, ..WriteRequest::default() };
+                        return Some((request, (requests, gone, Some(chunk), state)));
+                    }
+                    chunk
+                }
+            };
+            state.sent.update(|sent| sent + 1);
+            Some((chunk, (requests, gone, None, state)))
+        });
         let id = node.id;
         let shared = state.clone();
         let task = spawn(async move {
             // Sends the chunks, and tells those who wait for them, until it ends
             let acks = async {
-                let mut acks = match node.client.write(receiver).await {
+                let mut acks = match node.client.write(messages).await {
                     Ok(response) => response.into_inner(),
                     Err(status) => return status,
                 };
                 loop {
-                    let offset = match acks.message().await {
-                        Ok(Some(ack)) => ack.offset,
+                    let may_go = match acks.message().await {
+                        Ok(Some(ack)) => shared.answer(ack),
                         Ok(None) => return Status::unavailable("the node has ended the stream"),
                         Err(status) => return status,
                     };
-                    let waiting = shared.waiting.borrow_mut().pop_front();
-                    let (Some(offset), Some(waiting)) = (offset, waiting) else {
-                        return Status::internal("the node has confirmed what it didn't get");
-                    };
-                    shared.turns.confirm();
-                    shared.confirmed.set(Some(Instant::now()));
-                    // It is fine if nobody waits for it any more
-                    let _ = waiting.confirmed.send(Offset {
-                        shelf: ShelfId::new(offset.shelf),
-                        volume: VolumeId::new(offset.volume),
-                        position: offset.position,
-                    });
+                    match may_go {
+                        Ok(true) => _ = go.unbounded_send(()),
+                        Ok(false) => {}
+                        Err(status) => return status,
+                    }
                 }
             };
             // Until the node has done nothing for too long although it should

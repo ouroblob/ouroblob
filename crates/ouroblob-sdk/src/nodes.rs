@@ -88,8 +88,14 @@ impl Turns {
     /// Counts one more chunk, and returns after how many of all chunks its turn is over: so
     /// many that all before it are done, even if the node has taken others first.
     pub(crate) fn take(&self) -> u64 {
-        let before = self.sent.replace(self.sent.get() + 1) - self.done.get();
-        self.done.get() + 2 * before + 16
+        let end = self.end();
+        self.sent.update(|sent| sent + 1);
+        end
+    }
+
+    /// Returns when the turn of a chunk is over that is sent only now, but counted already.
+    pub(crate) fn end(&self) -> u64 {
+        self.done.get() + 2 * (self.sent.get() - self.done.get()) + 16
     }
 
     /// Notes that nobody waits for so many chunks any more, which the node may never confirm.
