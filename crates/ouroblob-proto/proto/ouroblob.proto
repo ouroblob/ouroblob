@@ -23,6 +23,17 @@ service Ouroblob {
 
   // Reads a chunk, or a part of it. Large ones come in several pieces.
   rpc Read(ReadRequest) returns (stream ReadResponse);
+
+  // Writes and reads small chunks, many at the same time. One stream is enough for all that
+  // a thread of a client has to do at a node, and it stays open.
+  //
+  // Each request gets exactly one answer, in any order, also after it was cancelled. What goes
+  // wrong with one is its own answer, and the others go on. The stream only ends with an error
+  // if the client breaks the rules here, or the node stops. Then nobody knows what became of
+  // the requests without an answer: whoever writes them again has unused space at worst.
+  //
+  // The client must always read the answers, or both could wait for each other.
+  rpc Exchange(stream Requests) returns (stream Responses);
 }
 
 // Where a chunk is. It never changes.
@@ -70,4 +81,68 @@ message ReadResponse {
   bytes data = 1;
   // The CRC32C of the data in this message.
   fixed32 crc32c = 2;
+}
+
+// What a client sends at once: all that is waiting, up to about 256 KiB.
+message Requests {
+  repeated Request requests = 1;
+}
+
+message Request {
+  // The client chooses it. Each new request has a higher one than all before it in the stream.
+  uint64 id = 1;
+  oneof kind {
+    // A whole chunk of up to 64 KiB. It is never announced.
+    WriteRequest write = 2;
+    // Up to 64 KiB. It must say how many bytes it wants.
+    ReadRequest read = 3;
+    // Nobody waits any more for the earlier request with this id. If it has no answer yet, it
+    // gets one now, which is `CANCELLED`. For a write, that means that nobody knows whether the
+    // chunk is written, and never that it is not. This has no answer of its own.
+    Cancel cancel = 4;
+  }
+}
+
+message Cancel {}
+
+// What a node sends at once: all answers that are there, up to about 256 KiB. The rest can come
+// with them or alone.
+message Responses {
+  repeated Response responses = 1;
+  // How much the client may have open from now on. Until it hears of that, it is 256 requests
+  // with 8 MiB.
+  Limits limits = 2;
+  // The node stops soon. The client sends everything new elsewhere, reads the answers to what is
+  // open, and ends the stream.
+  bool closing = 3;
+}
+
+message Response {
+  // That of the request.
+  uint64 id = 1;
+  oneof result {
+    // Where the chunk is. That means the same as an ack of `Write`.
+    Offset written = 2;
+    // All that was asked for, in one piece.
+    ReadResponse read = 3;
+    Failure failure = 4;
+  }
+}
+
+// Why something was not done.
+message Failure {
+  // A code of gRPC, which means the same as if the call `Write` or `Read` had ended with it. So
+  // `ABORTED` says that the node has too much to do, and nothing is wrong with it. `UNIMPLEMENTED`
+  // is also the answer to a kind of request that the node doesn't know. `CANCELLED` is the answer
+  // to a request that the client has cancelled: see `Request`.
+  uint32 code = 1;
+  string message = 2;
+}
+
+// A request is open from when it is sent until its answer is there. A write counts with its data
+// and its owner, and a read with the length it asks for. What is more than this in a stream gets
+// `ABORTED`.
+message Limits {
+  uint32 requests = 1;
+  uint64 bytes = 2;
 }

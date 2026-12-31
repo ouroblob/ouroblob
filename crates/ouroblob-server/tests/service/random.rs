@@ -6,8 +6,11 @@ use bytes::Bytes;
 use futures_util::stream;
 use grpc_compio::client::Channel;
 use grpc_compio::codec::Streaming;
+use ouroblob_proto::Cancel;
 use ouroblob_proto::Offset;
 use ouroblob_proto::ReadRequest;
+use ouroblob_proto::Request;
+use ouroblob_proto::Requests;
 use ouroblob_proto::WriteRequest;
 use ouroblob_proto::ouroblob_client::OuroblobClient;
 use ouroblob_proto::replica::ChunkCheckRequest;
@@ -23,6 +26,7 @@ use ouroblob_proto::replica::VolumeWriteStart;
 use ouroblob_proto::replica::WriteBytes;
 use ouroblob_proto::replica::WriteChunk;
 use ouroblob_proto::replica::volume_write_request::Part;
+use ouroblob_proto::request::Kind;
 use ouroblob_test_random::Random;
 use ouroblob_test_random::run;
 use prost::Message;
@@ -100,7 +104,43 @@ async fn test_no_message_stops_a_node() {
     }));
     run(MOST_BYTES, async |random: &mut Random| {
         let call = async {
-            match random.below(8) {
+            match random.below(9) {
+                8 => {
+                    let mut requests = Vec::new();
+                    let mut last_id = 0;
+                    for _ in 0..random.below(4) {
+                        let mut message = Requests::default();
+                        for _ in 0..random.below(6) {
+                            last_id += u64::from(!random.once_in(50));
+                            let id = if random.once_in(50) { random.number() } else { last_id };
+                            let (data, crc32c) = data(random);
+                            let kind = match random.below(5) {
+                                0 => None,
+                                1 => Some(Kind::Cancel(Cancel {})),
+                                2 => Some(Kind::Write(WriteRequest {
+                                    data,
+                                    crc32c,
+                                    owner: random.bytes(0..5000).into(),
+                                    announced: u64::from(random.once_in(8)),
+                                    ..WriteRequest::default()
+                                })),
+                                _ => {
+                                    let offset = if random.once_in(4) { None } else { Some(last) };
+                                    let length = if random.once_in(2) { random.number() } else { 15 };
+                                    let crc32c = crc32c::crc32c(b"the first chunk");
+                                    Some(Kind::Read(ReadRequest { offset, start: 0, length, crc32c }))
+                                }
+                            };
+                            // One before that has perhaps no answer yet
+                            let is_cancel = matches!(kind, Some(Kind::Cancel(_)));
+                            let id =
+                                if is_cancel { id - random.below(3).min(id as usize) as u64 } else { id };
+                            message.requests.push(Request { id, kind });
+                        }
+                        requests.push(damaged(random, message));
+                    }
+                    read_all(client.exchange(stream::iter(requests)).await).await;
+                }
                 0 => {
                     let chunks: Vec<_> = (0..random.below(4))
                         .map(|_| {

@@ -11,6 +11,8 @@ mod connect;
 mod copies;
 mod door;
 mod error;
+#[allow(dead_code, reason = "the next patches use it")]
+mod exchange;
 mod failure;
 mod nodes;
 mod object;

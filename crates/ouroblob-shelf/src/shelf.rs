@@ -1,11 +1,22 @@
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
+use std::time::Instant;
 
 use compio::fs::File;
 use compio::fs::OpenOptions;
+use compio::time::sleep;
+use futures_channel::oneshot;
+use futures_util::StreamExt;
+use futures_util::future::select;
+use futures_util::stream;
 use ouroblob_types::Disk;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
@@ -18,6 +29,7 @@ use crate::direct::ParityWriter;
 use crate::direct::RawVolume;
 use crate::directory::Directory;
 use crate::error::Error;
+use crate::format::PAGE;
 use crate::format::ShelfMeta;
 use crate::format::VolumeHeader;
 use crate::format::VolumeKind;
@@ -26,6 +38,7 @@ use crate::format::now_ms;
 use crate::lock::Health;
 use crate::lock::Lock;
 use crate::lock::is_no_room;
+use crate::lock::is_of_the_disk;
 use crate::volume::Volume;
 use crate::volume_names::VolumeNames;
 
@@ -41,6 +54,8 @@ const TRASH: &str = "trash";
 /// Has the list of volumes. It is not next to `shelf.meta`, so that all that is written while a
 /// shelf is open is in a directory that only a shelf has.
 const INDEX: &str = "index";
+/// How many volumes are read at the same time to find out whether that works.
+const READS: usize = 16;
 /// Ends the name of a file that is being created.
 pub(crate) const NEW: &str = ".new";
 /// Made by ext4 at the root of a disk.
@@ -146,9 +161,14 @@ struct Inner {
     info: ShelfInfo,
     names: VolumeNames,
     health: Health,
+    /// The closed volumes that the disk could not read when it was last asked.
+    unread: Mutex<BTreeSet<VolumeId>>,
     /// Every volume that is written to, or reserved, has a clone. So the shelf
     /// stays locked as long as somebody writes.
     lock: Arc<Lock>,
+    /// The volumes in the trash that were moved there in the future, since a clock was wrong, and
+    /// when they were first seen.
+    from_later: Mutex<BTreeMap<VolumeId, Instant>>,
 }
 
 impl Shelf {
@@ -255,7 +275,9 @@ impl Shelf {
             info: ShelfInfo { id, uuid, disk },
             names,
             health,
+            unread: Mutex::default(),
             lock: Arc::new(lock),
+            from_later: Mutex::default(),
         });
         Ok(Self(inner))
     }
@@ -429,14 +451,56 @@ impl Shelf {
     ///
     /// When the shelf has no such volume, it may still be written to, or it can't be read.
     pub async fn volume_open_raw(&self, id: VolumeId) -> Result<RawVolume, Error> {
+        // First, as it may be closed right after that
+        let is_written = self.0.lock.is_written(id);
         let (cached, path) = self.open_file(id).await?;
         let (len, footer) = Volume::inspect(&cached, self.0.info.uuid, id).await.map_err(Error::io(&path))?;
-        if footer.is_none() && self.0.lock.is_written(id) {
+        if footer.is_none() && is_written {
             return Err(Error::NotClosed { dir: self.0.dir.path().into(), id });
         }
         let file = direct::open(&self.0.volumes, &volume_name(id), OpenOptions::new().read(true)).await?;
         let start = Offset { shelf: self.0.info.id, volume: id, position: 0 };
         RawVolume::open(file, &cached, path, (start, self.0.info.uuid), len, footer).await
+    }
+
+    /// Returns which of these closed volumes the disk can't read. The system may still have their
+    /// ends in memory, long after the disk has died, so this reads something past that. It only
+    /// does so once the disk has had an error, and for `limit` at most. A volume that could not
+    /// be read counts as such until it can be, also if its turn doesn't come. One that hangs
+    /// says nothing.
+    pub async fn volumes_unread(&self, closed: &[VolumeId], limit: Duration) -> BTreeSet<VolumeId> {
+        let unread = || self.0.unread.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.0.health.failing() {
+            return BTreeSet::new();
+        }
+        let closed: BTreeSet<_> = closed.iter().copied().collect();
+        unread().retain(|id| closed.contains(id));
+        let known = unread().clone();
+        let others: Vec<_> = closed.difference(&known).copied().collect();
+        // Half of the time for each, so that neither keeps the other from its turn
+        for mut ids in [known.into_iter().collect(), others] {
+            // Each time others are the first, as there may be too many
+            let first = Uuid::new_v4().as_u128() % ids.len().max(1) as u128;
+            ids.rotate_left(first as usize);
+            let check = async |id: &VolumeId| {
+                let page = PAGE as u64..PAGE as u64 + 1;
+                match async { self.volume_open_raw(*id).await?.read(page).await }.await {
+                    Ok(_) => _ = unread().remove(id),
+                    Err(Error::Damaged { .. }) => _ = unread().insert(*id),
+                    Err(Error::Io { source, .. }) if is_of_the_disk(&source) => _ = unread().insert(*id),
+                    // It was deleted meanwhile, or a newer version has written it
+                    Err(_) => {}
+                }
+            };
+            let look = pin!(async {
+                // Only one read waits for a disk that hangs
+                let Some((first, others)) = ids.split_first() else { return };
+                check(first).await;
+                stream::iter(others).map(check).buffer_unordered(READS).collect::<()>().await;
+            });
+            select(look, pin!(sleep(limit / 2))).await;
+        }
+        unread().clone()
     }
 
     /// Returns the ids of all volumes, sorted, without those in the trash. This never
@@ -470,8 +534,8 @@ impl Shelf {
     /// It must be closed, unless nobody can write to it any more, as after a crash or an
     /// error.
     ///
-    /// After an error or a crash, call it again: a volume that is in the trash
-    /// already is fine.
+    /// If the future is dropped, it goes on all the same. After an error or a crash, call it
+    /// again: a volume that is in the trash already is fine.
     ///
     /// # Errors
     ///
@@ -488,22 +552,29 @@ impl Shelf {
                 Err(error) => return Err(error),
             }
         }
-        let (volumes, trash, name) = (&self.0.volumes, &self.0.trash, volume_name(id));
-        match volumes.rename(&name, trash, &name).await {
-            // After a crash the file may have both names, and then the move does
-            // nothing
-            Ok(()) => volumes.remove_file(&name).await?,
-            Err(error) if error.is_not_found() => {
-                if !trash.has(&name).await? {
-                    return Err(Error::NoVolume { dir: self.0.dir.path().into(), id });
+        let shelf = self.clone();
+        let delete = async move {
+            let (volumes, trash, name) = (&shelf.0.volumes, &shelf.0.trash, volume_name(id));
+            let moved = async {
+                match volumes.rename(&name, trash, &name).await {
+                    // After a crash the file may have both names, and then the move does
+                    // nothing
+                    Ok(()) => volumes.remove_file(&name).await?,
+                    Err(error) if error.is_not_found() => {
+                        if !trash.has(&name).await? {
+                            return Err(Error::NoVolume { dir: shelf.0.dir.path().into(), id });
+                        }
+                    }
+                    Err(error) => return Err(error),
                 }
-            }
-            Err(error) => return Err(error),
-        }
-        self.0.names.trashed(id);
-        // The new name first: a crash must not leave the file without one
-        trash.sync().await?;
-        volumes.sync().await
+                shelf.0.names.trashed(id);
+                // The new name first: a crash must not leave the file without one
+                trash.sync().await?;
+                volumes.sync().await
+            };
+            moved.await.inspect_err(|error| shelf.note(error))
+        };
+        go_on(delete).await
     }
 
     /// Removes the volumes for good that were moved to the trash at least `min_age`
@@ -516,10 +587,16 @@ impl Shelf {
         let (volumes, trash) = (&self.0.volumes, &self.0.trash);
         let mut old = Vec::new();
         // Its highest number stays, as it keeps the number from being used again
-        for id in self.0.names.trash() {
-            // One whose time is still to come isn't old
-            let age = trash.changed(&volume_name(id)).await?.and_then(|changed| changed.elapsed().ok());
-            if age.is_some_and(|age| age >= min_age) {
+        let ids = self.0.names.trash();
+        let from_later = || self.0.from_later.lock().unwrap_or_else(PoisonError::into_inner);
+        from_later().retain(|id, _| ids.contains(id));
+        for id in ids {
+            let Some(changed) = trash.changed(&volume_name(id)).await? else { continue };
+            // If the clock was ahead when it was moved, that time may be years away
+            let age = changed
+                .elapsed()
+                .unwrap_or_else(|_| from_later().entry(id).or_insert_with(Instant::now).elapsed());
+            if age >= min_age {
                 old.push(id);
             }
         }
@@ -531,7 +608,7 @@ impl Shelf {
         volumes.sync().await?;
         trash.sync().await?;
         for id in &old {
-            trash.remove_file(&volume_name(*id)).await?;
+            trash.remove_file(&volume_name(*id)).await.inspect_err(|error| self.note(error))?;
             self.0.names.removed(*id);
         }
         Ok(old.len())
@@ -543,6 +620,8 @@ impl Shelf {
     ///
     /// When the shelf has no such volume, or it can't be read.
     pub async fn volume_info(&self, id: VolumeId) -> Result<VolumeInfo, Error> {
+        // First, as it may be closed right after that, and would count as left without an end
+        let is_written = self.0.lock.is_written(id);
         let (file, path) = self.open_file(id).await?;
         let looked_at = async {
             let (len, footer) = Volume::inspect(&file, self.0.info.uuid, id).await?;
@@ -556,7 +635,7 @@ impl Shelf {
         let closed = footer.is_some();
         // Every volume with parity has a footer
         let kind = footer.map_or(VolumeKind::Data, |footer| footer.kind());
-        Ok(VolumeInfo { id, len, closed, in_use: !closed && self.0.lock.is_written(id), closed_ms, kind })
+        Ok(VolumeInfo { id, len, closed, in_use: !closed && is_written, closed_ms, kind })
     }
 
     /// Opens the file of a volume to read it.
@@ -568,6 +647,16 @@ impl Shelf {
             Err(error) => Err(error),
         }
     }
+}
+
+/// Does something that must not stop halfway, also if nobody waits for it any more. Otherwise the
+/// disk may have done it, and the shelf wouldn't know.
+pub(crate) async fn go_on<T: 'static>(
+    work: impl Future<Output = Result<T, Error>> + 'static,
+) -> Result<T, Error> {
+    let (answer, answered) = oneshot::channel();
+    compio::runtime::spawn(async move { _ = answer.send(work.await) }).detach();
+    answered.await.expect("nobody cancels it")
 }
 
 /// A volume that will be created on a shelf, from [`Shelf::volume_reserve`]. Dropping it

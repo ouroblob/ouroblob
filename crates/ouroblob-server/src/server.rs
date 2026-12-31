@@ -65,7 +65,8 @@ pub struct ServerOptions {
     /// How many bytes of chunks may wait in memory until they are written, with a part only for
     /// small ones. The clients keep the others until there is room. Each slot always takes
     /// one, and all that nobody announces: those of the compactor, and those of up to 64 KiB,
-    /// of which each thread of a gateway has at most 8 MiB on their way.
+    /// of which each thread of a gateway has at most 8 MiB on their way. The small requests of
+    /// `Exchange` have a quarter as much for themselves.
     pub max_waiting: u64,
 }
 
