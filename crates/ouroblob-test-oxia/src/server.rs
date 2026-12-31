@@ -16,8 +16,8 @@ const IMAGE: &str = "oxia/oxia";
 const VERSION: &str = "0.18.0";
 const PORT: u16 = 6648;
 
-struct Server {
-    address: String,
+pub(crate) struct Server {
+    pub(crate) address: String,
     _container: Container<GenericImage>,
     _remover: Child,
 }
@@ -33,18 +33,24 @@ struct Server {
 /// When the server can't be started, such as on a machine without Docker.
 pub fn address() -> &'static str {
     static SERVER: OnceLock<Server> = OnceLock::new();
-    &SERVER.get_or_init(start).address
+    &SERVER.get_or_init(|| start("exec oxia standalone --shards 4", &[], 0)).address
 }
 
-fn start() -> Server {
+/// Runs a script in a container with Oxia and these files, and waits until a server has started.
+/// It listens at that port of this machine, or at any free one for 0.
+pub(crate) fn start(run: &str, files: &[(&str, String)], host_port: u16) -> Server {
     check_docker();
     let name = format!("ouroblob-test-oxia-{}", Uuid::new_v4());
     let remover = remove_at_exit(&name);
-    let container = GenericImage::new(IMAGE, VERSION)
+    let mut image = GenericImage::new(IMAGE, VERSION)
         .with_wait_for(WaitFor::message_on_either_std("Started Grpc server"))
         .with_container_name(name)
-        .with_cmd(["oxia", "standalone", "--shards", "4"])
-        .with_mapped_port(0, PORT.tcp())
+        .with_cmd(["bash", "-c", run])
+        .with_mapped_port(host_port, PORT.tcp());
+    for (path, content) in files {
+        image = image.with_copy_to(*path, content.clone().into_bytes());
+    }
+    let container = image
         .with_host_config_modifier(|host| {
             for port in host.port_bindings.iter_mut().flatten().flat_map(|(_, ports)| ports).flatten() {
                 port.host_ip = Some("127.0.0.1".to_owned());

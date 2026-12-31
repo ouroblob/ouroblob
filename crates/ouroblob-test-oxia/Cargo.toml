@@ -12,5 +12,6 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+rcgen.workspace = true
 testcontainers.workspace = true
 uuid = { workspace = true, features = ["v4"] }
