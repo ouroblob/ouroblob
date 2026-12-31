@@ -41,6 +41,13 @@ async fn run_compactor(path: &Path, config: CompactorConfig, shown: &Shown) -> R
     let Some(meta) = unless_stopped(stop.as_mut(), connect).await? else { return Ok(()) };
     let nodes = GrpcNodes::new(meta.clone()).with_trust(trust.clone());
     let compactor = Compactor::new(OxiaCatalog::new(meta.clone()), meta.clone(), nodes, options)?;
+    let (compactor, archive) = match config.archive() {
+        Some(archive) => {
+            let running = (archive.bucket.clone(), archive.prefix.clone());
+            (compactor.with_archive(archive).await?, Some(running))
+        }
+        None => (compactor, None),
+    };
     let compactor = Rc::new(compactor);
     let of_page = compactor.clone();
     // Also while another one works, as it takes over then
@@ -51,7 +58,7 @@ async fn run_compactor(path: &Path, config: CompactorConfig, shown: &Shown) -> R
         hangups,
         |access| access.apply(&trust),
         async || CompactorConfig::read(path).await,
-        |config| config.apply(&trust),
+        |config| config.apply(&trust, archive.as_ref()),
     );
     let result = unless_stopped(stop, async {
         select(pin!(compactor.run()), pin!(follow)).await;

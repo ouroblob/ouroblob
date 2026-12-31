@@ -18,6 +18,7 @@ workspace = true
 [dependencies]
 compio = { workspace = true, features = ["fs", "net", "signal", "time"] }
 futures-util.workspace = true
+ouroblob-archive.workspace = true
 ouroblob-catalog.workspace = true
 ouroblob-compactor.workspace = true
 ouroblob-gateway.workspace = true
@@ -43,7 +44,6 @@ compio = { workspace = true, features = ["macros", "net", "time"] }
 crc32c.workspace = true
 fastrand.workspace = true
 grpc-compio.workspace = true
-ouroblob-archive.workspace = true
 ouroblob-catalog.workspace = true
 ouroblob-proto.workspace = true
 ouroblob-sdk.workspace = true
