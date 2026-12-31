@@ -49,6 +49,7 @@ Before step 5, replace the programs and configs by the old ones, one at a time a
 The chart makes the secret, and Kubernetes replaces the pods. Use the values that you have, in a file:
 
 ```sh
+# 0.2.0 is not published yet
 helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob --version 0.2.0 -f my-values.yaml --set cluster.insecureInternal=true
 kubectl rollout status statefulset/ouroblob-node
 kubectl rollout status deployment/ouroblob-compactor
