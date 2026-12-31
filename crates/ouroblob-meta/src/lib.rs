@@ -36,6 +36,7 @@ pub use format::read_record;
 pub use format::with_format;
 pub use memory::MemoryMeta;
 pub use memory::MemoryStore;
+pub use memory::StoreSnapshot;
 pub use memory::WriteFault;
 pub use meta::Claim;
 pub use meta::Meta;

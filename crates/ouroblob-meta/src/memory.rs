@@ -76,7 +76,14 @@ struct State {
     clock_off_ms: i64,
 }
 
-#[derive(Debug)]
+/// What a [`MemoryStore`] had at some time: see [`MemoryStore::snapshot`].
+#[derive(Clone, Debug)]
+pub struct StoreSnapshot {
+    records: BTreeMap<String, Record>,
+    writes: i64,
+}
+
+#[derive(Clone, Debug)]
 struct Record {
     value: Vec<u8>,
     /// The session it goes away with, if it does.
@@ -161,6 +168,21 @@ impl MemoryStore {
     /// Forgets everything, as a store that has lost its data.
     pub fn lose_data(&self) {
         self.lock().records.clear();
+    }
+
+    /// Returns what it has now, as a copy of the disk of a real store.
+    pub fn snapshot(&self) -> StoreSnapshot {
+        let state = self.lock();
+        StoreSnapshot { records: state.records.clone(), writes: state.writes }
+    }
+
+    /// Has what it had then, and nothing that came later. Versions are given out a second time.
+    /// The claims of that time are gone, as nobody has kept their sessions alive.
+    pub fn restore(&self, snapshot: &StoreSnapshot) {
+        let mut state = self.lock();
+        state.records.clone_from(&snapshot.records);
+        state.records.retain(|_, record| record.session.is_none());
+        state.writes = snapshot.writes;
     }
 
     /// Returns the record of a node that some process has claimed.

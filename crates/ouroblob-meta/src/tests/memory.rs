@@ -96,6 +96,23 @@ async fn test_a_write_goes_wrong_as_it_was_told() {
 
 #[cfg_attr(compio_sim, compio_sim::test)]
 #[cfg_attr(not(compio_sim), compio::test)]
+async fn test_an_older_state_comes_back() {
+    let store = MemoryStore::new();
+    let records = store.connect();
+    let put = async |key, value: &str| records.record_put(key, value.into(), None).await.expect("works");
+    put("a", "old").await;
+    records.node_claim(NodeId::new(1), NodeRecord::default()).await.expect("claims it");
+    let snapshot = store.snapshot();
+    let last = put("b", "new").await;
+    store.restore(&snapshot);
+    assert!(records.record_get("a").await.expect("works").is_some());
+    assert_eq!(records.record_get("b").await.expect("works"), None);
+    assert!(store.node(NodeId::new(1)).is_none(), "its session has ended");
+    assert_eq!(put("c", "other").await, last, "versions are given out again");
+}
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
 async fn test_the_store_is_away_for_one_process_only() {
     let store = MemoryStore::new();
     let (first, second) = (store.connect(), store.connect());
