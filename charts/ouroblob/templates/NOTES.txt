@@ -8,6 +8,11 @@ WARNING: the state of the cluster is in an Oxia of its own that keeps one copy o
 Set oxia.address to one that is replicated before you store what must not be lost.
 
 {{ end -}}
+{{- if and .Values.oxia.usersNamespace (not .Values.oxia.address) }}
+Programs with the crate ouroblob connect to {{ include "ouroblob.name" (dict "root" . "part" "oxia") }}.{{ $namespace }}.svc:6648,
+with the namespace default for the cluster and users for their keys.
+
+{{ end -}}
 See how the nodes come up, and which disks they use:
 
   kubectl -n {{ $namespace }} logs -l app.kubernetes.io/component=node,app.kubernetes.io/instance={{ .Release.Name }} --prefix
