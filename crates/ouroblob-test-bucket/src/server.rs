@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fmt::Write;
 use std::io;
 use std::net::SocketAddr;
@@ -32,6 +33,12 @@ const PAGE: usize = 1000;
 pub struct TestBucket {
     address: SocketAddr,
     state: Rc<State>,
+}
+
+impl fmt::Debug for TestBucket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TestBucket").field("address", &self.address).finish_non_exhaustive()
+    }
 }
 
 struct State {

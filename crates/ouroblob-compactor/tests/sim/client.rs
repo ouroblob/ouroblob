@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
@@ -9,6 +10,7 @@ use compio::time::sleep;
 use compio_sim::rand::below;
 use compio_sim::rand::range;
 use compio_sim::rand::shuffle;
+use ouroblob_catalog::Archives;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Chunk;
 use ouroblob_catalog::ChunkOwner;
@@ -29,6 +31,7 @@ use ouroblob_group::Scheme;
 use ouroblob_group::VolumeSource;
 use ouroblob_group::restore;
 use ouroblob_shelf::VolumeParser;
+use ouroblob_test_bucket::TestBucket;
 use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::Offset;
 use ouroblob_types::Stopwatch;
@@ -47,6 +50,8 @@ pub struct Client {
     /// Whether it says that an object is there once two copies are, and adds the last one
     /// later.
     pub is_lazy: Rc<Cell<bool>>,
+    /// The server of the archive, if there is one.
+    pub archive: Rc<RefCell<Option<TestBucket>>>,
 }
 
 struct GroupVolumes<'a> {
@@ -280,7 +285,23 @@ impl Client {
         Err("it isn't in the volume".to_owned())
     }
 
+    /// Returns the name of the object that has the volume of a place in an archive, or nothing
+    /// if the place is on a node.
+    pub async fn archived_name(&self, offset: Offset) -> Option<String> {
+        let archive = self.catalog.archive_find(offset.shelf, Read::Fresh).await.expect("the store works")?;
+        Some(format!("{}{}/{:020}", archive.place.prefix, archive.uuid, offset.volume.get()))
+    }
+
     async fn chunk_read(&self, owner: &ChunkOwner, chunk: &Chunk) -> Result<Bytes, String> {
+        if let Some(name) = self.archived_name(chunk.offsets[0]).await {
+            assert_eq!(chunk.offsets.len(), 1, "it is there and elsewhere");
+            let volume = self.archive.borrow().as_ref().expect("there is one").get(&name);
+            let volume = volume.ok_or_else(|| format!("the archive has no {name}"))?;
+            let bytes = volume.slice(chunk.offsets[0].position as usize..);
+            let found = ouroblob_shelf::Chunk::parse(chunk.offsets[0], &bytes).map_err(|e| e.to_string())?;
+            assert_eq!((found.len, found.crc), (chunk.length, chunk.crc32c), "another chunk is there");
+            return Ok(found.data.expect("it always comes with it"));
+        }
         let mut errors = Vec::new();
         for offset in &chunk.offsets {
             match self.nodes.chunk_read(*offset, chunk.crc32c).await {
