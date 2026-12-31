@@ -52,7 +52,7 @@ If one of several shards of Oxia comes back empty, all that it had looks deleted
 
    **There is no way back after that.** The compactor deletes whatever nothing refers to any more: the data of the lost objects, and all objects of a lost bucket, also those whose own records are still there.
 
-Disks whose records are lost are refused, as after [a loss of everything](#what-is-lost).
+Disks whose records are lost are refused, as after [a loss of everything](#what-is-lost). If Oxia has also lost the last number that a disk got, new disks are refused until you have done one of these steps. After `accept-loss`, their numbers go on 10,000 higher, so that none is used twice.
 
 The guards are written when a compactor of 0.2.0 or newer runs for the first time. They can't show what was lost before that.
 
