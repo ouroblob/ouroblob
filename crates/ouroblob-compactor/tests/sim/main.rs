@@ -12,6 +12,7 @@ mod clocks;
 mod compare;
 mod drain;
 mod free;
+mod full;
 mod group;
 mod group_steps;
 mod long_round;
