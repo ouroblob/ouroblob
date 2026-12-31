@@ -44,6 +44,15 @@ tests:
         values: "50x3000"
       - series: 'ouroblob_shelf_size_bytes{namespace="cold",job="ouroblob-metrics",pod="n-1",shelf="2",dir="/d",disk="ssd"}'
         values: "100x3000"
+      # One for three months, and one for a week, which is replaced each time in its fifth day
+      - series: 'ouroblob_certificate_begins_timestamp_seconds{namespace="cold",job="ouroblob-metrics",pod="n-0",certificate="cluster"}'
+        values: "0x3000"
+      - series: 'ouroblob_certificate_ends_timestamp_seconds{namespace="cold",job="ouroblob-metrics",pod="n-0",certificate="cluster"}'
+        values: "7776000x3000"
+      - series: 'ouroblob_certificate_begins_timestamp_seconds{namespace="cold",job="ouroblob-metrics",pod="g-0",certificate="s3"}'
+        values: "0x3000"
+      - series: 'ouroblob_certificate_ends_timestamp_seconds{namespace="cold",job="ouroblob-metrics",pod="g-0",certificate="s3"}'
+        values: "604800x3000"
       # Another cluster, which has its own rules
       - series: 'ouroblob_chunks_not_repaired{namespace="other",job="ouroblob-metrics",pod="c-0"}'
         values: "9x3000"
@@ -52,6 +61,7 @@ tests:
     alert_rule_test:
       - {eval_time: 74m, alertname: OuroblobDiskFails, exp_alerts: []}
       - {eval_time: 2900m, alertname: OuroblobDisksNearlyFull, exp_alerts: []}
+      - {eval_time: 2900m, alertname: OuroblobCertificateEnds, exp_alerts: []}
       - {eval_time: 123m, alertname: OuroblobDataUnreadable, exp_alerts: []}
       - {eval_time: 178m, alertname: OuroblobTooFewCopies, exp_alerts: []}
       - {eval_time: 80m, alertname: OuroblobDiskAway, exp_alerts: []}
@@ -63,6 +73,11 @@ tests:
   - name: everything that can go wrong
     interval: 1m
     input_series:
+      # It has three days left of three months
+      - series: 'ouroblob_certificate_begins_timestamp_seconds{namespace="cold",job="ouroblob-metrics",pod="g-0",certificate="s3"}'
+        values: "-7516800x3000"
+      - series: 'ouroblob_certificate_ends_timestamp_seconds{namespace="cold",job="ouroblob-metrics",pod="g-0",certificate="s3"}'
+        values: "259200x3000"
       - series: 'ouroblob_compactor_at_work{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
         values: "1x3000"
       - series: 'ouroblob_copies_checked_age_seconds{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
@@ -88,6 +103,13 @@ tests:
       - series: 'ouroblob_shelf_size_bytes{namespace="cold",job="ouroblob-metrics",pod="n-0",shelf="1",dir="/d",disk="ssd"}'
         values: "100x3000"
     alert_rule_test:
+      - eval_time: 80m
+        alertname: OuroblobCertificateEnds
+        exp_alerts:
+          - exp_labels: {severity: critical, pod: g-0, certificate: s3}
+            exp_annotations:
+              summary: "The certificate of g-0 for clients ends in 2d 22h 40m 0s, and nobody can connect to it then: put a new one into its secret."
+              runbook_url: https://github.com/ouroblob/ouroblob/blob/main/skills/metrics/SKILL.md#alerts
       - eval_time: 80m
         alertname: OuroblobDiskFails
         exp_alerts:
