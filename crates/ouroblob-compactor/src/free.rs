@@ -16,6 +16,7 @@ use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Meta;
 use ouroblob_meta::now_ms;
+use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Stopwatch;
@@ -136,76 +137,85 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 return;
             }
             let Some(Known::Used { usage, .. }) = self.known.get(volume.key) else { return };
-            if !usage.is_little(self.options.max_used) {
-                return;
-            }
-            // Its chunks would be safe, but not those of the others
-            match self.volume_is_grouped(volume.key).await {
-                Ok(true) => return,
-                Ok(false) => {}
-                Err(error) => return self.note_unknown(&volume, &error),
-            }
-            // Writes one more copy of each used chunk, and puts it in the place of the one in
-            // this volume. If that stops early, those that were moved aren't used in it any more
-            let moves = self.used_chunks(volume.key).map(|used| async {
-                let UsedChunk { listed, owner, mut chunk } = used?;
-                let _slot = self.chunk_slots.take().await;
-                let from = listed.offset;
-                let others: Vec<_> = chunk.offsets.iter().copied().filter(|offset| *offset != from).collect();
-                // In a zone with at most as many of the others as where it is now
-                let (view, places) = (self.view(), self.places_of(&others));
-                let most = view.zones.get(from.shelf).map(|zone| places.count_in(zone));
-                let places = Others { preferred: view.shelves.get(&from.shelf).copied(), most, ..places };
-                node_pick(&self.good_nodes(), &places, chunk.length, &self.nodes.rates)
-                    .ok_or(Error::NoRoom)?;
-
-                let data = self.chunk_fetch(&chunk).await?;
-                let started = Stopwatch::start();
-                let written = self.copies_write((listed.owner, data), 1, places, others).await.pop();
-                let to = written.ok_or(Error::NoRoom)?;
-                loop {
-                    let new = |offset: &Offset| if *offset == from { to } else { *offset };
-                    let moved: Vec<_> = chunk.offsets.iter().map(new).collect();
-                    self.check_is_new(started)?;
-                    let replace = async || {
-                        self.catalog
-                            .chunk_replace(
-                                &owner,
-                                &chunk.offsets,
-                                &moved,
-                                started,
-                                self.options.max_write_time,
-                            )
-                            .await
-                    };
-                    if self.again.call(replace).await? {
-                        self.count(|numbers| numbers.bytes_moved += chunk.length);
-                        return Ok::<_, Error>(());
-                    }
-                    // It was deleted, or another copy was moved at the same time, maybe to where
-                    // this one should be now. Then it stays where it is
-                    let find = async || self.catalog.chunk_find(&owner, from).await;
-                    let Some(now) = self.again.call(find).await? else { return Ok(()) };
-                    let others: Vec<_> =
-                        now.offsets.iter().copied().filter(|offset| *offset != from).collect();
-                    let (view, places) = (self.view(), self.places_of(&others));
-                    let crowd = |at: Offset| view.zones.get(at.shelf).map_or(0, |zone| places.count_in(zone));
-                    if crowd(to) > crowd(from) {
-                        return Ok(());
-                    }
-                    self.place_check(to, &others).await?;
-                    chunk = now;
-                }
-            });
-            match pin!(moves.buffer_unordered(MOVES)).try_collect::<()>().await {
-                Ok(()) => {
-                    self.known.forget(volume.key);
-                    self.volume_is_over(&volume).await;
-                }
-                Err(error) => self.note_unknown(&volume, &error),
+            if usage.is_little(self.options.max_used) {
+                self.volume_empty(&volume, None).await;
             }
         };
         self.each_volume(self.old_volumes(), empty).await;
+    }
+
+    /// Moves what is used out of an old volume that is in no group: anywhere, but best to the
+    /// same node, or only to one of these nodes, and best to the first. What can't go to any of
+    /// them stays then.
+    pub(crate) async fn volume_empty(&self, volume: &VolumeInfo, only: Option<&[NodeId]>) {
+        // Its chunks would be safe, but not those of the others
+        match self.volume_is_grouped(volume.key).await {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(error) => return self.note_unknown(volume, &error),
+        }
+        // Writes one more copy of each used chunk, and puts it in the place of the one in
+        // this volume. If that stops early, those that were moved aren't used in it any more
+        let moves = self.used_chunks(volume.key).map(|used| async {
+            let UsedChunk { listed, owner, mut chunk } = used?;
+            let _slot = self.chunk_slots.take().await;
+            let from = listed.offset;
+            let others: Vec<_> = chunk.offsets.iter().copied().filter(|offset| *offset != from).collect();
+            // In a zone with at most as many of the others as where it is now
+            let (view, places) = (self.view(), self.places_of(&others));
+            let most = view.zones.get(from.shelf).map(|zone| places.count_in(zone));
+            let mut places = Others { preferred: view.shelves.get(&from.shelf).copied(), most, ..places };
+            let nodes = self.good_nodes();
+            if let Some(only) = only {
+                places.preferred = only.first().copied();
+                places.nodes.extend(nodes.iter().map(|node| node.id).filter(|id| !only.contains(id)));
+            }
+            if node_pick(&nodes, &places, chunk.length, &self.nodes.rates).is_none() {
+                return if only.is_some() { Ok(()) } else { Err(Error::NoRoom) };
+            }
+
+            let data = self.chunk_fetch(&chunk).await?;
+            let started = Stopwatch::start();
+            let written = self.copies_write((listed.owner, data), 1, places, others).await.pop();
+            let to = written.ok_or(Error::NoRoom)?;
+            // The node may have picked the same disk again
+            if only.is_some() && to.shelf == from.shelf {
+                return Ok(());
+            }
+            loop {
+                let new = |offset: &Offset| if *offset == from { to } else { *offset };
+                let moved: Vec<_> = chunk.offsets.iter().map(new).collect();
+                self.check_is_new(started)?;
+                let replace = async || {
+                    self.catalog
+                        .chunk_replace(&owner, &chunk.offsets, &moved, started, self.options.max_write_time)
+                        .await
+                };
+                if self.again.call(replace).await? {
+                    self.count(|numbers| numbers.bytes_moved += chunk.length);
+                    return Ok::<_, Error>(());
+                }
+                // It was deleted, or another copy was moved at the same time, maybe to where
+                // this one should be now. Then it stays where it is
+                let find = async || self.catalog.chunk_find(&owner, from).await;
+                let Some(now) = self.again.call(find).await? else { return Ok(()) };
+                let others: Vec<_> = now.offsets.iter().copied().filter(|offset| *offset != from).collect();
+                let (view, places) = (self.view(), self.places_of(&others));
+                let crowd = |at: Offset| view.zones.get(at.shelf).map_or(0, |zone| places.count_in(zone));
+                if crowd(to) > crowd(from) {
+                    return Ok(());
+                }
+                self.place_check(to, &others).await?;
+                chunk = now;
+            }
+        });
+        match pin!(moves.buffer_unordered(MOVES)).try_collect::<()>().await {
+            Ok(()) => {
+                self.known.forget(volume.key);
+                self.volume_is_over(volume).await;
+            }
+            Err(error) => self.note_unknown(volume, &error),
+        }
     }
 
     /// Does something with each of these volumes: one after the other on the same shelf, but on
