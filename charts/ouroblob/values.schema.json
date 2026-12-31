@@ -1,0 +1,129 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "global": {},
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"repository": {}, "tag": {}, "pullPolicy": {}}
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {},
+        "disks": {},
+        "diskSize": {},
+        "storageClass": {},
+        "emptyDir": {"type": "boolean"},
+        "allowUnmounted": {"type": "boolean"},
+        "sync": {"type": "boolean"},
+        "zone": {},
+        "openDataPort": {"type": "boolean"},
+        "terminationGracePeriodSeconds": {},
+        "nodeSelector": {"type": "object"},
+        "resources": {"type": "object"}
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "replicas": {},
+        "accessKey": {},
+        "secretKey": {},
+        "existingSecret": {},
+        "moreKeys": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["existingSecret"],
+            "properties": {
+              "existingSecret": {"type": "string", "minLength": 1},
+              "readOnly": {"type": "boolean"},
+              "buckets": {"type": "array", "items": {"type": "string"}}
+            }
+          }
+        },
+        "tlsSecret": {},
+        "domain": {},
+        "region": {},
+        "threads": {},
+        "maxConnections": {},
+        "bufferMib": {},
+        "service": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"type": {}, "port": {}}
+        },
+        "nodeSelector": {"type": "object"},
+        "resources": {"type": "object"}
+      }
+    },
+    "compactor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "replicas": {},
+        "interval": {},
+        "minAge": {},
+        "deleteDelay": {},
+        "maxUsed": {},
+        "maxRate": {},
+        "repairRate": {},
+        "maxMemory": {},
+        "repairAfter": {},
+        "checkInterval": {},
+        "nodeSelector": {"type": "object"},
+        "resources": {"type": "object"}
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "serviceMonitor": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"enabled": {"type": "boolean"}, "interval": {}, "labels": {"type": "object"}}
+        }
+      }
+    },
+    "cluster": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "secret": {},
+        "oldSecret": {},
+        "existingSecret": {},
+        "insecureInternal": {"type": "boolean"},
+        "tlsSecret": {}
+      }
+    },
+    "oxia": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "address": {},
+        "namespace": {},
+        "image": {},
+        "storageClass": {},
+        "size": {},
+        "emptyDir": {"type": "boolean"},
+        "shards": {},
+        "nodeSelector": {"type": "object"},
+        "resources": {"type": "object"}
+      }
+    },
+    "commonLabels": {"type": "object"},
+    "podAnnotations": {"type": "object"},
+    "affinity": {"type": "object"},
+    "seccompProfile": {"type": "object"}
+  }
+}
