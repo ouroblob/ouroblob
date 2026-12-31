@@ -8,9 +8,11 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::pin::pin;
 use std::time::Duration;
 use std::time::Instant;
+use std::time::SystemTime;
 
 use bytes::Bytes;
 use compio::time::sleep;
@@ -39,6 +41,7 @@ use ouroblob_meta::Meta;
 use ouroblob_meta::now_ms;
 use ouroblob_shelf::VolumeBuilder;
 use ouroblob_types::Offset;
+use ouroblob_types::ShelfId;
 use ouroblob_types::Stopwatch;
 use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
@@ -103,6 +106,9 @@ pub(crate) struct ArchiveWork {
     /// How many volumes it has begun.
     volumes: Cell<u64>,
     owned: RefCell<Option<Owned>>,
+    /// Since when nothing was used in a volume. The look at the catalog that has found it began
+    /// then.
+    unused: RefCell<HashMap<(ShelfId, VolumeId), Instant>>,
     /// The volumes with so little use that the rest should go into others.
     sparse: RefCell<BTreeSet<VolumeId>>,
     /// Whether it was said that the cluster can't have an archive yet.
@@ -119,7 +125,10 @@ struct Owned {
 
 /// What a look at the whole catalog has found.
 struct Seen {
+    began: Instant,
     began_ms: u64,
+    /// Whether all records could be read. If not, nobody knows what is used.
+    is_complete: bool,
     /// How many bytes are used of the volumes of the archive.
     used: HashMap<VolumeId, u64>,
     /// What should go into the archive, or into another volume there.
@@ -157,9 +166,9 @@ impl<C, M, N> Compactor<C, M, N> {
             bucket: options.bucket.bucket.clone(),
             prefix: options.prefix.clone(),
         };
-        let (owned, sparse, is_too_old) = Default::default();
+        let (owned, unused, sparse, is_too_old) = Default::default();
         let (mark, volumes) = (Uuid::new_v4(), Cell::default());
-        let work = ArchiveWork { options, bucket, place, mark, volumes, owned, sparse, is_too_old };
+        let work = ArchiveWork { options, bucket, place, mark, volumes, owned, unused, sparse, is_too_old };
         self.archive = Some(work);
         Ok(self)
     }
@@ -178,7 +187,7 @@ impl<C, M, N> Compactor<C, M, N> {
 }
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
-    /// Moves what is old into it. Returns whether there is more
+    /// Frees space in the archive, and moves what is old into it. Returns whether there is more
     /// to do at once.
     ///
     /// It can stop at any point, and runs next to all other work, which never waits for it.
@@ -202,6 +211,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             self.shelves.add_archive(record.shelf);
         }
         let seen = self.archive_look(work, &owned).await?;
+        if seen.is_complete {
+            self.archive_free(work, &mut owned, &seen).await?;
+        }
 
         // What is close to each other goes first, so that whole volumes and groups of the nodes
         // become empty, instead of a little of each
@@ -256,6 +268,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             self.archive_note(&next, &record).await?;
             let owned = Owned { record, archive, since: Instant::now() };
             work.owned.replace(Some(owned.clone()));
+            work.unused.take();
             work.sparse.take();
             return Ok(owned);
         }
@@ -357,7 +370,14 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
 
     /// Goes through the whole catalog.
     async fn archive_look(&self, work: &ArchiveWork, owned: &Owned) -> Result<Seen, Error> {
-        let mut seen = Seen { began_ms: now_ms(), used: HashMap::new(), old: Vec::new(), has_more: false };
+        let mut seen = Seen {
+            began: Instant::now(),
+            began_ms: now_ms(),
+            is_complete: true,
+            used: HashMap::new(),
+            old: Vec::new(),
+            has_more: false,
+        };
         let shelf = owned.record.shelf;
         let note = |used: &mut HashMap<VolumeId, u64>, chunks: &[Chunk]| {
             for chunk in chunks {
@@ -375,6 +395,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 Err(error @ CatalogError::Meta(MetaError::Invalid { .. })) => {
                     self.note_problem();
                     tracing::error!(%error, "can't read a part, so nothing in the archive is deleted");
+                    seen.is_complete = false;
                     break;
                 }
                 Err(error) => return Err(error.into()),
@@ -391,11 +412,13 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let most = VOLUMES * work.options.volume;
         let mut size = 0;
         let buckets = self.all_buckets().await?;
+        seen.is_complete &= buckets.damaged.is_empty();
         for (_, bucket) in buckets.found {
             let mut start = None;
             loop {
                 let walk = async || self.catalog.object_walk(bucket.id, start.as_deref(), PAGE).await;
                 let page = self.again.call(walk).await?;
+                seen.is_complete &= page.damaged.is_empty();
                 let chunks = page.found.iter().map(async |(name, object)| {
                     let (upload, parts) = match &object.contents {
                         Contents::Chunks(chunks) => {
@@ -452,6 +475,122 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
         }
         Ok(seen)
+    }
+
+    /// Deletes the volumes of the archive in which nothing is used any more, and what was left
+    /// when somebody was stopped. Finds those with little use.
+    async fn archive_free(&self, work: &ArchiveWork, owned: &mut Owned, seen: &Seen) -> Result<(), Error> {
+        let (shelf, archive) = (owned.record.shelf, owned.archive.clone());
+        let list = async || self.catalog.archived_list(shelf).await;
+        let (mut sparse, mut unused, mut changed) = (BTreeSet::new(), Vec::new(), Vec::new());
+        for volume in self.again.call(list).await? {
+            // Whoever writes one can use it for as long as that. Its first chunk was not older
+            if !self.is_older(volume.created_ms, seen.began_ms) {
+                continue;
+            }
+            let mut all = work.unused.borrow_mut();
+            match seen.used.get(&volume.id) {
+                Some(used) => {
+                    all.remove(&(shelf, volume.id));
+                    // As after a backup of the catalog was put back
+                    if volume.unused_ms.is_some() {
+                        changed.push(ArchivedVolume { unused_ms: None, ..volume });
+                    }
+                    let length = volume.length.unwrap_or_default();
+                    if (*used as f64) < self.options.max_used * length as f64 {
+                        sparse.insert(volume.id);
+                    }
+                }
+                None => {
+                    // Not at once, for those who read what they have just looked up
+                    let since = *all.entry((shelf, volume.id)).or_insert(seen.began);
+                    if seen.began.duration_since(since) >= self.options.delete_delay {
+                        unused.push(volume);
+                    }
+                    if volume.unused_ms.is_none() {
+                        changed.push(ArchivedVolume { unused_ms: Some(seen.began_ms), ..volume });
+                    }
+                }
+            }
+        }
+        work.sparse.replace(sparse);
+        for volume in changed {
+            self.again.call(async || self.catalog.archived_change(shelf, volume).await).await?;
+        }
+        // From the time in the catalog, so that it doesn't begin again with each process
+        let keep = u64::try_from(work.options.keep.as_millis()).unwrap_or(u64::MAX);
+        unused.retain(|volume| {
+            volume.unused_ms.map_or(keep == 0, |since| seen.began_ms.saturating_sub(since) >= keep)
+        });
+
+        // The parts of volumes that nobody will finish
+        let prefix = archive.prefix();
+        let is_old = |at: SystemTime| at.elapsed().is_ok_and(|age| age >= self.options.min_age);
+        let mut uploads = work.bucket.uploads(prefix).await?.uploads;
+        uploads.retain(|upload| is_old(upload.started));
+        // Volumes that have no note get one, and go away like others. A server can finish one long
+        // after it was asked to, and so after it was deleted
+        let mut after = String::new();
+        loop {
+            let page = work.bucket.list(prefix, &after).await?;
+            let known: HashSet<_> =
+                self.again.call(list).await?.into_iter().map(|volume| volume.id).collect();
+            for object in &page.objects {
+                let Some(id) = archive.parse_volume(&object.name) else { continue };
+                if is_old(object.written) && !known.contains(&id) {
+                    tracing::info!(%shelf, volume = %id, "found a volume of the archive that nobody knows");
+                    self.again.call(async || self.catalog.archived_create(shelf, id).await).await?;
+                }
+            }
+            match page.objects.last() {
+                Some(last) if page.has_more => after.clone_from(&last.name),
+                _ => break,
+            }
+        }
+        // Only after all was listed that is deleted now: what another cluster writes once it has
+        // taken over is not among that. Again after a while, as this process may stand still
+        let mut checked = None::<Stopwatch>;
+        let mut may_delete = async || {
+            if checked.is_none_or(|checked| checked.elapsed() >= work.options.watch) {
+                let now = Stopwatch::start();
+                self.archive_check(work, owned).await?;
+                // Another cluster has some time to notice that this one has the archive. Only now,
+                // as that begins again when the mark was written again
+                if self.archive_waits() != Some(Duration::ZERO) {
+                    return Ok(false);
+                }
+                if self.archive_is_shared(work, owned).await? {
+                    // It would only write more
+                    work.sparse.take();
+                    return Ok(false);
+                }
+                checked = Some(now);
+            }
+            Ok::<_, Error>(true)
+        };
+        for upload in uploads {
+            if !may_delete().await? {
+                return Ok(());
+            }
+            work.bucket.upload_abort(&upload.name, &upload.id).await?;
+        }
+        for volume in unused {
+            if !may_delete().await? {
+                return Ok(());
+            }
+            // Its note goes last, as nobody would know of it otherwise
+            work.bucket.delete(&archive.volume_name(volume.id)).await?;
+            self.again.call(async || self.catalog.archived_delete(shelf, volume.id).await).await?;
+            work.unused.borrow_mut().remove(&(shelf, volume.id));
+            self.count(|numbers| numbers.archived_freed += 1);
+            tracing::debug!(%shelf, volume = %volume.id, "deleted a volume of the archive");
+        }
+        Ok(())
+    }
+
+    /// Whether something was so old at that time that nobody can begin to use it any more.
+    fn is_older(&self, created_ms: u64, at_ms: u64) -> bool {
+        u128::from(at_ms.saturating_sub(created_ms)) >= self.options.min_age.as_millis()
     }
 
     /// Writes one volume with these chunks, reads it back, and changes the records.
