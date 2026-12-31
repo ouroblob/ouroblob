@@ -11,7 +11,6 @@ use bytes::BytesMut;
 use compio::runtime::JoinHandle;
 use compio::runtime::spawn;
 use compio::time::sleep;
-use compio::time::timeout;
 use futures_channel::oneshot;
 use futures_util::future::Either;
 use futures_util::future::select;
@@ -154,7 +153,7 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
             }
         };
         // It is fine if they take longer
-        _ = timeout(PATIENCE, copy).await;
+        _ = select(pin!(copy), pin!(sleep(PATIENCE))).await;
         self.note_copies();
         let late = self.copying.into_iter().map(|(index, chunk)| {
             let offsets = self.written[index].offsets.clone();
