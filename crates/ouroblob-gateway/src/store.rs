@@ -52,6 +52,9 @@ pub enum StoreError {
     /// It can't do it right now: the client should try again.
     #[error("the store is busy or away")]
     Unavailable(#[source] Box<dyn std::error::Error>),
+    /// There is no room for more data.
+    #[error("the disks are full")]
+    Full,
     /// Anything else. The client only hears that something failed.
     #[error("the store failed")]
     Other(#[source] Box<dyn std::error::Error>),

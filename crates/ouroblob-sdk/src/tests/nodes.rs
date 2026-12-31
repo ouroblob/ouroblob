@@ -169,3 +169,19 @@ fn test_room_for_a_chunk_counts_only_if_the_node_has_confirmed_one() {
     turns.confirm();
     assert!(!turns.is_idle(LONG));
 }
+
+#[test]
+fn test_it_tells_when_too_few_nodes_have_room() {
+    let mut nodes = [node(1, "", GIB), node(2, "", GIB), node(3, "", GIB)];
+    let mut is_full = Vec::new();
+    for index in 0..3 {
+        is_full.push(new(&nodes).are_full(2));
+        nodes[index].stats.as_mut().expect("it has some").ssd.writable = 0;
+    }
+    is_full.push(new(&nodes).are_full(2));
+    assert_eq!(is_full, [false, false, true, true]);
+    // Those whose disks have failed would not help if they had room
+    nodes[0].stats = Some(NodeStats::default());
+    nodes[1].stats = None;
+    assert!(!new(&nodes).are_full(2));
+}

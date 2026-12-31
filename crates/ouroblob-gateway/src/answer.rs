@@ -71,6 +71,7 @@ pub(crate) enum Code {
     EntityTooLarge,
     EntityTooSmall,
     IncompleteBody,
+    InsufficientStorage,
     InternalError,
     InvalidAccessKeyId,
     InvalidArgument,
@@ -145,6 +146,7 @@ impl Code {
             Self::InternalError => StatusCode::INTERNAL_SERVER_ERROR,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
             Self::ServiceUnavailable | Self::SlowDown => StatusCode::SERVICE_UNAVAILABLE,
+            Self::InsufficientStorage => StatusCode::INSUFFICIENT_STORAGE,
             _ => StatusCode::BAD_REQUEST,
         }
     }
@@ -209,6 +211,15 @@ impl From<StoreError> for S3Error {
             StoreError::Unavailable(source) => {
                 tracing::warn!(%source, "the store is busy or away");
                 Self::new(Code::ServiceUnavailable, "Please try again.")
+            }
+            // Clients try again by themselves after a 503, but not after this. It wouldn't help,
+            // and their users should know why
+            StoreError::Full => {
+                tracing::warn!("the disks are full");
+                Self::new(
+                    Code::InsufficientStorage,
+                    "There is no room for more data. Delete some, or add disks. Space comes back a while after a delete.",
+                )
             }
             StoreError::Other(source) => {
                 tracing::error!(%source, "the store failed");

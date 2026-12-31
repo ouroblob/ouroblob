@@ -280,9 +280,14 @@ impl<K: Cluster> Copies<K> {
             }
         }
         if let Some(stored) = stored {
-            let is_busy = reason.as_ref().is_some_and(|reason: &Status| reason.code() == Code::Aborted);
-            let error = Error::NotStored { confirmed: confirmed(), needed, reason };
-            stored(Err(if is_busy { Error::Busy } else { error }));
+            let is_busy = |status: &Status| status.code() == Code::Aborted;
+            let error = match reason {
+                // They won't have room soon, however busy they are
+                _ if self.nodes.are_full(needed) => Error::Full,
+                Some(status) if is_busy(&status) => Error::Busy,
+                reason => Error::NotStored { confirmed: confirmed(), needed, reason },
+            };
+            stored(Err(error));
         }
         drop(writes);
         self.let_go();

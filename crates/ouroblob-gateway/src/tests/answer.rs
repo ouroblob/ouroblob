@@ -24,6 +24,13 @@ fn test_a_new_bucket_is_no_reason_to_say_that_there_is_none() {
     assert_eq!((error.code.status().as_u16(), error.code), (503, Code::ServiceUnavailable));
 }
 
+/// Clients don't try again by themselves after that.
+#[test]
+fn test_a_client_hears_that_the_disks_are_full() {
+    let error = S3Error::from(StoreError::from(ouroblob_sdk::Error::Full));
+    assert_eq!((error.code.status().as_u16(), error.code), (507, Code::InsufficientStorage));
+}
+
 const SHORT: Duration = Duration::from_millis(20);
 
 /// Returns the next piece of the body of an answer, or nothing at the end.
