@@ -29,5 +29,6 @@ mod scatter;
 mod scene;
 mod spread;
 mod told;
+mod unfreed;
 mod walk;
 mod zones;
