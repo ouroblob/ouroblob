@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::time::Duration;
+use std::time::Instant;
 
 use compio_sim::fs::CrashPoint;
 use compio_sim::fs::Disk;
@@ -528,6 +529,32 @@ async fn test_a_flush_holds_up_no_write() {
     drop(volume);
     disk.power_loss();
     log.check(&open("/volume").await.expect("opens it"), true).await;
+}
+
+#[compio_sim::test]
+async fn test_a_flush_waits_for_a_sync_that_runs_already() {
+    let disk = Disk::current();
+    let syncs = OpFilter::any().kinds([DiskOp::DataSync]);
+    for with_task in [false, true] {
+        let volume = create(if with_task { "/volume-1" } else { "/volume-2" }).await.expect("creates it");
+        let log = Log::default();
+        log.write(&volume, 100).await.expect("writes it");
+        disk.pause_at(1, Duration::from_secs(60), syncs.clone());
+        let started = Instant::now();
+        let first = async { if with_task { volume.sync().await } else { volume.flush().await } };
+        let second = async {
+            compio::time::sleep(Duration::from_secs(1)).await;
+            volume.flush().await.expect("the disk works");
+            assert!(started.elapsed() >= Duration::from_secs(60), "nothing was on disk before");
+        };
+        future::join(first, second).await.0.expect("the disk works");
+        // What comes while it runs needs another one
+        log.write(&volume, 100).await.expect("writes it");
+        let before = disk.ops(&syncs);
+        volume.flush().await.expect("the disk works");
+        assert_eq!(disk.ops(&syncs) - before, 1);
+        volume.close().await.expect("closes it");
+    }
 }
 
 #[compio_sim::test]

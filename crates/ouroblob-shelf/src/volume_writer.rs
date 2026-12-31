@@ -77,6 +77,8 @@ struct State {
     flushing: bool,
     /// Who waits for its end.
     flushed: Option<oneshot::Sender<()>>,
+    /// Who waits for the end of any sync.
+    sync_ended: Vec<oneshot::Sender<()>>,
     /// Tells the task that there may be room for a write.
     room: Option<oneshot::Sender<()>>,
     /// The bytes of the small chunks that went before the first one that waits.
@@ -119,6 +121,7 @@ impl Writer {
             synced: PAGE as u64,
             flushing: false,
             flushed: None,
+            sync_ended: Vec::new(),
             room: None,
             overtaken: 0,
             syncing: false,
@@ -162,15 +165,35 @@ impl Writer {
         self.ask(|state, answer| state.syncs.push(answer)).await
     }
 
-    /// Syncs what was written since the last sync, next to the task, so that no write waits
-    /// for it. Does nothing if another sync runs. If it fails, nothing more is written.
+    /// Returns once all is on disk that was written before this, whoever has synced it. If nobody
+    /// does, it syncs next to the task, so that no write waits for it. If that fails, nothing more
+    /// is written.
     pub(crate) async fn flush(self: &Rc<Self>) -> Result<(), Error> {
-        if let Some(reason) = self.state.borrow().stopped {
-            return Err(self.not_writable(reason));
-        }
-        match self.start_flush() {
-            Some(answered) => answered.await.unwrap_or_else(|_| Err(self.not_writable("its writer ended"))),
-            None => Ok(()),
+        let end = {
+            let state = self.state.borrow();
+            if let Some(reason) = state.stopped {
+                return Err(self.not_writable(reason));
+            }
+            state.end
+        };
+        loop {
+            if self.state.borrow().synced >= end {
+                return Ok(());
+            }
+            if let Some(answered) = self.start_flush() {
+                return answered.await.unwrap_or_else(|_| Err(self.not_writable("its writer ended")));
+            }
+            let ended = {
+                let mut state = self.state.borrow_mut();
+                if let Some(reason) = state.stopped {
+                    return Err(self.not_writable(reason));
+                }
+                let (sender, ended) = oneshot::channel();
+                state.sync_ended.push(sender);
+                ended
+            };
+            // The one that runs may have begun before the last writes
+            let _ = ended.await;
         }
     }
 
@@ -201,6 +224,7 @@ impl Writer {
                 }
                 // Dropping them is enough
                 (state.flushed, state.room) = (None, None);
+                state.sync_ended.clear();
             }
             // Those who write later only hear that a sync has failed
             if let Err(Err(error)) = answer.send(result.map_err(|error| writer.io(&error))) {
@@ -266,6 +290,7 @@ impl Writer {
         };
         let mut state = self.state.borrow_mut();
         state.syncing = false;
+        state.sync_ended.clear();
         if result.is_ok() {
             state.synced = end;
         }
@@ -281,6 +306,7 @@ impl Writer {
         let (writes, syncs, close) = {
             let mut state = self.state.borrow_mut();
             state.stopped = Some(reason);
+            state.sync_ended.clear();
             (std::mem::take(&mut state.writes), std::mem::take(&mut state.syncs), state.close.take())
         };
         for write in writes {
