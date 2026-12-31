@@ -12,3 +12,4 @@ pub use secret::Trust;
 pub use tls::Certificates;
 pub use tls::TlsError;
 pub use tls::TlsStep;
+pub use tls::validity;

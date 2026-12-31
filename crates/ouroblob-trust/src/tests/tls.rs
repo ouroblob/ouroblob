@@ -15,6 +15,7 @@ use ouroblob_types::NodeId;
 use rcgen::BasicConstraints;
 use rcgen::CertificateParams;
 use rcgen::CertifiedIssuer;
+use rcgen::ExtendedKeyUsagePurpose;
 use rcgen::IsCa;
 use rcgen::KeyPair;
 use rcgen::date_time_ymd;
@@ -39,9 +40,18 @@ fn certificates(signer: &Ca, trusted: &Ca, name: &str) -> Certificates {
 
 /// Like [`certificates`], but only until the start of that year.
 fn certificates_until(signer: &Ca, trusted: &Ca, name: &str, year: i32) -> Certificates {
+    certificates_with(signer, trusted, name, |params| params.not_after = date_time_ymd(year, 1, 1))
+}
+
+fn certificates_with(
+    signer: &Ca,
+    trusted: &Ca,
+    name: &str,
+    change: impl FnOnce(&mut CertificateParams),
+) -> Certificates {
     let key = KeyPair::generate().expect("a key");
     let mut params = CertificateParams::new([name.to_owned()]).expect("a name");
-    params.not_after = date_time_ymd(year, 1, 1);
+    change(&mut params);
     let certificate = params.signed_by(&key, signer).expect("signs it");
     Certificates {
         ca: trusted.pem().into(),
@@ -53,7 +63,9 @@ fn certificates_until(signer: &Ca, trusted: &Ca, name: &str, year: i32) -> Certi
 /// Trusts those with this certificate and the secret of the tests.
 fn trust(certificates: Certificates) -> Trust {
     let secret = Some(repeat_n('a', 32).collect());
-    Trust::new(Secrets { secret, ..Secrets::default() }).with_tls(certificates).expect("they are right")
+    // Also those that nobody else trusts
+    let trust = Trust::new(Secrets { secret, ..Secrets::default() });
+    trust.with_unchecked(certificates, TlsStep::Only).expect("they can be read")
 }
 
 /// Answers without a message.
@@ -190,4 +202,49 @@ async fn test_new_certificates_count_at_once_on_the_way_to_tls() {
     ours.set_certificates(of(&new)).expect("they are right");
     let error = call(&caller, endpoint()).await.expect_err("it has no secret").code();
     assert_eq!(error, Code::Unauthenticated, "it is let in, but neither has a secret");
+}
+
+#[compio::test]
+async fn test_a_certificate_that_nobody_would_trust_is_not_taken() {
+    let (old, new) = (ca(), ca());
+    let good = certificates(&old, &old, "127.0.0.1");
+    let ours = trust(good.clone());
+    let (_node, address) = node(ours.clone()).await;
+    let caller = trust(certificates(&old, &old, "gateway"));
+    let only = |purpose: ExtendedKeyUsagePurpose| {
+        certificates_with(&old, &old, "a", |params| params.extended_key_usages = vec![purpose])
+    };
+    for (what, wrong) in [
+        ("of another CA", certificates(&new, &old, "127.0.0.1")),
+        ("expired", certificates_until(&old, &old, "127.0.0.1", 2020)),
+        (
+            "not valid yet",
+            certificates_with(&old, &old, "a", |params| params.not_before = date_time_ymd(3000, 1, 1)),
+        ),
+        ("only for servers", only(ExtendedKeyUsagePurpose::ServerAuth)),
+        ("only for clients", only(ExtendedKeyUsagePurpose::ClientAuth)),
+    ] {
+        let error = ours.set_certificates(wrong.clone()).expect_err(what).to_string();
+        assert!(error.contains("nobody would trust the certificate"), "{what}: {error}");
+        _ = Trust::new(Secrets::default()).with_tls(wrong).expect_err(what);
+        let endpoint = caller.endpoint(&address.to_string()).expect("an address");
+        call(&caller, endpoint).await.expect("the last one stays");
+    }
+}
+
+#[test]
+fn test_when_a_certificate_counts() {
+    let ca = ca();
+    let of = |from: i32, until: i32| {
+        certificates_with(&ca, &ca, "a", |params| {
+            (params.not_before, params.not_after) = (date_time_ymd(from, 1, 1), date_time_ymd(until, 1, 1));
+        })
+    };
+    let ours = Trust::new(Secrets::default()).with_tls(of(2020, 2100)).expect("they are right");
+    let seconds = |time: SystemTime| time.duration_since(UNIX_EPOCH).expect("after 1970").as_secs();
+    let validity = || ours.validity().expect("there is one");
+    assert_eq!((seconds(validity().start), seconds(validity().end)), (1_577_836_800, 4_102_444_800));
+    ours.set_certificates(of(2020, 2099)).expect("they are right");
+    assert_eq!(seconds(validity().end), 4_070_908_800);
+    assert_eq!(Trust::new(Secrets::default()).validity(), None);
 }

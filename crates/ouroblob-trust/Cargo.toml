@@ -19,7 +19,9 @@ hmac.workspace = true
 ouroblob-types.workspace = true
 sha2.workspace = true
 tokio-rustls.workspace = true
+tracing.workspace = true
 uuid = { workspace = true, features = ["v4"] }
+x509-parser.workspace = true
 
 [target.'cfg(not(compio_sim))'.dev-dependencies]
 compio = { workspace = true, features = ["macros"] }
