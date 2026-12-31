@@ -1,66 +1,64 @@
 ---
 name: upgrading
-description: Bring an ouroblob cluster to a newer version while clients use it, go back if something is wrong, and finish the upgrade. Use when replacing 0.1.0 by 0.2.0, on machines or on Kubernetes.
+description: Bring an ouroblob cluster to a newer version while clients use it, go back if something is wrong, and finish the upgrade. Use when replacing 0.2.0 by 0.3.0, on machines or on Kubernetes.
 ---
 
-# Upgrading from 0.1.0 to 0.2.0
+# Upgrading from 0.2.0 to 0.3.0
+
+> **This is for 0.3.0, which isn't published yet.** From 0.1.0, go to 0.2.0 first, with [its guide](https://github.com/ouroblob/ouroblob/blob/v0.2.0/skills/upgrading/SKILL.md).
 
 Both versions work together, for as long as you need, and you can go back until the last step. Clients only need to ask another gateway when one restarts, as those of S3 do.
 
 ## The steps
 
-0.2.0 has a [secret of the cluster](../disks/SKILL.md#the-secret-of-the-cluster), which 0.1.0 doesn't know.
-
-1. Give the new configs of all parts the secret, and trust those without it meanwhile:
-
-   ```toml
-   [cluster]
-   secret = "${file:/etc/ouroblob/secret}"   # the same everywhere, 32 characters or more
-   insecure_internal = true                  # only until step 3
-   ```
-
-2. Replace the program and the config, and restart **the nodes first, then the compactors, then the gateways**. Take one at a time, and have each node back within an hour: after that, the compactor copies what is on it. Wait until the logs of a node say `opened the shelf` for each disk and `the node runs`, and until a gateway answers `/-/healthy`, before you go on.
-3. Once all parts run 0.2.0, remove `insecure_internal` from all configs. No restart is needed. Until then, everybody who reaches port 7001 can delete data.
-4. Look at the logs and use the cluster for some days.
-5. Stop everything that still runs 0.1.0: also spare compactors, gateways elsewhere, and your own programs that use the SDK. Then, once for the cluster:
+1. Make sure that the upgrade to 0.2.0 is finished: `ouroblob finish-upgrade` of 0.2.0 says `nothing to do`.
+2. Replace the program and restart **the nodes first, then the compactors, then the gateways**. The configs stay as they are. Take one at a time, and have each node back within an hour: after that, the compactor copies what is on it. Wait until the logs of a node say `opened the shelf` for each disk and `the node runs`, and until a gateway answers `/-/healthy`, before you go on.
+3. Look at the logs and at `ouroblob status`, and use the cluster for some days.
+4. Stop everything that still runs 0.2.0: also spare compactors, gateways elsewhere, and your own programs that use the SDK. **A spare compactor of 0.2.0 is the most important one:** it doesn't know the values of programs, so it neither repairs them nor sees that a disk still has them. Then, once for the cluster, with the program of 0.3.0:
 
    ```sh
    ouroblob finish-upgrade /etc/ouroblob/compactor.toml   # any config with [oxia]
    ```
 
-   **There is no way back after that.** Programs of 0.1.0 don't start any more. What they can't read is only written from then on. The command refuses while a node or the working compactor is older, and names them. It can't see gateways, waiting compactors and programs with the SDK, nor a node that has lost Oxia at that moment.
+   It must say `the cluster has format 3 now`. If it says that there is nothing to do, it was the old program.
 
-To begin with [TLS between the parts](../disks/SKILL.md#tls), finish the upgrade first, and then take its three steps.
+   **There is no way back after that.** Programs of 0.2.0 don't start any more. The command refuses while a node or the working compactor is older, and names them. It can't see gateways, waiting compactors and programs with the SDK, nor a node that has lost Oxia at that moment.
+
+## What is new
+
+- **`ouroblob s3`** is the new name of `ouroblob gateway`, and `[s3]` that of the section `[gateway]` in its config. The old names go on working. Change them only after step 4, as 0.2.0 doesn't know the new ones.
+- **[Values under keys](../key-value/SKILL.md)** for programs in Rust, without S3. They need a second namespace in Oxia. In an Oxia of yours, add it to the config of the coordinator whenever you like.
+- **What notices [lost records of Oxia](../backup/SKILL.md#oxia-has-lost-records):** the compactor writes 4096 records of its own within some minutes after step 4, spread evenly, instead of the 1024 of 0.2.0. Until all of them are there, the old ones count. After that they are of no use, and may stay.
 
 ## What has to wait
 
-Until step 5 is done:
-
-- **Uploads in parts with tags** are refused with `NotImplemented`. Other objects can have tags.
-- **Lifecycle rules** can be set, but nothing is deleted by them.
-- **Copies** that a gateway of 0.1.0 makes of an object with tags have none. Only gateways of 0.2.0 know tags, CORS and lifecycle rules at all, so use these once all gateways are new.
+Until step 4 is done, S3 does all that it does in 0.2.0. Only programs with the crate `ouroblob` have to wait: they don't connect, and say that `ouroblob finish-upgrade` is missing.
 
 ## Going back
 
-Before step 5, replace the programs and configs by the old ones, one at a time and in any order. If you were past step 3, first add `insecure_internal = true` again everywhere. All that 0.2.0 has written can be read.
+Before step 4, replace the programs by the old ones, one at a time and in any order. All that 0.3.0 has written can be read. The configs need the old names again if you have changed them.
 
 ## On Kubernetes
 
-The chart makes the secret, and Kubernetes replaces the pods. Use the values that you have, in a file:
+Use the values that you have, in a file. Those below `gateway` are called `s3` now, and the old name goes on working.
 
 ```sh
-# 0.2.0 is not published yet
-helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob --version 0.2.0 -f my-values.yaml --set cluster.insecureInternal=true
+# 0.3.0 is not published yet
+helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob --version 0.3.0 -f my-values.yaml
 kubectl rollout status statefulset/ouroblob-node
 kubectl rollout status deployment/ouroblob-compactor
 kubectl rollout status deployment/ouroblob-gateway
-# When all of them are done
-helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob --version 0.2.0 -f my-values.yaml
 # Some days later. There is no way back
 kubectl exec deployment/ouroblob-compactor -- ouroblob finish-upgrade /etc/ouroblob/compactor.toml
 ```
 
-- It replaces nodes, compactors and gateways at the same time, one pod of each after the other. That works, too.
-- The chart now refuses values with a wrong name or type. `helm template` with your values shows them before the upgrade.
-- Only pods of the release reach port 7000 now. For programs with the SDK, set `node.openDataPort`. The same is true for the Oxia of the chart, which can't be opened: such programs need [an Oxia of yours](../kubernetes/SKILL.md#rules).
-- To go back before the last step, use `helm rollback`, with `cluster.insecureInternal=true` set first if it isn't.
+- **Wait for all three rollouts** before you go on. Otherwise, the last command can run in an old pod, which does nothing.
+- It replaces nodes, compactors and gateways at the same time, one pod of each after the other. That works, too. Oxia isn't restarted.
+- To go back before the last step, look for the last revision with 0.2.0, and name it: without a number, Helm only goes back by one, which can be 0.3.0 as well. Then wait for the three rollouts again.
+
+  ```sh
+  helm history ouroblob
+  helm rollback ouroblob REVISION
+  ```
+
+- **`oxia.usersNamespace` also has no way back.** It gives the Oxia of the chart a second namespace for [programs that use keys](../kubernetes/SKILL.md#programs-that-use-keys). Oxia can't open its data any more without it, so with it, `helm rollback` to 0.2.0 stops the whole cluster. Set it only after `finish-upgrade`, with another `helm upgrade`.
