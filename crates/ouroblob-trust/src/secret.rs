@@ -38,6 +38,7 @@ use ouroblob_types::Uuid;
 use sha2::Sha256;
 
 use crate::tls::Tls;
+use crate::tls::is_encrypted;
 
 /// The fewest bytes that a secret can have. Whoever hears a call can try short ones until
 /// one fits.
@@ -243,7 +244,7 @@ impl ClientInterceptor for Caller {
             put(request.metadata_mut(), name, value);
         }
         let stream = next.run(path, request).await?;
-        let messages = Messages::new(&start.secret, nonce, self.trust.tls.is_some());
+        let messages = Messages::new(&start.secret, nonce, self.trust.tls.as_ref().is_some_and(Tls::is_used));
         stream.hook(Asked { trust: self.trust.clone(), node: self.node, messages });
         Ok(stream)
     }
@@ -301,7 +302,7 @@ impl Guard {
         if !seen.insert((time, nonce)) {
             return Err(Status::unauthenticated("the call was made before"));
         }
-        Ok(Some(Messages::new(secret, nonce, trust.tls.is_some())))
+        Ok(Some(Messages::new(secret, nonce, is_encrypted(call))))
     }
 }
 

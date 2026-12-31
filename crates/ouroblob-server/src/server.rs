@@ -12,7 +12,6 @@ use futures_util::future::join3;
 use futures_util::future::select;
 use grpc_compio::server::Slots;
 use grpc_compio::server::SlotsHandle;
-use grpc_compio::transport::ServerTransportSecurity;
 use ouroblob_meta::Meta;
 use ouroblob_metrics::Page;
 use ouroblob_node::Ctl;
@@ -120,19 +119,14 @@ impl Server {
         if options.internal_listen.is_some() && !trust.secrets().can_guard() {
             return Err(Error::NoSecret);
         }
-        if let Some(tls) = trust.server_tls() {
-            ServerTransportSecurity::new(tls)?;
-        }
+        _ = trust.secure(grpc_compio::server::Server::builder())?;
         let encrypted = trust.clone();
         let builder = move |grace| {
             let builder = grpc_compio::server::Server::builder()
                 .http2_keepalive_interval(KEEPALIVE)
                 .max_connection_age(MAX_AGE)
                 .max_connection_age_grace(grace);
-            match encrypted.server_tls() {
-                Some(tls) => builder.tls_config(tls).expect("it was tried above"),
-                None => builder,
-            }
+            encrypted.secure(builder).expect("it was tried above")
         };
         let internal_builder = builder.clone();
         let (sender, requests) = mpsc::unbounded();
