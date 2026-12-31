@@ -428,3 +428,19 @@ async fn test_a_write_waits_for_its_turn_but_not_behind_later_ones() {
     sleep(Duration::from_millis(50)).await;
     assert!(turn.is_waiting(SECOND) && !turn.is_waiting(Duration::from_millis(20)));
 }
+
+#[compio::test]
+async fn test_a_read_never_waits_for_writes() {
+    let pair = Pair::start().await;
+    // More than may be open, so that some aren't sent yet
+    let mut held: Vec<_> = (0..FIRST_LIMITS.requests + 50).map(|_| Box::pin(pair.write("hold"))).collect();
+    for held in &mut held {
+        assert!(futures_util::poll!(held).is_pending());
+    }
+    for _ in 0..3 {
+        let read = pair.exchange.read(ReadRequest { length: 100, ..ReadRequest::default() });
+        let data = timeout(SECOND, read).await.expect("it is sent at once").expect("reads it");
+        assert_eq!(data.len(), 100);
+    }
+    assert_eq!(pair.streams(), 1);
+}
