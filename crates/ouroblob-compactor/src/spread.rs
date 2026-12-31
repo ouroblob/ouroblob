@@ -60,13 +60,15 @@ const MAX_PLANNED: usize = 128;
 /// How many volumes or groups of a shelf are compared for the next move.
 const COMPARED: usize = 16;
 
-/// A chunk with too many copies in one zone.
+/// A chunk with several copies on one node, or with too many in one zone.
 #[derive(Clone, Debug)]
 pub(crate) struct Misplaced {
     pub(crate) owner: ChunkOwner,
     pub(crate) chunk: Chunk,
     /// The time of its record.
     pub(crate) written_ms: u64,
+    /// Whether some were on one node. Those go first, as a single node can take them along.
+    pub(crate) is_sharing: bool,
 }
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
@@ -101,15 +103,18 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         }
     }
 
-    /// Moves copies out of the zones that have too many of the same chunk. It stops after a
-    /// while, as other work waits, and goes on in the next round.
+    /// Moves copies away from nodes with another one of the same chunk, which happens if a disk
+    /// moves to another node, and out of the zones that have too many. It stops after a while, as
+    /// other work waits, and goes on in the next round.
     pub(crate) async fn copies_spread(&self) {
         let start = Instant::now();
+        // It begins with the last
+        self.misplaced.borrow_mut().sort_by_key(|misplaced| misplaced.is_sharing);
         let next = || {
             let has_time = start.elapsed() < self.options.interval;
             has_time.then(|| self.misplaced.borrow_mut().pop()).flatten()
         };
-        let moves = iter::from_fn(next).map(|Misplaced { owner, mut chunk, written_ms }| async move {
+        let moves = iter::from_fn(next).map(|Misplaced { owner, mut chunk, written_ms, .. }| async move {
             loop {
                 self.step().await;
                 let _slot = self.chunk_slots.take().await;
@@ -121,13 +126,32 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 }) {
                     return Ok(());
                 }
-                // From the zone with the most to one with at least two less
                 let all = self.places_of(&chunk.offsets);
                 let crowd =
                     |offset: &Offset| view.zones.get(offset.shelf).map_or(0, |zone| all.count_in(zone));
-                let Some(from) = chunk.offsets.iter().copied().max_by_key(crowd) else { return Ok(()) };
-                let Some(most) = crowd(&from).checked_sub(2) else { return Ok(()) };
-                let places = Others { most: Some(most), ..all };
+                let others_of = |from: Offset| -> Vec<_> {
+                    chunk.offsets.iter().copied().filter(|other| *other != from).collect()
+                };
+                // One that is on a node with another one, to a zone with at most as many others as
+                // where it is. If there is none, from the zone with the most to one with at least two
+                // less
+                let shares = |offset: &&Offset| {
+                    let node = view.shelves.get(&offset.shelf);
+                    let mut others = others_of(**offset).into_iter();
+                    node.is_some() && others.any(|other| view.shelves.get(&other.shelf) == node)
+                };
+                let sharing = chunk.offsets.iter().filter(shares).copied().max_by_key(crowd);
+                let from = sharing.or_else(|| chunk.offsets.iter().copied().max_by_key(crowd));
+                let Some(from) = from else { return Ok(()) };
+                let places = if sharing.is_some() {
+                    let others = self.places_of(&others_of(from));
+                    let most = view.zones.get(from.shelf).map(|zone| others.count_in(zone));
+                    Others { most, ..others }
+                } else {
+                    let Some(most) = crowd(&from).checked_sub(2) else { return Ok(()) };
+                    Others { most: Some(most), ..all }
+                };
+                // Without another node, it stays as it is until the next look at all
                 if node_pick(&self.good_nodes(), &places, chunk.length, &self.nodes.rates).is_none() {
                     return Ok(());
                 }
@@ -138,6 +162,12 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 let written = self.copies_write((name, data), 1, places, chunk.offsets.clone()).await;
                 let to = *written.first().ok_or(Error::NoRoom)?;
                 self.check_is_new(started)?;
+                // Disks may have moved meanwhile, also back to where they were
+                let others = others_of(from);
+                self.place_check(to, &others).await?;
+                if sharing.is_some() && self.place_check(from, &others).await.is_ok() {
+                    return Ok(());
+                }
                 let new = |offset: &Offset| if *offset == from { to } else { *offset };
                 let moved: Vec<_> = chunk.offsets.iter().map(new).collect();
                 // If it isn't so, the chunk was deleted or changed
@@ -156,7 +186,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let log = async |moved: Result<(), Error>| {
             if let Err(error) = moved {
                 self.note_problem();
-                tracing::warn!(%error, "can't move a copy to another zone");
+                tracing::warn!(%error, "can't move a copy to a better place");
             }
         };
         stream::iter(moves).buffer_unordered(MOVES).for_each(log).await;

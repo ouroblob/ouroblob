@@ -110,7 +110,7 @@ If all disks are full down to the last GiB, only volumes that nothing uses are f
 
 A disk is known by the UUID of its file system, so it may be mounted in another folder. To move it to another node, stop the node that has it first. A running node keeps its disks busy, so `umount` works only once it has stopped.
 
-Move a disk only into a node that is new or has no other disks, or into a machine that takes the place of its old node. Never bring disks of different nodes together in one: both can have a copy of the same object, or a part of the same group. The copies are on different nodes only when they are written, and nothing notices or repairs it when two of them come to the same node later. If that node is lost then, both are gone at once.
+Move a disk only into a node that is new or has no other disks, or into a machine that takes the place of its old node. Never bring disks of different nodes together in one: both can have a copy of the same object, or a part of the same group. If that node is lost, both are gone at once. The compactor notices it within about an hour, and moves one of them to another node, after all repairs and as fast as `max_rate` allows. `ouroblob status` says how many there are. If no other node has room, they stay.
 
 ## Take a disk or a node out of service
 

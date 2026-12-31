@@ -298,6 +298,10 @@ impl<C, M, N> Compactor<C, M, N> {
             one(page, "ouroblob_records_unread", help, found.records_unread as f64);
             let help = "1 if the clocks of the machines were apart then, or one didn't answer, so that no lifecycle rule has deleted anything.";
             one(page, "ouroblob_clocks_apart", help, f64::from(u8::from(found.clocks_apart)));
+            let help = "How many chunks had several copies on one node then.";
+            one(page, "ouroblob_chunks_sharing_node", help, found.chunks_sharing as f64);
+            let help = "How many groups had several volumes on one node then.";
+            one(page, "ouroblob_groups_sharing_node", help, found.groups_sharing as f64);
         }
         if let Some(risks) = self.risks.get().filter(|_| self.is_at_work.get()) {
             let help = "How many groups had more volumes on shelves that were away than can be restored.";

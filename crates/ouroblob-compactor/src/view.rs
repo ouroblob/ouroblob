@@ -53,6 +53,13 @@ pub(crate) struct Leaving {
 }
 
 impl ClusterView {
+    /// Whether a node has several of these shelves, so that they are lost together. Nobody knows
+    /// where one is that no live node has.
+    pub(crate) fn share_node(&self, shelves: impl IntoIterator<Item = ShelfId>) -> bool {
+        let mut nodes = BTreeSet::new();
+        shelves.into_iter().filter_map(|shelf| self.shelves.get(&shelf)).any(|node| !nodes.insert(*node))
+    }
+
     /// Whether there are several zones, also if no node of one runs now. With a single one,
     /// nothing outlives it, and everybody knows.
     pub(crate) fn has_zones(&self) -> bool {

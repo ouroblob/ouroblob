@@ -18,7 +18,6 @@ use ouroblob_catalog::Groups;
 use ouroblob_catalog::OxiaCatalog;
 use ouroblob_catalog::ShelfCheck;
 use ouroblob_meta::Cluster;
-use ouroblob_meta::CompactorStats;
 use ouroblob_meta::Meta;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::ShelfState;
@@ -106,6 +105,10 @@ struct Copies {
     chunks_short: u64,
     chunks_not_repaired: u64,
     records_unread: u64,
+    /// Those with several copies on one node.
+    chunks_sharing: u64,
+    /// Those with several volumes on one node.
+    groups_sharing: u64,
 }
 
 /// The last daily check of all shelves together. `ouroblob check` tells it for each.
@@ -287,13 +290,14 @@ async fn look(
                 .to_owned(),
         );
     }
-    let copies =
-        found.map(|CompactorStats { checked_ms, chunks_short, chunks_failed, records_unread, .. }| Copies {
-            checked_ms,
-            chunks_short,
-            chunks_not_repaired: chunks_failed,
-            records_unread,
-        });
+    let copies = found.map(|found| Copies {
+        checked_ms: found.checked_ms,
+        chunks_short: found.chunks_short,
+        chunks_not_repaired: found.chunks_failed,
+        records_unread: found.records_unread,
+        chunks_sharing: found.chunks_sharing,
+        groups_sharing: found.groups_sharing,
+    });
     match &copies {
         None => problems.push(
             "the compactor has never looked at all copies: nobody repairs data if it doesn't run".to_owned(),
@@ -308,6 +312,14 @@ async fn look(
                 (copies.chunks_short, "chunks have too few copies, as no other node has room"),
                 (copies.chunks_not_repaired, "chunks could not be repaired: see the log of the compactor"),
                 (copies.records_unread, "records can't be read, so nobody looks after their data"),
+                (
+                    copies.chunks_sharing,
+                    "chunks have several copies on one node, and move if another has room",
+                ),
+                (
+                    copies.groups_sharing,
+                    "groups have several volumes on one node, and move if another has room",
+                ),
             ] {
                 if count > 0 {
                     problems.push(format!("{count} {what}"));

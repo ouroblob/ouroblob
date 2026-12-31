@@ -94,3 +94,13 @@ fn test_the_zone_goes_before_the_preferred_node() {
     let none = Others { most: Some(0), ..others(&nodes, &[1, 3]) };
     assert_eq!(node_pick(&nodes, &none, 0, &Rates::new(1, 1)), None, "it would be worse than before");
 }
+
+#[test]
+fn test_shelves_share_a_node_only_if_it_runs() {
+    let shelves = [(1, 1), (2, 2), (3, 2)].map(|(shelf, node)| (ShelfId::new(shelf), NodeId::new(node)));
+    let view = ClusterView { shelves: shelves.into(), ..ClusterView::default() };
+    let share = |shelves: &[u64]| view.share_node(shelves.iter().copied().map(ShelfId::new));
+    assert!(share(&[1, 2, 3]) && share(&[3, 9, 2]));
+    // No live node has 8 and 9
+    assert!(!share(&[1, 2]) && !share(&[1, 8, 9]) && !share(&[]));
+}

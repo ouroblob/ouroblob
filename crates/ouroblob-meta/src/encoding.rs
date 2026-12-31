@@ -130,6 +130,10 @@ struct Compaction {
     keeps_copies: bool,
     #[prost(bool, tag = "6")]
     clocks_apart: bool,
+    #[prost(uint64, tag = "7")]
+    chunks_sharing: u64,
+    #[prost(uint64, tag = "8")]
+    groups_sharing: u64,
 }
 
 /// Declares the stored numbers of an enum. 0 means that it is not set.
@@ -297,23 +301,31 @@ pub(crate) fn encode_shelf_stats(stats: ShelfStats) -> Vec<u8> {
 }
 
 pub(crate) fn encode_compactor_stats(stats: CompactorStats) -> Vec<u8> {
-    let CompactorStats {
-        checked_ms,
-        chunks_short,
-        chunks_failed,
-        records_unread,
-        keeps_copies,
-        clocks_apart,
-    } = stats;
-    Compaction { checked_ms, chunks_short, chunks_failed, records_unread, keeps_copies, clocks_apart }
-        .encode_to_vec()
+    Compaction {
+        checked_ms: stats.checked_ms,
+        chunks_short: stats.chunks_short,
+        chunks_failed: stats.chunks_failed,
+        records_unread: stats.records_unread,
+        keeps_copies: stats.keeps_copies,
+        clocks_apart: stats.clocks_apart,
+        chunks_sharing: stats.chunks_sharing,
+        groups_sharing: stats.groups_sharing,
+    }
+    .encode_to_vec()
 }
 
 pub(crate) fn decode_compactor_stats(key: &str, value: &[u8]) -> Result<CompactorStats, Error> {
-    let stats: Compaction = read_record(key, value)?;
-    let Compaction { checked_ms, chunks_short, chunks_failed, records_unread, keeps_copies, clocks_apart } =
-        stats;
-    Ok(CompactorStats { checked_ms, chunks_short, chunks_failed, records_unread, keeps_copies, clocks_apart })
+    let found: Compaction = read_record(key, value)?;
+    Ok(CompactorStats {
+        checked_ms: found.checked_ms,
+        chunks_short: found.chunks_short,
+        chunks_failed: found.chunks_failed,
+        records_unread: found.records_unread,
+        keeps_copies: found.keeps_copies,
+        clocks_apart: found.clocks_apart,
+        chunks_sharing: found.chunks_sharing,
+        groups_sharing: found.groups_sharing,
+    })
 }
 
 pub(crate) fn decode_shelf_stats(key: &str, value: &[u8]) -> Result<ShelfStats, Error> {
