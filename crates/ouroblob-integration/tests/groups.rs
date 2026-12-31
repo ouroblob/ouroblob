@@ -1,30 +1,48 @@
 //! Clients that read objects which a compactor has put into groups, when something is gone.
 #![cfg(compio_sim)]
 
+use std::cell::Cell;
+use std::pin::pin;
 use std::time::Duration;
 
 use compio::time::sleep;
 use compio_sim::fs::Disk;
+use compio_sim::fs::DiskOp;
+use futures_util::future::Either;
+use futures_util::future::join_all;
+use futures_util::future::select;
+use ouroblob_catalog::Catalog;
+use ouroblob_catalog::Contents;
 use ouroblob_catalog::GroupVolume;
 use ouroblob_catalog::Groups;
 use ouroblob_catalog::MemoryCatalog;
+use ouroblob_catalog::Read;
 use ouroblob_compactor::Compactor;
 use ouroblob_compactor::CompactorOptions;
 use ouroblob_compactor::GrpcNodes;
 use ouroblob_compactor::Nodes;
 use ouroblob_compactor::VolumeKey;
+use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
 use ouroblob_integration::trust;
 use ouroblob_meta::Cluster;
+use ouroblob_sdk::BufferBudget;
+use ouroblob_sdk::ByteRange;
+use ouroblob_sdk::ReaderOptions;
 
 const SECOND: Duration = Duration::from_secs(1);
 
 /// Returns a scene with old objects in groups, whose compactor has stopped.
 async fn grouped() -> ObjectScene {
+    grouped_with(30, 1 << 20, 4 << 20).await
+}
+
+/// The same with so many objects of this size, and volumes of about this size.
+async fn grouped_with(objects: usize, size: u64, group_volume: u64) -> ObjectScene {
     let scene = ObjectScene::start(8, 3).await;
-    while scene.written.borrow().len() < 30 {
-        scene.write(Content { seed: 1, size: 1 << 20 }).await.expect("the nodes work");
+    while scene.written.borrow().len() < objects {
+        scene.write(Content { seed: 1, size }).await.expect("the nodes work");
     }
     // The nodes close their volumes after an hour
     sleep(3800 * SECOND).await;
@@ -33,7 +51,7 @@ async fn grouped() -> ObjectScene {
         max_write_time: 30 * SECOND,
         delete_delay: 20 * SECOND,
         look_again: 30 * SECOND,
-        group_volume: 4 << 20,
+        group_volume,
         // The nodes are in two zones
         zone_safe_groups: false,
         ..CompactorOptions::default()
@@ -183,4 +201,107 @@ async fn silent() {
 #[test]
 fn test_a_read_ends_when_nodes_do_not_answer() {
     long("silent", silent);
+}
+
+/// Returns how many bytes the disks of all nodes have read of volumes so far.
+fn bytes_read(scene: &ObjectScene) -> u64 {
+    let disks = scene.nodes.iter().map(|node| Disk::from_machine(node.machine()));
+    let of_disk = disks.map(|disk| {
+        // More volumes than there are, as a list of the files would copy them all
+        let files =
+            (1..=2).flat_map(|disk| (0..100).map(move |id| format!("/ouroblob/disk{disk}/volumes/{id}.vol")));
+        let reads = files.flat_map(|file| disk.trace(file)).filter(|entry| entry.kind == DiskOp::Read);
+        reads.filter_map(|entry| entry.result?.ok()).sum::<usize>() as u64
+    });
+    of_disk.sum()
+}
+
+/// Restoring takes as many volumes as have data, but no more of each than what is wanted.
+async fn cheap() {
+    let scene = grouped_with(12, 8 << 20, 8 << 20).await;
+    let catalog = MemoryCatalog::new(scene.store.connect());
+    let data = catalog.group_list().await.expect("the store works")[0].data.len() as u64;
+    // An object that has a single copy, in a group, and the node that has it
+    let mut found = None;
+    let names: Vec<_> = scene.written.borrow().keys().cloned().collect();
+    for name in names {
+        let object = catalog.object_get(BUCKET, &name, Read::Fresh).await.expect("the store works");
+        if let Contents::Chunks(chunks) = object.expect("it is there").contents
+            && let [offset] = chunks[0].offsets[..]
+        {
+            found = Some((name, offset.shelf));
+        }
+    }
+    let (name, lost) = found.expect("there is one");
+    let owner = scene.store.connect().shelf_owner(lost).await.expect("the store works");
+    let node = scene.nodes.iter().find(|node| Some(node.id()) == owner).expect("somebody has it");
+    node.kill();
+    node.end_session();
+    let content = scene.written.borrow()[&name];
+    let budget = BufferBudget::new(256 << 20);
+    let client = scene.client.clone().with_buffers(budget.clone());
+    let read = async |range: std::ops::Range<u64>| {
+        let options = ReaderOptions { range: Some(ByteRange::Within(range.clone())) };
+        let reader = client.object_reader(BUCKET, &name, options).await.expect("it is there");
+        content.check(reader, range).await.expect("it can be restored");
+    };
+    let mut start = bytes_read(&scene);
+    let mut cost = || {
+        let before = std::mem::replace(&mut start, bytes_read(&scene));
+        start - before
+    };
+    read(5000..9096).await;
+    // The block that has it, what tells whether it is right, and what opening a volume takes
+    let read_for_little = cost();
+    assert!(read_for_little < data * (128 << 10), "{read_for_little} bytes of {data} volumes");
+    sleep(60 * SECOND).await;
+    read(0..content.size).await;
+    let read_for_all = cost();
+    assert!(read_for_all < data * content.size * 11 / 10, "{read_for_all} bytes of {data} volumes");
+    sleep(60 * SECOND).await;
+    join_all((0..4).map(|_| read(0..content.size))).await;
+    // They share what is restored
+    let read_for_four = cost();
+    assert!(read_for_four < data * content.size * 11 / 10, "{read_for_four} bytes of {data} volumes");
+    sleep(60 * SECOND).await;
+    assert_eq!(budget.used(), 0, "nothing is kept for long");
+
+    // While the memory is used up, one piece is restored after the other
+    let budget = BufferBudget::new(1);
+    let client = scene.client.clone().with_buffers(budget.clone());
+    let reader = client.object_reader(BUCKET, &name, ReaderOptions::default()).await.expect("it is there");
+    let peak = Cell::new(0);
+    let read = pin!(content.check(reader, 0..content.size));
+    let watch = pin!(async {
+        loop {
+            peak.set(budget.used().max(peak.get()));
+            sleep(Duration::from_micros(100)).await;
+        }
+    });
+    let Either::Left((result, _)) = select(read, watch).await;
+    result.expect("it can be restored");
+    let peak = peak.get();
+    // What the reader has, and for one piece as much of each volume, and the result
+    assert!(peak <= (data + 2) << 20, "{peak} bytes with {data} volumes");
+
+    // Nothing is restored for those who have gone before it was their turn
+    sleep(60 * SECOND).await;
+    cost();
+    let gone = (0..8).map(|piece| {
+        let (client, name) = (&client, &name);
+        async move {
+            let options = ReaderOptions { range: Some(ByteRange::Within(piece << 20..(piece + 1) << 20)) };
+            let mut reader = client.object_reader(BUCKET, name, options).await.expect("it is there");
+            compio::time::timeout(Duration::from_millis(2), reader.read()).await.is_err()
+        }
+    });
+    assert!(join_all(gone).await.contains(&true), "all were too fast");
+    sleep(60 * SECOND).await;
+    let read_for_nobody = cost();
+    assert!(read_for_nobody <= data * (4 << 20), "{read_for_nobody} bytes of {data} volumes");
+}
+
+#[test]
+fn test_no_more_is_read_than_it_takes_to_restore_a_range() {
+    long("cheap", cheap);
 }
