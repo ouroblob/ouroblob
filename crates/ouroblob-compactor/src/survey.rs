@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::time::Duration;
 use std::time::Instant;
 
 use ouroblob_catalog::Catalog;
@@ -27,8 +28,10 @@ use crate::VolumeList;
 pub(crate) struct Survey {
     /// When it was begun, in milliseconds since 1970.
     pub(crate) began_ms: u64,
-    /// Those that nobody has ended properly.
+    /// Those that nobody has ended properly, and those that their nodes can't read.
     pub(crate) abandoned: BTreeSet<VolumeKey>,
+    /// Those that their nodes can't read, also if that is new, and when that was first so.
+    pub(crate) unread: HashMap<VolumeKey, Instant>,
     /// Those that got copies since, and may not be in the lists.
     pub(crate) written: HashSet<VolumeKey>,
     /// Those of the shelves that could be asked.
@@ -85,20 +88,30 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             self.shelves.add_archive(archive.shelf);
         }
         let mut survey = Survey { began_ms: now_ms(), ..Survey::default() };
+        let unread = self.survey.borrow().unread.clone();
         for shelf in self.view().shelves.keys().copied() {
             match self.nodes.volume_list(shelf).await {
-                Ok(VolumeList { volumes, .. }) => {
-                    for volume in volumes.iter().filter(|volume| volume.is_abandoned) {
-                        survey.abandoned.insert(volume.key);
+                Ok(VolumeList { mut volumes, .. }) => {
+                    for volume in volumes.iter_mut().filter(|volume| volume.is_abandoned) {
                         if volume.closed_ms.is_none() {
                             self.note_problem();
+                            let since = unread.get(&volume.key).copied().unwrap_or_else(Instant::now);
+                            survey.unread.insert(volume.key, since);
+                            volume.is_abandoned = since.elapsed() >= SECOND_LOOK;
+                            if !volume.is_abandoned {
+                                self.has_young.set(true);
+                                tracing::warn!(volume = %volume.key, "a node can't read a volume, and is asked again in some minutes");
+                                continue;
+                            }
                             tracing::warn!(volume = %volume.key, "a node can't read a volume, so what it has is copied or restored from others");
                         }
+                        survey.abandoned.insert(volume.key);
                     }
                     let volumes = volumes.into_iter().map(|volume| (volume.key, volume)).collect();
                     survey.volumes.insert(shelf, volumes);
                 }
                 Err(error) => {
+                    survey.unread.extend(unread.iter().filter(|(volume, _)| volume.shelf == shelf));
                     self.note_problem();
                     tracing::warn!(%shelf, %error, "can't list the volumes of a shelf");
                 }
@@ -135,6 +148,9 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     }
 }
 
+/// After how long a node must still not be able to read a volume, before that counts. A disk
+/// can have errors for a moment, and then nothing that it has needs new copies.
+const SECOND_LOOK: Duration = Duration::from_secs(5 * 60);
 /// How many groups are listed at once.
 const PAGE: usize = 1000;
 /// About what the largest chunk takes that there can be.
