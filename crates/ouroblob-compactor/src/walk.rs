@@ -387,6 +387,13 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 tracing::warn!("no shelf counts as drained before the upgrade of the cluster is finished");
                 shelves.clear();
             }
+            // What refers to them may be lost
+            if !shelves.is_empty()
+                && let Err(error) = self.again.call(async || self.catalog.guards_check().await).await
+            {
+                tracing::error!(%error, "no shelf counts as drained for now");
+                shelves.clear();
+            }
             for (shelf, is_listed) in shelves {
                 let is_grouped = {
                     let survey = self.survey.borrow();
