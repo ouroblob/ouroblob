@@ -650,9 +650,11 @@ fn test_a_mark_that_comes_late_is_not_taken_for_that_of_another_cluster() {
 }
 
 /// One cluster has had the archive for long, and writes its mark again, as an older one of its
-/// own was there. In that very moment, another one with a copy of the catalog has taken over.
-async fn mark_again() {
+/// own was there. In that very moment, another one with a copy of the catalog has taken over. If
+/// `is_lost`, the first one gets no answer, and the server does its write only after that.
+async fn mark_again(is_lost: bool) {
     let rig = Rc::new(Rig::new(4).await);
+    let server = rig.server.clone();
     rig.old_objects(30).await;
     {
         let (_, first) = rig.archiver(options(), 0.0).await;
@@ -676,7 +678,11 @@ async fn mark_again() {
     let is_first = Cell::new(true);
     rig.server.fail(move |asked| {
         let is_mark = asked.method == "PUT" && asked.name.ends_with("/owner");
-        if is_mark && is_first.replace(false) { Fault::Late(1500 * SECOND / 1000) } else { Fault::None }
+        match is_mark && (is_first.replace(false) || is_lost) {
+            true if is_lost => Fault::Drop,
+            true => Fault::Late(1500 * SECOND / 1000),
+            false => Fault::None,
+        }
     });
     let meta = store.connect();
     let catalog = MemoryCatalog::new(meta.clone());
@@ -685,14 +691,28 @@ async fn mark_again() {
         .with_archive(archive_options(&rig.server))
         .await
         .expect("the options are right");
-    let take_over = async {
-        sleep(SECOND / 2).await;
+    if is_lost {
+        assert!(here.archive_round().await.is_err(), "it had an older mark");
+        rig.server.fail(|_| Fault::None);
         _ = there.archive_round().await;
-    };
-    let (again, ()) = futures_util::future::join(here.archive_round(), take_over).await;
-    assert!(again.is_err(), "it had an older mark");
-    rig.server.fail(|_| Fault::None);
-    let task = spawn(async move { there.run().await });
+        let archives = MemoryCatalog::new(rig.store.connect()).archive_list().await.expect("works");
+        let late = archives[0].marks.last().expect("it has some");
+        assert_ne!(rig.server.get(&name), Some(format!("{late}\n").into()), "the other one has it");
+        rig.server.set(&name, Some(format!("{late}\n").into()));
+    } else {
+        let take_over = async {
+            sleep(SECOND / 2).await;
+            _ = there.archive_round().await;
+        };
+        let (again, ()) = futures_util::future::join(here.archive_round(), take_over).await;
+        assert!(again.is_err(), "it had an older mark");
+        rig.server.fail(|_| Fault::None);
+    }
+    // It has just looked who has the archive, so the next look comes only after a while
+    let task = spawn(async move {
+        sleep(archive_options(&server).watch - SECOND / 10).await;
+        there.run().await;
+    });
     for _ in 0..60 {
         _ = here.archive_round().await;
         sleep(SECOND).await;
@@ -703,7 +723,12 @@ async fn mark_again() {
 
 #[test]
 fn test_whoever_writes_its_mark_again_waits_again() {
-    long("mark_again", mark_again);
+    long("mark_again", || mark_again(false));
+}
+
+#[test]
+fn test_whoever_writes_its_mark_again_without_an_answer_waits_as_well() {
+    long("mark_again_lost", || mark_again(true));
 }
 
 async fn away() {
