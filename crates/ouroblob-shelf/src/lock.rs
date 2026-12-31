@@ -40,7 +40,8 @@ pub(crate) struct Lock {
 }
 
 /// The most that all volumes of a shelf together may have in the memory of the system, and
-/// not on the disk. A slow disk takes about 2 seconds for it.
+/// not on the disk, but each may always have one chunk. A slow disk takes about 2 seconds
+/// for it.
 const MAX_UNSYNCED: u64 = 256 << 20;
 
 /// Keeps a shelf locked, and says that a volume is written to, until it is dropped.
