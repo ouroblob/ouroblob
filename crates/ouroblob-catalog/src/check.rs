@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 
 use ouroblob_meta::Meta;
 use ouroblob_meta::Records;
+use ouroblob_meta::keep_unknown;
+use ouroblob_meta::read_record;
 use ouroblob_types::ShelfId;
 use prost::Message;
 
@@ -137,10 +139,15 @@ fn restore(check: StoredCheck) -> ShelfCheck {
 
 impl<S: Meta + Records> RecordCatalog<S> {
     /// Writes a record, whatever is there. Only one process does that.
-    async fn check_write(&self, key: &str, value: &impl Message) -> Result<(), Error> {
+    async fn check_write<T: Message + Default>(&self, key: &str, value: &T) -> Result<(), Error> {
         loop {
-            let version = self.store.record_get(key).await?.map(|found| found.version);
-            if self.store.record_put(key, value.encode_to_vec(), version).await?.is_some() {
+            let found = self.store.record_get(key).await?;
+            let (old, version) = found.map(|found| (found.value, found.version)).unzip();
+            // One that a newer version has written is left to that
+            let old = old.unwrap_or_default();
+            read_record::<T>(key, &old)?;
+            let value = keep_unknown::<T>(value.encode_to_vec(), &old);
+            if self.store.record_put(key, value, version).await?.is_some() {
                 return Ok(());
             }
         }
@@ -155,9 +162,7 @@ impl<S: Meta + Records> Checks for RecordCatalog<S> {
             for found in page.iter().filter(|found| found.key != RUNNING) {
                 let shelf = found.key[CHECKS.len()..].parse();
                 let shelf = shelf.map_err(|_| invalid(&found.key, "it has no shelf"))?;
-                let check = StoredCheck::decode(&found.value[..]);
-                let check = check.map_err(|error| invalid(&found.key, error.to_string()))?;
-                checks.insert(ShelfId::new(shelf), restore(check));
+                checks.insert(ShelfId::new(shelf), restore(read_record(&found.key, &found.value)?));
             }
         }
         Ok(checks)
@@ -165,9 +170,7 @@ impl<S: Meta + Records> Checks for RecordCatalog<S> {
 
     async fn check_running(&self) -> Result<Option<RunningCheck>, Error> {
         let Some(found) = self.store.record_get(RUNNING).await? else { return Ok(None) };
-        let running = StoredRunning::decode(&found.value[..]);
-        let StoredRunning { began_ms, next, shelves } =
-            running.map_err(|error| invalid(RUNNING, error.to_string()))?;
+        let StoredRunning { began_ms, next, shelves } = read_record(RUNNING, &found.value)?;
         let shelves = shelves.into_iter().map(|(shelf, check)| (ShelfId::new(shelf), restore(check)));
         Ok(Some(RunningCheck { began_ms, next, shelves: shelves.collect() }))
     }

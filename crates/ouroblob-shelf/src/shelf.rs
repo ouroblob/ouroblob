@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -10,7 +12,11 @@ use std::time::Instant;
 
 use compio::fs::File;
 use compio::fs::OpenOptions;
+use compio::time::sleep;
 use futures_channel::oneshot;
+use futures_util::StreamExt;
+use futures_util::future::select;
+use futures_util::stream;
 use ouroblob_types::Disk;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
@@ -23,6 +29,7 @@ use crate::direct::ParityWriter;
 use crate::direct::RawVolume;
 use crate::directory::Directory;
 use crate::error::Error;
+use crate::format::PAGE;
 use crate::format::ShelfMeta;
 use crate::format::VolumeHeader;
 use crate::format::VolumeKind;
@@ -31,6 +38,7 @@ use crate::format::now_ms;
 use crate::lock::Health;
 use crate::lock::Lock;
 use crate::lock::is_no_room;
+use crate::lock::is_of_the_disk;
 use crate::volume::Volume;
 use crate::volume_names::VolumeNames;
 
@@ -46,6 +54,8 @@ const TRASH: &str = "trash";
 /// Has the list of volumes. It is not next to `shelf.meta`, so that all that is written while a
 /// shelf is open is in a directory that only a shelf has.
 const INDEX: &str = "index";
+/// How many volumes are read at the same time to find out whether that works.
+const READS: usize = 16;
 /// Ends the name of a file that is being created.
 pub(crate) const NEW: &str = ".new";
 /// Made by ext4 at the root of a disk.
@@ -151,6 +161,8 @@ struct Inner {
     info: ShelfInfo,
     names: VolumeNames,
     health: Health,
+    /// The closed volumes that the disk could not read when it was last asked.
+    unread: Mutex<BTreeSet<VolumeId>>,
     /// Every volume that is written to, or reserved, has a clone. So the shelf
     /// stays locked as long as somebody writes.
     lock: Arc<Lock>,
@@ -263,6 +275,7 @@ impl Shelf {
             info: ShelfInfo { id, uuid, disk },
             names,
             health,
+            unread: Mutex::default(),
             lock: Arc::new(lock),
             from_later: Mutex::default(),
         });
@@ -448,6 +461,46 @@ impl Shelf {
         let file = direct::open(&self.0.volumes, &volume_name(id), OpenOptions::new().read(true)).await?;
         let start = Offset { shelf: self.0.info.id, volume: id, position: 0 };
         RawVolume::open(file, &cached, path, (start, self.0.info.uuid), len, footer).await
+    }
+
+    /// Returns which of these closed volumes the disk can't read. The system may still have their
+    /// ends in memory, long after the disk has died, so this reads something past that. It only
+    /// does so once the disk has had an error, and for `limit` at most. A volume that could not
+    /// be read counts as such until it can be, also if its turn doesn't come. One that hangs
+    /// says nothing.
+    pub async fn volumes_unread(&self, closed: &[VolumeId], limit: Duration) -> BTreeSet<VolumeId> {
+        let unread = || self.0.unread.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.0.health.failing() {
+            return BTreeSet::new();
+        }
+        let closed: BTreeSet<_> = closed.iter().copied().collect();
+        unread().retain(|id| closed.contains(id));
+        let known = unread().clone();
+        let others: Vec<_> = closed.difference(&known).copied().collect();
+        // Half of the time for each, so that neither keeps the other from its turn
+        for mut ids in [known.into_iter().collect(), others] {
+            // Each time others are the first, as there may be too many
+            let first = Uuid::new_v4().as_u128() % ids.len().max(1) as u128;
+            ids.rotate_left(first as usize);
+            let check = async |id: &VolumeId| {
+                let page = PAGE as u64..PAGE as u64 + 1;
+                match async { self.volume_open_raw(*id).await?.read(page).await }.await {
+                    Ok(_) => _ = unread().remove(id),
+                    Err(Error::Damaged { .. }) => _ = unread().insert(*id),
+                    Err(Error::Io { source, .. }) if is_of_the_disk(&source) => _ = unread().insert(*id),
+                    // It was deleted meanwhile, or a newer version has written it
+                    Err(_) => {}
+                }
+            };
+            let look = pin!(async {
+                // Only one read waits for a disk that hangs
+                let Some((first, others)) = ids.split_first() else { return };
+                check(first).await;
+                stream::iter(others).map(check).buffer_unordered(READS).collect::<()>().await;
+            });
+            select(look, pin!(sleep(limit / 2))).await;
+        }
+        unread().clone()
     }
 
     /// Returns the ids of all volumes, sorted, without those in the trash. This never
