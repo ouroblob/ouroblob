@@ -32,12 +32,14 @@ RUSTFLAGS="--cfg compio_sim" CARGO_TARGET_DIR=target/sim tests sim --tests \
 tests random --lib -p ouroblob-catalog -p ouroblob-gateway -p ouroblob-meta -p ouroblob-shelf
 tests random --test service -p ouroblob-server
 cargo build --locked --release --jobs "$JOBS" --package ouroblob-test-s3
-cp target/release/ouroblob-consistency /tests/
+cp target/release/ouroblob-consistency target/release/ouroblob-day /tests/
 SH
 
 FROM debian:trixie-slim
 COPY --from=build /tests /tests
-COPY tests/cluster/run.sh /tests/run.sh
+COPY tests/cluster/run.sh tests/cluster/day-faults.sh /tests/
+# For what disturbs a cluster from inside: day-faults.sh
+COPY --from=registry.k8s.io/kubectl:v1.34.2 /bin/kubectl /usr/local/bin/kubectl
 # Where the tests of a node have their disks, also if they were built for a named target
 RUN for target in . x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do \
         mkdir -p "/src/target/$target/tmp" && chmod 1777 "/src/target/$target/tmp"; \
