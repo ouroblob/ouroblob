@@ -333,13 +333,11 @@ fn test_trim_keeps_what_tells_a_second_copy() {
             sleep(MINUTE - Duration::from_secs(1)).await;
         }
         let first = async || all(journal.read(Sequence::START)).await.expect("works")[0].0;
-        // Its own bundle came after 9 minutes, and the ten before that begin before all
-        journal.trim(Sequence(20)).await.expect("works");
-        assert_eq!(first().await, 1);
-        journal.trim(Sequence(30)).await.expect("works");
-        assert_eq!(first().await, 9);
-        journal.trim(Sequence(5)).await.expect("works");
-        assert_eq!(first().await, 9);
+        for (before, left) in [(20, 19), (30, 29), (5, 29)] {
+            journal.trim(Sequence(before)).await.expect("works");
+            assert_eq!(first().await, left);
+        }
+        // Until ten minutes before the last one, as a second copy can still come
         journal.trim(Sequence::END).await.expect("works");
         assert_eq!(first().await, 39);
 
@@ -513,4 +511,36 @@ async fn test_readers_are_told_that_a_journal_was_deleted() {
     assert!(is_told(&all(journal.read(Sequence(301))).await));
     assert!(is_told(&all(journal.follow(Sequence(301))).await));
     assert_eq!(all(journal.read(Sequence::START)).await.expect("works"), numbered(&[(1, "b")]));
+}
+
+/// Otherwise nobody could tell that it is a second one.
+#[compio_sim::test]
+async fn test_trim_never_leaves_a_second_copy_without_its_first() {
+    let Setup { keys, journal, scene: _scene, .. } = &start(KeyOrder::Natural).await;
+    // The bundles overlap: 1 comes again as 3, 2 as 5, and 4 as 7
+    for (record, copied) in [("a", 0), ("b", 1), ("c", 2), ("d", 4)] {
+        append(journal, &[record]).await;
+        if copied > 0 {
+            sleep(MINUTE).await;
+            again(keys, copied, 1).await;
+        }
+    }
+    sleep(MINUTE * 11).await;
+    assert_eq!(append(journal, &["e"]).await, [8]);
+    let expected = numbered(&[(1, "a"), (2, "b"), (4, "c"), (6, "d"), (8, "e")]);
+    // Between the copies of two of them, and then of all others. Nothing overlaps at 8
+    for (before, first) in [(3, 1), (6, 1), (7, 1), (8, 8)] {
+        journal.trim(Sequence(before)).await.expect("works");
+        let expected: Vec<_> = expected.iter().filter(|(number, _)| *number >= first).cloned().collect();
+        assert_eq!(all(journal.read(Sequence::START)).await.expect("works"), expected, "before {before}");
+    }
+
+    // One that comes only after the trim finds its first one there
+    journal.trim(Sequence::END).await.expect("works");
+    append(journal, &["f"]).await;
+    let unread = journal.read(Sequence(8));
+    journal.trim(Sequence::END).await.expect("works");
+    again(keys, 8, 1).await;
+    assert_eq!(all(unread).await.expect("works"), numbered(&[(8, "e"), (9, "f")]));
+    assert_eq!(all(journal.read(Sequence::START)).await.expect("works"), numbered(&[(8, "e"), (9, "f")]));
 }

@@ -545,9 +545,8 @@ impl Journal {
         )
     }
 
-    /// Frees the records before this one. Some of them can stay: the last record is always kept, and
-    /// so are those of the ten minutes before the first one that is wanted, and those that were
-    /// stored together with others.
+    /// Frees the records before this one. Some of them can stay: those that were stored together with
+    /// others, those of the last ten minutes before the last record, and that itself.
     ///
     /// # Errors
     ///
@@ -556,9 +555,40 @@ impl Journal {
         self.check_name()?;
         // Without the last one, the numbers would begin anew
         let Some(last) = self.nearest(u64::MAX, Nearest::AtOrBefore).await? else { return Ok(()) };
-        let first = self.nearest(before.0, Nearest::AtOrAfter).await?.unwrap_or(last);
-        let end = self.key(self.ten_minutes_before(first).await?);
-        let trimmed = self.inner.keys.delete_range(&self.key(0), &end, Some(&self.name)).await;
+        // Whatever is deleted must not come again: readers know a second one of a bundle only by the
+        // first one. What is older than this has no second one that still comes and counts
+        let mut end = self.ten_minutes_before(last).await?;
+        if let Some((first, _)) = self.nearest(before.0, Nearest::AtOrAfter).await? {
+            end = end.min(first);
+        }
+        // If a second one is there already, its first one stays, too
+        while let Some((number, ms)) = self.nearest(end, Nearest::AtOrAfter).await? {
+            let start = self.key(self.ten_minutes_before((number, ms)).await?);
+            let mut found = self.inner.keys.scan(&start, &self.key(u64::MAX), &self.place()).await?;
+            let (mut deleted, mut first) = (HashMap::new(), end);
+            while let Some(found) = found.next().await {
+                let found = found?;
+                let Some(number) = self.number(&found.key) else { continue };
+                if found.version.modified_ms > ms + TWICE_MS {
+                    break;
+                }
+                if !does_count(&found) {
+                    continue;
+                }
+                for piece in Record::read(found)?.1.pieces {
+                    if number < end {
+                        deleted.entry(piece.id).or_insert(number);
+                    } else if let Some(number) = deleted.get(&piece.id) {
+                        first = first.min(*number);
+                    }
+                }
+            }
+            if first == end {
+                break;
+            }
+            end = first;
+        }
+        let trimmed = self.inner.keys.delete_range(&self.key(0), &self.key(end), Some(&self.name)).await;
         trimmed.map_err(Error::of_write)
     }
 
