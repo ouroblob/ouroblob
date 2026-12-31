@@ -202,7 +202,6 @@ fn next(event: &Event, version: Option<u64>) -> Option<Option<u64>> {
     let is_met = match condition {
         Condition::None => true,
         Condition::Absent => version.is_none(),
-        Condition::Present => version.is_some(),
         Condition::Is(expected) => version == Some(expected),
     };
     match event.answer {

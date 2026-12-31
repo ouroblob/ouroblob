@@ -64,7 +64,6 @@ fn test_deletes() {
         put(3, 1, 10, 0),
         delete(5, None, KeyAnswer::Deleted),
     ]);
-    assert_wrong(&[delete(1, None, KeyAnswer::Deleted)], "no order");
     assert_wrong(&[put(1, 1, 10, 0), delete(3, None, KeyAnswer::NotFound)], "no order");
     assert_wrong(&[put(1, 1, 10, 0), put(3, 2, 11, 1), delete(5, Some(10), KeyAnswer::Deleted)], "no order");
     // A range can be empty
@@ -77,7 +76,12 @@ fn test_what_has_failed() {
     assert_right(&[write(KeyAnswer::Unknown), found(3, 1, 10, 0)]);
     assert_right(&[write(KeyAnswer::Unknown), event(3, KeyRequest::Get, KeyAnswer::Found(None))]);
     assert_right(&[write(KeyAnswer::NothingDone), event(3, KeyRequest::Get, KeyAnswer::Found(None))]);
-    assert_wrong(&[write(KeyAnswer::NothingDone), found(3, 1, 10, 0)], "nobody has written");
+    assert_wrong(&[write(KeyAnswer::NothingDone), found(3, 1, 10, 0)], "is there, but");
+    let conflict = [
+        put(1, 1, 10, 0),
+        event(3, KeyRequest::Put(2, KeyCondition::Version(10)), KeyAnswer::Conflict(None)),
+    ];
+    assert_wrong(&[&conflict[..], &[found(5, 2, 11, 1)]].concat(), "is there, but");
 }
 
 #[test]

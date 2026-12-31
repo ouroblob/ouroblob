@@ -38,8 +38,6 @@ pub enum Condition {
     None,
     /// There is none.
     Absent,
-    /// There is one.
-    Present,
     /// It is this version.
     Is(u64),
 }

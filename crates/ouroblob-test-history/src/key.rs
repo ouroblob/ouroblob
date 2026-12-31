@@ -66,7 +66,7 @@ pub struct Written {
 pub enum KeyAnswer {
     /// It is written, with this version.
     Put(Written),
-    /// It is deleted.
+    /// It is gone now, also if it was before.
     Deleted,
     /// The value and its version, or that there is none.
     Found(Option<(u64, Written)>),
@@ -134,6 +134,15 @@ fn check_key(events: &[&KeyEvent], staleness: Duration) -> (Vec<Event>, Result<(
             reason.get_or_insert(format!("values {value} and {same} have the same id {}", written.id));
         }
     }
+    // Only `Unknown` leaves it open
+    for event in events {
+        if let (KeyRequest::Put(value, _), KeyAnswer::Conflict(_) | KeyAnswer::NothingDone) =
+            (&event.request, &event.answer)
+            && versions.contains_key(value)
+        {
+            reason = Some(format!("value {value} is there, but its put has said {:?}", event.answer));
+        }
+    }
     // An id that nobody has seen with a value can only be that of a write without an answer
     let value_of = |id: &i64| values.get(id).copied();
     let calls = events.iter().filter_map(|event| {
@@ -145,9 +154,9 @@ fn check_key(events: &[&KeyEvent], staleness: Duration) -> (Vec<Event>, Result<(
             KeyRequest::Put(value, KeyCondition::None) => Request::Write(*value, Condition::None),
             KeyRequest::Put(value, KeyCondition::Absent) => Request::Write(*value, Condition::Absent),
             KeyRequest::Put(value, KeyCondition::Version(id)) => Request::Write(*value, is(id)),
-            KeyRequest::Delete(None) => Request::Delete(Condition::Present),
+            // If the store repeats it, the second one can find nothing, but it is gone all the same
+            KeyRequest::Delete(None) | KeyRequest::DeleteRange => Request::Delete(Condition::None),
             KeyRequest::Delete(Some(id)) => Request::Delete(is(id)),
-            KeyRequest::DeleteRange => Request::Delete(Condition::None),
         };
         let (request, answer) = match &event.answer {
             KeyAnswer::Put(_) | KeyAnswer::Deleted => (request, Answer::Done),
