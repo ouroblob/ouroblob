@@ -123,8 +123,9 @@ impl<S: Meta + Records> Guards for RecordCatalog<S> {
     async fn guards_renew(&self) -> Result<usize, Error> {
         let found = self.guards_find().await?;
         let lost = lost(&found);
+        // Also if only that is lost
+        shelf_sequence_keep(&self.store).await?;
         if lost > 0 {
-            shelf_sequence_keep(&self.store).await?;
             self.guards_write(&found, true).await?;
         }
         Ok(lost)

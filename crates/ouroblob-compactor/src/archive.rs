@@ -205,13 +205,14 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
             return Ok(false);
         }
+        // First, as it would begin another archive if the record of this one is lost
+        let began = Instant::now();
+        self.guards_check(began).await?;
         let mut owned = self.archive_take(work).await?;
         self.archive_is_shared(work, &mut owned).await?;
         for record in self.again.call(async || self.catalog.archive_list().await).await? {
             self.shelves.add_archive(record.shelf);
         }
-        let began = Instant::now();
-        self.guards_check(began).await?;
         let seen = self.archive_look(work, &owned).await?;
         self.guards_check(began).await?;
         if seen.is_complete {

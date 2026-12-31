@@ -54,7 +54,7 @@ If one of several shards of Oxia comes back empty, all that it had looks deleted
 
 Disks whose records are lost are refused, as after [a loss of everything](#what-is-lost). If Oxia has also lost the last number that a disk got, new disks are refused until you have done one of these steps. After `accept-loss`, their numbers go on 10,000 higher, so that none is used twice.
 
-The guards are written when a compactor of 0.2.0 or newer runs for the first time. They can't show what was lost before that.
+The guards are written when a compactor of 0.2.0 or newer runs for the first time. They can't show what was lost before that, nor that single records are lost inside of a shard. With more than about 64 shards, one can be without a guard, and its loss isn't noticed.
 
 ## What is lost
 
