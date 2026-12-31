@@ -50,6 +50,8 @@ use crate::config;
 use crate::encoding;
 use crate::format::FORMAT;
 use crate::key;
+use crate::keys::HIDDEN;
+use crate::keys::HIDDEN_END;
 use crate::keys::Keys;
 use crate::marks::marks_lost;
 use crate::marks::namespaces;
@@ -177,12 +179,13 @@ pub struct OxiaMeta {
 }
 
 impl OxiaMeta {
-    /// Connects to Oxia, and writes the default of every config that nobody has
-    /// set, so that people can see and change it.
+    /// Connects to a cluster that is there. It writes nothing: if the name of the namespace is
+    /// wrong, it may be one of somebody else.
     ///
     /// # Errors
     ///
-    /// When Oxia can't be reached or doesn't have the namespace.
+    /// [`Error::NoCluster`] before the first node has started. When Oxia can't be reached or doesn't
+    /// have the namespace, or the cluster needs a newer version.
     pub async fn connect(options: OxiaOptions) -> Result<Self, Error> {
         Self::connect_with(options, MetaCache::new(CACHE_LIMIT)).await
     }
@@ -193,24 +196,58 @@ impl OxiaMeta {
     ///
     /// # Errors
     ///
-    /// When Oxia can't be reached or doesn't have the namespace, or the cluster needs a newer
-    /// version.
+    /// Like those of [`Self::connect`].
     pub async fn connect_with(options: OxiaOptions, cache: MetaCache) -> Result<Self, Error> {
+        Self::open(options, cache, false).await
+    }
+
+    /// Like [`Self::connect`], for a node: if there is no cluster, this begins one. It writes the
+    /// default of every config that nobody has set, so that people can see and change it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NamespaceTaken`] if there is no cluster, but keys of users. When Oxia can't be
+    /// reached or doesn't have the namespace, or the cluster needs a newer version.
+    pub async fn connect_or_create(options: OxiaOptions) -> Result<Self, Error> {
+        Self::open(options, MetaCache::new(CACHE_LIMIT), true).await
+    }
+
+    async fn open(options: OxiaOptions, cache: MetaCache, may_create: bool) -> Result<Self, Error> {
         let identity = Uuid::new_v4().to_string();
         let client = connect(options.clone(), identity.clone()).await?;
-        for (key, value) in config::defaults() {
-            match client.put(key, value).expected_record_not_exists().await {
-                // Somebody has set it already
-                Ok(_) | Err(OxiaError::UnexpectedVersionId) => {}
+        // Each version writes all configs that it knows. If only the format is lost, it is still a
+        // cluster
+        let mut format = None;
+        for (key, _) in config::defaults() {
+            match client.get(&key).await {
+                Ok(found) if key == CLUSTER_FORMAT.key() => {
+                    format = Some(CLUSTER_FORMAT.decode(Some(value(&found)))?);
+                }
+                Ok(_) => format = format.or(Some(FORMAT)),
+                Err(OxiaError::KeyNotFound) => {}
                 Err(error) => return Err(store(error)),
             }
         }
-        let format = match client.get(CLUSTER_FORMAT.key()).await {
-            Ok(record) => CLUSTER_FORMAT.decode(Some(value(&record)))?,
-            Err(error) => return Err(store(error)),
-        };
-        if format > FORMAT {
-            return Err(Error::TooOld { found: format, known: FORMAT });
+        if let Some(found) = format.filter(|format| *format > FORMAT) {
+            return Err(Error::TooOld { found, known: FORMAT });
+        }
+        if format.is_none() {
+            if !may_create {
+                return Err(Error::NoCluster { namespace: options.namespace });
+            }
+            if !client.list(HIDDEN, HIDDEN_END).await.map_err(store)?.is_empty() {
+                let reason = "it has keys of users, and a cluster needs one of its own";
+                return Err(Error::NamespaceTaken { name: options.namespace, reason });
+            }
+        }
+        if may_create {
+            for (key, value) in config::defaults() {
+                match client.put(key, value).expected_record_not_exists().await {
+                    // Somebody has set it already
+                    Ok(_) | Err(OxiaError::UnexpectedVersionId) => {}
+                    Err(error) => return Err(store(error)),
+                }
+            }
         }
         let listener = spawn(listen(client.clone(), cache.clone()));
         Ok(Self {

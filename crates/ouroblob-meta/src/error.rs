@@ -83,8 +83,17 @@ pub enum Error {
         /// The name.
         name: String,
     },
-    /// The namespace can't be used for keys of users.
-    #[error("the namespace {name} of Oxia can't be used: {reason}")]
+    /// Nothing in the namespace says that it is one of a cluster.
+    #[error(
+        "there is no cluster in the namespace {namespace} of Oxia. The config of its nodes says in which one \
+         it is, and its first node begins it"
+    )]
+    NoCluster {
+        /// The name of the namespace.
+        namespace: String,
+    },
+    /// The namespace has something else in it than it should.
+    #[error("the namespace {name} of Oxia can't be used for this: {reason}")]
     NamespaceTaken {
         /// The name of the namespace.
         name: String,
