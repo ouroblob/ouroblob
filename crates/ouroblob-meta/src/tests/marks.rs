@@ -59,7 +59,7 @@ async fn test_a_loss_is_found_and_stays_until_somebody_accepts_it() {
 async fn test_a_namespace_that_is_half_made_is_finished_and_not_listed_before() {
     let (ours, theirs) = new();
     let id = Uuid::from_u128(5);
-    namespace_write(&ours, &namespace_key("a"), id, false, None).await.expect("works");
+    namespace_write(&ours, &namespace_key("a"), StoredNamespace::new(id, false), None).await.expect("works");
     marks_write(&theirs, id, &BTreeMap::new(), Expected::Absent).await.expect("works");
     mark_delete(&theirs, 3).await;
     assert_eq!(namespaces(&ours).await.expect("works"), []);
@@ -121,4 +121,63 @@ async fn test_a_namespace_that_the_cluster_has_forgotten_gets_its_old_id() {
         .await
         .expect("works");
     assert!(is_taken(namespace_adopt(&ours, &theirs, "a").await), "one has another id");
+}
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_a_namespace_is_given_up_only_if_nobody_needs_it() {
+    let (ours, namespace) = (MemoryStore::new().connect(), MemoryNamespace::new(KeyOrder::Hierarchical));
+    let (user, person) = (namespace.connect("a"), namespace.connect("b"));
+    let give_up = async |may_delete_keys| namespace_give_up(&ours, Some(&person), "a", may_delete_keys).await;
+    let refused = |result: Result<Uuid, Error>| match result {
+        Err(Error::NamespaceTaken { reason, .. }) => reason.to_owned(),
+        result => panic!("{result:?}"),
+    };
+    assert!(refused(give_up(true).await).contains("doesn't know it"));
+    let id = namespace_open(&ours, &user, "a").await.expect("opens it");
+    user.put(KeyPut { key: "b/c".to_owned(), ..KeyPut::default() }).await.expect("works");
+    for may_delete_keys in [false, true] {
+        assert!(refused(give_up(may_delete_keys).await).contains("a program uses it"));
+    }
+    assert_eq!(namespace_open(&ours, &user, "a").await.expect("as before"), id);
+    user.close().await.expect("closes it");
+    assert!(refused(give_up(false).await).contains("still has keys"));
+    assert!(!namespace_given_up(&ours, id).await.expect("works"));
+
+    assert_eq!(give_up(true).await.expect("nobody needs it"), id);
+    assert!(namespace_given_up(&ours, id).await.expect("works"));
+    assert_eq!(namespaces(&ours).await.expect("works"), []);
+    assert!(refused(give_up(true).await).contains("doesn't know it"));
+
+    // The name is free for another one, without the old keys
+    let user = namespace.connect("c");
+    assert_ne!(namespace_open(&ours, &user, "a").await.expect("opens it"), id);
+    let place = KeyPlace::default();
+    assert_eq!(user.get("b/c", crate::Nearest::Equal, &place).await.expect("works"), None);
+    // One that Oxia doesn't have any more
+    let id = namespace_open(&ours, &user, "a").await.expect("opens it");
+    let given_up = namespace_give_up(&ours, None::<&MemoryKeys>, "a", false).await;
+    assert_eq!(given_up.expect("nobody can use it"), id);
+    let result = namespace_adopt(&ours, &user, "a").await;
+    assert!(refused(result).contains("it was given up"));
+}
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_giving_up_goes_on_wherever_it_stopped() {
+    let (store, namespace) = (MemoryStore::new(), MemoryNamespace::new(KeyOrder::Hierarchical));
+    let (ours, theirs) = (store.connect(), namespace.connect("a"));
+    let user = namespace.connect("b");
+    let id = namespace_open(&ours, &user, "a").await.expect("opens it");
+    user.close().await.expect("closes it");
+    // After the first write, which says that somebody is giving it up
+    for writes in 1..3 {
+        store.fail_write(writes, crate::WriteFault::Away);
+        assert!(namespace_give_up(&ours, Some(&theirs), "a", true).await.is_err(), "{writes}");
+        store.set_away(false);
+        let opened = namespace_open(&ours, &theirs, "a").await;
+        assert!(opened.is_err(), "{writes}: {opened:?}");
+    }
+    assert_eq!(namespace_give_up(&ours, Some(&theirs), "a", true).await.expect("goes on"), id);
+    assert_ne!(namespace_open(&ours, &theirs, "a").await.expect("opens it"), id);
 }

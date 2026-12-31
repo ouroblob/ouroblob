@@ -44,6 +44,7 @@ use crate::clock::now_ms;
 use crate::config;
 use crate::encoding;
 use crate::key;
+use crate::marks::given_up_key;
 use crate::meta_cache::Listening;
 use crate::meta_cache::MetaCache;
 use crate::meta_cache::Outcome;
@@ -184,6 +185,11 @@ impl MemoryStore {
     /// Lets the keys of a namespace of users have data in the cluster.
     pub fn add_namespace(&self, id: Uuid, namespace: MemoryNamespace) {
         self.lock().namespaces.insert(id, (namespace, true));
+    }
+
+    /// Forgets a namespace of users, which was given up or whose record is lost.
+    pub fn forget_namespace(&self, id: Uuid) {
+        self.lock().namespaces.remove(&id);
     }
 
     /// Says whether a namespace of users has all that shows that it has lost nothing.
@@ -610,7 +616,10 @@ impl Namespaces for MemoryMeta {
     async fn namespaces_are_whole(&self, namespaces: &BTreeSet<Uuid>) -> Result<bool, Error> {
         self.check()?;
         let state = self.store.lock();
-        Ok(namespaces.iter().all(|id| state.namespaces.get(id).is_some_and(|(_, is_whole)| *is_whole)))
+        Ok(namespaces.iter().all(|id| match state.namespaces.get(id) {
+            Some((_, is_whole)) => *is_whole,
+            None => state.value(&given_up_key(*id)).is_some(),
+        }))
     }
 }
 

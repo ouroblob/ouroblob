@@ -65,6 +65,8 @@ pub use keys_oxia::OxiaKeys;
 pub use marks::guard_keys;
 pub use marks::marks_renew;
 pub use marks::namespace_adopt;
+pub use marks::namespace_give_up;
+pub use marks::namespace_given_up;
 pub use marks::namespace_open;
 pub use memory::MemoryMeta;
 pub use memory::MemoryStore;

@@ -29,7 +29,8 @@ pub trait Namespaces {
     async fn namespace_keys(&self, namespace: Uuid) -> Result<Option<Self::Keys>, Error>;
 
     /// Whether these namespaces have all that shows that they have lost nothing. For that of the
-    /// cluster, its guards tell it. Whoever deletes something because no key has it asks this after reading the last
+    /// cluster, its guards tell it. One that was [given up](crate::namespace_given_up) has nothing to
+    /// lose. Whoever deletes something because no key has it asks this after reading the last
     /// key, once for all.
     ///
     /// # Errors

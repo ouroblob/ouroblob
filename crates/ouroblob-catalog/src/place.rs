@@ -13,6 +13,7 @@ use ouroblob_meta::Meta;
 use ouroblob_meta::Nearest;
 use ouroblob_meta::PIECES;
 use ouroblob_meta::Records;
+use ouroblob_meta::namespace_given_up;
 use ouroblob_types::Offset;
 use ouroblob_types::Stopwatch;
 use ouroblob_types::Uuid;
@@ -170,9 +171,13 @@ impl From<&ValueOwner<'_>> for Holder {
 
 impl<S: Meta + Records> RecordCatalog<S> {
     /// Returns the values of a key that may have a piece: one, or none, or two if it got numbers and
-    /// was written twice. Nothing if nobody knows the namespace.
+    /// was written twice. There is none either if its namespace was given up. Nothing if nobody knows
+    /// the namespace.
     async fn holder_values(&self, holder: &Holder, piece: Uuid) -> Result<Option<Vec<ValueRecord>>, Error> {
-        let Some(keys) = self.store.namespace_keys(holder.namespace).await? else { return Ok(None) };
+        let Some(keys) = self.store.namespace_keys(holder.namespace).await? else {
+            let is_given_up = namespace_given_up(&self.store, holder.namespace).await?;
+            return Ok(is_given_up.then(Vec::new));
+        };
         if holder.is_numbered {
             return numbered_values(&keys, piece, holder.partition.as_deref()).await.map(Some);
         }
