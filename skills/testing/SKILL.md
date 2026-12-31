@@ -22,7 +22,7 @@ You need [Rust](https://rustup.rs), [`just`](https://github.com/casey/just), and
 
 ## Simulated tests
 
-`just sim-test` runs nodes, disks and the network in one process, with faults from a seed. A test that fails prints its seed. This runs it again, with exactly the same faults:
+`just sim-test` runs nodes, disks and the network in one process, with faults from a seed. The first seed is a new one each time, and it is printed at the start. `COMPIO_SIM_FIRST_SEED=0` begins at 0. A test that fails prints its seed. This runs it again, with exactly the same faults:
 
 ```sh
 RUSTFLAGS="--cfg compio_sim" COMPIO_SIM_SEED=7 cargo test -p ouroblob-integration --profile sim name_of_the_test
