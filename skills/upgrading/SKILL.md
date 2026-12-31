@@ -61,5 +61,5 @@ kubectl exec deployment/ouroblob-compactor -- ouroblob finish-upgrade /etc/ourob
 
 - It replaces nodes, compactors and gateways at the same time, one pod of each after the other. That works, too.
 - The chart now refuses values with a wrong name or type. `helm template` with your values shows them before the upgrade.
-- Only pods of the release reach port 7000 now. For programs with the SDK, set `node.openDataPort`.
+- Only pods of the release reach port 7000 now. For programs with the SDK, set `node.openDataPort`. The same is true for the Oxia of the chart, which can't be opened: such programs need [an Oxia of yours](../kubernetes/SKILL.md#rules).
 - To go back before the last step, use `helm rollback`, with `cluster.insecureInternal=true` set first if it isn't.
