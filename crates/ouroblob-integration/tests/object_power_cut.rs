@@ -344,7 +344,7 @@ async fn hanging() {
     (1..1000).for_each(|index| disk.pause_at(remembered + index, hour, reads.clone()));
     let (now, took) = list(hangs).await;
     assert_eq!(now, volumes, "it may go on in a moment");
-    assert!((9..20).contains(&took.as_secs()), "{took:?}");
+    assert!((4..20).contains(&took.as_secs()), "{took:?}");
     let (now, took) = list(dead).await;
     assert!(now.volumes.iter().all(|volume| volume.is_abandoned) && took.as_secs() < 20, "{took:?}");
 

@@ -178,13 +178,17 @@ impl Health {
             self.0.full.store(true, Ordering::Relaxed);
             return;
         }
-        // Others are of this process, and the disk isn't to blame
-        use io::ErrorKind::*;
-        let other = matches!(error.kind(), FileTooLarge | OutOfMemory | Interrupted | WouldBlock);
-        if !other && !error.raw_os_error().is_some_and(|code| TOO_MANY_FILES.contains(&code)) {
+        if is_of_the_disk(error) {
             self.0.failing.store(true, Ordering::Relaxed);
         }
     }
+}
+
+/// Whether the disk is to blame for an error that isn't about room, and not this process.
+pub(crate) fn is_of_the_disk(error: &io::Error) -> bool {
+    use io::ErrorKind::*;
+    let other = matches!(error.kind(), FileTooLarge | OutOfMemory | Interrupted | WouldBlock);
+    !other && !error.raw_os_error().is_some_and(|code| TOO_MANY_FILES.contains(&code))
 }
 
 /// Whether the file system or a quota has no room: for data, for more files, or
