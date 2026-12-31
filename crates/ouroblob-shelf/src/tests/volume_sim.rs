@@ -566,7 +566,7 @@ async fn test_writes_wait_when_the_disk_is_behind() {
     // The first sync starts without being asked for, and takes long
     let minute = Duration::from_secs(60);
     disk.pause_at(1, minute, syncs.clone());
-    for _ in 0..3 {
+    for _ in 0..4 {
         give_up_after(minute / 2, write()).await.expect("doesn't wait").expect("writes it");
     }
     let start = std::time::Instant::now();

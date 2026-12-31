@@ -14,6 +14,10 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
 
+use crate::chunk::ALIGN;
+use crate::chunk::MAX_DATA;
+use crate::chunk::MAX_HEAD;
+use crate::chunk::MAX_OWNER;
 use crate::clock::now_ms;
 use crate::error::Error;
 use crate::format::PAGE;
@@ -25,11 +29,13 @@ use crate::new_chunk::NewChunk;
 use crate::volume_footer::VolumeFooter;
 
 /// The most bytes that a batch has, unless a single chunk is larger.
-const BATCH: u64 = 16 * 1024 * 1024;
+const BATCH: u64 = 2 * LARGEST;
 /// The most bytes of a volume that are not on disk, unless a single chunk is larger. The
 /// next chunks wait for a sync. The system would take far more than a slow disk can write in
 /// time, and then stop all writes for seconds. With many volumes, each may have less.
-const MAX_UNSYNCED: u64 = 32 * 1024 * 1024;
+const MAX_UNSYNCED: u64 = 4 * LARGEST;
+/// The bytes of the largest chunk, with what is around its data.
+const LARGEST: u64 = (MAX_HEAD + MAX_DATA + MAX_OWNER).next_multiple_of(ALIGN) as u64;
 
 type Answer<T> = oneshot::Sender<Result<T, Error>>;
 
