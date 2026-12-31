@@ -18,6 +18,7 @@ fn value() -> ValueRecord {
             Piece { id: Uuid::from_u128(2), size: 1 << 40, extents: Vec::new() },
         ],
         indexes: vec![("name".to_owned(), "tom".to_owned())],
+        partition: Some("p".to_owned()),
     }
 }
 
