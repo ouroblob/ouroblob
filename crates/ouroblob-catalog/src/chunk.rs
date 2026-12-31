@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use ouroblob_meta::Meta;
 use ouroblob_meta::Records;
+use ouroblob_meta::with_format;
 use ouroblob_types::Offset;
 use ouroblob_types::Stopwatch;
 
@@ -78,6 +79,18 @@ impl<S: Meta + Records> RecordCatalog<S> {
         started: Stopwatch,
         limit: Duration,
     ) -> Result<bool, Error> {
+        self.chunk_move(owner, old, new, None, (started, limit)).await
+    }
+
+    /// Replaces the places of a chunk. The record has at least this format then.
+    pub(crate) async fn chunk_move(
+        &self,
+        owner: &ChunkOwner,
+        old: &[Offset],
+        new: &[Offset],
+        format: Option<u32>,
+        (started, limit): (Stopwatch, Duration),
+    ) -> Result<bool, Error> {
         let key = owner.as_str();
         loop {
             let (moved, value, version) = if key::parse_part(key).is_some() {
@@ -101,6 +114,10 @@ impl<S: Meta + Records> RecordCatalog<S> {
             if started.elapsed() >= limit {
                 return Err(Error::TooSlow);
             }
+            let value = match format {
+                Some(format) => with_format(value, format),
+                None => value,
+            };
             if self.store.record_put(key, value, Some(version)).await?.is_some() {
                 return Ok(true);
             }
