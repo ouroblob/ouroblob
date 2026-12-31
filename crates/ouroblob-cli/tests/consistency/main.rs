@@ -3,6 +3,8 @@
 //! must be true. `just consistency` runs it for as long as one wants.
 #![allow(clippy::disallowed_methods, reason = "a test may block its thread")]
 
+#[path = "../program/aging.rs"]
+mod aging;
 #[path = "../program/process.rs"]
 #[allow(dead_code, reason = "the tests of the program use the rest")]
 mod process;
@@ -34,6 +36,7 @@ use ouroblob_test_history::check;
 use ouroblob_test_s3::ACCESS_KEY;
 use ouroblob_test_s3::Day;
 use ouroblob_test_s3::DayOptions;
+use ouroblob_test_s3::PASSING;
 use ouroblob_test_s3::S3Clients;
 use ouroblob_test_s3::SECRET_KEY;
 use rustix::process::Signal;
@@ -114,8 +117,14 @@ impl Restarted {
         let is_right = is_told || (told.contains(&Signal::TERM) && status.success());
         assert!(is_right, "{end}, which it should not");
         self.check_logs();
-        self.stops_since.take();
         self.ends.borrow_mut().push(end);
+        self.restart();
+    }
+
+    /// Starts it again. If it still runs, it is killed.
+    fn restart(&self) {
+        self.told.take();
+        self.stops_since.take();
         self.process.replace((self.start)());
         self.since.set(Instant::now());
     }
@@ -199,6 +208,8 @@ fn number(name: &str, default: u64) -> u64 {
 struct Cluster {
     nodes: Vec<Restarted>,
     gateways: Vec<Restarted>,
+    /// It deletes what is old enough. The clients don't notice whether it works.
+    compactor: Restarted,
     dir: tempfile::TempDir,
 }
 
@@ -238,6 +249,10 @@ impl Cluster {
             Restarted::new(format!("gateway {number}"), oxia, None, move || Node::start_gateway(&config))
         };
         let gateways: Vec<_> = addresses.iter().enumerate().map(start_gateway).collect();
+        let oxia = oxia();
+        let config = format!("interval = \"1s\"\n{}", section(&oxia));
+        let compactor =
+            Restarted::new("compactor".to_owned(), oxia, None, move || Node::start_compactor(&config));
 
         let gateway_address = |address: &String| Some(address.parse().expect("an address"));
         let clients = S3Clients {
@@ -250,13 +265,13 @@ impl Cluster {
             answers: RefCell::default(),
             has_tags: true,
         };
-        Some((Self { nodes, gateways, dir }, clients))
+        Some((Self { nodes, gateways, compactor, dir }, clients))
     }
 }
 
 impl Cluster {
     fn all(&self) -> impl Iterator<Item = &Restarted> {
-        self.nodes.iter().chain(&self.gateways)
+        self.nodes.iter().chain(&self.gateways).chain([&self.compactor])
     }
 
     /// Keeps all processes running until some work is done, also after the last thing has
@@ -280,7 +295,7 @@ async fn test_all_answers_can_be_true() {
     eprintln!("the seed is {seed}, but the processes go their own ways");
 
     let Some((cluster, clients)) = Cluster::start("consistency", seed).await else { return };
-    let Cluster { nodes, gateways, .. } = &cluster;
+    let Cluster { nodes, gateways, compactor, .. } = &cluster;
     let workload = Workload::new(clients, "");
     let clients = workload.target();
     let make = async {
@@ -288,6 +303,7 @@ async fn test_all_answers_can_be_true() {
     };
     let print = async |prefix: String| report::print(&cluster, clients, &prefix).await;
     report::or_report(until(make, cluster.keep()), async || print(String::new()).await).await;
+    let meta = aging::connect().await;
 
     let end = Instant::now() + time;
     let round = Round {
@@ -299,7 +315,9 @@ async fn test_all_answers_can_be_true() {
         pause: Duration::from_millis(400),
         patience: Duration::from_secs(120),
     };
-    let (mut rounds, mut requests, mut answered) = (0, 0, 0);
+    let (mut rounds, mut requests, mut answered, expiries) = (0, 0, 0, Cell::new(0));
+    // Which lines of which process were counted
+    let noted = Cell::new((compactor.since.get(), 0));
     while Instant::now() < end {
         let is_over = Cell::new(false);
         let disturb_any = async |some: &[Restarted], calm: u64| {
@@ -318,6 +336,45 @@ async fn test_all_answers_can_be_true() {
             }
         };
         let disturb = join3(disturb_any(nodes, 10_000), disturb_any(gateways, 5000), disturb_oxia);
+        // One line for each walk that has deleted some
+        let note_expiries = || {
+            let process = compactor.process.borrow();
+            let lines = process.lines();
+            let (of, seen) = noted.replace((compactor.since.get(), lines.len()));
+            let seen = if of == compactor.since.get() { seen } else { 0 };
+            let new = lines[seen..].iter().filter(|line| line.contains("deleted old objects"));
+            expiries.update(|count| count + new.count());
+        };
+        // It only looks at all objects when it starts, and every hour
+        let restart = async {
+            while !is_over.get() {
+                sleep(Duration::from_millis(clients.below(10_000))).await;
+                if clients.below(4) == 0 {
+                    compactor.disturb(clients).await;
+                } else {
+                    compactor.is_disturbed.set(true);
+                    if compactor.process.borrow_mut().runs() {
+                        compactor.process.borrow().signal(Signal::TERM);
+                    }
+                    let end = Instant::now() + Duration::from_secs(5);
+                    while compactor.process.borrow_mut().runs() && Instant::now() < end {
+                        sleep(Duration::from_millis(50)).await;
+                    }
+                    note_expiries();
+                    compactor.restart();
+                    compactor.is_disturbed.set(false);
+                }
+            }
+        };
+        // Objects that last a day are deleted while others write, read and tag them
+        let expire = async {
+            while !is_over.get() {
+                sleep(Duration::from_millis(clients.below(1000))).await;
+                aging::make_old(&meta, &["object"], PASSING.0).await;
+                note_expiries();
+            }
+        };
+        let disturb = join3(disturb, expire, restart);
         let all = async { join(disturb, workload.round(round, async { is_over.set(true) })).await.1 };
         let prefix = format!("round{}/", rounds + 1);
         let all = async {
@@ -333,9 +390,12 @@ async fn test_all_answers_can_be_true() {
         answered += events.iter().filter(is_answered).count();
         check(&events, staleness).unwrap_or_else(|wrong| panic!("{wrong}"));
         eprintln!(
-            "{rounds} rounds, {requests} answers about objects, of which {answered} are known: all right"
+            "{rounds} rounds, {requests} answers about objects, of which {answered} are known, and \
+             {} times old ones were deleted: all right",
+            expiries.get()
         );
     }
+    assert!(expiries.get() > 0, "nothing was ever old enough to be deleted");
 }
 
 /// What `ouroblob-day` does in a cluster, for a moment.
@@ -374,6 +434,33 @@ async fn test_objects_outlive_faults_and_lost_ones_are_noticed() {
             numbers.written > 20 && numbers.reads > 20 && numbers.lists > 0 && numbers.copies > 0,
             "{numbers}"
         );
+        assert!(numbers.tags > 20, "{numbers}");
+
+        // A day later, those that only last so long are gone, and no others
+        let passing = day.end_passing();
+        assert!(!passing.is_empty(), "nothing has these tags");
+        let old = aging::make_old(&aging::connect().await, &["object"], PASSING.0).await;
+        assert!(old >= passing.len(), "{old} records of {passing:?} are old now");
+        // It looks at all objects when it starts
+        let compactor = &cluster.compactor;
+        if compactor.process.borrow_mut().runs() {
+            compactor.process.borrow().signal(Signal::TERM);
+            compactor.process.borrow_mut().exit();
+        }
+        compactor.restart();
+        let end = Instant::now() + Duration::from_secs(120);
+        for name in &passing {
+            while clients
+                .send(0, "HEAD", name, &[], &[], Vec::new())
+                .await
+                .is_none_or(|sent| sent.status != 404)
+            {
+                assert!(Instant::now() < end, "{name} is still there");
+                sleep(Duration::from_millis(200)).await;
+            }
+        }
+        day.check_all().await;
+        assert_eq!(day.wrong(), Vec::<String>::new());
 
         // One that is gone without its knowledge
         for number in 1..100 {

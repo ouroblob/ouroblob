@@ -55,6 +55,8 @@ k delete statefulset,deployment,job,pod,service,configmap,secret,pdb,networkpoli
 
 The clients write, read, list and delete the same few objects, with and without conditions and in parts. For each object, there must be an order of all requests in which every answer is right: nothing confirmed is lost, nothing deleted comes back, a read returns one whole version, and of several writes with the same condition only one succeeds. Through one gateway, nothing older than what it has said before is ever read. Through another one, reads may return what was replaced or deleted up to `OUROBLOB_CONSISTENCY_STALENESS_MS` before, 11000 by default, but lists are never late. If the answers can't be true, the test prints all requests for the object.
 
+Some versions have tags, which must be those of the version that is there, and somebody else replaces them, which must change nothing else. `just consistency` also runs a compactor. Some objects have a tag by which the bucket lets them last a day, and the test makes them three days old in Oxia: the compactor may delete these at any time, but never the version that has just taken the place of one.
+
 `ouroblob-consistency` does the same with a cluster that runs already, while somebody else kills its parts. The environment tells it all:
 
 | Variable | |
@@ -62,6 +64,7 @@ The clients write, read, list and delete the same few objects, with and without 
 | `OUROBLOB_ENDPOINTS` | The addresses of the gateways, with commas. Each must be one gateway, or a name that has the addresses of all, such as that of a headless service, but not a load balancer |
 | `OUROBLOB_GATEWAYS` | How many gateways there are, if that isn't the number of endpoints |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | The keys |
+| `OUROBLOB_TAGS` | `0` gives objects no tags, and the bucket no rules, for a cluster of 0.1.0 or one whose upgrade isn't finished. `ouroblob-day` has it too |
 | `OUROBLOB_CONSISTENCY_SECONDS` | How long to go on: 600 |
 | `OUROBLOB_CONSISTENCY_CLIENTS`, `_OBJECTS` | How many clients share how many objects: 12 and 6 |
 | `OUROBLOB_CONSISTENCY_PATIENCE` | For how many seconds something may be away after a round: 600 |
@@ -103,7 +106,7 @@ kubectl -n my-namespace logs -f job/ouroblob-day        # the last lines say `re
 
 You need Helm, and the right to make a role in that namespace: the pod may delete pods, run others, and change the number and the image of the nodes there, and nothing elsewhere. Nothing needs rights on the machines. The volumes must be real ones, so that a pod next to a node can use its disk. For a try, `MINUTES=10 SETTLE=0 PAUSE=20 LONGEST=30 TELL=60` is over soon, but doesn't wait until the compactor has looked at all copies. The file says what else can be set.
 
-- **`ouroblob-day-load`** writes small and large objects through all gateways, also in parts, and copies, reads, lists and deletes them. It knows what must be in each, and reads all of them again at the end, byte by byte.
+- **`ouroblob-day-load`** writes small and large objects through all gateways, also in parts, and copies, tags, reads, lists and deletes them. It knows what must be in each and which tags it has, and reads all of them again at the end, byte by byte.
 - **`ouroblob-day-consistency`** is the program above, with a rest between rounds.
 - **`ouroblob-day`** makes one fault after the other, with pauses. It kills or stops a node, a gateway, the compactor or Oxia, makes a disk slow or full, or drains a node and takes it back, if this version can. After a quarter of the time it adds a node, and after half of it all pods get the image `UPGRADE`. After each, everything must run again in time.
 
