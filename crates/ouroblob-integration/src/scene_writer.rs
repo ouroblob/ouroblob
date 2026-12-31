@@ -59,8 +59,14 @@ impl Scene {
         assert!(has_room, "a volume goes to {}, which is full", disk.dir());
         for other in ctl.shelves() {
             if let Some(other_disk) = self.fine_disk(kind, &other) {
-                // One is the new one
-                assert!(other.load().writing >= load.writing - 1, "{} has fewer volumes", other_disk.dir());
+                // Those with more free space get more, in proportion. One volume of this shelf is the new one
+                let other = other.load();
+                let share = (other.writing + 1) as f64 / other.free_bytes as f64;
+                assert!(
+                    share >= load.writing as f64 / load.free_bytes as f64,
+                    "{} should get it",
+                    other_disk.dir()
+                );
             }
         }
         sometimes!(self.away.get(), "wrote while the store was away");
