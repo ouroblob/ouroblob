@@ -45,8 +45,14 @@ async fn run_compactor(path: &Path, config: CompactorConfig, shown: &Shown) -> R
     let of_page = compactor.clone();
     // Also while another one works, as it takes over then
     shown.set(move |page| of_page.metrics(page), || Ok(()));
-    let follow =
-        follow(config, hangups, async || CompactorConfig::read(path).await, |config| config.apply(&trust));
+    let follow = follow(
+        path,
+        config,
+        hangups,
+        |access| access.apply(&trust),
+        async || CompactorConfig::read(path).await,
+        |config| config.apply(&trust),
+    );
     let result = unless_stopped(stop, async {
         select(pin!(compactor.run()), pin!(follow)).await;
         Ok(())

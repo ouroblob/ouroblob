@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::path::Path;
 use std::pin::pin;
 use std::time::Duration;
 
@@ -6,22 +7,28 @@ use compio::time::sleep;
 use futures_util::future::Either;
 use futures_util::future::select;
 
+use crate::config_file::Access;
 use crate::error::Error;
 use crate::stop::Hangups;
 
 /// How often it looks whether the config has changed, or a file that it names.
 const LOOK_EVERY: Duration = Duration::from_secs(10);
 
-/// Reads the config again and again, and at once after a SIGHUP. When it is another one than
-/// `last`, `apply` takes from it what can change while the program runs. If something is wrong
-/// with it, the program goes on as before.
+/// Reads the config at `path` again and again, and at once after a SIGHUP.
+///
+/// First `trust` takes who may use the program, whatever else is wrong with the config: whoever
+/// is no longer in it must not be trusted any more. Then, if the config is another one than
+/// `last`, `apply` takes the rest of what can change while the program runs. If something is
+/// wrong with that, the rest goes on as before.
 pub(crate) async fn follow<C: PartialEq>(
+    path: &Path,
     mut last: C,
     mut hangups: Hangups,
+    trust: impl Fn(&Access) -> Result<(), Error>,
     read: impl AsyncFn() -> Result<C, Error>,
     apply: impl Fn(&C) -> Result<(), Error>,
 ) -> Infallible {
-    let mut failure = None;
+    let (mut failure, mut last_access) = (None, None);
     loop {
         let is_asked = match select(pin!(hangups.next()), pin!(sleep(LOOK_EVERY))).await {
             Either::Left((Ok(()), _)) => true,
@@ -32,6 +39,19 @@ pub(crate) async fn follow<C: PartialEq>(
             }
             Either::Right(_) => false,
         };
+        let trusted = async {
+            let access = Access::read(path).await?;
+            if last_access.as_ref() != Some(&access) {
+                trust(&access)?;
+                last_access = Some(access);
+            }
+            Ok::<_, Error>(())
+        };
+        if let Err(error) = trusted.await {
+            // Each time, as somebody may believe to have locked others out
+            last_access = None;
+            tracing::error!(%error, "keys and secrets that were taken out of the config still count, as it can't be read");
+        }
         let new =
             read().await.and_then(|new| if new == last { Ok(None) } else { apply(&new).map(|()| Some(new)) });
         match new {
@@ -46,7 +66,7 @@ pub(crate) async fn follow<C: PartialEq>(
             Err(error) => {
                 let reason = Some(error.to_string());
                 if is_asked || reason != failure {
-                    tracing::warn!(%error, "goes on as before, as something is wrong with the new config");
+                    tracing::warn!(%error, "goes on as before but for its keys and secrets, as something else is wrong with the new config");
                 }
                 failure = reason;
             }

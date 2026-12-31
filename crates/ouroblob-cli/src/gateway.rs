@@ -59,7 +59,14 @@ async fn run_gateway(path: &Path, config: GatewayConfig, shown: &Shown) -> Resul
     shown.set(write, || Ok(()));
     tracing::info!(address = %server.address(), "the gateway runs");
     let read = async || GatewayConfig::read(path).await;
-    let follow = follow(config, hangups, read, |config| config.apply(&trust, &server));
+    let follow = follow(
+        path,
+        config,
+        hangups,
+        |access| GatewayConfig::trust_only(access, &trust, &server),
+        read,
+        |config| config.apply(&trust, &server),
+    );
     let result = unless_stopped(stop, async { match follow.await {} }).await;
     shown.stop();
     server.stop().await;

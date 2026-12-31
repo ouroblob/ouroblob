@@ -28,6 +28,9 @@ pub(crate) enum Error {
     /// They would not understand what the others write after the upgrade.
     #[error("these are still older, so the upgrade isn't finished: {0}")]
     OldParts(String),
+    /// Nobody can tell who may use the gateway.
+    #[error("wrong keys in the config: {0}")]
+    Keys(String),
     /// `RUST_LOG` makes no sense.
     #[error("wrong RUST_LOG: {0}")]
     LogFilter(#[source] ParseError),

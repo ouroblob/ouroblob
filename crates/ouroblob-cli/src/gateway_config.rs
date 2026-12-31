@@ -14,6 +14,7 @@ use ouroblob_trust::Trust;
 use serde::Deserialize;
 
 use crate::config_file;
+use crate::config_file::Access;
 use crate::config_file::Cluster;
 use crate::config_file::Oxia;
 use crate::error::Error;
@@ -68,7 +69,7 @@ impl std::fmt::Debug for GatewayTls {
     }
 }
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Key {
     access_key: String,
@@ -104,17 +105,28 @@ impl GatewayConfig {
         self.metrics
     }
 
-    /// Has `trust` and `server` be as this config says, from now on.
+    /// Has `trust` and `server` show the certificates of this config from now on.
     pub(crate) fn apply(&self, trust: &Trust, server: &Server) -> Result<(), Error> {
-        let ServerOptions { keys, certificate, .. } = self.server();
+        let ServerOptions { certificate, .. } = self.server();
+        // One that is wrong doesn't keep the others from being used
+        let of_cluster = self.cluster.apply(trust);
         match &certificate {
             Some(certificate) if server.is_encrypted() => server.set_certificate(certificate)?,
             None if !server.is_encrypted() => {}
             _ => return Err(Error::Restart),
         }
-        self.cluster.apply(trust)?;
-        server.set_keys(keys);
-        Ok(())
+        of_cluster
+    }
+
+    /// Has `trust` and `server` go by the secrets and keys that a config has now.
+    pub(crate) fn trust_only(access: &Access, trust: &Trust, server: &Server) -> Result<(), Error> {
+        // One that is wrong doesn't keep the other from being used
+        let of_cluster = access.apply(trust);
+        let wrong = |reason: &str| Error::Keys(reason.to_owned());
+        let keys: Vec<Key> = access.keys()?;
+        check_keys(&keys).map_err(wrong)?;
+        server.set_keys(access_keys(&keys));
+        of_cluster
     }
 
     /// How to reach the cluster state.
@@ -134,12 +146,8 @@ impl GatewayConfig {
 
     pub(crate) fn server(&self) -> ServerOptions {
         let Gateway { listen, domain, region, threads, max_connections, tls, keys, .. } = &self.gateway;
-        let keys = keys.iter().map(|key| AccessKey {
-            read_only: key.read_only,
-            buckets: key.buckets.clone(),
-            ..AccessKey::new(&key.access_key, &key.secret_key)
-        });
-        let mut options = ServerOptions::new(*listen, keys.collect());
+        let keys = access_keys(keys);
+        let mut options = ServerOptions::new(*listen, keys);
         options.domain.clone_from(domain);
         options.region.clone_from(region);
         options.threads = *threads;
@@ -163,19 +171,32 @@ impl Gateway {
         if self.keys.is_empty() {
             return Err("nobody can use it without `keys`");
         }
-        if self.keys.iter().any(|key| key.access_key.is_empty() || key.secret_key.is_empty()) {
-            return Err("a key can't be empty");
-        }
-        let is_wrong = |name: &String| {
-            let known = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "-.*".contains(c);
-            name.is_empty() || !name.chars().all(known) || name.matches('*').count() > 1
-        };
-        if self.keys.iter().flat_map(|key| &key.buckets).flatten().any(is_wrong) {
-            return Err("`buckets` has names of buckets, with one `*` or none");
-        }
-        let names: BTreeSet<_> = self.keys.iter().map(|key| &key.access_key).collect();
-        if names.len() < self.keys.len() { Err("two keys have the same `access_key`") } else { Ok(()) }
+        check_keys(&self.keys)
     }
+}
+
+fn access_keys(keys: &[Key]) -> Vec<AccessKey> {
+    let access_key = |key: &Key| AccessKey {
+        read_only: key.read_only,
+        buckets: key.buckets.clone(),
+        ..AccessKey::new(&key.access_key, &key.secret_key)
+    };
+    keys.iter().map(access_key).collect()
+}
+
+fn check_keys(keys: &[Key]) -> Result<(), &'static str> {
+    if keys.iter().any(|key| key.access_key.is_empty() || key.secret_key.is_empty()) {
+        return Err("a key can't be empty");
+    }
+    let is_wrong = |name: &String| {
+        let known = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "-.*".contains(c);
+        name.is_empty() || !name.chars().all(known) || name.matches('*').count() > 1
+    };
+    if keys.iter().flat_map(|key| &key.buckets).flatten().any(is_wrong) {
+        return Err("`buckets` has names of buckets, with one `*` or none");
+    }
+    let names: BTreeSet<_> = keys.iter().map(|key| &key.access_key).collect();
+    if names.len() < keys.len() { Err("two keys have the same `access_key`") } else { Ok(()) }
 }
 
 #[cfg(test)]

@@ -11,8 +11,10 @@ use ouroblob_meta::OxiaMeta;
 use ouroblob_metrics::Page;
 use ouroblob_node::Ctl;
 use ouroblob_server::Server;
+use ouroblob_server::ServerOptions;
 
 use crate::config::Config;
+use crate::config_file::Access;
 use crate::error::Error;
 use crate::follow::follow;
 use crate::logs;
@@ -53,13 +55,13 @@ async fn run_node(path: &Path, config: Config, shown: &Shown) -> Result<(), Erro
             return stopped.map(drop);
         }
     };
+    let trusts_all =
+        |listener: &ServerOptions| listener.internal_listen.is_some() && trust.secrets().insecure;
     let mut server = None;
     let run = async {
         if let Some(listener) = listener {
-            if listener.internal_listen.is_some() && trust.secrets().insecure {
-                tracing::warn!(
-                    "whoever reaches `internal_listen` can delete data, as `insecure_internal` says"
-                );
+            if trusts_all(&listener) {
+                warn_of_insecure();
             }
             until_free(listener.listen).await;
             if let Some(address) = listener.internal_listen {
@@ -81,7 +83,22 @@ async fn run_node(path: &Path, config: Config, shown: &Shown) -> Result<(), Erro
             Either::Right((error, _)) => Err(error.into()),
         }
     };
-    let follow = follow(config, hangups, async || Config::read(path).await, |config| config.apply(&trust));
+    let trust_only = |access: &Access| {
+        let was_open = listener.as_ref().is_some_and(trusts_all);
+        access.apply(&trust)?;
+        if !was_open && listener.as_ref().is_some_and(trusts_all) {
+            warn_of_insecure();
+        }
+        Ok(())
+    };
+    let follow = follow(
+        path,
+        config,
+        hangups,
+        trust_only,
+        async || Config::read(path).await,
+        |config| config.apply(&trust),
+    );
     let run = async {
         match select(pin!(run), pin!(follow)).await {
             Either::Left((ended, _)) => ended,
@@ -99,6 +116,10 @@ async fn run_node(path: &Path, config: Config, shown: &Shown) -> Result<(), Erro
         tracing::warn!(%error, "can't give up the claims");
     }
     result.map(drop)
+}
+
+fn warn_of_insecure() {
+    tracing::warn!("whoever reaches `internal_listen` can delete data, as `insecure_internal` says");
 }
 
 /// Gives up what a start has claimed that didn't come to its end.
