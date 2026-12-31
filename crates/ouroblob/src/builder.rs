@@ -66,6 +66,10 @@ impl Builder {
 
     /// Connects to the Oxia of a cluster, at a host and a port such as `oxia:6648`.
     ///
+    /// The client has no TLS, no token and no secret of the cluster yet. So Oxia and the nodes must
+    /// take connections without them. Data of which all copies are lost can't be read until the
+    /// compactor has restored it, while the S3 gateway restores it by itself.
+    ///
     /// # Errors
     ///
     /// When Oxia can't be reached or doesn't have the namespaces, the namespace of the keys belongs
