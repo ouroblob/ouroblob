@@ -31,7 +31,8 @@ async fn test_calls_and_syncs_are_counted() {
 
     let data = Bytes::from(vec![7; 1000]);
     let crc32c = crc32c::crc32c(&data);
-    let chunk = WriteRequest { data, owner: Bytes::new(), crc32c, sync: false, announced: 0 };
+    let chunk =
+        WriteRequest { data, owner: Bytes::new(), crc32c, sync: false, announced: 0, frees_space: false };
     let acks = client.write(stream::iter([chunk])).await.expect("starts it").into_inner();
     let ack = acks.collect::<Vec<_>>().await.remove(0).expect("writes it");
     // There is another chunk

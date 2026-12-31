@@ -65,9 +65,14 @@ fn test_a_node_without_room_or_service_is_never_taken() {
     away.record.data_address.clear();
     let mut unknown = node(2, "a", 90);
     unknown.stats = None;
-    let mut full = node(3, "a", 90);
+    assert_eq!(pick(&[away, unknown, node(4, "a", 1)], &[], None), None);
+}
+
+#[test]
+fn test_a_node_that_is_full_for_users_is_taken() {
+    let mut full = node(3, "a", 5);
     full.stats.as_mut().expect("it has some").ssd.writable = 0;
-    assert_eq!(pick(&[away, unknown, full, node(4, "a", 1)], &[], None), None);
+    assert_eq!(pick(&[full], &[], None), Some(3));
 }
 
 #[test]

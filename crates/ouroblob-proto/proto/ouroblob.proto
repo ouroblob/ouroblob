@@ -44,6 +44,9 @@ message WriteRequest {
   // If this isn't 0, there is no chunk, but one with so many bytes comes next. The crc32c is
   // 1 then, which is wrong for no data: a node that doesn't know this field refuses it.
   uint64 announced = 5;
+  // Whether it may take what users leave free on each disk: it takes the place of a chunk
+  // whose space is freed then. Without that, a disk that is full would stay so.
+  bool frees_space = 6;
 }
 
 message WriteAck {

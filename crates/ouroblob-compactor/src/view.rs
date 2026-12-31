@@ -202,11 +202,10 @@ impl Shelves {
 /// Room that is left alone on each node.
 const RESERVE: u64 = 1 << 30;
 
-/// Returns how much room a node has for new data.
+/// Returns how much room a node has for what frees space, also where users write no more.
 pub(crate) fn free_bytes(node: &Node) -> u64 {
     let stats = node.stats.unwrap_or_default();
-    let writable = [stats.ssd, stats.hdd].into_iter().filter(|disks| disks.writable > 0);
-    writable.map(|disks| disks.free_bytes).sum()
+    stats.ssd.free_bytes + stats.hdd.free_bytes
 }
 
 /// Where the other copies of a chunk are, or the other volumes of a group.
