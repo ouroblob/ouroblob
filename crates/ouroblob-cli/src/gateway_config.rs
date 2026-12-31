@@ -100,6 +100,7 @@ impl GatewayConfig {
         config_file::read(path, |config: &Self| {
             config.cluster.check()?;
             config.archive.as_ref().map_or(Ok(()), Archive::check)?;
+            config.oxia.check()?;
             config.gateway.check()
         })
         .await
@@ -119,24 +120,25 @@ impl GatewayConfig {
         Some(self.archive.as_ref()?.options(ARCHIVE_TIMEOUT))
     }
 
-    /// Has `trust` and `server` show the certificates of this config from now on, and requests
-    /// to the archive use its key.
+    /// Has `trust` and `server` show the certificates of this config from now on, Oxia see its
+    /// token, and requests to the archive use its key.
     pub(crate) fn apply(
         &self,
         trust: &Trust,
         server: &Server,
+        oxia: &OxiaOptions,
         archive: Option<&(BucketOptions, String)>,
     ) -> Result<(), Error> {
         let ServerOptions { certificate, .. } = self.server();
         // One that is wrong doesn't keep the others from being used
         let of_archive = Archive::apply(self.archive.as_ref(), archive);
-        let of_cluster = self.cluster.apply(trust);
+        let others = self.oxia.apply(oxia).and(self.cluster.apply(trust));
         match &certificate {
             Some(certificate) if server.is_encrypted() => server.set_certificate(certificate)?,
             None if !server.is_encrypted() => {}
             _ => return Err(Error::Restart),
         }
-        of_cluster.and(of_archive)
+        others.and(of_archive)
     }
 
     /// Has `trust` and `server` go by the secrets and keys that a config has now.

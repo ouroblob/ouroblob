@@ -107,6 +107,7 @@ impl Config {
     fn check(&self) -> Result<(), &'static str> {
         self.node_id()?;
         self.cluster.check()?;
+        self.oxia.check()?;
         match &self.server {
             Some(Listener { internal_listen: Some(_), .. }) if !self.cluster.secrets().can_guard() => Err(
                 "whoever reaches `internal_listen` can delete data: it needs the `secret` of the `cluster`",
@@ -127,9 +128,11 @@ impl Config {
         self.cluster.trust()
     }
 
-    /// Has `trust` show and trust the certificates of this config from now on.
-    pub(crate) fn apply(&self, trust: &Trust) -> Result<(), Error> {
-        self.cluster.apply(trust)
+    /// Has `trust` show and trust the certificates of this config from now on, and Oxia see its
+    /// token.
+    pub(crate) fn apply(&self, trust: &Trust, oxia: &OxiaOptions) -> Result<(), Error> {
+        // One that is wrong doesn't keep the other from being used
+        self.oxia.apply(oxia).and(self.cluster.apply(trust))
     }
 
     /// How to reach the cluster state.

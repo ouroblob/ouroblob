@@ -113,6 +113,7 @@ impl CompactorConfig {
         config_file::read(path, |config: &Self| {
             config.cluster.check()?;
             config.archive.as_ref().map_or(Ok(()), Archive::check)?;
+            config.oxia.check()?;
             if !(0.0..=1.0).contains(&config.max_used) {
                 return Err("`max_used` is from 0 to 1");
             }
@@ -133,16 +134,17 @@ impl CompactorConfig {
         self.cluster.trust()
     }
 
-    /// Has `trust` show and trust the certificates of this config from now on, and requests to
-    /// the archive use its key.
+    /// Has `trust` show and trust the certificates of this config from now on, Oxia see its
+    /// token, and requests to the archive use its key.
     pub(crate) fn apply(
         &self,
         trust: &Trust,
+        oxia: &OxiaOptions,
         archive: Option<&(BucketOptions, String)>,
     ) -> Result<(), Error> {
+        // One that is wrong doesn't keep the others from being used
         let of_archive = Archive::apply(self.archive.as_ref(), archive);
-        self.cluster.apply(trust)?;
-        of_archive
+        self.oxia.apply(oxia).and(self.cluster.apply(trust)).and(of_archive)
     }
 
     pub(crate) fn archive(&self) -> Option<ArchiveOptions> {

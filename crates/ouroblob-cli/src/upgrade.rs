@@ -24,7 +24,7 @@ struct Config {
 /// Returns what to tell about it.
 pub(crate) fn finish(runtime: &Runtime, config: &Path) -> Result<String, Error> {
     runtime.block_on(async {
-        let config: Config = config_file::read(config, |_| Ok(())).await?;
+        let config: Config = config_file::read(config, |config: &Config| config.oxia.check()).await?;
         let meta = OxiaMeta::connect(config.oxia.options()).await.map_err(ouroblob_node::Error::from)?;
         let finish = async {
             let format = meta.config_get(CLUSTER_FORMAT).await?;

@@ -92,7 +92,7 @@ async fn run_node(path: &Path, config: Config, shown: &Shown) -> Result<(), Erro
         hangups,
         trust_only,
         async || Config::read(path).await,
-        |config| config.apply(&trust),
+        |config| config.apply(&trust, &oxia),
     );
     let run = async {
         match select(pin!(run), pin!(follow)).await {

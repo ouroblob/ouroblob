@@ -58,7 +58,7 @@ async fn run_compactor(path: &Path, config: CompactorConfig, shown: &Shown) -> R
         hangups,
         |access| access.apply(&trust),
         async || CompactorConfig::read(path).await,
-        |config| config.apply(&trust, archive.as_ref()),
+        |config| config.apply(&trust, &oxia, archive.as_ref()),
     );
     let result = unless_stopped(stop, async {
         select(pin!(compactor.run()), pin!(follow)).await;

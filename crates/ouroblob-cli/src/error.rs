@@ -25,6 +25,9 @@ pub(crate) enum Error {
     /// Nodes and gateways that run can't begin or end to use TLS.
     #[error("TLS begins or ends only with a restart")]
     Restart,
+    /// The connection to Oxia stays as it is.
+    #[error("`[oxia.tls]`, and whether there is a `token`, change only with a restart")]
+    OxiaRestart,
     /// They would not understand what the others write after the upgrade.
     #[error("these are still older, so the upgrade isn't finished: {0}")]
     OldParts(String),

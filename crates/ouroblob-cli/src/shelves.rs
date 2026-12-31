@@ -50,7 +50,7 @@ struct Config {
 /// Does it, and returns what to tell about it.
 pub(crate) fn run(runtime: &Runtime, config: &Path, task: Task) -> Result<String, Error> {
     let work = async {
-        let config: Config = config_file::read(config, |_| Ok(())).await?;
+        let config: Config = config_file::read(config, |config: &Config| config.oxia.check()).await?;
         let meta = OxiaMeta::connect(config.oxia.options()).await?;
         let done = work(&meta, task).await;
         meta.close().await?;
