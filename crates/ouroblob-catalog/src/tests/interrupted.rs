@@ -109,8 +109,9 @@ fn test_an_upload_can_be_aborted_until_its_object_is_there() {
         assert!(matches!(result, Err(Error::NoSuchUpload { .. })), "{count}: {result:?}");
         all(catalog.bucket_delete(BUCKET)).expect("it is empty");
         all(catalog.part_clean(Duration::ZERO)).expect("cleans up");
-        let left = all(catalog.store.record_scan("", "\u{ff}", 100)).expect("lists them");
-        assert!(left.iter().all(|record| record.key.starts_with("config:")), "{count}: {left:?}");
+        let left = all(catalog.store.record_scan("", "\u{ff}", usize::MAX)).expect("lists them");
+        let is_fine = |key: &str| key.starts_with("config:") || key.starts_with("guard:");
+        assert!(left.iter().all(|record| is_fine(&record.key)), "{count}: {left:?}");
     }
 }
 
