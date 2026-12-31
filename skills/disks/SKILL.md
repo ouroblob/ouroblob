@@ -11,6 +11,7 @@ Mount each disk, with ext4 or XFS, in a folder of its own, such as `/ouroblob/di
 id = 1                                # no other node may have the same
 zone = "a"                            # copies go to different zones: all are in the same one if left out
 dir = "/ouroblob"
+# reserve = "5%"                      # what users leave free on each disk, or such as "50GiB"
 
 [oxia]
 address = "oxia:6648"
@@ -96,6 +97,14 @@ An object is written to three nodes, and confirmed once two of them have it. The
 
 - **`sync = false`**, the default: a node confirms what the system has in memory, and puts it on the disk every 5 seconds. A node that crashes loses nothing. A machine that loses its power can lose the last seconds, and they are only gone if the machines with the other copies lose their power at the same time. An object counts as stored once two nodes have it, and the third copy comes at the same time or a moment later.
 - **`sync = true`**: everything is on the disk before it is confirmed. Small writes are much slower.
+
+## When disks are full
+
+Users can't write to a disk any more once only its `reserve` is free: a twentieth of it, but not more than 20 GiB, if nothing else is set, and never less than 1 GiB. The compactor needs that room: to free the space of deleted objects, it first writes elsewhere what is still used next to them.
+
+Once too few nodes have room, a client gets the status 507 with the code `InsufficientStorage`. S3 clients don't repeat that by themselves, as they do with a 503. Reads and deletes still work. To get room again, delete objects, or add disks or nodes. Space comes back about a day and a half after a delete, as described for the [compactor](../compactor/SKILL.md): what was deleted stays in `trash` for half an hour on a full disk, and not for a day.
+
+If all disks are full down to the last GiB, only volumes that nothing uses are freed. Add a disk then.
 
 ## Move a disk
 

@@ -14,6 +14,8 @@ use ouroblob_trust::Trust;
 use ouroblob_types::NodeId;
 use rustix::system::uname;
 use serde::Deserialize;
+use serde::Deserializer;
+use serde::de::Error as _;
 
 use crate::config_file;
 use crate::config_file::Cluster;
@@ -42,6 +44,9 @@ pub(crate) struct Config {
     /// For tests, and to try it out without disks to mount.
     #[serde(default)]
     allow_unmounted: bool,
+    /// How much of each disk users leave free, such as `5%` or `50GiB`.
+    #[serde(default, deserialize_with = "reserve")]
+    reserve: Reserve,
     /// Without it, the node only takes care of its disks.
     server: Option<Listener>,
     /// Where to ask how it is, if anyone may.
@@ -93,6 +98,24 @@ fn address_of(listen: SocketAddr, advertise: Option<&String>) -> String {
         }
         None => listen.to_string(),
     }
+}
+
+/// Reads how much of a disk to leave free.
+fn reserve<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Reserve, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    // It would also read one with a plus
+    let number =
+        |text: &str| text.bytes().all(|byte| byte.is_ascii_digit()).then(|| text.parse::<u64>().ok());
+    let reserve = match (text.strip_suffix('%'), text.strip_suffix("GiB")) {
+        (Some(percent), _) => {
+            let percent = number(percent).flatten().filter(|percent| *percent <= 50);
+            percent.and_then(|percent| u8::try_from(percent).ok()).map(Reserve::Percent)
+        }
+        (_, Some(gib)) => number(gib).flatten().and_then(|gib| gib.checked_mul(1 << 30)).map(Reserve::Bytes),
+        _ => None,
+    };
+    let wrong = || format!("wrong size `{text}`, expected up to `50%`, or one such as `50GiB`");
+    reserve.ok_or_else(|| D::Error::custom(wrong()))
 }
 
 fn default_dir() -> PathBuf {
@@ -160,7 +183,7 @@ impl Config {
             replica_address: self.server.as_ref().map(Listener::internal_address).unwrap_or_default(),
             dir: self.dir.clone(),
             allow_unmounted: self.allow_unmounted,
-            reserve: Reserve::default(),
+            reserve: self.reserve,
         }
     }
 

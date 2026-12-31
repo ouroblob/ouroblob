@@ -119,7 +119,7 @@ chart:
     #!/bin/sh
     set -eu
     if ! command -v helm > /dev/null; then echo "skipped: no helm"; exit; fi
-    for values in "" metrics.enabled=false metrics.serviceMonitor.enabled=true,metrics.serviceMonitor.labels.release=a,metrics.prometheusRule.enabled=true,metrics.prometheusRule.labels.release=a metrics.prometheusRule.enabled=true,compactor.enabled=false oxia.address=oxia:6648,node.sync=true gateway.enabled=false,compactor.enabled=false \
+    for values in "" metrics.enabled=false metrics.serviceMonitor.enabled=true,metrics.serviceMonitor.labels.release=a,metrics.prometheusRule.enabled=true,metrics.prometheusRule.labels.release=a metrics.prometheusRule.enabled=true,compactor.enabled=false oxia.address=oxia:6648,node.sync=true,node.reserve=7% gateway.enabled=false,compactor.enabled=false \
         compactor.interval=1m,compactor.minAge=48h,compactor.deleteDelay=1h,compactor.repairAfter=1h,compactor.checkInterval=7d,compactor.maxUsed=0,compactor.zoneSafeGroups=false,compactor.maxRate=9,compactor.repairRate=9,compactor.maxMemory=300 \
         cluster.secret=12345678901234567890123456789012,cluster.oldSecret=a cluster.existingSecret=a,cluster.insecureInternal=true,node.openDataPort=true,cluster.tlsSecret=b,cluster.tlsStep=accept-both,gateway.tlsSecret=c,gateway.moreKeys[0].accessKey=d,gateway.moreKeys[0].existingSecret=d,gateway.moreKeys[0].readOnly=true,gateway.moreKeys[0].buckets[0]=logs-* \
         oxia.address=oxia:6648,oxia.tokenSecret=a,oxia.tlsSecret=b,oxia.clientCertificate=true \

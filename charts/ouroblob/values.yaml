@@ -18,6 +18,9 @@ node:
   emptyDir: false
   # Takes volumes that are directories of a larger disk, as in kind. Only to try it out.
   allowUnmounted: false
+  # How much of each disk stays free for the compactor, such as "10%" or "50GiB". Empty for a
+  # twentieth, but not more than 20 GiB.
+  reserve: ""
   # Whether each chunk is on disk before it is confirmed. If not, a machine that loses its
   # power can lose the last 5 seconds or a little more, of which other nodes have copies.
   sync: false
