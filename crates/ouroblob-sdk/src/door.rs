@@ -90,3 +90,7 @@ impl Drop for Pass {
         self.door.let_in();
     }
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/door.rs"]
+mod tests;
