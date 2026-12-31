@@ -17,7 +17,9 @@ use md5::Digest;
 use md5::Md5;
 use ouroblob_test_history::Content;
 
+use crate::PASSING;
 use crate::S3Clients;
+use crate::clients::ORIGIN;
 use crate::clients::encode;
 use crate::clients::hex;
 
@@ -31,6 +33,8 @@ const ATTEMPTS: usize = 5;
 const READS: usize = 2;
 /// How long after a change without an answer nothing of it can still go on.
 const LEFTOVER: Duration = Duration::from_secs(120);
+/// How old an object gets at most that is deleted after a day.
+const PASSING_AGE: Duration = Duration::from_secs(20 * 60 * 60);
 /// The most bytes of a new object when enough was written for now.
 const LITTLE: u64 = 4 << 10;
 
@@ -63,6 +67,8 @@ pub struct DayNumbers {
     pub copies: u64,
     /// How many were read and had the right content.
     pub reads: u64,
+    /// How often the tags of an object were right.
+    pub tags: u64,
     /// How many lists were right.
     pub lists: u64,
     /// How many were deleted.
@@ -83,13 +89,14 @@ impl fmt::Display for DayNumbers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} objects written ({} in parts, {} copied), {} deleted, {} reads and {} lists checked, {} wrong \
-             answers, {} requests failed, {} objects with {} MiB kept",
+            "{} objects written ({} in parts, {} copied), {} deleted, {} reads, {} tags and {} lists checked, {} \
+             wrong answers, {} requests failed, {} objects with {} MiB kept",
             self.written,
             self.uploads,
             self.copies,
             self.deleted,
             self.reads,
+            self.tags,
             self.lists,
             self.wrong,
             self.failed,
@@ -128,7 +135,36 @@ struct Kept {
 #[derive(Clone, Copy, Debug)]
 struct Object {
     content: Content,
+    written: Instant,
+    /// When it was written, or got other tags.
     changed: Instant,
+    tags: Tags,
+}
+
+/// Which tags an object has.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tags {
+    /// Those that it was written with. A copy keeps them.
+    Written,
+    /// One with this value, which has replaced them.
+    Replaced(u64),
+    /// Nobody knows, as the last change had no answer.
+    Unsure,
+}
+
+/// Returns the tags that an object is written with, as in the header of a request.
+fn tags(content: Content) -> String {
+    let version = content.version;
+    if is_passing(content) {
+        format!("version={version}&{}={}", PASSING.0, PASSING.1)
+    } else {
+        format!("version={version}")
+    }
+}
+
+/// Returns whether an object with these tags is deleted after a day.
+fn is_passing(content: Content) -> bool {
+    content.version.is_multiple_of(8)
 }
 
 /// What has become of a change.
@@ -198,6 +234,7 @@ impl<'a> Day<'a> {
         let end = Instant::now() + time;
         join_all(self.clients.iter().map(|client| async move {
             while Instant::now() < end {
+                self.give_up(client, PASSING_AGE);
                 sleep(self.options.pause.mul_f64(self.below(1000) as f64 / 1000.0)).await;
                 let bytes: u64 = client.borrow().objects.values().map(|object| object.content.size).sum();
                 let is_full = bytes > self.options.keep / self.options.clients as u64;
@@ -211,9 +248,13 @@ impl<'a> Day<'a> {
                         let chosen = self.choose(client, STALENESS);
                         if let Some((name, object)) = chosen {
                             self.read(&name, object.content).await;
+                            if self.below(3) == 0 {
+                                self.read_tags(&name, object).await;
+                            }
                         }
                     }
-                    80..95 => self.delete(client).await,
+                    80..92 => self.delete(client).await,
+                    92..95 => self.tag(client).await,
                     _ => _ = self.list(client).await,
                 }
                 // Nobody asks for them here
@@ -229,10 +270,11 @@ impl<'a> Day<'a> {
         // Until no gateway remembers anything old
         sleep(STALENESS).await;
         join_all(self.clients.iter().map(|client| async move {
+            self.give_up(client, PASSING_AGE);
             let objects = client.borrow().objects.clone();
             let checks = objects.iter().map(|(name, object)| async move {
                 let end = Instant::now() + self.options.patience;
-                while !self.read(name, object.content).await {
+                while !self.read(name, object.content).await || !self.read_tags(name, *object).await {
                     if Instant::now() >= end {
                         return self.note_wrong(format!("{name} can't be read at the end"));
                     }
@@ -251,6 +293,30 @@ impl<'a> Day<'a> {
         .await;
     }
 
+    /// Returns all objects that are deleted after a day. They must be gone from now on.
+    pub fn end_passing(&self) -> Vec<String> {
+        self.clients.iter().flat_map(|client| self.give_up(client, Duration::ZERO)).collect()
+    }
+
+    /// Forgets the objects of a client that are deleted after a day and have this age, and
+    /// returns them.
+    fn give_up(&self, client: &RefCell<Kept>, age: Duration) -> Vec<String> {
+        let mut client = client.borrow_mut();
+        let Kept { objects, unsure, .. } = &mut *client;
+        let is_old = |object: &Object| is_passing(object.content) && object.written.elapsed() >= age;
+        // Those with other tags stay
+        let old = objects.extract_if(.., |_, object| {
+            self.s3.has_tags && is_old(object) && !matches!(object.tags, Tags::Replaced(_))
+        });
+        let (old, others): (Vec<_>, Vec<_>) = old.partition(|(_, object)| object.tags == Tags::Written);
+        unsure.extend(others.into_iter().map(|(name, _)| name));
+        let old: Vec<_> = old.into_iter().map(|(name, _)| name).collect();
+        if age > Duration::ZERO {
+            unsure.extend(old.iter().cloned());
+        }
+        old
+    }
+
     /// Returns any object of a client that hasn't changed for so long.
     fn choose(&self, client: &RefCell<Kept>, age: Duration) -> Option<(String, Object)> {
         let client = client.borrow();
@@ -262,7 +328,9 @@ impl<'a> Day<'a> {
     /// Returns a name: mostly a new one, and else that of an object that is replaced.
     fn name(&self, client: &RefCell<Kept>) -> String {
         if self.below(5) == 0
-            && let Some((name, _)) = self.choose(client, Duration::ZERO)
+            && let Some((name, object)) = self.choose(client, Duration::ZERO)
+            // Or the new one could still get tags that were for the old one
+            && object.tags != Tags::Unsure
         {
             return name;
         }
@@ -273,11 +341,12 @@ impl<'a> Day<'a> {
     }
 
     /// Notes what has become of an object that was written.
-    fn note(&self, client: &RefCell<Kept>, name: String, content: Content, change: Change) {
+    fn note(&self, client: &RefCell<Kept>, name: String, content: Content, tags: Tags, change: Change) {
         let mut client = client.borrow_mut();
         match change {
             Change::Done => {
-                client.objects.insert(name, Object { content, changed: Instant::now() });
+                let now = Instant::now();
+                client.objects.insert(name, Object { content, written: now, changed: now, tags });
             }
             Change::NotDone => {}
             Change::Unknown => {
@@ -324,21 +393,22 @@ impl<'a> Day<'a> {
         let content = Content { version: self.versions.get(), size, first_part: None };
         self.count(|numbers| numbers.bytes_written += size);
         let gateway = self.any_gateway();
+        let tags = if self.s3.has_tags { vec![("x-amz-tagging", tags(content))] } else { Vec::new() };
         let change = if size <= PART {
-            let response = self.s3.send(gateway, "PUT", &name, &[], &[], content.bytes(0..size)).await;
+            let response = self.s3.send(gateway, "PUT", &name, &[], &tags, content.bytes(0..size)).await;
             self.change(&format!("PUT {name}"), response)
         } else {
             self.count(|numbers| numbers.uploads += 1);
-            self.upload(gateway, &name, content).await
+            self.upload(gateway, &name, content, &tags).await
         };
         if let Change::Done = change {
             self.count(|numbers| numbers.written += 1);
         }
-        self.note(client, name, content, change);
+        self.note(client, name, content, Tags::Written, change);
     }
 
-    async fn upload(&self, gateway: usize, name: &str, content: Content) -> Change {
-        let begun = self.s3.send(gateway, "POST", name, &[("uploads", "")], &[], Vec::new()).await;
+    async fn upload(&self, gateway: usize, name: &str, content: Content, tags: &[(&str, String)]) -> Change {
+        let begun = self.s3.send(gateway, "POST", name, &[("uploads", "")], tags, Vec::new()).await;
         let id = begun.and_then(|begun| begun.texts("UploadId").pop());
         let Some(id) = id else {
             self.count(|numbers| numbers.failed += 1);
@@ -374,7 +444,7 @@ impl<'a> Day<'a> {
     }
 
     async fn copy(&self, client: &RefCell<Kept>) {
-        let Some((from, Object { content, .. })) = self.choose(client, STALENESS) else { return };
+        let Some((from, Object { content, tags, .. })) = self.choose(client, STALENESS) else { return };
         let to = self.name(client);
         if from == to || (self.is_ahead() && content.size > LITTLE) {
             return;
@@ -390,7 +460,47 @@ impl<'a> Day<'a> {
                 numbers.copies += 1;
             });
         }
-        self.note(client, to, content, change);
+        self.note(client, to, content, tags, change);
+    }
+
+    /// Replaces the tags of an object. It stays the same otherwise.
+    async fn tag(&self, client: &RefCell<Kept>) {
+        let chosen = self.choose(client, Duration::ZERO);
+        let chosen = chosen.filter(|(_, object)| self.s3.has_tags && object.tags != Tags::Unsure);
+        let Some((name, object)) = chosen else { return };
+        let value = self.below(1 << 32);
+        let response = self.s3.tag(self.any_gateway(), &name, "replaced", &value.to_string()).await;
+        let tags = match self.change(&format!("tags of {name}"), response) {
+            Change::Done => Tags::Replaced(value),
+            _ => Tags::Unsure,
+        };
+        client.borrow_mut().objects.insert(name, Object { changed: Instant::now(), tags, ..object });
+    }
+
+    /// Reads the tags of an object, and compares them. Returns false if something has failed.
+    async fn read_tags(&self, name: &str, object: Object) -> bool {
+        let expected = match object.tags {
+            Tags::Written => tags(object.content),
+            Tags::Replaced(value) => format!("replaced={value}"),
+            Tags::Unsure => return true,
+        };
+        if !self.s3.has_tags {
+            return true;
+        }
+        let query = [("tagging", "")];
+        let response = self.s3.send(self.any_gateway(), "GET", name, &query, &[], Vec::new()).await;
+        let Some(response) = response.filter(|response| response.status < 500) else {
+            self.count(|numbers| numbers.failed += 1);
+            return false;
+        };
+        let found = response.query_of_tags();
+        if response.status == 200 && found == expected {
+            self.count(|numbers| numbers.tags += 1);
+        } else {
+            let (status, code) = (response.status, response.texts("Code").concat());
+            self.note_wrong(format!("tags of {name}: {status} {code} {found}, not {expected}"));
+        }
+        true
     }
 
     async fn delete(&self, client: &RefCell<Kept>) {
@@ -409,7 +519,7 @@ impl<'a> Day<'a> {
             self.count(|numbers| numbers.deleted += 1);
             client.borrow_mut().objects.remove(&name);
         } else {
-            self.note(client, name, object.content, Change::Unknown);
+            self.note(client, name, object.content, object.tags, Change::Unknown);
         }
     }
 
@@ -418,10 +528,13 @@ impl<'a> Day<'a> {
         let gateway = self.any_gateway();
         for start in (0..content.size).step_by(PART as usize) {
             let end = content.size.min(start + PART);
-            let range = [("range", format!("bytes={start}-{}", end - 1))];
             let has_range = content.size > PART;
-            let headers = if has_range { &range[..] } else { &[] };
-            let Some(response) = self.s3.send(gateway, "GET", name, &[], headers, Vec::new()).await else {
+            // As a page of another origin asks for it
+            let mut headers = vec![("origin", ORIGIN.to_owned())];
+            if has_range {
+                headers.push(("range", format!("bytes={start}-{}", end - 1)));
+            }
+            let Some(response) = self.s3.send(gateway, "GET", name, &[], &headers, Vec::new()).await else {
                 self.count(|numbers| numbers.failed += 1);
                 return false;
             };
@@ -437,6 +550,10 @@ impl<'a> Day<'a> {
                     self.note_wrong(format!("GET {name}, {start} to {end}: {status} {code}"));
                     return true;
                 }
+            }
+            if self.s3.has_tags && response.header("access-control-allow-origin") != Some(ORIGIN) {
+                self.note_wrong(format!("GET {name}: no page of {ORIGIN} may read it"));
+                return true;
             }
             if response.body != content.bytes(start..end) {
                 let length = response.body.len();
