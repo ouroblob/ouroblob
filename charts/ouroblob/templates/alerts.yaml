@@ -1,0 +1,93 @@
+{{- if and .Values.metrics.enabled .Values.metrics.prometheusRule.enabled }}
+{{- $part := dict "root" . "part" "metrics" }}
+{{- $name := include "ouroblob.name" $part }}
+{{- /* The metrics of this release only, as its ServiceMonitor labels them */}}
+{{- $of := printf "namespace=%q,job=%q" .Release.Namespace $name }}
+{{- $skill := "https://github.com/ouroblob/ouroblob/blob/main/skills/metrics/SKILL.md#alerts" }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ouroblob.labels" $part | nindent 4 }}
+    {{- with .Values.metrics.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: {{ .Release.Namespace }}/{{ $name }}
+      rules:
+        - alert: OuroblobDiskFails
+          expr: max by (pod) (ouroblob_disks_unusable{ {{- $of -}} }) > 0 or max by (pod, shelf, dir) (ouroblob_shelf_state{ {{- $of -}} ,state="failing"}) > 0
+          for: 15m
+          labels: {severity: warning}
+          annotations:
+            summary: {{ `A disk of {{ $labels.pod }} fails or can't be used: look at the log of that pod, and replace the disk.` | quote }}
+            runbook_url: {{ $skill }}
+        - alert: OuroblobDisksNearlyFull
+          expr: sum by (disk) (ouroblob_shelf_free_bytes{ {{- $of -}} }) / sum by (disk) (ouroblob_shelf_size_bytes{ {{- $of -}} }) < 0.15
+          for: 1h
+          labels: {severity: warning}
+          annotations:
+            summary: {{ `Only {{ $value | humanizePercentage }} of all {{ $labels.disk }} disks is free: add disks or nodes, or delete objects, whose space is free about a day later.` | quote }}
+            runbook_url: {{ $skill }}
+        {{- if .Values.compactor.enabled }}
+        # The rest is what the compactor finds out. It looks at everything about once an hour,
+        # so a number stays that long. It may be another pod the next time
+        - alert: OuroblobDataUnreadable
+          # Found twice, as a node may just have failed for a moment
+          expr: (max(ouroblob_chunks_not_repaired{ {{- $of -}} }) or vector(0)) + (max(ouroblob_groups_unreadable{ {{- $of -}} }) or vector(0)) > 0
+          for: 90m
+          labels: {severity: critical}
+          annotations:
+            summary: {{ `{{ $value }} chunks or groups of old data have no good copy that can be read: bring the disks and nodes back that ouroblob status shows as away, and don't wipe any disk.` | quote }}
+            runbook_url: {{ $skill }}
+        - alert: OuroblobTooFewCopies
+          # After a crash there are more for a while: those are copied in the first hour
+          expr: max(ouroblob_chunks_short{ {{- $of -}} }) > 0
+          for: 3h
+          labels: {severity: warning}
+          annotations:
+            summary: {{ `{{ $value }} chunks have too few copies, and no other node has room for more: add a node or a disk, or bring back the one that is away.` | quote }}
+            runbook_url: {{ $skill }}
+        - alert: OuroblobDiskAway
+          # Longer than an upgrade takes for each node
+          expr: max(ouroblob_shelves_away{ {{- $of -}} }) > 0
+          for: 30m
+          labels: {severity: warning}
+          annotations:
+            summary: {{ `No node has {{ $value }} disks that may have data: bring back the disk or node that ouroblob status shows as away, or drain and forget it if it is gone for good.` | quote }}
+            runbook_url: {{ $skill }}
+        - alert: OuroblobDamagedCopies
+          # Most are replaced at once
+          expr: max(ouroblob_check_bad_copies{ {{- $of -}} }) > 0
+          for: 6h
+          labels: {severity: warning}
+          annotations:
+            summary: {{ `The daily check has found {{ $value }} bad copies that are still not replaced: run ouroblob check to see on which disk, and replace that disk if there are more each day.` | quote }}
+            runbook_url: {{ $skill }}
+        - alert: OuroblobCompactorNotRunning
+          expr: (sum(ouroblob_compactor_at_work{ {{- $of -}} }) or vector(0)) == 0
+          for: 15m
+          labels: {severity: warning}
+          annotations:
+            summary: "No compactor works, so nobody repairs data or frees space: look at the state and the log of its pods, and whether they reach Oxia."
+            runbook_url: {{ $skill }}
+        - alert: OuroblobCompactorStuck
+          # The second one: it has worked for so long, and never got to the end
+          expr: max(ouroblob_copies_checked_age_seconds{ {{- $of -}} }) > 21600 or (absent_over_time(ouroblob_copies_checked_age_seconds{ {{- $of -}} }[6h]) and on () max(ouroblob_compactor_at_work{ {{- $of -}} } offset 6h) > 0)
+          for: 15m
+          labels: {severity: warning}
+          annotations:
+            summary: "The compactor has not got through all data for 6 hours, so lost copies are found late: its log says what keeps it, such as a node that doesn't answer or too low rates."
+            runbook_url: {{ $skill }}
+        - alert: OuroblobZoneNotSafe
+          # The compactor moves data to other zones slowly, on purpose
+          expr: (max(ouroblob_groups_unsafe{ {{- $of -}} }) or vector(0)) + (max(ouroblob_chunks_in_one_zone{ {{- $of -}} }) or vector(0)) > 0
+          for: 1d
+          labels: {severity: warning}
+          annotations:
+            summary: {{ `The loss of one zone would make {{ $value }} chunks or groups of old data unreadable: add nodes or room in the zones that have the least.` | quote }}
+            runbook_url: {{ $skill }}
+        {{- end }}
+{{- end }}

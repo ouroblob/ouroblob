@@ -83,20 +83,21 @@ tests-image tag="ouroblob-tests:dev" *args:
 image tag="ouroblob:dev" *args:
     docker build --tag {{tag}} {{args}} .
 
-# Check the Helm chart, if Helm is there.
+# Check the Helm chart and its alerts, if Helm is there.
 chart:
     #!/bin/sh
     set -eu
     if ! command -v helm > /dev/null; then echo "skipped: no helm"; exit; fi
-    for values in "" metrics.enabled=false metrics.serviceMonitor.enabled=true,metrics.serviceMonitor.labels.release=a oxia.address=oxia:6648,node.sync=true gateway.enabled=false,compactor.enabled=false \
+    for values in "" metrics.enabled=false metrics.serviceMonitor.enabled=true,metrics.serviceMonitor.labels.release=a,metrics.prometheusRule.enabled=true,metrics.prometheusRule.labels.release=a metrics.prometheusRule.enabled=true,compactor.enabled=false oxia.address=oxia:6648,node.sync=true gateway.enabled=false,compactor.enabled=false \
         compactor.interval=1m,compactor.minAge=48h,compactor.deleteDelay=1h,compactor.repairAfter=1h,compactor.checkInterval=7d,compactor.maxUsed=0,compactor.maxRate=9,compactor.repairRate=9,compactor.maxMemory=300 \
         cluster.secret=12345678901234567890123456789012,cluster.oldSecret=a cluster.existingSecret=a,cluster.insecureInternal=true,node.openDataPort=true,cluster.tlsSecret=b,gateway.tlsSecret=c,gateway.moreKeys[0].existingSecret=d,gateway.moreKeys[0].readOnly=true,gateway.moreKeys[0].buckets[0]=logs-* \
         gateway.domain=s3.test,gateway.region=a,gateway.threads=2,gateway.maxConnections=9,gateway.bufferMib=9; do
         helm lint --strict --quiet charts/ouroblob --set "$values"
         helm template ouroblob charts/ouroblob --set "$values" > /dev/null
     done
+    tests/alerts/run.sh
     # A name or a type that is wrong isn't passed over
-    for values in cluster.tlsSecrets=a node.openDataPorts=true gateway.tls=a compactor.minage=1 \
+    for values in cluster.tlsSecrets=a node.openDataPorts=true gateway.tls=a compactor.minage=1 metrics.prometheusRules=a \
         'gateway.moreKeys[0].existingSecret=a,gateway.moreKeys[0].readonly=true' 'gateway.moreKeys[0].readOnly=true' \
         'gateway.moreKeys[0].existingSecret=a,gateway.moreKeys[0].buckets=logs'; do
         if helm template ouroblob charts/ouroblob --set "$values" > /dev/null 2>&1; then

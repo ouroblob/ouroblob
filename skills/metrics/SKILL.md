@@ -26,23 +26,43 @@ listen = "0.0.0.0:7002"
 
 There is no password: keep the port inside your network.
 
-## What to alert on
+## Alerts
 
-| Metric | Worth a look |
+With the Prometheus operator, the Helm chart brings them. They need its ServiceMonitor. Add the labels that your Prometheus looks for in `metrics.prometheusRule.labels`:
+
+```sh
+helm upgrade ouroblob charts/ouroblob --reuse-values --set metrics.serviceMonitor.enabled=true,metrics.prometheusRule.enabled=true
+```
+
+Each one is something to act on. Look at `ouroblob status` first: it names the disk or the node.
+
+| Alert | Fires | What to do |
+|---|---|---|
+| `OuroblobDataUnreadable` | after 90 minutes, critical | Data has no good copy that can be read. Bring the disks and nodes back that are away, and don't wipe any disk. The log of the compactor names the objects |
+| `OuroblobTooFewCopies` | after 3 hours | No other node has room for the missing copies: add a node or a disk, or bring the one back that is away. Parts of uploads that nobody has finished count, too |
+| `OuroblobDiskAway` | after 30 minutes | No node has a disk that may have data. Bring it back, or [drain and forget](../disks/SKILL.md#take-a-disk-or-a-node-out-of-service) it if it is gone for good. After an hour, the compactor copies what was on it |
+| `OuroblobDiskFails` | after 15 minutes | A disk had an error, or can't be used. The log of the node says why. It gets nothing new until the node starts again: replace it |
+| `OuroblobDisksNearlyFull` | after an hour | Less than 15% of all SSDs or of all hard disks is free. Add some. The space of deleted objects is free about a day later |
+| `OuroblobDamagedCopies` | after 6 hours | The [daily check](../daily-check/SKILL.md) has found bad copies that could not be replaced. If one disk has more each day, replace it |
+| `OuroblobCompactorNotRunning` | after 15 minutes | Nobody repairs data or frees space. Look at the pods of the compactor, and whether they reach Oxia |
+| `OuroblobCompactorStuck` | after 6 hours | The compactor doesn't get through all data, which it does every hour otherwise. Its log says what keeps it, such as a node that doesn't answer, or too low [rates](../compactor/SKILL.md) |
+| `OuroblobZoneNotSafe` | after a day | The loss of one zone would make data unreadable. Add nodes or room in the zones that have the least. The compactor moves data there, slowly. Never fires without zones |
+
+The compactor looks at all copies about once an hour, so its numbers stay that long. They are high for a while after a crash: what the crash may have cut off counts as missing until it is copied again. That is why most alerts wait.
+
+Without the operator, `helm template` shows the rules: `--show-only templates/alerts.yaml --set metrics.prometheusRule.enabled=true`. They expect the labels `namespace` and `job` as the ServiceMonitor sets them.
+
+These have no alert, but are worth a look:
+
+| Metric | |
 |---|---|
-| `ouroblob_disks_unusable` | More than 0: the log of the node says why |
-| `ouroblob_shelf_state{state="failing"}` | 1: the disk had an error, and gets nothing new until the node starts again |
-| `ouroblob_io_uring` | 0: files are read and written by a pool of threads, which is slower. See [io_uring](../kubernetes/SKILL.md#io_uring) |
-| `ouroblob_shelf_free_bytes` | Close to 1 GiB: the disk is full then |
+| `ouroblob_records_unread` | More than 0: a record in Oxia is damaged or of a newer version, and nobody looks after its data. The log of the compactor names it |
+| `ouroblob_sync_failed_total` | Goes up: chunks may be lost that were confirmed. The disk fails, too |
 | `ouroblob_sync_lag_seconds` | More than 30: a disk is too slow, and a power cut can take more than the last seconds. Not used with `sync = true` |
-| `ouroblob_sync_failed_total` | Goes up: chunks may be lost that were confirmed |
 | `ouroblob_claims_age_seconds` | More than 60: the node can't reach Oxia |
-| `ouroblob_chunks_short`, `ouroblob_chunks_not_repaired` | More than 0 for hours: data has too few copies, or can't be read |
-| `ouroblob_check_bad_copies` | More than 0: the [daily check](../daily-check/SKILL.md) has found copies that it can't replace |
 | `ouroblob_check_age_seconds` | More than some days: the daily check doesn't get to its end. With many small objects on hard disks, that is normal |
-| `ouroblob_compactor_at_work` | The sum over all compactors isn't 1: nobody repairs or frees space |
-| `ouroblob_copies_checked_age_seconds` | More than some hours: repairs take long |
 | `ouroblob_gateway_requests_total{result="failed"}` | Goes up: clients get errors that aren't their fault |
+| `ouroblob_io_uring` | 0: files are read and written by a pool of threads, which is slower. See [io_uring](../kubernetes/SKILL.md#io_uring) |
 
 The rest is for finding out why:
 

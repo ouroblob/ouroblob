@@ -108,6 +108,11 @@ metrics:
     interval: 30s
     # Those that your Prometheus looks for, such as `release: prometheus`.
     labels: {}
+  # Alerts for the same Prometheus, which needs the ServiceMonitor for them. Each says what to do:
+  # see skills/metrics.
+  prometheusRule:
+    enabled: false
+    labels: {}
 
 # How the nodes, the gateway and the compactor know each other. Who knows the secret can delete
 # data.

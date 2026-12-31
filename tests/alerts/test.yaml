@@ -1,0 +1,140 @@
+# When the alerts of the chart fire, for `promtool test rules`: run.sh makes rules.yaml of them.
+# An alert with an empty `exp_alerts` must not fire then.
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+
+tests:
+  - name: a healthy cluster, also while each node starts again
+    interval: 1m
+    input_series:
+      - series: 'ouroblob_compactor_at_work{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
+        values: "1x3000"
+      - series: 'ouroblob_compactor_at_work{namespace="cold",job="ouroblob-metrics",pod="c-1"}'
+        values: "0x3000"
+      - series: 'ouroblob_copies_checked_age_seconds{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
+        values: "0+60x60 0+60x60 0+60x2880"
+      - series: 'ouroblob_chunks_not_repaired{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
+        # A node has failed for a moment during one look, and the next one is fine
+        values: "0x59 7x64 0x2880"
+      - series: 'ouroblob_chunks_short{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
+        # After a crash
+        values: "0x59 500x119 0x2880"
+      - series: 'ouroblob_groups_unreadable{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
+        values: "0x3000"
+      - series: 'ouroblob_groups_unsafe{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
+        # They move
+        values: "9x1300 0x1700"
+      - series: 'ouroblob_chunks_in_one_zone{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
+        values: "0x3000"
+      - series: 'ouroblob_shelves_away{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
+        values: "0x59 1x20 0x2920"
+      - series: 'ouroblob_check_bad_copies{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
+        values: "0x59 3x240 0x2700"
+      - series: 'ouroblob_disks_unusable{namespace="cold",job="ouroblob-metrics",pod="n-0"}'
+        # Until it has opened its disks
+        values: "0x59 1x5 0x2935"
+      - series: 'ouroblob_shelf_state{namespace="cold",job="ouroblob-metrics",pod="n-0",shelf="1",dir="/d",state="failing"}'
+        values: "0x3000"
+      - series: 'ouroblob_shelf_free_bytes{namespace="cold",job="ouroblob-metrics",pod="n-0",shelf="1",dir="/d",disk="ssd"}'
+        values: "5x3000"
+      - series: 'ouroblob_shelf_size_bytes{namespace="cold",job="ouroblob-metrics",pod="n-0",shelf="1",dir="/d",disk="ssd"}'
+        values: "100x3000"
+      # One is full, but the others are not
+      - series: 'ouroblob_shelf_free_bytes{namespace="cold",job="ouroblob-metrics",pod="n-1",shelf="2",dir="/d",disk="ssd"}'
+        values: "50x3000"
+      - series: 'ouroblob_shelf_size_bytes{namespace="cold",job="ouroblob-metrics",pod="n-1",shelf="2",dir="/d",disk="ssd"}'
+        values: "100x3000"
+      # Another cluster, which has its own rules
+      - series: 'ouroblob_chunks_not_repaired{namespace="other",job="ouroblob-metrics",pod="c-0"}'
+        values: "9x3000"
+      - series: 'ouroblob_disks_unusable{namespace="other",job="ouroblob-metrics",pod="n-0"}'
+        values: "1x3000"
+    alert_rule_test:
+      - {eval_time: 74m, alertname: OuroblobDiskFails, exp_alerts: []}
+      - {eval_time: 2900m, alertname: OuroblobDisksNearlyFull, exp_alerts: []}
+      - {eval_time: 123m, alertname: OuroblobDataUnreadable, exp_alerts: []}
+      - {eval_time: 178m, alertname: OuroblobTooFewCopies, exp_alerts: []}
+      - {eval_time: 80m, alertname: OuroblobDiskAway, exp_alerts: []}
+      - {eval_time: 299m, alertname: OuroblobDamagedCopies, exp_alerts: []}
+      - {eval_time: 2900m, alertname: OuroblobCompactorNotRunning, exp_alerts: []}
+      - {eval_time: 300m, alertname: OuroblobCompactorStuck, exp_alerts: []}
+      - {eval_time: 1300m, alertname: OuroblobZoneNotSafe, exp_alerts: []}
+
+  - name: everything that can go wrong
+    interval: 1m
+    input_series:
+      - series: 'ouroblob_compactor_at_work{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
+        values: "1x3000"
+      - series: 'ouroblob_copies_checked_age_seconds{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
+        # It gets stuck after an hour
+        values: "0+60x3000"
+      # Another pod takes over in between, which finds the same
+      - series: 'ouroblob_chunks_not_repaired{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
+        values: "0x59 2x40"
+      - series: 'ouroblob_chunks_not_repaired{namespace="cold",job="ouroblob-metrics",pod="c-1"}'
+        values: "_x100 2x2900"
+      - series: 'ouroblob_chunks_short{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
+        values: "0x59 500x2940"
+      - series: 'ouroblob_chunks_in_one_zone{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
+        values: "0x59 4x2940"
+      - series: 'ouroblob_shelves_away{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
+        values: "0x59 1x2940"
+      - series: 'ouroblob_check_bad_copies{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
+        values: "0x59 3x2940"
+      - series: 'ouroblob_disks_unusable{namespace="cold",job="ouroblob-metrics",pod="n-0"}'
+        values: "0x59 1x2940"
+      - series: 'ouroblob_shelf_free_bytes{namespace="cold",job="ouroblob-metrics",pod="n-0",shelf="1",dir="/d",disk="ssd"}'
+        values: "50x59 10x2940"
+      - series: 'ouroblob_shelf_size_bytes{namespace="cold",job="ouroblob-metrics",pod="n-0",shelf="1",dir="/d",disk="ssd"}'
+        values: "100x3000"
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: OuroblobDiskFails
+        exp_alerts:
+          - exp_labels: {severity: warning, pod: n-0}
+            exp_annotations:
+              summary: "A disk of n-0 fails or can't be used: look at the log of that pod, and replace the disk."
+              runbook_url: https://github.com/ouroblob/ouroblob/blob/main/skills/metrics/SKILL.md#alerts
+      - eval_time: 125m
+        alertname: OuroblobDisksNearlyFull
+        exp_alerts:
+          - exp_labels: {severity: warning, disk: ssd}
+            exp_annotations:
+              summary: "Only 10% of all ssd disks is free: add disks or nodes, or delete objects, whose space is free about a day later."
+              runbook_url: https://github.com/ouroblob/ouroblob/blob/main/skills/metrics/SKILL.md#alerts
+    promql_expr_test:
+      - {eval_time: 155m, expr: 'ALERTS{alertname="OuroblobDataUnreadable",alertstate="firing"}', exp_samples: [{labels: 'ALERTS{alertname="OuroblobDataUnreadable",alertstate="firing",severity="critical"}', value: 1}]}
+      - {eval_time: 245m, expr: 'ALERTS{alertname="OuroblobTooFewCopies",alertstate="firing"}', exp_samples: [{labels: 'ALERTS{alertname="OuroblobTooFewCopies",alertstate="firing",severity="warning"}', value: 1}]}
+      - {eval_time: 95m, expr: 'ALERTS{alertname="OuroblobDiskAway",alertstate="firing"}', exp_samples: [{labels: 'ALERTS{alertname="OuroblobDiskAway",alertstate="firing",severity="warning"}', value: 1}]}
+      - {eval_time: 425m, expr: 'ALERTS{alertname="OuroblobDamagedCopies",alertstate="firing"}', exp_samples: [{labels: 'ALERTS{alertname="OuroblobDamagedCopies",alertstate="firing",severity="warning"}', value: 1}]}
+      - {eval_time: 380m, expr: 'ALERTS{alertname="OuroblobCompactorStuck",alertstate="firing"}', exp_samples: [{labels: 'ALERTS{alertname="OuroblobCompactorStuck",alertstate="firing",severity="warning"}', value: 1}]}
+      - {eval_time: 1505m, expr: 'ALERTS{alertname="OuroblobZoneNotSafe",alertstate="firing"}', exp_samples: [{labels: 'ALERTS{alertname="OuroblobZoneNotSafe",alertstate="firing",severity="warning"}', value: 1}]}
+
+  - name: groups that can't be read or aren't safe, and a disk that fails
+    interval: 1m
+    input_series:
+      - series: 'ouroblob_compactor_at_work{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
+        values: "1x2000"
+      - series: 'ouroblob_groups_unreadable{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
+        values: "1x2000"
+      - series: 'ouroblob_groups_unsafe{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
+        values: "1x2000"
+      - series: 'ouroblob_shelf_state{namespace="cold",job="ouroblob-metrics",pod="n-0",shelf="1",dir="/d",state="failing"}'
+        values: "1x2000"
+    promql_expr_test:
+      - {eval_time: 100m, expr: 'count(ALERTS{alertname="OuroblobDataUnreadable",alertstate="firing"})', exp_samples: [{value: 1}]}
+      - {eval_time: 1450m, expr: 'count(ALERTS{alertname="OuroblobZoneNotSafe",alertstate="firing"})', exp_samples: [{value: 1}]}
+      - {eval_time: 20m, expr: 'count(ALERTS{alertname="OuroblobDiskFails",alertstate="firing"})', exp_samples: [{value: 1}]}
+      # It works, but has never got to the end
+      - {eval_time: 350m, expr: 'count(ALERTS{alertname="OuroblobCompactorStuck",alertstate="firing"})', exp_samples: []}
+      - {eval_time: 380m, expr: 'count(ALERTS{alertname="OuroblobCompactorStuck",alertstate="firing"})', exp_samples: [{value: 1}]}
+
+  - name: the compactor waits for one that is gone, and then there is none
+    interval: 1m
+    input_series:
+      - series: 'ouroblob_compactor_at_work{namespace="cold",job="ouroblob-metrics",pod="c-0"}'
+        values: "1x59 0x60"
+    promql_expr_test:
+      - {eval_time: 70m, expr: 'count(ALERTS{alertname="OuroblobCompactorNotRunning",alertstate="firing"})', exp_samples: []}
+      - {eval_time: 80m, expr: 'count(ALERTS{alertname="OuroblobCompactorNotRunning",alertstate="firing"})', exp_samples: [{value: 1}]}
+      - {eval_time: 180m, expr: 'count(ALERTS{alertname="OuroblobCompactorNotRunning",alertstate="firing"})', exp_samples: [{value: 1}]}
