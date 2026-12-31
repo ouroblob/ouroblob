@@ -40,6 +40,9 @@ pub enum StoreError {
     /// whether this was done: the client should try again.
     #[error("others change the object all the time")]
     Busy,
+    /// It has too much to do already: the client should wait before it tries again.
+    #[error("the store has too much to do")]
+    Overloaded,
     /// It can't do it right now: the client should try again.
     #[error("the store is busy or away")]
     Unavailable(#[source] Box<dyn std::error::Error>),

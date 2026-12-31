@@ -197,6 +197,7 @@ impl From<StoreError> for S3Error {
             StoreError::Busy => {
                 Self::new(Code::SlowDown, "Others change the object all the time. Please try again.")
             }
+            StoreError::Overloaded => Self::new(Code::SlowDown, "Please reduce your request rate."),
             StoreError::Unavailable(source) => {
                 tracing::warn!(%source, "the store is busy or away");
                 Self::new(Code::ServiceUnavailable, "Please try again.")
