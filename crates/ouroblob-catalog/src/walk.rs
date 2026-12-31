@@ -14,6 +14,7 @@ use crate::Chunk;
 use crate::ChunkOwner;
 use crate::Contents;
 use crate::Error;
+use crate::Guards;
 use crate::ObjectRecord;
 use crate::PartRecord;
 use crate::Read;
@@ -112,6 +113,10 @@ impl<S: Meta + Records> RecordCatalog<S> {
             if !page.is_empty() && self.bucket_ids().await?.contains(&bucket) {
                 break;
             }
+            // Only after that: its record may just be lost
+            if !page.is_empty() {
+                self.guards_check().await?;
+            }
             for stored in page {
                 let is_deleted = unread.skip(self.leftover_delete(all, bucket, stored).await)?;
                 deleted += usize::from(is_deleted.unwrap_or(false));
@@ -157,6 +162,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 return Ok(false);
             }
         }
+        // They may be lost
+        self.guards_check().await?;
         // Only the one that was read
         Ok(self.store.record_delete(&key, found.stored.version).await?)
     }

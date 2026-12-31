@@ -6,6 +6,7 @@ use ouroblob_meta::MemoryStore;
 use ouroblob_meta::WriteFault;
 
 use super::*;
+use crate::Guards;
 use crate::catalog::tests::chunk;
 use crate::catalog::tests::object;
 use crate::upload::tests::complete;
@@ -63,7 +64,7 @@ async fn end(store: &MemoryStore, catalog: &MemoryCatalog) {
     retry(store, async || catalog.bucket_delete("abc").await).await.expect("works at last");
     let left = records.record_scan("", "\u{ff}", usize::MAX).await.expect("works");
     let left: Vec<_> = left.into_iter().map(|record| record.key).collect();
-    assert!(left.iter().all(|key| key.starts_with("config:")), "{left:?}");
+    assert!(left.iter().all(|key| key.starts_with("config:") || key.starts_with("guard:")), "{left:?}");
 }
 
 /// Goes through a whole life with each write failing in turn.
@@ -71,6 +72,8 @@ async fn fail_each_write(fault: WriteFault) {
     for after in 0.. {
         let store = MemoryStore::new();
         let catalog = RecordCatalog { patience: Duration::ZERO, ..RecordCatalog::new(store.connect()) };
+        // Not one of their many writes
+        catalog.guards_check().await.expect("works");
         store.fail_write(after, fault);
         live(&store, &catalog).await;
         end(&store, &catalog).await;

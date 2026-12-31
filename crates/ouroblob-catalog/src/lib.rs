@@ -9,6 +9,7 @@ mod encoding;
 mod error;
 mod expiry;
 mod group;
+mod guard;
 mod implementation;
 mod key;
 mod list;
@@ -41,6 +42,7 @@ pub use expiry::ExpiryRule;
 pub use group::GroupRecord;
 pub use group::GroupVolume;
 pub use group::Groups;
+pub use guard::Guards;
 pub use implementation::MemoryCatalog;
 #[cfg(not(compio_sim))]
 pub use implementation::OxiaCatalog;
