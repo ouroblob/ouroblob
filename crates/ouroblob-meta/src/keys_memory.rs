@@ -263,9 +263,13 @@ impl Keys for MemoryKeys {
     async fn delete(&self, key: &str, expected: Expected, partition: Option<&str>) -> Result<Deleted, Error> {
         let mut state = self.namespace.reach()?;
         let place = (key.to_owned(), shard_of(partition.unwrap_or(key)));
-        let Some(found) = state.records.get(&place) else { return Ok(Deleted::Nothing) };
-        if matches!(expected, Expected::Version(id) if id != found.version.id) {
+        let found = state.records.get(&place).map(|found| found.version.id);
+        // A version isn't there either if there is nothing
+        if matches!(expected, Expected::Version(id) if found != Some(id)) {
             return Ok(Deleted::Unexpected);
+        }
+        if found.is_none() {
+            return Ok(Deleted::Nothing);
         }
         state.records.remove(&place);
         state.tell(&KeyChange::Delete { key: place.0 });
