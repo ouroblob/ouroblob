@@ -52,6 +52,18 @@ random seconds="60" seed="0":
     OUROBLOB_RANDOM_SECONDS={{seconds}} OUROBLOB_RANDOM_SEED={{seed}} \
         cargo test -p ouroblob-catalog -p ouroblob-gateway -p ouroblob-meta -p ouroblob-server -p ouroblob-shelf random::
 
+# Upgrade a cluster from an older version of the program, which is at this path, to this one,
+# while clients use it. Needs Docker.
+[positional-arguments]
+upgrade-test old:
+    #!/bin/sh
+    set -eu
+    OUROBLOB_OLD=$(realpath "$1")
+    export OUROBLOB_OLD
+    for test in test_an_upgrade_without_a_stop test_an_upgrade_that_stops_halfway; do
+        cargo test -p ouroblob-cli --test upgrade -- --ignored --exact --nocapture "$test"
+    done
+
 # Run the S3 tests of Ceph against a cluster with a gateway. Needs Docker.
 [positional-arguments]
 s3-tests *args:
