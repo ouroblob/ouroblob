@@ -402,7 +402,8 @@ async fn test_nothing_more_is_confirmed_on_a_shelf_that_the_store_has_forgotten(
     let forget = async {
         sleep(Duration::from_secs(5)).await;
         store.lose_data();
-        while store.shelf_owner(ShelfId::new(1)).is_none() {
+        // The node asks for the shelf before it claims it again, and lets go of it then
+        while !node.ctl().expect("it serves").shelves().is_empty() {
             sleep(Duration::from_millis(1)).await;
         }
         // Until those that were on their way are there
