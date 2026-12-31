@@ -1,17 +1,27 @@
 //! What must stay, as something may still need it that isn't seen at once.
 
+use std::cell::Cell;
 use std::time::Duration;
 
+use compio::time::sleep;
+use futures_util::future::join;
 use ouroblob_catalog::GroupRecord;
+use ouroblob_compactor::CompactorOptions;
 use ouroblob_meta::Records;
 use ouroblob_meta::ShelfState;
 use ouroblob_meta::StoredRecord;
+use ouroblob_meta::WriteFault;
 use ouroblob_types::Offset;
+use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
 use crate::group::grouped;
 use crate::group::groups;
+use crate::group::old_objects;
 use crate::group::rounds;
+use crate::nodes::Hook;
+use crate::nodes::RemoteNodes;
+use crate::scene::SECOND;
 use crate::scene::Scene;
 use crate::scene::options;
 
@@ -129,4 +139,84 @@ async fn test_the_volumes_of_a_group_that_can_not_be_read_stay() {
         let volumes = node.expect("there is one").volumes().await.expect("it runs");
         assert!(volumes.iter().any(|found| found.key.volume == volume.volume), "{volume:?} is gone");
     }
+}
+
+/// Whether each volume of a group is there, but for those of one shelf.
+async fn assert_whole(scene: &Scene, group: &GroupRecord, but: Option<ShelfId>) {
+    for volume in group.volumes().filter(|volume| Some(volume.shelf) != but) {
+        let node = scene.nodes().iter().find(|node| node.shelf_id() == volume.shelf);
+        let volumes = node.expect("there is one").volumes().await.expect("it runs");
+        assert!(volumes.iter().any(|found| found.key.volume == volume.volume), "{volume:?} is gone");
+    }
+}
+
+/// Another compactor has just made it, and hasn't told the catalog about its chunks yet.
+#[compio_sim::test]
+async fn test_a_new_group_stays_although_nothing_in_it_is_used_yet() {
+    let scene = old_objects(40).await;
+    let (closed, store) = (Cell::new(0), scene.store.clone());
+    let after = Hook::new(move |call, _| {
+        closed.update(|closed| closed + u32::from(call == "parity_close"));
+        if call == "parity_close" && closed.get() == 2 {
+            // The record of the group, and one for each volume, and then nothing more
+            store.fail_write(7, WriteFault::Away);
+        }
+        Duration::ZERO
+    });
+    let nodes = RemoteNodes { after, ..scene.client.nodes.clone() };
+    let (session, maker) = scene.compactor_with(options(), nodes);
+    let others = async {
+        let reader = scene.store.connect();
+        while reader.record_get("any").await.is_ok() {
+            sleep(SECOND / 100).await;
+        }
+        // Only the one that makes the group is still away
+        session.set_away(true);
+        scene.store.set_away(false);
+        let options =
+            CompactorOptions { max_used: 0.0, group_volume: 1 << 30, delete_delay: 5 * SECOND, ..options() };
+        let (_, other) = scene.compactor(options, 0.0);
+        rounds(&other, 20).await;
+        assert_whole(&scene, &groups(&scene).await[0], None).await;
+        session.set_away(false);
+    };
+    join(maker.round(), others).await.0.expect("it goes on");
+    rounds(&maker, 100).await;
+    scene.check(3).await;
+}
+
+/// Nothing is used in the volumes that are there, but the one that is away needs them.
+#[compio_sim::test]
+async fn test_a_group_stays_while_the_only_volume_that_is_used_is_away() {
+    let (scene, _) = grouped(40).await;
+    let group = groups(&scene).await.remove(0);
+    let places = async |name: &str| {
+        let chunks = scene.chunks(name).await;
+        let place = |offset: &Offset| group.number_of(offset.shelf, offset.volume);
+        chunks.iter().flat_map(|(_, chunk)| &chunk.offsets).map(place).collect::<Vec<_>>()
+    };
+    // The last one that has something, as the others are looked at before it
+    let mut last = None;
+    for name in names() {
+        last = last.max(places(&name).await.into_iter().max().flatten());
+    }
+    for name in names() {
+        if places(&name).await.iter().any(|place| *place != last) {
+            scene.delete(&name).await;
+        }
+    }
+    let used = &group.data[last.expect("something is in the group")];
+    assert!(!scene.listed_on(used.shelf).await.is_empty());
+    // It writes nothing anew, and waits for long until a shelf counts as lost
+    let options =
+        CompactorOptions { max_used: 0.0, group_volume: 1 << 30, repair_after: 2000 * SECOND, ..options() };
+    let (_, compactor) = scene.compactor(options, 0.0);
+    compactor.round().await.expect("works");
+    let node = scene.nodes().iter().find(|node| node.shelf_id() == used.shelf).expect("there is one");
+    node.kill();
+    node.end_session();
+    rounds(&compactor, 300).await;
+    assert_whole(&scene, &group, Some(used.shelf)).await;
+    node.start().await;
+    scene.check(3).await;
 }
