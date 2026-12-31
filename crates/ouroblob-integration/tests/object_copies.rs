@@ -151,7 +151,7 @@ async fn test_all_wait_for_their_turn_when_the_disks_are_slow() {
     }
     let data = Bytes::from(vec![7; SIZE as usize]);
     let start = Instant::now();
-    let writes = (0..16).map(async |number| {
+    let writes = (0..10).map(async |number| {
         let name = format!("a{number}");
         let writer = scene.client.object_writer(BUCKET, &name, WriterOptions::default()).await;
         let mut writer = writer.expect("the store works");
@@ -162,7 +162,7 @@ async fn test_all_wait_for_their_turn_when_the_disks_are_slow() {
     // So the last ones have waited for longer than a node may be silent
     assert!(start.elapsed() > Duration::from_secs(11), "it took {:?}", start.elapsed());
     scene.client.until_copied().await;
-    for number in 0..16 {
+    for number in 0..10 {
         assert_eq!(copies(&scene, &format!("a{number}")).await, [3]);
     }
 }
@@ -194,11 +194,11 @@ async fn test_a_node_with_too_much_to_do_says_so_and_is_not_broken() {
             Disk::from_machine(node.machine()).set_faults(faults);
         }
     };
-    // Each sync puts up to 16 MiB on disk, and a slot has room for 32
-    slow(2);
+    // A slot has room for one of these objects, and it takes 4 seconds on average
+    slow(4);
     let data = Bytes::from(vec![7; 8 << 20]);
     // The last ones would have to wait for longer than 30 seconds
-    let writes = (0..26).map(async |number| {
+    let writes = (0..14).map(async |number| {
         let name = format!("a{number}");
         let writer = scene.client.object_writer(BUCKET, &name, WriterOptions::default()).await;
         let mut writer = writer.expect("the store works");
@@ -221,7 +221,7 @@ async fn test_a_node_with_too_much_to_do_says_so_and_is_not_broken() {
 async fn test_many_writers_never_wait_for_each_other() {
     let scene = ObjectScene::start(3, 3).await;
     // As many gateways, each with connections of its own
-    let clients: Vec<_> = (0..6)
+    let clients: Vec<_> = (0..3)
         .map(|_| {
             let meta = scene.store.connect();
             Client::new(MemoryCatalog::new(meta.clone()), meta, "a")
@@ -236,8 +236,8 @@ async fn test_many_writers_never_wait_for_each_other() {
     }
     let data = Bytes::from(vec![7; 8 << 20]);
     let start = Instant::now();
-    // Each node has room for a quarter of them
-    join_all((0..30).map(async |number| {
+    // Each slot has room for one of them
+    join_all((0..12).map(async |number| {
         let client = &clients[number % clients.len()];
         let writer = client.object_writer(BUCKET, &format!("a{number}"), WriterOptions::default()).await;
         let mut writer = writer.expect("the store works");
@@ -245,8 +245,8 @@ async fn test_many_writers_never_wait_for_each_other() {
         writer.close("etag", None).await.expect("there is room in time");
     }))
     .await;
-    // 30 batches of a write and a sync in the worst case
-    assert!(start.elapsed() < Duration::from_secs(8), "it took {:?}", start.elapsed());
+    // 12 batches of a write and a sync in the worst case
+    assert!(start.elapsed() < Duration::from_secs(4), "it took {:?}", start.elapsed());
 }
 
 #[compio_sim::test]
