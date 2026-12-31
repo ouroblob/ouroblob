@@ -40,8 +40,8 @@ const LOOKUPS: usize = 32;
 pub enum Place {
     /// It is one of those of this chunk, which a key still needs.
     Used(Chunk),
-    /// The data is somewhere else now, so nobody has to save this. But that is so new that somebody
-    /// may still read it here.
+    /// The data is somewhere else now, or no key has it any more, so nobody has to save this. But
+    /// its record is so new that somebody may still read it here, or another key get it.
     Left,
     /// Nobody needs what is there. That can only be said after a second look, and once all that
     /// keeps a namespace from looking empty is still there.
@@ -65,7 +65,7 @@ impl Place {
         // While a piece goes from one key to another, none of them has it
         let is_new = found.is_some_and(|(_, changed_ms)| changed_ms > old_ms);
         let mut listed = values.iter().flat_map(|value| &value.pieces).filter(|other| other.id == piece);
-        let Some(first) = listed.next() else { return if is_new { Self::Unclear } else { Self::Unused } };
+        let Some(first) = listed.next() else { return if is_new { Self::Left } else { Self::Unused } };
         // Without a record, it is still where it was first
         let extents = found.map_or(&first.extents, |(record, _)| &record.extents);
         if extents.is_empty() && first.size > 0 {
