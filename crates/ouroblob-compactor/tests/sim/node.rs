@@ -57,6 +57,8 @@ pub struct Node {
     /// The volume that the last process has left open.
     left_open: Cell<Option<VolumeId>>,
     pub free_bytes: Cell<u64>,
+    /// How many bytes its volumes can take, if that is limited.
+    pub capacity: Cell<Option<u64>>,
     /// How it treats a compactor.
     pub sick: Cell<Sick>,
     /// What was written to the open volume and nobody has put on disk: when, and up to where.
@@ -94,7 +96,7 @@ impl Node {
     pub fn new(id: u64, store: &MemoryStore) -> Self {
         let (running, session, left_open) = Default::default();
         let (free_bytes, sick) = (Cell::new(1 << 40), Cell::default());
-        let (unsynced, synced, is_closed, zone, clock_off_ms) = Default::default();
+        let (unsynced, synced, is_closed, zone, clock_off_ms, capacity) = Default::default();
         let store = store.clone();
         let id = NodeId::new(id);
         let owner = Cell::new(id);
@@ -106,6 +108,7 @@ impl Node {
             session,
             left_open,
             free_bytes,
+            capacity,
             sick,
             unsynced,
             synced,
@@ -163,15 +166,38 @@ impl Node {
     }
 
     /// Tells the store how much room there is.
-    async fn report(&self) {
-        let writable = u32::from(!self.is_closed.get());
-        let ssd = DiskStats { shelves: 1, writable, total_bytes: 1 << 40, free_bytes: self.free_bytes.get() };
+    pub async fn report(&self) {
+        let mut free_bytes = self.free_bytes.get();
+        let mut is_open = !self.is_closed.get();
+        if self.capacity.get().is_some() {
+            is_open &= self.check_room(false).await.is_ok();
+            // A compactor leaves so much alone
+            free_bytes = (1 << 30) + self.room().await;
+        }
+        let writable = u32::from(is_open);
+        let ssd = DiskStats { shelves: 1, writable, total_bytes: 1 << 40, free_bytes };
         let session = self.session.borrow().clone();
         if let Some(session) = session
             && self.owner.get() == self.id
         {
             session.node_report(self.id, NodeStats { ssd, ..NodeStats::default() }).await.expect("has it");
         }
+    }
+
+    /// Returns how much the volumes can still take.
+    async fn room(&self) -> u64 {
+        let Some(capacity) = self.capacity.get() else { return u64::MAX };
+        let volumes = self.volumes().await.unwrap_or_default();
+        capacity.saturating_sub(volumes.iter().map(|volume| volume.length).sum())
+    }
+
+    /// Fails if the disk is full. Users leave a third of it to a compactor.
+    pub async fn check_room(&self, is_compactor: bool) -> Result<(), Error> {
+        let reserve = if is_compactor { 0 } else { self.capacity.get().unwrap_or_default() / 3 };
+        if self.room().await > reserve + FULL {
+            return Ok(());
+        }
+        Err(Error::Node(format!("the disk of node {} is full", self.id)))
     }
 
     pub async fn state(&self) -> ShelfState {
@@ -345,6 +371,7 @@ impl Node {
     /// Writes a chunk. It is on disk already only if it `is_synced`.
     pub async fn write(&self, owner: Bytes, data: Bytes, is_synced: bool) -> Result<Offset, Error> {
         let running = self.open_shelf()?;
+        self.check_room(is_synced).await?;
         let mut open = running.open.lock().await;
         if let Some(full) = open.take_if(|volume| volume.len() >= FULL) {
             full.close().await.map_err(failed)?;

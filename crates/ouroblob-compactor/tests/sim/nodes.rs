@@ -235,6 +235,7 @@ impl Nodes for RemoteNodes {
         self.reach(self.node(node), true).await?;
         let create = async {
             let shelf = self.node(node).open_shelf()?.shelf.clone();
+            self.node(node).check_room(true).await?;
             let place = shelf.volume_reserve();
             let writer = match kind {
                 VolumeKind::Data => Writer::Data(place.data_writer().await.map_err(failed)?),
