@@ -23,7 +23,7 @@ use crate::walk::Walk;
 /// How many pieces are looked at at the same time.
 const PIECES: usize = 64;
 /// How many pieces are remembered at most that no key has. The next days find the others.
-const MAX_UNNEEDED: usize = 1_000_000;
+const MAX_UNNEEDED: usize = if cfg!(compio_sim) { 20 } else { 1_000_000 };
 
 /// How many namespaces are asked at the same time whether they have lost keys.
 const CHECKS: usize = 8;
@@ -230,7 +230,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                         if all.len() >= MAX_UNNEEDED && !all.contains_key(&piece) {
                             continue;
                         }
-                        *all.entry(piece).or_insert(began)
+                        let (since, last) = all.entry(piece).or_insert((began, began));
+                        *last = began;
+                        *since
                     };
                     // The first look must be over for so long when this one began
                     if began.duration_since(since) < self.options.delete_delay || since == began {
@@ -243,6 +245,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 }
                 start = page.next;
                 if start.is_none() {
+                    // Somebody else has deleted the others, and they would take the place of new ones
+                    self.pieces_unneeded.borrow_mut().retain(|_, (_, last)| *last == began);
                     return Ok::<_, Error>(());
                 }
             }

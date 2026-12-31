@@ -103,8 +103,9 @@ pub struct Compactor<C, M, N> {
     /// `min_age` before this round began, by the clock of the store. Records of pieces that were
     /// written since are new.
     pub(crate) old_ms: Cell<u64>,
-    /// The pieces that no key has any more, since when, and when they were looked at last.
-    pub(crate) pieces_unneeded: RefCell<HashMap<Uuid, Instant>>,
+    /// The pieces that no key has any more, since which look, and which was the last one that found
+    /// that. Also when the last look ended.
+    pub(crate) pieces_unneeded: RefCell<HashMap<Uuid, (Instant, Instant)>>,
     pub(crate) pieces_looked: Cell<Option<Instant>>,
     /// Which was the last turn of a volume to be checked.
     pub(crate) checked: RefCell<HashMap<VolumeKey, u64>>,
