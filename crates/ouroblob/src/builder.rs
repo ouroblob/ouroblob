@@ -34,6 +34,7 @@ pub struct Builder {
     /// What is remembered, by the address of the Oxia and the namespace.
     caches: Arc<Mutex<BTreeMap<(String, String), MetaCache>>>,
     buffers: BufferBudget,
+    small_over_streams: bool,
 }
 
 impl Builder {
@@ -65,6 +66,12 @@ impl Builder {
         Self { zone: zone.into(), ..self }
     }
 
+    /// Sends small values over the calls for large ones, to compare the two.
+    #[doc(hidden)]
+    pub fn small_over_streams(self) -> Self {
+        Self { small_over_streams: true, ..self }
+    }
+
     /// Connects to the Oxia of a cluster, at a host and a port such as `oxia:6648`.
     ///
     /// The client has no TLS, no token and no secret of the cluster yet. So Oxia and the nodes must
@@ -76,7 +83,8 @@ impl Builder {
     /// When Oxia can't be reached or doesn't have the namespaces, the namespace of the keys belongs
     /// to a cluster, or Oxia has lost some of it.
     pub async fn connect(self, address: impl Into<String>) -> Result<Ouroblob> {
-        let Self { cluster, namespace, identity, session_timeout, zone, caches, buffers } = self;
+        let Self { cluster, namespace, identity, session_timeout, zone, caches, buffers, small_over_streams } =
+            self;
         let address = address.into();
         let cache = |namespace: &str| {
             let mut caches = caches.lock().unwrap_or_else(PoisonError::into_inner);
@@ -91,6 +99,7 @@ impl Builder {
         let keys = OxiaKeys::connect_with(options, identity, keys_cache).await?;
         let id = namespace_open(&meta, &keys, &namespace).await?;
         let client = Client::new(OxiaCatalog::new(meta.clone()), meta.clone(), &zone).with_buffers(buffers);
+        client.nodes.has_no_exchange.set(small_over_streams);
         Ok(Ouroblob::new(client, meta, keys, id))
     }
 }
@@ -124,6 +133,7 @@ impl Ouroblob {
             zone: String::new(),
             caches: Arc::default(),
             buffers: BufferBudget::default(),
+            small_over_streams: false,
         }
     }
 }
