@@ -24,13 +24,14 @@ fn test_everything_but_oxia_may_be_left_out() {
 #[test]
 fn test_a_config_with_everything() {
     let config = read(
-        "interval = \"90s\"\nmin_age = \"2d\"\ndelete_delay = \"3h\"\nmax_used = 0.25\nzone_safe_groups = false\nmax_rate = 7\nrepair_rate = 9\nmax_memory = 300\nrepair_after = \"30m\"\ncheck_interval = \"7d\"\n",
+        "interval = \"90s\"\nmin_age = \"2d\"\ndelete_delay = \"3h\"\nmax_used = 0.25\nmax_difference = 0.2\nzone_safe_groups = false\nmax_rate = 7\nrepair_rate = 9\nmax_memory = 300\nrepair_after = \"30m\"\ncheck_interval = \"7d\"\n",
     );
     let options = config.expect("reads it").compactor();
     assert_eq!((options.interval, options.min_age, options.repair_after), (HOUR / 40, 48 * HOUR, HOUR / 2));
     assert!(!options.zone_safe_groups);
     assert_eq!(options.check_interval, 7 * 24 * HOUR);
     assert_eq!((options.repair_rate, options.max_memory), (9 << 20, 300 << 20));
+    assert_eq!(options.max_difference, 0.2);
     assert_eq!((options.delete_delay, options.max_used, options.max_rate), (3 * HOUR, 0.25, 7 << 20));
 }
 
@@ -42,6 +43,8 @@ fn test_wrong_configs() {
         ("interval = \"10\"", "wrong time `10`"),
         ("max_used = 1.1", "from 0 to 1"),
         ("max_used = nan", "from 0 to 1"),
+        ("max_difference = 0.01", "from 0.02 to 1"),
+        ("max_difference = nan", "from 0.02 to 1"),
         ("max_rate = 0", "nonzero"),
         ("cluster.secret = \"short\"", "32 characters or more"),
         ("max_age = \"1d\"", "unknown field"),
