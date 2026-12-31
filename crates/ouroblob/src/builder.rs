@@ -1,0 +1,114 @@
+use std::time::Duration;
+
+use ouroblob_catalog::OxiaCatalog;
+use ouroblob_meta::Keys;
+use ouroblob_meta::Meta;
+use ouroblob_meta::OxiaKeys;
+use ouroblob_meta::OxiaMeta;
+use ouroblob_meta::OxiaOptions;
+use ouroblob_meta::namespace_open;
+
+use crate::Ouroblob;
+use crate::Result;
+use crate::objects::Client;
+
+/// How to connect: see [`Ouroblob::builder`].
+#[derive(Clone, Debug)]
+#[must_use = "nothing happens before it connects"]
+pub struct Builder {
+    cluster: String,
+    namespace: String,
+    identity: Option<String>,
+    session_timeout: Duration,
+    zone: String,
+}
+
+impl Builder {
+    /// The namespace of Oxia where the cluster keeps its own state, as in the config of its nodes.
+    /// Without this, it is `ouroblob`.
+    pub fn cluster(self, namespace: impl Into<String>) -> Self {
+        Self { cluster: namespace.into(), ..self }
+    }
+
+    /// The namespace of Oxia for the keys, which must be another one than that of the cluster. It
+    /// has to be there: the config of Oxia's coordinator names it. Without this, it is `default`.
+    pub fn namespace(self, namespace: impl Into<String>) -> Self {
+        Self { namespace: namespace.into(), ..self }
+    }
+
+    /// What others see at the keys that go away with this client. Without this, it is a random text.
+    pub fn identity(self, identity: impl Into<String>) -> Self {
+        Self { identity: Some(identity.into()), ..self }
+    }
+
+    /// How long after a crash the keys stay that go away with this client. Without this, it is 15
+    /// seconds.
+    pub fn session_timeout(self, timeout: Duration) -> Self {
+        Self { session_timeout: timeout, ..self }
+    }
+
+    /// The zone that this client is in. It reads from nodes there if it can.
+    pub fn zone(self, zone: impl Into<String>) -> Self {
+        Self { zone: zone.into(), ..self }
+    }
+
+    /// Connects to the Oxia of a cluster, at a host and a port such as `oxia:6648`.
+    ///
+    /// # Errors
+    ///
+    /// When Oxia can't be reached or doesn't have the namespaces, the namespace of the keys belongs
+    /// to a cluster, or Oxia has lost some of it.
+    pub async fn connect(self, address: impl Into<String>) -> Result<Ouroblob> {
+        let Self { cluster, namespace, identity, session_timeout, zone } = self;
+        let options = OxiaOptions { namespace: cluster, session_timeout, ..OxiaOptions::new(address) };
+        let meta = OxiaMeta::connect(options.clone()).await?;
+        let options = OxiaOptions { namespace: namespace.clone(), ..options };
+        let keys = OxiaKeys::connect(options, identity).await?;
+        let id = namespace_open(&meta, &keys, &namespace).await?;
+        let client = Client::new(OxiaCatalog::new(meta.clone()), meta.clone(), &zone);
+        Ok(Ouroblob::new(client, meta, keys, id))
+    }
+}
+
+impl Ouroblob {
+    /// Connects to the Oxia of a cluster, at a host and a port such as `oxia:6648`, with what
+    /// [`builder`](Self::builder) begins with.
+    ///
+    /// # Errors
+    ///
+    /// Like those of [`Builder::connect`].
+    pub async fn connect(address: impl Into<String>) -> Result<Self> {
+        Self::builder().connect(address).await
+    }
+
+    /// Returns the options to connect with.
+    ///
+    /// ```no_run
+    /// # use ouroblob::Ouroblob;
+    /// # async fn example() -> ouroblob::Result<()> {
+    /// let ouroblob = Ouroblob::builder().namespace("cats").zone("a").connect("oxia:6648").await?;
+    /// # ouroblob.close().await
+    /// # }
+    /// ```
+    pub fn builder() -> Builder {
+        Builder {
+            cluster: "ouroblob".to_owned(),
+            namespace: "default".to_owned(),
+            identity: None,
+            session_timeout: Duration::from_secs(15),
+            zone: String::new(),
+        }
+    }
+
+    /// Ends the session of this client, and with it all ephemeral keys that it has written. After
+    /// that, neither this nor a clone of it can do anything. Oxia also ends the session some seconds
+    /// after a client was dropped without this.
+    ///
+    /// # Errors
+    ///
+    /// When Oxia can't be reached.
+    pub async fn close(&self) -> Result<()> {
+        let keys = self.0.keys.close().await;
+        Ok(self.0.meta.close().await.and(keys)?)
+    }
+}

@@ -4,6 +4,8 @@
 
 mod archives;
 mod buffer_budget;
+#[cfg(not(any(test, compio_sim)))]
+mod builder;
 mod chunk_writer;
 mod client;
 #[cfg(not(compio_sim))]
@@ -34,6 +36,8 @@ mod value;
 mod watch;
 mod write;
 
+#[cfg(not(any(test, compio_sim)))]
+pub use builder::Builder;
 pub use delete::Delete;
 pub use delete::DeleteRange;
 pub use failure::Error;
