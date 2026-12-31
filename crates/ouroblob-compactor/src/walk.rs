@@ -28,6 +28,7 @@ use ouroblob_group::Scheme;
 use ouroblob_meta::CLUSTER_FORMAT;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::CompactorStats;
+use ouroblob_meta::DRAINED_FORMAT;
 use ouroblob_meta::Error as MetaError;
 use ouroblob_meta::Meta;
 use ouroblob_meta::ShelfState;
@@ -404,7 +405,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             // of long ago
             let format = async || self.cluster.config_get(CLUSTER_FORMAT).await.map_err(Error::Cluster);
             let mut shelves = listed.shelves.into_inner();
-            if !shelves.is_empty() && format().await? < 2 {
+            if !shelves.is_empty() && format().await? < DRAINED_FORMAT {
                 tracing::warn!("no shelf counts as drained before the upgrade of the cluster is finished");
                 shelves.clear();
             }
