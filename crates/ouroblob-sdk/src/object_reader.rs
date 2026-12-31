@@ -1,5 +1,4 @@
 use std::collections::VecDeque;
-use std::iter;
 use std::mem::replace;
 use std::ops::Range;
 use std::pin::Pin;
@@ -16,7 +15,6 @@ use futures_channel::mpsc;
 use futures_util::FutureExt;
 use futures_util::StreamExt;
 use futures_util::TryStreamExt;
-use futures_util::future::join_all;
 use futures_util::stream;
 use grpc_compio::Code;
 use grpc_compio::Status;
@@ -27,13 +25,9 @@ use ouroblob_catalog::Contents;
 use ouroblob_catalog::Error as CatalogError;
 use ouroblob_catalog::PartRef;
 use ouroblob_catalog::Read;
-use ouroblob_group::ReplicaVolumes;
-use ouroblob_group::Scheme;
-use ouroblob_group::restore;
 use ouroblob_meta::Cluster;
 use ouroblob_proto::MAX_CHUNK;
 use ouroblob_proto::ReadRequest;
-use ouroblob_proto::replica::VolumeId;
 use ouroblob_types::Uuid;
 use ouroblob_types::crc32c;
 
@@ -295,12 +289,12 @@ impl ChunkSource {
 /// It tries one copy after the other, each from where the one before has stopped. If none is
 /// left, it looks where the copies are now, restores the chunk if it is in a group, and
 /// tries again.
-async fn chunk_read<C: Catalog, K: Cluster>(
+async fn chunk_read<C: Catalog + 'static, K: Cluster + 'static>(
     client: Client<C, K>,
     read: PlannedRead,
     pieces: mpsc::UnboundedSender<Result<Bytes, Error>>,
 ) {
-    let Client { catalog, nodes, archives, .. } = client;
+    let Client { catalog, nodes, archives, .. } = &client;
     let PlannedRead { source, index, mut chunk, mut range } = read;
     let mut error = Error::Unreadable { reason: None };
     for round in 0..ROUNDS {
@@ -350,7 +344,7 @@ async fn chunk_read<C: Catalog, K: Cluster>(
         // No node has what is in an archive
         for offset in chunk.offsets.iter().filter(|offset| !on_nodes.contains(&offset.shelf)) {
             let read = Box::pin(async {
-                let Some(archive) = archives.find(&*catalog, offset.shelf).await? else { return Ok(None) };
+                let Some(archive) = archives.find(&**catalog, offset.shelf).await? else { return Ok(None) };
                 let data = archive.chunk_read(*offset, chunk.length, chunk.crc32c, range.clone()).await?;
                 Ok::<_, Error>(Some(data))
             });
@@ -370,7 +364,7 @@ async fn chunk_read<C: Catalog, K: Cluster>(
         }
         let is_gone = missing == chunk.offsets.len();
         // If the catalog fails, the copies may still be where they were
-        let Ok(now) = source.chunks(&*catalog, Read::Fresh).await else {
+        let Ok(now) = source.chunks(&**catalog, Read::Fresh).await else {
             if has_archive_failed {
                 break;
             }
@@ -389,52 +383,16 @@ async fn chunk_read<C: Catalog, K: Cluster>(
             _ if has_archive_failed => break,
             _ => {}
         }
-        // Each time, as others of the group may be back. This is rare and large, so not every
-        // read has to have room for it
-        let restored = Box::pin(async {
-            for offset in &chunk.offsets {
-                let group = catalog.group_find(offset.shelf, offset.volume, Read::Cached).await;
-                let Ok(Some(group)) = group else { continue };
-                let Ok(scheme) = Scheme::new(group.data.len(), group.parity.len()) else { continue };
-                let Some(number) = group.number_of(offset.shelf, offset.volume) else { continue };
-                let Some(volume) = group.data.get(number) else { continue };
-                // Nobody knows how long the owner is that comes after the data
-                let size = ouroblob_shelf::Chunk::max_size(chunk.length);
-                let Some(end) = offset.position.checked_add(size) else { continue };
-                let range = offset.position..end.min(volume.length);
-                let places = group.volumes().map(async |volume| {
-                    let id = VolumeId { shelf: volume.shelf.get(), volume: volume.volume.get() };
-                    Some((nodes.replica_of(volume.shelf).await?, id))
-                });
-                let places = join_all(places).await;
-                let others = (0..scheme.volumes()).filter(|other| *other != number);
-                for without in iter::once(None).chain(others.map(Some)) {
-                    let mut places = places.clone();
-                    if let Some(without) = without {
-                        places[without] = None;
-                    }
-                    let volumes = ReplicaVolumes::new(places);
-                    // Too few may be left without this one, but not without another one that
-                    // is away
-                    let Ok(bytes) = restore(&volumes, scheme, number, range.clone()).await else {
-                        continue;
-                    };
-                    // If its CRCs are wrong, one of the volumes is damaged, and nobody knows
-                    // which
-                    if let Ok(restored) = ouroblob_shelf::Chunk::parse(*offset, &bytes.into())
-                        // It may be another one, if a disk was put back to an older state
-                        && (restored.len, restored.crc) == (chunk.length, chunk.crc32c)
-                        && restored.data.is_some()
-                    {
-                        return restored.data;
-                    }
-                }
+        // Each time, as others of the group may be back
+        let mut restored = Box::pin(client.chunk_restore(&chunk, range.clone()));
+        while let Some(Some(data)) = restored.next().await {
+            range.start += data.len() as u64;
+            if pieces.unbounded_send(Ok(data)).is_err() {
+                // Nobody wants more
+                return;
             }
-            None
-        });
-        if let Some(data) = restored.await {
-            // It is fine if nobody wants it any more
-            _ = pieces.unbounded_send(Ok(data.slice(range.start as usize..range.end as usize)));
+        }
+        if range.is_empty() {
             return;
         }
         if is_gone {

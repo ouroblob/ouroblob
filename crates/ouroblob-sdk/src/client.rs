@@ -25,6 +25,7 @@ use crate::archives::Archives;
 use crate::chunk_writer::LateCopies;
 use crate::nodes::Nodes;
 use crate::object::time;
+use crate::restores::Restores;
 
 /// Stores objects, and reads them. Clones share all they know and all connections.
 ///
@@ -36,6 +37,7 @@ pub struct Client<C, K> {
     pub(crate) buffers: BufferBudget,
     pub(crate) late: Rc<LateCopies>,
     pub(crate) archives: Rc<Archives>,
+    pub(crate) restores: Rc<Restores>,
 }
 
 impl<C, K> Clone for Client<C, K> {
@@ -46,6 +48,7 @@ impl<C, K> Clone for Client<C, K> {
             buffers: self.buffers.clone(),
             late: self.late.clone(),
             archives: self.archives.clone(),
+            restores: self.restores.clone(),
         }
     }
 }
@@ -55,8 +58,8 @@ impl<C: Catalog, K: Cluster> Client<C, K> {
     /// can, unless that is empty.
     pub fn new(catalog: C, cluster: K, zone: &str) -> Self {
         let nodes = Rc::new(Nodes::new(cluster, zone.to_owned()));
-        let (late, archives) = Default::default();
-        Self { catalog: Rc::new(catalog), nodes, buffers: BufferBudget::default(), late, archives }
+        let (late, archives, restores) = Default::default();
+        Self { catalog: Rc::new(catalog), nodes, buffers: BufferBudget::default(), late, archives, restores }
     }
 
     /// Uses this budget for what is read ahead and not stored yet. Without this, each new
