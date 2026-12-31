@@ -77,6 +77,10 @@ impl RemoteNodes {
     /// Returns a node with one of its disks, but not a hard disk if it has another one.
     pub fn node(&self, id: NodeId) -> &Node {
         let mut disks: Vec<_> = self.nodes.iter().filter(|node| node.owner.get() == id).collect();
+        if disks.is_empty() {
+            // The disk that has its number is in another node now
+            return self.at(ShelfId::new(id.get()));
+        }
         if disks.iter().any(|disk| !disk.is_hdd.get()) {
             disks.retain(|disk| !disk.is_hdd.get());
         }
