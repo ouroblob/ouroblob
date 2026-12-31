@@ -33,8 +33,10 @@ Usage:
                                       Show the nodes, the disks, and whether data has
                                       too few copies. It takes the config of any program
   ouroblob finish-upgrade <config file>
-                                      Allow what older versions don't know, once none
-                                      runs any more. There is no way back
+                                      Allow what older versions don't know. There is no
+                                      way back. Stop everything older first: this sees
+                                      nodes and the compactor that works, but no
+                                      gateways, other compactors and programs with the SDK
   ouroblob --help                     Print this help
   ouroblob --version                  Print the version
 
