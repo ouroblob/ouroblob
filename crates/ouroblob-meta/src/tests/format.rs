@@ -62,7 +62,7 @@ fn test_a_record_with_a_higher_format_is_refused() {
     for format in [FORMAT + 1, u32::MAX] {
         let error = read_record::<Known>("a", &newer(format).encode_to_vec()).expect_err("it is newer");
         assert!(matches!(&error, Error::Invalid { key, .. } if key == "a"), "{error}");
-        assert!(error.to_string().contains("knows only 2"), "{error}");
+        assert!(error.to_string().contains("knows only 3"), "{error}");
     }
     // Something else than a number
     let text = b"\xa2\x06\x01a";

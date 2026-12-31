@@ -59,7 +59,7 @@ fn test_the_bytes_of_the_records_do_not_change() {
     );
     assert_eq!(encode_shelf_online(NodeId::new(3)), b"\x08\x03");
     assert_eq!(encode_node(node()), b"\x0a\x03d:1\x12\x03r:2\x1a\x01a\x22\x01v\x28\x06\x30\x02");
-    assert_eq!(encode_compactor(), b"\x08\x02");
+    assert_eq!(encode_compactor(), b"\x08\x03");
     // 0.1.0 says nothing
     assert_eq!(read::node(KEY, b"\x22\x050.1.0").expect("a node").format, 1);
     assert_eq!(decode_compactor(KEY, b"").expect("a compactor"), 1);

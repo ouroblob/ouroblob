@@ -185,7 +185,7 @@ impl ValueRecord {
 }
 
 /// The format of the records of values and pieces. No older version knows them.
-const VALUE_FORMAT: u32 = 2;
+pub(crate) const VALUE_FORMAT: u32 = 3;
 
 /// The numbers of the fields must never change. None is one of those of an object, so that neither
 /// is ever taken for the other.
