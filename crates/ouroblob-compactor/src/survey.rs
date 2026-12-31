@@ -122,11 +122,16 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             }
         }
         for (shelf, volumes) in &survey.volumes {
-            // Those that are gone, and those that are back
+            // Those that are gone, and those that are back. Not one that only has the same number
+            let is_back = |volume: &VolumeInfo| {
+                let group = survey.group_of(volume.key);
+                let recorded = group.as_ref().and_then(|group| {
+                    group.volumes().find(|other| (other.shelf, other.volume) == (*shelf, volume.key.volume))
+                });
+                volume.closed_ms.is_some() && recorded.is_none_or(|other| other.length == volume.length)
+            };
             self.known.forget_if(*shelf, |key, known| match volumes.get(key) {
-                Some(volume) => {
-                    volume.closed_ms.is_some() && matches!(known, Known::Damaged { is_lost: true, .. })
-                }
+                Some(volume) => matches!(known, Known::Damaged { is_lost: true, .. }) && is_back(volume),
                 None => !survey.is_grouped(*key),
             });
         }

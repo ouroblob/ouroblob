@@ -313,9 +313,18 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                 // Nobody knows how long the owner is that comes after the data
                 let most = ouroblob_shelf::Chunk::max_size(chunk.length);
                 let range = offset.position..volume.length.min(offset.position.saturating_add(most));
-                let restored = self.chunk_restore(&group, number, range, Way::Direct).await;
-                let restored = restored.chunk.ok_or(Error::NotRestored { offset: *offset })?;
-                check_data(chunk, *offset, restored.data.unwrap_or_default()).map(Some)
+                // The volume can have another chunk there, which is good in itself
+                let mut last = Error::NotRestored { offset: *offset };
+                for way in [Way::Direct, Way::Others] {
+                    let restored = self.chunk_restore(&group, number, range.clone(), way).await;
+
+                    let Some(found) = restored.chunk else { break };
+                    match check_data(chunk, *offset, found.data.unwrap_or_default()) {
+                        Ok(data) => return Ok(Some(data)),
+                        Err(error) => last = error,
+                    }
+                }
+                Err(last)
             };
             match restore.await {
                 Ok(Some(data)) => return Ok(data),
