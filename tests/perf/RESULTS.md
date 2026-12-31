@@ -1,163 +1,164 @@
 # Performance of ouroblob 0.1.0
 
-Measured on 2026-12-30 with a release build of commit 7f84b7a, through the S3 gateway.
+Measured on 2026-12-30 with `warp` 1.3.1, through the S3 gateway: [on AWS](#on-aws), with a machine for each part, and [on one virtual machine](#on-one-virtual-machine), next to RustFS. The two can't be compared with each other.
 
-## The machine
+All of it was measured while 0.1.0 was made. Each part says with which commit, and none of them is exactly the release.
 
-- One ARM virtual machine with 18 cores, 39 GiB of memory, Linux 6.18, and one virtual disk with ext4.
-- **Everything is on this machine and this disk:** the client, the gateway, three nodes and Oxia. There is no network, and the three copies of the data share one disk. So this says little about a real cluster.
-- What the host of the virtual machine does with a sync isn't known, so syncs may be faster than those of a disk.
+## On AWS
 
-## What was measured
+**In short:**
 
-- **ouroblob:** 3 nodes with 4 slots each, 3 copies, Oxia 0.18.0, one gateway. A write is on the disk before it is confirmed.
-- **RustFS 1.1.0:** one server with four directories as disks, of which it can lose two (`EC:2`). It writes twice the size of the data, ouroblob three times. A trace of its system calls showed that it syncs the data and the directories on all four before it confirms a PUT, so the PUTs can be compared.
-- The client is `warp` 1.3.1. Each number is the mean of two rounds, with both in brackets for the requests/s; the servers took turns, 5 seconds for each workload.
+- **Small objects:** up to 18,900 PUTs and 81,000 GETs of 4 KiB per second. With 64 requests at once, half of the PUTs took about 8 ms, and 99 % less than 22 ms.
+- **STAT is up to twice as fast in 0.1.0 as in the table below,** as the gateways now remember what Oxia has told them: 63,800, 177,400 and 185,400 per second with 16, 64 and 256 requests at once, measured with the later commit `6a6d093` and a nightly build of Oxia.
+- **Large reads** used 97 % of the network of the gateways, about 2,880 MiB/s. They came from memory, not from the disks.
+- **Large writes** go on at the speed of one disk, here about 130 MiB/s. For some seconds they were up to five times as fast, as long as they fitted into memory.
+- **The disks were small ones:** 125 MB/s and 3,000 operations per second each. With faster disks, the numbers for writes should be different ones.
 
-Three rounds were planned. Another project also used the machine, so each workload waited until 78 % of the CPU time was free and no build ran, and was repeated if a build started. That took so long that the third round was left out, as were objects of 128 KiB.
+### The cluster
+
+| Part | Machines |
+|---|---|
+| 3 nodes, 3 copies of everything | `i7i.2xlarge` each: 8 cores, 64 GiB |
+| Oxia 0.18.0, one server with 4 shards | `i7i.2xlarge` |
+| 2 gateways | `c7i.2xlarge` each: 8 cores, 16 GiB, up to 12.5 Gbit/s |
+| 2 clients with `warp` | `c7i.2xlarge` each |
+
+- All are in one zone, on Kubernetes, with one pod for each machine.
+- **The disk** of the nodes and of Oxia is the gp3 volume that the machine starts from, not its fast local NVMe.
+- **Each number is one run** of 20 seconds, or 60 where it says so. Small differences mean nothing.
+- `warp` tries again when a gateway refuses a request, and then reports no error. So the refusals (503) are counted in the logs of the gateways.
+
+### Requests
+
+Commit `0709cf4`. With `sync = false`, the default, a write is confirmed once the systems of two nodes have it, and it is on their disks within about 5 seconds. With `sync = true`, it is on both disks before that.
+
+| Request | At once | Requests/s, sync off | p50 / p99 ms | Requests/s, sync on | p50 / p99 ms |
+|---|--:|--:|--:|--:|--:|
+| PUT 4 KiB | 16 | 2,159 | 7.5 / 12.4 | 1,418 | 11.0 / 26.6 |
+| | 64 | 7,574 | 8.1 / 21.4 | 4,955 | 12.7 / 25.1 |
+| | 256 | 18,854 | 11.7 / 45.7 | 13,939 | 15.9 / 53.6 |
+| GET 4 KiB | 16 | 17,162 | 0.91 / 1.5 | 18,844 | 0.81 / 1.3 |
+| | 64 | 51,310 | 1.2 / 2.1 | 50,978 | 1.2 / 2.3 |
+| | 256 | 81,001 | 3.0 / 7.4 | 79,759 | 3.1 / 7.4 |
+| STAT | 16 | 31,921 | 0.49 / 0.89 | 33,536 | 0.45 / 0.88 |
+| | 64 | 93,012 | 0.65 / 1.5 | 95,962 | 0.61 / 1.5 |
+| | 256 | 165,873 | 1.3 / 4.4 | 163,924 | 1.3 / 4.5 |
+| DELETE | 16 | 2,195 | 7.1 / 16.4 | 2,398 | 6.8 / 16.4 |
+| | 64 | 7,731 | 7.7 / 21.6 | 7,576 | 7.7 / 29.3 |
+| | 256 | 26,433 | 9.0 / 23.1 | 26,269 | 9.0 / 24.2 |
+| LIST of 200 objects | 16 | 2,421 | 6.5 / 9.0 | 2,506 | 6.3 / 8.6 |
+| | 64 | 3,285 | 18.2 / 43.5 | 3,332 | 18.0 / 42.5 |
+| | 256 | 3,238 | 66 / 281 | 3,232 | 67 / 269 |
+
+| Request | At once | MiB/s, sync off | p50 / p99 ms | MiB/s, sync on | p50 / p99 ms |
+|---|--:|--:|--:|--:|--:|
+| GET 1 MiB | 16 | 2,848 | 5.2 / 12.0 | 2,892 | 5.3 / 10.0 |
+| | 64 | 2,866 | 20.3 / 55.2 | 2,865 | 19.6 / 60.2 |
+| | 256 | 2,879 | 73 / 298 | 2,885 | 68 / 317 |
+| GET 16 MiB | 16 | 2,833 | 84 / 170 | 2,812 | 90 / 184 |
+| | 64 | 2,922 | 333 / 764 | 2,892 | 329 / 787 |
+| | 256 | 2,897 | 1,306 / 2,755 | 2,896 | 1,247 / 4,128 |
+| PUT 1 MiB ¹ | 16 | 623 | 15.4 / 291 | 130 | 131 / 173 |
+| | 64 | 697 | 49.7 / 711 | 131 | 493 / 878 |
+| | 256 | 539 | 215 / 3,013 | 157 | 1,463 / 3,948 |
+| PUT 16 MiB ¹ | 16 | 234 | 221 / 34,207 | 147 | 1,536 / 4,191 |
+| | 64 | 213 | 919 / 54,074 | 141 | 5,887 / 20,196 |
+| | 256 | 154 ² | 3,983 / 63,987 | 89 | 38,884 / 54,643 |
+
+¹ With sync off, these are from a second run, in which each workload began with nothing left to write to the disks. **Even so, they show the speed of the memory for 20 seconds, and not what the cluster can keep up:** each node had 8 to 10 GiB left to write at the end. In the first run, right after other writes, it was 610, 211 and 164 MiB/s for 1 MiB, and 339, 58 and 133 MiB/s for 16 MiB. The runs with sync on didn't wait either.
+
+² `warp` reported 187 errors. The gateways refused 966 requests here, 48 with 64 at once, and 7 with 16. With sync on, they refused 5 with 64 at once and 452 with 256. [What was done about it](#more-than-the-disks-can-write) is below.
+
+### What limits what
+
+| Requests | Limit | How sure |
+|---|---|---|
+| Large GETs | The network: two gateways with 12.5 Gbit/s each can send 2,980 MiB/s | Likely |
+| Large PUTs | The disks. Each of the three nodes writes everything, so together they are as fast as one | Shown: all three wrote 126 MiB/s without a break |
+| Small PUTs and DELETEs | The disk of Oxia: 126 MiB/s with 64 PUTs at once, which is all that it can do | Shown |
+| LIST | The clients: `warp` used all cores of its machines, the gateways about a quarter of theirs | Shown with 64 at once |
+
+The disk alone, with `fio`, one run of 10 seconds for each:
+
+| Test | Result |
+|---|--:|
+| 4 KiB with a sync each, 1 at once | 436/s |
+| 4 KiB with a sync each, 16 at once | 2,824/s |
+| 1 MiB with a sync each, 16 at once | 130 MiB/s |
+| Reads of 4 KiB somewhere, 256 at once | 3,299/s |
+
+### More than the disks can write
+
+Clients can send much more than these disks can write. Before, the memory of the nodes filled up with some 10 GiB, and then no node confirmed anything for up to 27 seconds. The gateways gave up after 10 seconds and refused requests. Now a node takes only as much as its disk can write soon, and lets the others wait for their turn.
+
+Runs of 60 seconds with sync off, which began with nothing left to write. "Before" is commit `8f8766c`, "Now" is `0a949c4`: after that, only tests changed in this code before 0.1.0.
+
+| PUT | At once | | Before | Now |
+|---|--:|---|--:|--:|
+| 16 MiB | 64 | Refused requests | 145 | **0** |
+| | | p50 / p99 | 0.8 / 53.9 s | 6.9 / 18.1 s |
+| | | MiB/s | 198 | 129 |
+| 16 MiB | 256 | Refused requests | 774 | **0** |
+| | | p50 / p99 | 4.7 / 70.3 s | 26.2 / 45.4 s |
+| | | MiB/s | 205 | 134 |
+| 1 MiB | 16 | p50 / p99 | 22 / 451 ms ³ | 14 / 1,200 ms |
+| | | MiB/s | 303 ³ | 147 |
+| 4 KiB | 64 | Requests/s | 7,628 | 7,597 ⁴ |
+| | | p50 / p99 | 8.0 / 21.5 ms | 8.0 / 21.3 ms ⁴ |
+| All | | Most that a node had left to write | 11.3 GiB | 0.2 GiB ⁴ |
+
+³ From another run of the same commit. ⁴ With an earlier build of the change, as the last run had no small objects.
+
+- **The MiB/s are lower now, but true:** they are what the disks keep up. The rest was only in memory.
+- **What it costs:** half of the large PUTs wait longer than before, and with 1 MiB the slowest 1 % took over twice as long.
+- Both parts of the change are needed: with the limits for the disks alone, but none for the memory of the nodes, 36 requests were still refused.
+
+### Failures
+
+Clients wrote, read and deleted objects of 1 KiB to 1 MiB for 15 minutes, about 90 changes and 230 reads per second, on commit `6a6d093` with sync off. Next to them ran a second test, which compares all answers with what they may be. The compactor began to repair after 1 minute.
+
+| What was done | What the clients noticed |
+|---|---|
+| A gateway was killed | The requests on their way to it failed, 64 in all. Some of them waited for 30 seconds, until the client gave up |
+| Oxia was killed, and started again | About 25 seconds with almost no answers, 99 refused requests and one that got no answer |
+| A node was deleted with its disk | No request failed. The 10,517 copies that were gone were there again after 1.5 minutes |
+| Later, without writes, the second node with its disk | All objects could be read. 64,360 copies were made again within 3.5 minutes |
+| When that was done, the third one | The same: 52,593 copies within 4 minutes |
+
+**Nothing that was confirmed was lost, and no answer was wrong.** All 52,287 objects were there with the right content, and all 8,036 deleted ones were gone, each time that all were read: also right after the second and the third disk were lost, when none of the disks from the beginning was left. The second test looked at 56,552 answers, of which 56,331 could be checked, and found no mistake.
+
+For 120 requests that failed, nobody knows whether they were done, and both is right. In three of the seven checks, one or two of these objects got no answer, most likely because the test used a connection that the gateway had closed. In the others, they were right.
+
+It was one run, on one cluster. It shows nothing about failures that take longer, or about several at the same time.
+
+## On one virtual machine
+
+Commit `7f84b7a`, next to RustFS 1.1.0. The client, the gateway, three nodes and Oxia share one ARM machine with 18 cores and 39 GiB of memory, and **one virtual disk**. There is no network, so this says little about a real cluster.
+
+- **ouroblob:** 3 copies, `sync = true`, one gateway, Oxia 0.18.0.
+- **RustFS:** one server with four directories as disks, of which it can lose two. It writes twice the size of the data, ouroblob three times. It also syncs before it confirms a PUT.
+- Each number is the mean of two rounds of 5 seconds, with 64 requests at once. Another project used the machine too, which the script tried to wait for.
+
+| Request | ouroblob, requests/s | p99 ms | RustFS, requests/s | p99 ms |
+|---|--:|--:|--:|--:|
+| PUT 4 KiB | **5,800** | 22.8 | 767 | 202 |
+| PUT 1 MiB | **485** | 227 | 226 ⁵ | 465 |
+| PUT 16 MiB | **34** | 3,450 | 27 ⁶ | 4,648 |
+| GET 4 KiB | 53,890 | 3.55 | **94,113** | 2.77 |
+| GET 1 MiB | 8,868 | 21.8 | **11,054** | 12.2 |
+| GET 16 MiB | **596** | 246 | 234 | 781 |
+| GET of 64 KiB in 16 MiB | **32,046** | 6.20 | 10,357 | 20.7 |
+| STAT | 91,124 | 2.91 | **128,276** | 1.90 |
+| DELETE | **19,289** | 8.51 | 453 | 477 |
+| LIST of 200 objects | **3,705** | 47.8 | 1,591 ⁵ | 268 |
+
+⁵ During 21 to 37 % of one round, a build used the machine too. ⁶ One round only: in the other one, RustFS didn't finish within 3 minutes.
 
     PERF_DURATION=5s PERF_ROUNDS=2 just perf disk,cluster,rustfs
 
-ouroblob and the disk ran with a limit of 8 GiB of memory, also for the cache of the system. RustFS had none. Two more runs with and without the limit, 16 requests at once: GET of 16 MiB 596 and 628/s with it, 627 and 578/s without; GET of 1 MiB 7,805 and 7,544/s with it, 8,189 and 7,939/s without; PUT of 16 MiB 28.6 and 35.8/s with it, 29.0 and 42.4/s without. So GETs of 1 MiB may be about 5 % too low here; for the others it is less than the noise.
-
-## Results
-
-Marks: ¹ The rate of one round was calculated again, from the number of requests and the 5 seconds, as the script counted it wrong. The latencies were right. ² One round only: in the other one, RustFS didn't finish within 3 minutes. ³ During 21 to 37 % of one round, a build used the machine too.
-
-### PUT
-
-| Size | At once | Server | Requests/s | MiB/s | p50 ms | p99 ms |
-|---|--:|---|--:|--:|--:|--:|
-| 4 KiB | 1 | ouroblob | 635 (526–744) | 2.49 | 1.47 | 3.47 |
-| 4 KiB | 1 | RustFS | 275 (273–278) | 1.08 | 3.15 | 11.2 |
-| 4 KiB | 16 | ouroblob | 2,323 (2,200–2,447) | 9.07 | 6.12 | 21.4 |
-| 4 KiB | 16 | RustFS | 618 (526–711) | 2.42 | 16.8 | 200 |
-| 4 KiB | 64 | ouroblob | 5,800 (5,683–5,918) | 23 | 10.5 | 22.8 |
-| 4 KiB | 64 | RustFS | 767 (631–903) | 3.00 | 81.2 | 202 |
-| 1 MiB | 1 | ouroblob | 173 (164–182) | 173 | 5.34 | 10.1 |
-| 1 MiB | 1 | RustFS | 138 (134–142) ³ | 138 | 6.67 | 18.6 |
-| 1 MiB | 16 | ouroblob | 439 (432–446) | 439 | 36.3 | 85.7 |
-| 1 MiB | 16 | RustFS | 239 (197–280) ³ | 239 | 61.3 | 293 |
-| 1 MiB | 64 | ouroblob | 485 (476–493) | 485 | 130 | 227 |
-| 1 MiB | 64 | RustFS | 226 (212–239) ³ | 226 | 285 | 465 |
-| 16 MiB | 1 | ouroblob | 17 (16–17) | 268 | 59.3 | 74.0 |
-| 16 MiB | 1 | RustFS | 18 (18–18) | 289 | 52.5 | 193 |
-| 16 MiB | 16 | ouroblob | 33 (33–34) | 535 | 447 | 944 |
-| 16 MiB | 16 | RustFS | 29 (29–29) | 462 | 506 | 1363 |
-| 16 MiB | 64 | ouroblob | 34 (32–37) | 547 | 1670 | 3450 |
-| 16 MiB | 64 | RustFS | 27 (27–27) ² | 431 | 2464 | 4648 |
-| 128 MiB | 1 | ouroblob | 3.20 (3.10–3.30) | 412 | 313 | 341 |
-| 128 MiB | 1 | RustFS | 3.15 (2.60–3.70) ³ | 404 | 308 | 469 |
-| 128 MiB | 16 | ouroblob | 4.45 (4.30–4.60) | 565 | 3581 | 4768 |
-| 128 MiB | 16 | RustFS | 3.50 (3.00–4.00) ³ | 447 | 4552 | 4878 |
-
-### GET
-
-| Size | At once | Server | Requests/s | MiB/s | p50 ms | p99 ms | First byte p50 / p99 ms |
-|---|--:|---|--:|--:|--:|--:|--:|
-| 4 KiB | 1 | ouroblob | 4,023 (3,980–4,067) | 16 | 0.24 | 0.45 | 0.24 / 0.44 |
-| 4 KiB | 1 | RustFS | 7,189 (5,669–8,710) | 28 | 0.13 | 0.35 | 0.13 / 0.35 |
-| 4 KiB | 16 | ouroblob | 24,484 (24,099–24,869) | 96 | 0.61 | 1.47 | 0.60 / 1.45 |
-| 4 KiB | 16 | RustFS | 58,557 (52,294–64,820) | 229 | 0.24 | 0.84 | 0.23 / 0.81 |
-| 4 KiB | 64 | ouroblob | 53,890 (53,719–54,061) | 211 | 1.04 | 3.55 | 1.01 / 3.34 |
-| 4 KiB | 64 | RustFS | 94,113 (81,006–107,219) | 368 | 0.55 | 2.77 | 0.52 / 2.61 |
-| 1 MiB | 1 | ouroblob | 1,426 (1,407–1,445) | 1,426 | 0.67 | 1.11 | 0.54 / 0.92 |
-| 1 MiB | 1 | RustFS | 1,298 (1,290–1,306) | 1,298 | 0.74 | 1.10 | 0.63 / 0.96 |
-| 1 MiB | 16 | ouroblob | 7,747 (7,657–7,838) | 7,747 | 1.90 | 4.48 | 1.72 / 4.26 |
-| 1 MiB | 16 | RustFS | 9,766 (9,733–9,799) | 9,766 | 1.51 | 3.40 | 1.33 / 3.12 |
-| 1 MiB | 64 | ouroblob | 8,868 (8,845–8,891) | 8,868 | 6.21 | 21.8 | 5.88 / 21.4 |
-| 1 MiB | 64 | RustFS | 11,054 (10,994–11,115) | 11,054 | 5.53 | 12.2 | 5.23 / 11.8 |
-| 16 MiB | 1 | ouroblob | 162 (150–173) | 2,586 | 6.15 | 8.92 | 1.16 / 1.89 |
-| 16 MiB | 1 | RustFS | 100 (94–106) | 1,598 | 8.78 | 22.6 | 2.99 / 16.4 |
-| 16 MiB | 16 | ouroblob | 420 (207–633) | 6,722 | 35.5 | 232 | 4.97 / 61.1 |
-| 16 MiB | 16 | RustFS | 528 (444–611) | 8,446 | 23.8 | 102 | 9.47 / 79.5 |
-| 16 MiB | 64 | ouroblob | 596 (593–599) | 9,536 | 100 | 246 | 14.6 / 69.2 |
-| 16 MiB | 64 | RustFS | 234 (201–267) | 3,741 | 242 | 781 | 92.7 / 542 |
-
-### GET of 64 KiB somewhere in an object of 16 MiB
-
-| Size | At once | Server | Requests/s | MiB/s | p50 ms | p99 ms | First byte p50 / p99 ms |
-|---|--:|---|--:|--:|--:|--:|--:|
-| 16 MiB | 1 | ouroblob | 2,710 (1,902–3,519) | 169 | 0.39 | 0.71 | 0.38 / 0.69 |
-| 16 MiB | 1 | RustFS | 1,081 (853–1,309) ¹ | 68 | 0.85 | 2.23 | 0.83 / 2.22 |
-| 16 MiB | 16 | ouroblob | 20,623 (18,628–22,618) | 1,289 | 0.72 | 2.01 | 0.70 / 1.97 |
-| 16 MiB | 16 | RustFS | 9,572 (7,877–11,268) | 598 | 1.51 | 5.41 | 1.49 / 5.39 |
-| 16 MiB | 64 | ouroblob | 32,046 (28,977–35,116) | 2,003 | 1.78 | 6.20 | 1.73 / 5.83 |
-| 16 MiB | 64 | RustFS | 10,357 (8,596–12,117) | 647 | 5.81 | 20.7 | 5.78 / 20.9 |
-
-### STAT
-
-| Size | At once | Server | Requests/s | MiB/s | p50 ms | p99 ms |
-|---|--:|---|--:|--:|--:|--:|
-| 4 KiB | 1 | ouroblob | 5,891 (5,431–6,350) | – | 0.16 | 0.36 |
-| 4 KiB | 1 | RustFS | 10,796 (10,737–10,855) | – | 0.09 | 0.21 |
-| 4 KiB | 16 | ouroblob | 35,352 (34,670–36,034) | – | 0.42 | 1.14 |
-| 4 KiB | 16 | RustFS | 71,674 (71,283–72,066) | – | 0.20 | 0.65 |
-| 4 KiB | 64 | ouroblob | 91,124 (90,630–91,619) | – | 0.56 | 2.91 |
-| 4 KiB | 64 | RustFS | 128,276 (127,274–129,277) | – | 0.42 | 1.90 |
-
-### DELETE
-
-| Size | At once | Server | Requests/s | MiB/s | p50 ms | p99 ms |
-|---|--:|---|--:|--:|--:|--:|
-| 4 KiB | 1 | ouroblob | 1,755 (1,725–1,785) | – | 0.54 | 1.05 |
-| 4 KiB | 1 | RustFS | 151 (111–192) | – | 6.40 | 15.6 |
-| 4 KiB | 16 | ouroblob | 9,466 (9,389–9,543) | – | 1.59 | 3.43 |
-| 4 KiB | 16 | RustFS | 506 (474–537) | – | 28.7 | 110 |
-| 4 KiB | 64 | ouroblob | 19,289 (16,621–21,956) | – | 2.95 | 8.51 |
-| 4 KiB | 64 | RustFS | 453 (439–467) | – | 123 | 477 |
-
-### LIST of 200 objects
-
-| Size | At once | Server | Requests/s | MiB/s | p50 ms | p99 ms |
-|---|--:|---|--:|--:|--:|--:|
-| 4 KiB | 1 | ouroblob | 518 (514–522) | – | 1.85 | 2.59 |
-| 4 KiB | 1 | RustFS | 336 (329–342) ³ | – | 2.94 | 4.28 |
-| 4 KiB | 16 | ouroblob | 3,090 (3,058–3,123) | – | 4.99 | 9.66 |
-| 4 KiB | 16 | RustFS | 1,447 (1,414–1,481) ³ | – | 10.8 | 21.1 |
-| 4 KiB | 64 | ouroblob | 3,705 (3,700–3,710) | – | 15.6 | 47.8 |
-| 4 KiB | 64 | RustFS | 1,591 (1,525–1,657) ³ | – | 33.5 | 268 |
-
-### Mixed, 128 KiB: 45 % GET, 30 % STAT, 15 % PUT, 10 % DELETE
-
-| Request | At once | Server | Requests/s | MiB/s | p50 ms | p99 ms | First byte p50 / p99 ms |
-|---|--:|---|--:|--:|--:|--:|--:|
-| GET | 1 | ouroblob | 790 (724–856) | 99 | 0.33 | 0.69 | 0.31 / 0.67 |
-| GET | 1 | RustFS | 428 (332–525) ³ | 54 | 0.23 | 0.59 | 0.21 / 0.56 |
-| GET | 16 | ouroblob | 3,640 (3,588–3,692) | 455 | 0.84 | 2.36 | 0.81 / 2.28 |
-| GET | 16 | RustFS | 1,261 (1,164–1,357) ³ | 158 | 0.30 | 2.21 | 0.28 / 2.15 |
-| GET | 64 | ouroblob | 6,062 (5,456–6,668) | 758 | 1.28 | 5.54 | 1.24 / 5.41 |
-| GET | 64 | RustFS | 774 (691–856) ³ | 97 | 0.25 | 6.95 | 0.23 / 6.61 |
-| PUT | 1 | ouroblob | 262 (240–284) | 33 | 1.88 | 5.18 | – |
-| PUT | 1 | RustFS | 143 (110–176) ³ | 18 | 2.34 | 7.11 | – |
-| PUT | 16 | ouroblob | 1,213 (1,195–1,230) | 152 | 7.73 | 16.5 | – |
-| PUT | 16 | RustFS | 419 (387–452) ³ | 52 | 15.1 | 62.9 | – |
-| PUT | 64 | ouroblob | 2,014 (1,807–2,220) | 252 | 21.5 | 48.4 | – |
-| PUT | 64 | RustFS | 254 (229–280) ³ | 32 | 115 | 278 | – |
-
-
-## The disk itself
-
-`fio` adds to files and syncs after each write. The latency is that of the sync alone.
-
-| Size | At once | Writes/s | MiB/s | p50 ms | p99 ms |
-|---|--:|--:|--:|--:|--:|
-| 4 KiB | 1 | 3,772 (3,338–4,207) | 15 | 0.23 | 0.79 |
-| 4 KiB | 16 | 13,311 (11,815–14,808) | 52 | 1.07 | 3.49 |
-| 4 KiB | 64 | 14,246 (11,400–17,091) | 56 | 3.73 | 19.0 |
-| 128 KiB | 1 | 2,321 (2,123–2,519) | 290 | 0.26 | 3.82 |
-| 128 KiB | 16 | 6,362 (6,314–6,409) | 795 | 1.64 | 7.98 |
-| 128 KiB | 64 | 7,313 (6,877–7,748) | 914 | 7.50 | 22.8 |
-| 1 MiB | 1 | 806 (775–836) | 806 | 0.68 | 5.31 |
-| 1 MiB | 16 | 1,478 (1,405–1,550) | 1,478 | 8.65 | 31.0 |
-| 1 MiB | 64 | 1,981 (1,658–2,304) | 1,981 | 25.2 | 137 |
-| 16 MiB | 1 | 93 (93–94) | 1,494 | 7.14 | 32.7 |
-| 16 MiB | 16 | 149 (125–173) | 2,382 | 90.2 | 304 |
-| 16 MiB | 64 | 157 (145–169) | 2,508 | 384 | 797 |
-
 ## Amazon S3: published figures, not measured by us
 
-We haven't measured any of these. They are from other machines and over a network, and S3 keeps data in several places, so they can't be compared with the numbers above.
+They are from other machines and over a network, and S3 keeps data in several places, so they can't be compared with the numbers above.
 
 | Figure | Measured on | Source |
 |---|---|---|
