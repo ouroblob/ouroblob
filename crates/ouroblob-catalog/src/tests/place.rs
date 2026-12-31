@@ -62,7 +62,7 @@ fn test_a_piece_is_needed_as_long_as_one_key_has_it() {
     assert_eq!(look(&[other(), has_it], None), Place::Used(chunk(1)));
     // It may be on its way to another key
     let just = record(vec![chunk(1).into()]);
-    assert_eq!(look(&[other()], Some((&just, OLD_MS + 1))), Place::Unclear);
+    assert_eq!(look(&[other()], Some((&just, OLD_MS + 1))), Place::Left);
 }
 
 #[test]

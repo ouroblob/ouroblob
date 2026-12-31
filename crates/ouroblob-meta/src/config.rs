@@ -16,6 +16,10 @@ pub const AUTO_REGISTER_SHELVES: ConfigKey<bool> = ConfigKey { name: "shelf:auto
 pub const BUCKET_REPLICAS: ConfigKey<NonZeroU32> =
     ConfigKey { name: "bucket:replicas", default: NonZeroU32::new(3).expect("not zero") };
 
+/// How many copies the chunks of all values of users have, also of those that are there already.
+pub const VALUE_REPLICAS: ConfigKey<NonZeroU32> =
+    ConfigKey { name: "value:replicas", default: NonZeroU32::new(3).expect("not zero") };
+
 /// How many volumes with data each group has. Data that is old goes into groups, where
 /// lost volumes are restored from others instead of copies.
 pub const GROUP_DATA: ConfigKey<NonZeroU32> =
@@ -30,10 +34,11 @@ pub const GROUP_PARITY: ConfigKey<u32> = ConfigKey { name: "group:parity", defau
 pub const CLUSTER_FORMAT: ConfigKey<u32> = ConfigKey { name: "format", default: FORMAT };
 
 /// Returns the keys of all configs with their defaults.
-pub(crate) fn defaults() -> [(String, String); 5] {
+pub(crate) fn defaults() -> [(String, String); 6] {
     [
         (AUTO_REGISTER_SHELVES.key(), AUTO_REGISTER_SHELVES.encode_default()),
         (BUCKET_REPLICAS.key(), BUCKET_REPLICAS.encode_default()),
+        (VALUE_REPLICAS.key(), VALUE_REPLICAS.encode_default()),
         (GROUP_DATA.key(), GROUP_DATA.encode_default()),
         (GROUP_PARITY.key(), GROUP_PARITY.encode_default()),
         (CLUSTER_FORMAT.key(), CLUSTER_FORMAT.encode_default()),

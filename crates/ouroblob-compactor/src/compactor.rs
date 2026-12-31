@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt;
@@ -86,6 +87,10 @@ pub struct Compactor<C, M, N> {
     pub(crate) paused: Cell<Option<Instant>>,
     /// When the store had lost records the last time, or nobody could tell.
     guards_failed: Cell<Option<Instant>>,
+    /// The namespaces that users have, as this round has found them, and when each of them had lost
+    /// keys the last time, or nobody could tell.
+    pub(crate) namespaces: RefCell<BTreeSet<Uuid>>,
+    pub(crate) keys_failed: RefCell<HashMap<Uuid, Instant>>,
     pub(crate) mended: RefCell<Option<Mended>>,
     /// When it was last known of all damaged volumes whether the catalog lists them.
     pub(crate) listed: Cell<Option<Instant>>,
@@ -164,6 +169,8 @@ impl<C, M, N> Compactor<C, M, N> {
             survey: RefCell::default(),
             paused: Cell::default(),
             guards_failed: Cell::default(),
+            namespaces: RefCell::default(),
+            keys_failed: RefCell::default(),
             shelves: Shelves::new(options.repair_after),
             mended: RefCell::default(),
             listed: Cell::default(),
@@ -207,6 +214,17 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
         let min_age = u64::try_from(self.options.min_age.as_millis()).unwrap_or(u64::MAX);
         let store_ms = self.cluster.store_time().await.unwrap_or_default();
         self.old_ms.set(store_ms.saturating_sub(min_age));
+        match self.again.call(async || self.catalog.value_namespaces().await).await {
+            Ok(namespaces) => _ = self.namespaces.replace(namespaces.into_iter().collect()),
+            Err(error) => {
+                self.note_problem();
+                tracing::warn!(%error, "can't tell which namespaces users have");
+            }
+        }
+        if let Err(error) = self.keys_check(Instant::now(), None).await {
+            self.note_problem();
+            tracing::error!(%error, "no data of values is deleted for now");
+        }
         // Each thing that deletes something asks again. This one tells it, also if there is nothing
         // to delete, and writes the guards the first time
         let guards = self.guards_check(Instant::now()).await;

@@ -20,6 +20,7 @@ use crate::PartRecord;
 use crate::Read;
 use crate::RecordCatalog;
 use crate::Upload;
+use crate::Values;
 use crate::WalkPage;
 use crate::encoding::decode_bucket;
 use crate::encoding::decode_object;
@@ -27,6 +28,9 @@ use crate::encoding::decode_part;
 use crate::encoding::decode_upload;
 use crate::encoding::invalid;
 use crate::key;
+
+/// What the start of a page begins with if it is one of the values of users. No key of a record does.
+const VALUES: &str = "value:";
 
 /// Returns whether something was written at least `min_age` ago. What has a time in the
 /// future was not.
@@ -271,6 +275,9 @@ impl<S: Meta + Records> RecordCatalog<S> {
         start: Option<&str>,
         limit: usize,
     ) -> Result<WalkPage<(ChunkOwner, Vec<Chunk>)>, Error> {
+        if let Some(start) = start.and_then(|start| start.strip_prefix(VALUES)) {
+            return self.value_chunk_walk(start, limit).await;
+        }
         let read = |stored: &StoredRecord| {
             let chunks = if stored.key.starts_with(key::PARTS) {
                 let versions = decode_part(&stored.key, &stored.value)?.versions;
@@ -286,10 +293,40 @@ impl<S: Meta + Records> RecordCatalog<S> {
         let all =
             if start.is_some_and(|start| start.starts_with(key::PARTS)) { key::PARTS } else { key::OBJECTS };
         let mut page = self.walk_page((all, &key::after(all)), start, limit, read).await?;
-        if all == key::OBJECTS && page.next.is_none() {
-            page.next = Some(key::PARTS.to_owned());
+        if page.next.is_none() {
+            page.next = Some(if all == key::OBJECTS { key::PARTS } else { VALUES }.to_owned());
         }
         Ok(page)
+    }
+
+    /// Goes on with the values of users. `start` is the id of a namespace and a key in it, or empty.
+    async fn value_chunk_walk(
+        &self,
+        start: &str,
+        limit: usize,
+    ) -> Result<WalkPage<(ChunkOwner, Vec<Chunk>)>, Error> {
+        let mut namespaces = self.value_namespaces().await?;
+        namespaces.sort_unstable();
+        let (from, key) = match start.split_once(':') {
+            Some((id, key)) => {
+                let id = id.parse::<Uuid>().map_err(|error| invalid(start, error.to_string()))?;
+                (Some(id), Some(key))
+            }
+            None => (None, None),
+        };
+        // One that is gone meanwhile is left out
+        let mut left = namespaces.into_iter().filter(|id| from.is_none_or(|from| *id >= from));
+        let Some(namespace) = left.next() else {
+            return Ok(WalkPage { found: Vec::new(), damaged: Vec::new(), next: None });
+        };
+        let key = key.filter(|_| from == Some(namespace));
+        let page = self.value_walk(namespace, key, limit).await?;
+        let next = match page.next {
+            Some(key) => Some(format!("{VALUES}{namespace}:{key}")),
+            None => left.next().map(|id| format!("{VALUES}{id}:")),
+        };
+        let found = page.found.into_iter().map(|piece| (piece.owner, piece.chunks)).collect();
+        Ok(WalkPage { found, damaged: page.damaged, next })
     }
 
     pub(crate) async fn part_chunks(
