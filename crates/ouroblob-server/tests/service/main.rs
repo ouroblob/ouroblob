@@ -2,6 +2,7 @@
 #![cfg(not(compio_sim))]
 #![allow(clippy::disallowed_methods, reason = "a test may block its thread")]
 
+mod exchange;
 mod metrics;
 mod node;
 mod random;
