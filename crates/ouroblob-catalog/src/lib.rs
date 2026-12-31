@@ -55,6 +55,7 @@ pub use piece::numbered_values;
 pub use piece::piece_index;
 pub use place::Place;
 pub use place::place_find;
+pub use place::place_move;
 pub use record::BucketChange;
 pub use record::BucketRecord;
 pub use record::Chunk;
