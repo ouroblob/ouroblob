@@ -67,6 +67,11 @@ pub(crate) enum Error {
     /// Some namespaces of users can't be reached. All others are done.
     #[error("the loss is accepted, but not for these namespaces with keys of users. Do it again later: {0}")]
     NamespacesNotAccepted(String),
+    /// Somebody has not said that they know what happens.
+    #[error(
+        "all data of the values in the namespace {0} will be deleted: say that you want that with --delete-data"
+    )]
+    DeletesData(String),
     /// Something can't be done with a shelf.
     #[error("{0}")]
     Shelf(String),

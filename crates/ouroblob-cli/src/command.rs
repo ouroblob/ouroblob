@@ -15,6 +15,7 @@ use crate::compactor_config::CompactorConfig;
 use crate::config::Config;
 use crate::error::Error;
 use crate::files;
+use crate::forget_namespace;
 use crate::gateway;
 use crate::gateway_config::GatewayConfig;
 use crate::logs;
@@ -49,6 +50,10 @@ Usage:
                                       namespace with keys of users, name it first: it is made
                                       known again, and nothing else happens. Read
                                       skills/backup first
+  ouroblob forget-namespace <config file> <namespace> --delete-data [--delete-keys]
+                                      Give up a namespace of Oxia with keys of users. All
+                                      data of its values is deleted. With --delete-keys
+                                      also if it still has keys, and these as well
   ouroblob --help                     Print this help
   ouroblob --version                  Print the version
 
@@ -74,6 +79,7 @@ pub(crate) enum Command {
     Status { config: PathBuf, is_json: bool },
     FinishUpgrade { config: PathBuf },
     AcceptLoss { config: PathBuf, namespace: Option<String> },
+    ForgetNamespace { config: PathBuf, namespace: String, deletes_data: bool, deletes_keys: bool },
     Check { config: PathBuf },
 }
 
@@ -93,6 +99,15 @@ impl Command {
                 let name = |name: &OsString| name.to_str().map(str::to_owned).ok_or(Error::Arguments);
                 let namespace = namespace.first().map(name).transpose()?;
                 Ok(Self::AcceptLoss { config: config.into(), namespace })
+            }
+            [forget, config, namespace, flags @ ..] if forget == "forget-namespace" => {
+                let has = |flag: &str| flags.iter().any(|found| found == flag);
+                let (deletes_data, deletes_keys) = (has("--delete-data"), has("--delete-keys"));
+                if flags.len() != usize::from(deletes_data) + usize::from(deletes_keys) {
+                    return Err(Error::Arguments);
+                }
+                let namespace = namespace.to_str().ok_or(Error::Arguments)?.to_owned();
+                Ok(Self::ForgetNamespace { config: config.into(), namespace, deletes_data, deletes_keys })
             }
             [status, config] if status == "status" => {
                 Ok(Self::Status { config: config.into(), is_json: false })
@@ -165,6 +180,11 @@ impl Command {
             Self::AcceptLoss { config, namespace } => {
                 logs::init()?;
                 print(&accept_loss::run(&runtime()?, &config, namespace.as_deref())?)
+            }
+            Self::ForgetNamespace { config, namespace, deletes_data, deletes_keys } => {
+                logs::init()?;
+                let may = (deletes_data, deletes_keys);
+                print(&forget_namespace::run(&runtime()?, &config, &namespace, may)?)
             }
             Self::Check { config } => {
                 logs::init()?;
