@@ -387,7 +387,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             });
             if has_shape
                 && self.is_old(group.created_ms)
-                && self.group_lost(&group) == 0
+                && self.is_here(&group)
                 && !self.has_damaged(&group)
                 && self.troubles.may_try(group.id, 0)
                 && group.volumes().all(|volume| levels.contains_key(&volume.shelf))
@@ -400,6 +400,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         self.leveled.borrow_mut().retain(|_, at| at.elapsed() < self.options.look_again);
         for volume in self.old_volumes().into_iter().filter(|volume| volume.kind == VolumeKind::Data) {
             if let Some(Known::Used { usage, .. }) = self.known.get(volume.key)
+                && usage.chunks > 0
                 && levels.contains_key(&volume.key.shelf)
                 && !self.leveled.borrow().contains_key(&volume.key)
             {

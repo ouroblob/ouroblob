@@ -31,6 +31,9 @@ pub struct ValueRecord {
     /// whoever writes the record again has to give all of them. That includes
     /// [`PIECES`](ouroblob_meta::PIECES).
     pub indexes: Vec<(String, String)>,
+    /// The partition that the key was written with. Oxia doesn't tell that either, and whoever goes
+    /// over all keys has to find each of them again.
+    pub partition: Option<String>,
 }
 
 /// Some data of a value that was written at once. It never changes, but it can move.
@@ -167,6 +170,7 @@ impl ValueRecord {
             attributes: self.attributes.clone(),
             pieces: self.pieces.iter().map(piece).collect(),
             indexes: self.indexes.iter().map(index).collect(),
+            partition: self.partition.clone(),
         };
         with_format(keep_unknown::<StoredValue>(value.encode_to_vec(), old), VALUE_FORMAT)
     }
@@ -177,7 +181,7 @@ impl ValueRecord {
     ///
     /// When it is damaged, is no value of ours, or was written by a newer version.
     pub fn decode(key: &str, stored: &[u8]) -> Result<Self, Error> {
-        let StoredValue { attributes, pieces, indexes } = read_record(key, stored)?;
+        let StoredValue { attributes, pieces, indexes, partition } = read_record(key, stored)?;
         let piece = |piece: StoredPiece| {
             let (id, extents) = (id(key, &piece.id)?, to_extents(key, piece.extents)?);
             let found = extents.iter().try_fold(0_u64, |sum, extent| sum.checked_add(extent.size));
@@ -188,7 +192,7 @@ impl ValueRecord {
         };
         let pieces = pieces.into_iter().map(piece).collect::<Result<_, Error>>()?;
         let indexes = indexes.into_iter().map(|index| (index.name, index.key)).collect();
-        Ok(Self { attributes, pieces, indexes })
+        Ok(Self { attributes, pieces, indexes, partition })
     }
 }
 
@@ -205,6 +209,8 @@ struct StoredValue {
     pieces: Vec<StoredPiece>,
     #[prost(message, repeated, tag = "33")]
     indexes: Vec<StoredIndex>,
+    #[prost(string, optional, tag = "34")]
+    partition: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Message)]

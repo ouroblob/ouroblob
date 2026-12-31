@@ -207,7 +207,12 @@ impl Request {
             (inner.piece_write(&owner, id, value).await?, before)
         };
         let NewPiece { piece, started, late_owner, late } = piece;
-        let record = ValueRecord { attributes, pieces: vec![piece], indexes: indexes.clone() };
+        let record = ValueRecord {
+            attributes,
+            pieces: vec![piece],
+            indexes: indexes.clone(),
+            partition: partition.clone(),
+        };
         let value = record.encode(&[]).into();
         let steps = steps.unwrap_or_default();
         let mut put = KeyPut { key: key.clone(), value, expected, partition, steps, indexes, is_ephemeral };

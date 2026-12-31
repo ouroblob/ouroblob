@@ -1,6 +1,7 @@
 use bytes::Bytes;
 
 use crate::Error;
+use crate::Namespaces;
 
 /// A record as it is in the store.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,7 +26,7 @@ pub struct RecordVersion(pub(crate) i64);
 /// first one has changed the record: a condition that isn't met doesn't mean that
 /// nothing was written.
 #[allow(async_fn_in_trait, reason = "it is used on one thread, so its futures need no Send")]
-pub trait Records {
+pub trait Records: Namespaces {
     /// Reads a record, if it is there.
     ///
     /// # Errors

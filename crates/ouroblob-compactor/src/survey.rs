@@ -89,6 +89,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         }
         let mut survey = Survey { began_ms: now_ms(), ..Survey::default() };
         let unread = self.survey.borrow().unread.clone();
+        let before: BTreeSet<_> = self.survey.borrow().groups.keys().copied().collect();
         for shelf in self.view().shelves.keys().copied() {
             match self.nodes.volume_list(shelf).await {
                 Ok(VolumeList { mut volumes, .. }) => {
@@ -134,12 +135,30 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                 break;
             }
         }
-        for (shelf, volumes) in &survey.volumes {
-            // Those that are gone, and those that are back
-            self.known.forget_if(*shelf, |key, known| match volumes.get(key) {
-                Some(volume) => {
-                    volume.closed_ms.is_some() && matches!(known, Known::Damaged { is_lost: true, .. })
+        // Other tasks may have made groups meanwhile. Their volumes had no names before, so the
+        // lists can lack them, and they would look like lost ones
+        for group in self.survey.borrow().groups.values().filter(|group| !before.contains(&group.id)) {
+            for volume in group.volumes() {
+                let key = VolumeKey { shelf: volume.shelf, volume: volume.volume };
+                if let Some(volumes) = survey.volumes.get_mut(&key.shelf)
+                    && let Some(info) = self.survey.borrow().volume(key)
+                {
+                    volumes.entry(key).or_insert(info);
                 }
+            }
+            survey.add_group(GroupRecord::clone(group));
+        }
+        for (shelf, volumes) in &survey.volumes {
+            // Those that are gone, and those that are back. Not one that only has the same number
+            let is_back = |volume: &VolumeInfo| {
+                let group = survey.group_of(volume.key);
+                let recorded = group.as_ref().and_then(|group| {
+                    group.volumes().find(|other| (other.shelf, other.volume) == (*shelf, volume.key.volume))
+                });
+                volume.closed_ms.is_some() && recorded.is_none_or(|other| other.length == volume.length)
+            };
+            self.known.forget_if(*shelf, |key, known| match volumes.get(key) {
+                Some(volume) => matches!(known, Known::Damaged { is_lost: true, .. }) && is_back(volume),
                 None => !survey.is_grouped(*key),
             });
         }

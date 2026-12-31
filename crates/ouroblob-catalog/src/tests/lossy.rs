@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::pin::Pin;
 use std::rc::Rc;
 
@@ -13,6 +14,7 @@ use ouroblob_meta::ConfigKey;
 use ouroblob_meta::ConfigValue;
 use ouroblob_meta::Error as MetaError;
 use ouroblob_meta::Meta;
+use ouroblob_meta::Namespaces;
 use ouroblob_meta::NewShelf;
 use ouroblob_meta::NodeRecord;
 use ouroblob_meta::NodeStats;
@@ -89,6 +91,22 @@ impl<S> Lossy<S> {
     /// Returns whether the answer is still to be lost.
     pub(crate) fn is_waiting(&self) -> bool {
         self.next.borrow().is_some()
+    }
+}
+
+impl<S: Namespaces> Namespaces for Lossy<S> {
+    type Keys = S::Keys;
+
+    async fn namespace_list(&self) -> Result<Vec<Uuid>, MetaError> {
+        self.store.namespace_list().await
+    }
+
+    async fn namespace_keys(&self, namespace: Uuid) -> Result<Option<S::Keys>, MetaError> {
+        self.store.namespace_keys(namespace).await
+    }
+
+    async fn namespaces_are_whole(&self, namespaces: &BTreeSet<Uuid>) -> Result<bool, MetaError> {
+        self.store.namespaces_are_whole(namespaces).await
     }
 }
 

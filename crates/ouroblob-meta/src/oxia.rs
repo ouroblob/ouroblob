@@ -31,10 +31,12 @@ use crate::ConfigKey;
 use crate::ConfigValue;
 use crate::Error;
 use crate::Meta;
+use crate::Namespaces;
 use crate::NewShelf;
 use crate::Node;
 use crate::NodeRecord;
 use crate::NodeStats;
+use crate::OxiaKeys;
 use crate::RecordVersion;
 use crate::Records;
 use crate::ShelfRecord;
@@ -578,6 +580,23 @@ impl Cluster for OxiaMeta {
     async fn store_time(&self) -> Result<u64, Error> {
         let put = self.client.put(key::CLOCK, Vec::new()).await.map_err(store)?;
         Ok(put.version.modified_timestamp)
+    }
+}
+
+/// It doesn't know any namespace of users yet. So nothing that has data for them is ever freed.
+impl Namespaces for OxiaMeta {
+    type Keys = OxiaKeys;
+
+    async fn namespace_list(&self) -> Result<Vec<Uuid>, Error> {
+        Ok(Vec::new())
+    }
+
+    async fn namespace_keys(&self, _: Uuid) -> Result<Option<OxiaKeys>, Error> {
+        Ok(None)
+    }
+
+    async fn namespaces_are_whole(&self, _: &BTreeSet<Uuid>) -> Result<bool, Error> {
+        Ok(false)
     }
 }
 

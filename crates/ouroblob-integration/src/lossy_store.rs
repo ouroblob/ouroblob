@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -12,8 +13,10 @@ use ouroblob_meta::CompactorStats;
 use ouroblob_meta::ConfigKey;
 use ouroblob_meta::ConfigValue;
 use ouroblob_meta::Error;
+use ouroblob_meta::MemoryKeys;
 use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::Meta;
+use ouroblob_meta::Namespaces;
 use ouroblob_meta::NewShelf;
 use ouroblob_meta::Node;
 use ouroblob_meta::NodeRecord;
@@ -78,6 +81,22 @@ impl LossyStore {
         }
         sleep(Duration::from_micros(below(3000))).await;
         Ok(answer)
+    }
+}
+
+impl Namespaces for LossyStore {
+    type Keys = MemoryKeys;
+
+    async fn namespace_list(&self) -> Result<Vec<Uuid>, Error> {
+        self.ask(async || self.store.namespace_list().await).await
+    }
+
+    async fn namespace_keys(&self, namespace: Uuid) -> Result<Option<MemoryKeys>, Error> {
+        self.ask(async || self.store.namespace_keys(namespace).await).await
+    }
+
+    async fn namespaces_are_whole(&self, namespaces: &BTreeSet<Uuid>) -> Result<bool, Error> {
+        self.ask(async || self.store.namespaces_are_whole(namespaces).await).await
     }
 }
 

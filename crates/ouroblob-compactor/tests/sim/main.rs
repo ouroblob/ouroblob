@@ -21,6 +21,7 @@ mod many_losses;
 mod moved_disk;
 mod node;
 mod nodes;
+mod number_reuse;
 mod other_chunk;
 mod power_cut;
 mod quiet;

@@ -51,7 +51,7 @@ use crate::view::Leaving;
 use crate::view::Presence;
 
 /// How many records are listed at once.
-const PAGE: usize = 1000;
+pub(crate) const PAGE: usize = 1000;
 /// How many objects are looked at at the same time.
 const OBJECTS: usize = 64;
 /// How many chunks of a part are repaired at the same time, and how many parts of an object
@@ -74,13 +74,13 @@ pub(crate) enum Aim {
 
 /// What is the same for all that is found in a bucket.
 #[derive(Clone, Copy, Debug)]
-struct Walk<'a> {
+pub(crate) struct Walk<'a> {
     aim: Aim,
     /// The shelves that were lost when it began.
     lost: &'a BTreeSet<ShelfId>,
     listed: &'a Listed,
     /// Whether all records could be read so far.
-    is_complete: &'a Cell<bool>,
+    pub(crate) is_complete: &'a Cell<bool>,
     /// How many chunks have too few copies, as there are no nodes for more.
     short: &'a Cell<u64>,
     /// How many could not be repaired, and how many records not be read.
@@ -95,9 +95,10 @@ struct Walk<'a> {
     has_zones: bool,
     /// The zones that have nodes.
     zones: &'a BTreeSet<String>,
-    bucket: &'a str,
+    /// The name of the bucket, or the id of a namespace with keys of users.
+    pub(crate) bucket: &'a str,
     /// How many copies its chunks should have.
-    replicas: usize,
+    pub(crate) replicas: usize,
 }
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
@@ -179,25 +180,26 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         if !buckets.damaged.is_empty() {
             is_complete.set(false);
         }
+        let all = Walk {
+            aim,
+            lost,
+            listed: &listed,
+            is_complete: &is_complete,
+            short: &short,
+            failed: &failed,
+            unread: &unread,
+            misplaced: &misplaced,
+            in_one_zone: &in_one_zone,
+            sharing: &sharing,
+            has_zones,
+            zones: &zones,
+            bucket: "",
+            replicas: 0,
+        };
         for (bucket, record) in buckets.found {
             let expired = Expired { bucket: &bucket, counts: RefCell::default() };
             let has_rules = record.expiry.iter().any(|rule| rule.is_enabled);
-            let walk = Walk {
-                aim,
-                lost,
-                listed: &listed,
-                is_complete: &is_complete,
-                short: &short,
-                failed: &failed,
-                unread: &unread,
-                misplaced: &misplaced,
-                in_one_zone: &in_one_zone,
-                sharing: &sharing,
-                has_zones,
-                zones: &zones,
-                bucket: &bucket,
-                replicas: record.replicas as usize,
-            };
+            let walk = Walk { bucket: &bucket, replicas: record.replicas as usize, ..all };
 
             // The uploads and all their parts. First, as one can become an object in the meantime
             let (mut start, mut is_done) = (None, aim == Aim::List);
@@ -304,6 +306,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     break;
                 }
             }
+        }
+
+        if !self.values_walk(all).await? {
+            return Ok(false);
         }
 
         if short.get() > 0 {
@@ -476,7 +482,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     }
 
     /// Notes that a record can't be read. The others are still looked at.
-    fn note_unread(&self, walk: Walk<'_>, error: &CatalogError) {
+    pub(crate) fn note_unread(&self, walk: Walk<'_>, error: &CatalogError) {
         walk.is_complete.set(false);
         walk.unread.set(walk.unread.get() + 1);
         self.note_problem();
@@ -496,13 +502,19 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     }
 
     /// Does what can't wait. Returns whether to go on with the next page.
-    async fn may_go_on(&self, walk: Walk<'_>) -> bool {
+    pub(crate) async fn may_go_on(&self, walk: Walk<'_>) -> bool {
         self.pause().await;
         !self.are_more_lost(walk.lost)
     }
 
     /// Repairs the chunks of a record. One that fails doesn't stop the others.
-    async fn chunks_repair(&self, walk: Walk<'_>, owner: &ChunkOwner, chunks: &[Chunk], created_ms: u64) {
+    pub(crate) async fn chunks_repair(
+        &self,
+        walk: Walk<'_>,
+        owner: &ChunkOwner,
+        chunks: &[Chunk],
+        created_ms: u64,
+    ) {
         walk.listed.note(chunks);
         if walk.aim == Aim::List {
             return;

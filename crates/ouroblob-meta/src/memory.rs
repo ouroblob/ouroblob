@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::future::poll_fn;
 use std::sync::Arc;
@@ -21,7 +22,10 @@ use crate::CompactorStats;
 use crate::ConfigKey;
 use crate::ConfigValue;
 use crate::Error;
+use crate::MemoryKeys;
+use crate::MemoryNamespace;
 use crate::Meta;
+use crate::Namespaces;
 use crate::NewShelf;
 use crate::Node;
 use crate::NodeRecord;
@@ -74,6 +78,8 @@ struct State {
     /// What its clock said at some time, and how far it is off since.
     clock: Option<(Instant, u64)>,
     clock_off_ms: i64,
+    /// The namespaces of users, and whether each still has all that shows that it is whole.
+    namespaces: BTreeMap<Uuid, (MemoryNamespace, bool)>,
 }
 
 /// What a [`MemoryStore`] had at some time: see [`MemoryStore::snapshot`].
@@ -163,6 +169,18 @@ impl MemoryStore {
     /// Returns whether a fault that was set is still to come, and forgets it.
     pub fn clear_fault(&self) -> bool {
         self.lock().fault.take().is_some()
+    }
+
+    /// Lets the keys of a namespace of users have data in the cluster.
+    pub fn add_namespace(&self, id: Uuid, namespace: MemoryNamespace) {
+        self.lock().namespaces.insert(id, (namespace, true));
+    }
+
+    /// Says whether a namespace of users has all that shows that it has lost nothing.
+    pub fn set_namespace_whole(&self, id: Uuid, is_whole: bool) {
+        if let Some((_, whole)) = self.lock().namespaces.get_mut(&id) {
+            *whole = is_whole;
+        }
     }
 
     /// Forgets everything, as a store that has lost its data.
@@ -531,6 +549,27 @@ impl Cluster for MemoryMeta {
         wait_a_turn().await;
         self.check()?;
         Ok(self.store.time_ms())
+    }
+}
+
+impl Namespaces for MemoryMeta {
+    type Keys = MemoryKeys;
+
+    async fn namespace_list(&self) -> Result<Vec<Uuid>, Error> {
+        self.check()?;
+        Ok(self.store.lock().namespaces.keys().copied().collect())
+    }
+
+    async fn namespace_keys(&self, namespace: Uuid) -> Result<Option<MemoryKeys>, Error> {
+        self.check()?;
+        let state = self.store.lock();
+        Ok(state.namespaces.get(&namespace).map(|(namespace, _)| namespace.connect("the cluster")))
+    }
+
+    async fn namespaces_are_whole(&self, namespaces: &BTreeSet<Uuid>) -> Result<bool, Error> {
+        self.check()?;
+        let state = self.store.lock();
+        Ok(namespaces.iter().all(|id| state.namespaces.get(id).is_some_and(|(_, is_whole)| *is_whole)))
     }
 }
 
