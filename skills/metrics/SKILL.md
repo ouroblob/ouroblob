@@ -42,7 +42,7 @@ Each one is something to act on. Look at `ouroblob status` first: it names the d
 | `OuroblobTooFewCopies` | after 3 hours | No other node has room for the missing copies: add a node or a disk, or bring the one back that is away. Parts of uploads that nobody has finished count, too |
 | `OuroblobDiskAway` | after 30 minutes | No node has a disk that may have data. Bring it back, or [drain and forget](../disks/SKILL.md#take-a-disk-or-a-node-out-of-service) it if it is gone for good. After an hour, the compactor copies what was on it |
 | `OuroblobDiskFails` | after 15 minutes | A disk had an error, or can't be used. The log of the node says why. It gets nothing new until the node starts again: replace it |
-| `OuroblobDisksNearlyFull` | after an hour | Less than 15% of all SSDs or of all hard disks is free. Add some. The space of deleted objects is free about a day later |
+| `OuroblobDisksNearlyFull` | after an hour | Less than 15% of all SSDs or of all hard disks is free. Add some. The space of deleted objects is free [one or two days later](../compactor/SKILL.md#when-the-space-comes-back) |
 | `OuroblobDamagedCopies` | after 6 hours | The [daily check](../daily-check/SKILL.md) has found bad copies that could not be replaced. If one disk has more each day, replace it |
 | `OuroblobCompactorNotRunning` | after 15 minutes | Nobody repairs data or frees space. Look at the pods of the compactor, and whether they reach Oxia |
 | `OuroblobCompactorStuck` | after 6 hours | The compactor doesn't get through all data, which it does every hour otherwise. Its log says what keeps it, such as a node that doesn't answer, or too low [rates](../compactor/SKILL.md) |
