@@ -648,6 +648,54 @@ async fn test_writes_wait_when_the_disk_is_behind() {
 }
 
 #[compio_sim::test]
+async fn test_small_chunks_need_not_wait_for_large_ones() {
+    let disk = Disk::current();
+    let volume = create("/volume").await.expect("creates it");
+    let minutes = Duration::from_secs(10 * 60);
+    disk.pause_at(1, minutes, OpFilter::any().under("/volume").kinds([DiskOp::DataSync]));
+    let write = async |size: usize| {
+        let data = Bytes::from(vec![7; size]);
+        volume.write(Bytes::new(), data.clone(), crc32c::crc32c(&data)).await.expect("writes it");
+    };
+    let (large, second) = (8 << 20, Duration::from_secs(1));
+    let mut waiting = Box::pin(join_all((0..6).map(|_| write(large))));
+    assert!(give_up_after(second, &mut waiting).await.is_none());
+    // No sync has ended, and the large ones wait for that
+    let mut written = 0;
+    while give_up_after(second, write(100_000)).await.is_some() {
+        written += 1;
+    }
+    // The next ones wait, too, so that the large ones get their turn
+    assert!((30..50).contains(&written), "{written}");
+    waiting.await;
+}
+
+#[compio_sim::test]
+async fn test_large_chunks_get_their_turn_among_many_small_ones() {
+    let volume = create("/volume").await.expect("creates it");
+    Disk::current().set_faults(DiskFaults::new().slow(1.0, Duration::from_millis(20)));
+    let write = async |size: usize| {
+        let data = Bytes::from(vec![7; size]);
+        volume.write(Bytes::new(), data.clone(), crc32c::crc32c(&data)).await.expect("writes it");
+    };
+    let small = join_all((0..64).map(async |_| {
+        loop {
+            write(100_000).await;
+        }
+    }));
+    let large = async {
+        for _ in 0..10 {
+            write(8 << 20).await;
+        }
+    };
+    let large = give_up_after(Duration::from_secs(10), large);
+    match future::select(std::pin::pin!(large), small).await {
+        future::Either::Left((large, _)) => large.expect("each gets its turn"),
+        future::Either::Right(_) => unreachable!("they never end"),
+    }
+}
+
+#[compio_sim::test]
 async fn test_a_disk_that_hangs_keeps_no_data_of_those_who_gave_up() {
     let disk = Disk::current();
     let volume = create("/volume").await.expect("creates it");
