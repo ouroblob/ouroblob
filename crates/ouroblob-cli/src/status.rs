@@ -10,6 +10,9 @@ use compio::net::TcpStream;
 use compio::runtime::Runtime;
 use compio::time::timeout;
 use futures_util::future::join_all;
+use ouroblob_catalog::ARCHIVE_FILESYSTEM;
+use ouroblob_catalog::ArchiveRecord;
+use ouroblob_catalog::Archives;
 use ouroblob_catalog::Checks;
 use ouroblob_catalog::Groups;
 use ouroblob_catalog::OxiaCatalog;
@@ -59,6 +62,9 @@ struct Status {
     /// What the daily check has found, once there was one.
     check: Option<CheckStatus>,
     groups: GroupsStatus,
+    /// From when on the compactor deletes something in the archive, which it doesn't for a while
+    /// after each start. Nothing if there is no archive.
+    archive_frees_from_ms: Option<u64>,
     /// Where the shelves are.
     zones: BTreeSet<String>,
     /// What somebody should look at, for people.
@@ -141,18 +147,21 @@ pub(crate) fn run(runtime: &Runtime, config: &Path, is_json: bool) -> Result<Str
 
 async fn look(
     meta: &(impl Meta + Cluster),
-    catalog: &(impl Groups + Checks),
+    catalog: &(impl Groups + Checks + Archives),
     now_ms: u64,
 ) -> Result<Status, Error> {
     let failed = |error| Error::from(ouroblob_node::Error::from(error));
     let records = meta.shelf_records().await.map_err(failed)?;
-    let records: Vec<_> = records.into_iter().map(|(record, _)| record).collect();
+    // An archive is no disk
+    let records = records.into_iter().map(|(record, _)| record);
+    let records: Vec<_> = records.filter(|record| record.shelf.filesystem != ARCHIVE_FILESYSTEM).collect();
     let nodes = meta.node_list().await.map_err(failed)?;
     let owners = meta.shelf_list().await.map_err(failed)?;
     let stats: BTreeMap<_, _> = meta.shelf_stats_list().await.map_err(failed)?.into_iter().collect();
     let found = meta.compactor_stats().await.map_err(failed)?;
     let groups = catalog.group_list().await.map_err(Error::Catalog)?;
     let checks = catalog.check_list().await.map_err(Error::Catalog)?;
+    let archives = catalog.archive_list().await.map_err(Error::Catalog)?;
     let zones = Zones::new(&records, &nodes, &owners, &Zones::default());
     let owners: BTreeMap<_, _> = owners.into_iter().collect();
     let mut problems = Vec::new();
@@ -226,6 +235,23 @@ async fn look(
             free_bytes: stats.map(|stats| stats.free_bytes),
             volumes: stats.map(|stats| stats.volumes),
         });
+    }
+
+    let mut archive_frees_from_ms = None;
+    for ArchiveRecord { place, uuid, is_left, is_shared, frees_from_ms, .. } in archives {
+        if !is_left && frees_from_ms > 0 {
+            archive_frees_from_ms = archive_frees_from_ms.max(Some(frees_from_ms));
+        }
+        let place = format!("{}/{}{uuid}", place.bucket, place.prefix);
+        if is_left {
+            problems.push(format!(
+                "another cluster has taken over the archive {place}: this one only reads it. See skills/archive"
+            ));
+        } else if is_shared {
+            problems.push(format!(
+                "another cluster needs what is in the archive {place}: nothing there is deleted. See skills/archive"
+            ));
+        }
     }
 
     let zone_names: BTreeSet<_> = zones.iter().map(|(_, zone)| zone.to_owned()).collect();
@@ -308,6 +334,7 @@ async fn look(
         copies,
         check,
         groups: counts,
+        archive_frees_from_ms,
         zones: zone_names,
         problems,
     })
@@ -372,6 +399,10 @@ impl Status {
         let GroupsStatus { total, degraded, .. } = self.groups;
         if total > 0 {
             tell(&format!("Groups of old volumes: {total}, of which {degraded} lack a disk"));
+        }
+        if let Some(left) = self.archive_frees_from_ms.and_then(|from| from.checked_sub(now_ms)) {
+            let left = ago(Duration::from_millis(left));
+            tell(&format!("Archive: nothing there is deleted for {left}, as the compactor has just started"));
         }
         if self.problems.is_empty() {
             tell("No problems found");

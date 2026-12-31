@@ -1,5 +1,6 @@
 use std::net::TcpListener;
 
+use ouroblob_catalog::ArchivePlace;
 use ouroblob_catalog::GroupRecord;
 use ouroblob_catalog::GroupVolume;
 use ouroblob_catalog::MemoryCatalog;
@@ -181,4 +182,34 @@ fn test_sizes_and_times_have_the_right_units() {
     for (seconds, expected) in [(0, "0s"), (59, "59s"), (60, "1m"), (3660, "1h 1m"), (90_000, "1d 1h")] {
         assert_eq!(ago(Duration::from_secs(seconds)), expected);
     }
+}
+
+#[compio::test]
+async fn test_an_archive_is_no_disk_and_a_problem_once_two_clusters_use_it() {
+    let store = MemoryStore::new();
+    let first = node(&store, 1, "a", "").await;
+    let stats = CompactorStats { checked_ms: NOW, ..CompactorStats::default() };
+    first.compactor_report(stats).await.expect("works");
+    let catalog = MemoryCatalog::new(first.clone());
+    let place = ArchivePlace { endpoint: "e".into(), bucket: "cold".into(), prefix: "a/".into() };
+    let archive = catalog.archive_register(&place).await.expect("works");
+    let status = look_at(&store).await;
+    assert_eq!((status.shelves.len(), status.zones.len()), (1, 1));
+    assert_eq!(status.problems, [""; 0]);
+
+    let waiting = ArchiveRecord { frees_from_ms: NOW + 7_200_000, ..archive.clone() };
+    assert!(catalog.archive_change(&archive, &waiting).await.expect("works"));
+    let status = look_at(&store).await;
+    assert_eq!(status.problems, [""; 0]);
+    assert!(status.text(NOW).contains("nothing there is deleted for 2h"), "{}", status.text(NOW));
+    assert!(!status.text(NOW + 7_200_001).contains("Archive"));
+
+    let shared = ArchiveRecord { is_shared: true, ..waiting.clone() };
+    assert!(catalog.archive_change(&waiting, &shared).await.expect("works"));
+    let [problem] = &look_at(&store).await.problems[..] else { panic!("it is one") };
+    assert!(problem.contains("cold/a/") && problem.contains("nothing there is deleted"), "{problem}");
+    let left = ArchiveRecord { is_left: true, ..shared.clone() };
+    assert!(catalog.archive_change(&shared, &left).await.expect("works"));
+    let [problem] = &look_at(&store).await.problems[..] else { panic!("it is one") };
+    assert!(problem.contains("only reads it"), "{problem}");
 }
