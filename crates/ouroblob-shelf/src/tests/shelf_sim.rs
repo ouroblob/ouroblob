@@ -264,3 +264,39 @@ async fn test_what_was_deleted_while_the_clock_was_ahead_goes_away_as_well() {
     compio_sim::process::Builder::new("node").machine(machine).spawn(main);
     is_done.await.expect("all is right");
 }
+
+#[compio_sim::test]
+async fn test_a_delete_goes_on_if_nobody_waits_for_it() {
+    let disk = compio_sim::fs::Disk::current();
+    let shelf = Shelf::open("/shelf", OPTIONS).await.expect("creates it");
+    for _ in 0..2 {
+        shelf.volume_create().await.expect("creates one").close().await.expect("closes it");
+    }
+    let id = VolumeId::new(1);
+    disk.pause_at(1, Duration::from_secs(100), OpFilter::any().kinds([DiskOp::Rename]));
+    let delete = compio::time::timeout(Duration::from_secs(60), shelf.volume_delete(id));
+    assert!(delete.await.is_err(), "the disk hangs");
+    compio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(shelf.volume_ids(), [VolumeId::new(2)]);
+    assert_eq!(shelf.trash_clean(Duration::ZERO).await.expect("cleans it"), 1);
+    assert!(compio::fs::metadata("/shelf/trash/1.vol").await.is_err(), "its space is free");
+}
+
+#[compio_sim::test]
+async fn test_a_disk_that_deletes_nothing_is_failing() {
+    let disk = compio_sim::fs::Disk::current();
+    for kind in [DiskOp::Rename, DiskOp::Unlink] {
+        let shelf = Shelf::open(format!("/{kind:?}"), OPTIONS).await.expect("creates it");
+        for _ in 0..2 {
+            shelf.volume_create().await.expect("creates one").close().await.expect("closes it");
+        }
+        let delete = async || {
+            shelf.volume_delete(VolumeId::new(1)).await?;
+            shelf.trash_clean(Duration::ZERO).await
+        };
+        disk.fail_at(1, EIO, OpFilter::any().kinds([kind]));
+        _ = delete().await.expect_err("an operation failed");
+        assert!(shelf.load().failing, "{kind:?}");
+        delete().await.expect("works again");
+    }
+}

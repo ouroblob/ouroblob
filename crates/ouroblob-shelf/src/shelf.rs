@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use compio::fs::File;
 use compio::fs::OpenOptions;
+use futures_channel::oneshot;
 use ouroblob_types::Disk;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
@@ -480,8 +481,8 @@ impl Shelf {
     /// It must be closed, unless nobody can write to it any more, as after a crash or an
     /// error.
     ///
-    /// After an error or a crash, call it again: a volume that is in the trash
-    /// already is fine.
+    /// If the future is dropped, it goes on all the same. After an error or a crash, call it
+    /// again: a volume that is in the trash already is fine.
     ///
     /// # Errors
     ///
@@ -498,22 +499,29 @@ impl Shelf {
                 Err(error) => return Err(error),
             }
         }
-        let (volumes, trash, name) = (&self.0.volumes, &self.0.trash, volume_name(id));
-        match volumes.rename(&name, trash, &name).await {
-            // After a crash the file may have both names, and then the move does
-            // nothing
-            Ok(()) => volumes.remove_file(&name).await?,
-            Err(error) if error.is_not_found() => {
-                if !trash.has(&name).await? {
-                    return Err(Error::NoVolume { dir: self.0.dir.path().into(), id });
+        let shelf = self.clone();
+        let delete = async move {
+            let (volumes, trash, name) = (&shelf.0.volumes, &shelf.0.trash, volume_name(id));
+            let moved = async {
+                match volumes.rename(&name, trash, &name).await {
+                    // After a crash the file may have both names, and then the move does
+                    // nothing
+                    Ok(()) => volumes.remove_file(&name).await?,
+                    Err(error) if error.is_not_found() => {
+                        if !trash.has(&name).await? {
+                            return Err(Error::NoVolume { dir: shelf.0.dir.path().into(), id });
+                        }
+                    }
+                    Err(error) => return Err(error),
                 }
-            }
-            Err(error) => return Err(error),
-        }
-        self.0.names.trashed(id);
-        // The new name first: a crash must not leave the file without one
-        trash.sync().await?;
-        volumes.sync().await
+                shelf.0.names.trashed(id);
+                // The new name first: a crash must not leave the file without one
+                trash.sync().await?;
+                volumes.sync().await
+            };
+            moved.await.inspect_err(|error| shelf.note(error))
+        };
+        go_on(delete).await
     }
 
     /// Removes the volumes for good that were moved to the trash at least `min_age`
@@ -547,7 +555,7 @@ impl Shelf {
         volumes.sync().await?;
         trash.sync().await?;
         for id in &old {
-            trash.remove_file(&volume_name(*id)).await?;
+            trash.remove_file(&volume_name(*id)).await.inspect_err(|error| self.note(error))?;
             self.0.names.removed(*id);
         }
         Ok(old.len())
@@ -586,6 +594,16 @@ impl Shelf {
             Err(error) => Err(error),
         }
     }
+}
+
+/// Does something that must not stop halfway, also if nobody waits for it any more. Otherwise the
+/// disk may have done it, and the shelf wouldn't know.
+pub(crate) async fn go_on<T: 'static>(
+    work: impl Future<Output = Result<T, Error>> + 'static,
+) -> Result<T, Error> {
+    let (answer, answered) = oneshot::channel();
+    compio::runtime::spawn(async move { _ = answer.send(work.await) }).detach();
+    answered.await.expect("nobody cancels it")
 }
 
 /// A volume that will be created on a shelf, from [`Shelf::volume_reserve`]. Dropping it
