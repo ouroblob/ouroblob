@@ -153,8 +153,11 @@ impl Scene {
             let most = disks().count() + self.empty.borrow().len();
             assert!((known..=most).contains(&(stats.shelves as usize)), "{kind}: {stats:?}");
             for disk in disks() {
-                if let Some((ShelfStatus::Online, free_bytes)) = expected(disk, ctl) {
-                    sum.writable += 1;
+                // Users can't write to one that is full, but the compactor can, to free space
+                if let Some((status, free_bytes)) = expected(disk, ctl)
+                    && status != ShelfStatus::Failing
+                {
+                    sum.writable += u32::from(status == ShelfStatus::Online);
                     sum.total_bytes += 1 << 40;
                     sum.free_bytes += free_bytes;
                 }

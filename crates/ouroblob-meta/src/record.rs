@@ -94,11 +94,11 @@ pub struct NodeStats {
 pub struct DiskStats {
     /// The number of shelves.
     pub shelves: u32,
-    /// How many of them take new data. The space is only theirs.
+    /// How many of them take new data of users.
     pub writable: u32,
-    /// The size of their file systems.
+    /// The size of the file systems of all that work, also of those that are full.
     pub total_bytes: u64,
-    /// What is still free in them.
+    /// What is still free in them. On those that are full, only what frees space may use it.
     pub free_bytes: u64,
 }
 
