@@ -213,3 +213,7 @@ impl Write for Stream {
         self.0.as_mut().poll_close(cx)
     }
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/connection.rs"]
+mod tests;

@@ -216,11 +216,19 @@ fn test_damage_and_other_chunks_are_noticed() {
     let part = ChunkRange::new(LEN as u64, range).expect("the chunk has it");
     let head = &bytes[..part.head().end as usize];
     let data = bytes.slice(part.data().start as usize..part.data().end as usize);
-    for (head, data) in
-        [(&head[..70], &data), (&head[..20], &data), (&[][..], &data), (head, &data.slice(1..))]
-    {
+    for (head, data) in [
+        (&head[..70], &data),
+        (&head[..20], &data),
+        (&[][..], &data),
+        (head, &data.slice(1..)),
+        (head, &Bytes::new()),
+    ] {
         assert!(part.check((offset(), Uuid::from_u128(7)), crc, head, data).is_err());
     }
+    // The first of two blocks is right, but the other one is missing
+    let both = ChunkRange::new(LEN as u64, 60_000..70_000).expect("the chunk has it");
+    let first = bytes.slice(both.data().start as usize..both.data().end as usize - BLOCK);
+    assert!(both.check((offset(), Uuid::from_u128(7)), crc, head, &first).is_err());
     let elsewhere = Offset { position: 4096, ..offset() };
     assert!(part.check((elsewhere, Uuid::from_u128(7)), crc, head, &data).is_err());
     assert!(part.check((offset(), Uuid::from_u128(8)), crc, head, &data).is_err());
