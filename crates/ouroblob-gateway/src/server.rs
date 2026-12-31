@@ -53,6 +53,7 @@ use rustix::net::shutdown;
 use crate::Store;
 use crate::StoreError;
 use crate::auth::Keys;
+use crate::body_hash;
 use crate::gateway::Gateway;
 use crate::gateway::Settings;
 use crate::steady_store::Background;
@@ -233,6 +234,7 @@ impl Server {
         // Otherwise the port would be shared with another server that runs already
         std::net::TcpListener::bind(options.address)
             .map_err(|source| Error::Listen { address: options.address, source })?;
+        body_hash::max_workers();
         let threads = options.threads.or_else(|| thread::available_parallelism().ok());
         let connections = Arc::new(AtomicUsize::new(0));
         let (stop_sender, stop) = oneshot::channel();

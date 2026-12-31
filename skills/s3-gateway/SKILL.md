@@ -35,7 +35,7 @@ export CLUSTER_SECRET SECRET_KEY
 ouroblob gateway gateway.toml
 ```
 
-Clients need its address and a key, and nothing else. There can be many gateways, as they keep nothing themselves. `GET /-/healthy` answers `ok` to everybody.
+Clients need its address and a key, and nothing else. There can be many gateways, as they keep nothing themselves. Besides `threads`, a gateway has up to one more thread for each core that makes the MD5 of bodies over 1 MiB, so with few cores these take time from all other requests. About 1.5 MiB of each large body can wait for that, which is not part of `buffer_mib`. `GET /-/healthy` answers `ok` to everybody.
 
 Keys and certificates can [change without a restart](../disks/SKILL.md#changes-without-a-restart): put them in files, as `${file:/path}`. To replace a key, add the new one, let the clients change, and remove the old one. If the secret comes from another place than the rest, `secret_is_for` says which `access_key` it must be for: with another one, the key isn't used. [`[cluster.tls]`](../disks/SKILL.md#tls) encrypts what gateways and nodes send each other.
 
