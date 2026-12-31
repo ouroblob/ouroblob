@@ -12,6 +12,7 @@ Each skill is a folder with a `SKILL.md`: a short guide for one task, readable h
 | [s3-gateway](s3-gateway/SKILL.md) | Configure the gateway, and see what works compared to S3 |
 | [compactor](compactor/SKILL.md) | Free the space of deleted objects, and repair lost data |
 | [archive](archive/SKILL.md) | Move old objects to a bucket of another S3 server |
+| [backup](backup/SKILL.md) | Go back to a snapshot of Oxia after its data was lost |
 | [metrics](metrics/SKILL.md) | See how a cluster is, and what to alert on |
 | [upgrading](upgrading/SKILL.md) | Bring a cluster to a newer version while it works |
 | [daily-check](daily-check/SKILL.md) | See whether all copies are there, and what was repaired |

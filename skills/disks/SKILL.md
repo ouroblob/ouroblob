@@ -125,7 +125,7 @@ If a disk is broken, nothing has to be done: its data is repaired after `repair_
 
 - **One machine at a time.** Each disk is attached to one machine. Network file systems, such as NFS, are not supported: two nodes could write to the same folder.
 - **No copies.** Never use a snapshot or a clone of a disk in the same cluster as the original.
-- **Keep Oxia's data.** Oxia knows which disk is which. If its data is lost, so are the objects. Never use a backup of it that is older than the data.
 - **Containers:** pass the folder with `-v /ouroblob:/ouroblob:rslave`, so that the node sees disks that are mounted later. The program in the image is the user 65532, who must be able to write there: `chown 65532:65532 /ouroblob/disk1` once the disk is mounted.
+- **Keep Oxia's data.** Oxia knows which disk is which. If its data is lost, so are the objects. [Take snapshots of its disk](../backup/SKILL.md), and set `delete_delay` of the compactor first: older ones are of no use with the default.
 
 With `allow_unmounted = true` a folder with a name from `disk1` to `disk99` can stand for a disk, to try things out. It gets a UUID in the file `shelf.uuid`: don't copy that.
