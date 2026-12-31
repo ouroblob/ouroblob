@@ -15,6 +15,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::convert::Infallible;
 use std::fs;
+use std::net::Ipv4Addr;
 use std::net::TcpListener;
 use std::os::unix::process::ExitStatusExt;
 use std::pin::pin;
@@ -184,10 +185,19 @@ async fn until<T>(work: impl Future<Output = T>, meanwhile: impl Future<Output =
     }
 }
 
-/// Returns an address that nobody listens on.
+/// Returns an address that nobody listens on, and that nobody else gets while a process is down:
+/// its port is one that the system never gives out by itself.
 fn free_address() -> String {
-    let listener = TcpListener::bind("127.0.0.2:0").expect("a free port");
-    listener.local_addr().expect("its address").to_string()
+    let range = fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range").expect("reads it");
+    let first = range.split_whitespace().next().and_then(|first| first.parse().ok()).expect("a number");
+    assert!(first > 11_000, "there are too few ports that the system doesn't give out: {range}");
+    loop {
+        // Another test may run at the same time
+        let ip = Ipv4Addr::new(127, fastrand::u8(1..), fastrand::u8(..), fastrand::u8(1..255));
+        if let Ok(listener) = TcpListener::bind((ip, fastrand::u16(10_000..first))) {
+            return listener.local_addr().expect("its address").to_string();
+        }
+    }
 }
 
 fn number(name: &str, default: u64) -> u64 {
