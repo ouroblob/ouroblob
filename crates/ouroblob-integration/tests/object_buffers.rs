@@ -3,17 +3,31 @@
 
 use std::cell::Cell;
 use std::pin::pin;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
+use std::time::Instant;
 
+use bytes::Bytes;
 use compio::time::sleep;
+use compio_sim::fs::Disk;
+use compio_sim::fs::DiskFaults;
 use futures_util::future::Either;
 use futures_util::future::join;
+use futures_util::future::join_all;
 use futures_util::future::select;
 use futures_util::future::try_join_all;
+use ouroblob_catalog::Catalog;
+use ouroblob_catalog::Contents;
+use ouroblob_catalog::MemoryCatalog;
+use ouroblob_catalog::Read;
 use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
+use ouroblob_integration::StorageNode;
 use ouroblob_sdk::BufferBudget;
+use ouroblob_sdk::Error;
 use ouroblob_sdk::ReaderOptions;
 use ouroblob_sdk::WriterOptions;
 
@@ -88,8 +102,118 @@ async fn peak(budget: &BufferBudget) -> u64 {
     read.expect("the nodes work");
     written.expect("the nodes work");
     drop(idle);
+    // The last copies may come later
+    scene.client.until_copied().await;
     assert_eq!(budget.used(), 0, "some is never given back");
     peak.get()
+}
+
+/// Lets the disk of a node take so long for each operation, at most.
+fn slow_down(node: &StorageNode, delay: Duration) {
+    Disk::from_machine(node.machine()).set_faults(DiskFaults::new().slow(1.0, delay));
+}
+
+/// Returns how many copies each chunk of an object has, as the catalog knows them.
+async fn copies(scene: &ObjectScene, name: &str) -> Vec<usize> {
+    let catalog = MemoryCatalog::new(scene.store.connect());
+    let object = catalog.object_get(BUCKET, name, Read::Fresh).await.expect("works").expect("is there");
+    let Contents::Chunks(chunks) = object.contents else { panic!("it has parts") };
+    chunks.iter().map(|chunk| chunk.offsets.len()).collect()
+}
+
+#[compio_sim::test]
+async fn test_slow_disks_make_writers_slower_and_cost_no_copies() {
+    const WRITERS: u64 = 64;
+    let scene = ObjectScene::start(3, 3).await;
+    write(&scene, Content { seed: 1, size: 1000 }).await;
+    scene.nodes.iter().for_each(|node| slow_down(node, Duration::from_millis(500)));
+    let budget = BufferBudget::new(64 * MIB);
+    let client = scene.client.clone().with_buffers(budget.clone());
+    let content = Content { seed: 2, size: 4 * MIB };
+    let peak = Cell::new(0);
+    let refused = Cell::new(0);
+    join_all((0..WRITERS).map(async |number| {
+        let name = format!("b{number}");
+        // As clients do that are told to come back later
+        loop {
+            let written = async {
+                let mut writer = client.object_writer(BUCKET, &name, WriterOptions::default()).await?;
+                for piece in content.pieces(0..content.size) {
+                    writer.write(piece).await?;
+                    peak.set(budget.used().max(peak.get()));
+                }
+                writer.close("etag", None).await
+            };
+            match written.await {
+                Ok(_) => break,
+                Err(Error::Busy) => refused.update(|refused| refused + 1),
+                Err(error) => panic!("{name}: {error}"),
+            }
+        }
+    }))
+    .await;
+    client.until_copied().await;
+    let mut complete = 0;
+    for number in 0..WRITERS {
+        let copies = copies(&scene, &format!("b{number}")).await;
+        complete += u64::from(copies.iter().all(|copies| *copies == 3));
+    }
+    let peak = peak.get() / MIB;
+    println!("{complete} of {WRITERS} have three copies, {peak} MiB at most, {refused:?} refused");
+    assert_eq!(complete, WRITERS);
+    // Each writer always has a small chunk
+    assert!(peak <= 64 + WRITERS, "{peak} MiB");
+}
+
+/// Data that counts as long as somebody has it.
+struct Counted {
+    data: Vec<u8>,
+    held: Arc<AtomicU64>,
+}
+
+impl AsRef<[u8]> for Counted {
+    fn as_ref(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.held.fetch_sub(self.data.len() as u64, Relaxed);
+    }
+}
+
+#[compio_sim::test]
+async fn test_a_node_without_room_stops_nobody_and_keeps_no_data() {
+    let scene = ObjectScene::start(3, 3).await;
+    write(&scene, Content { seed: 1, size: 1000 }).await;
+    slow_down(&scene.nodes[0], Duration::from_secs(60 * 60));
+    let budget = BufferBudget::new(64 * MIB);
+    let client = scene.client.clone().with_buffers(budget.clone());
+    let writer = client.object_writer(BUCKET, "large", WriterOptions::default()).await;
+    let mut writer = writer.expect("the bucket is there");
+    let held = Arc::<AtomicU64>::default();
+    let (start, mut longest, mut peak) = (Instant::now(), Duration::ZERO, 0);
+    for _ in 0..40 {
+        held.fetch_add(8 * MIB, Relaxed);
+        let piece = Counted { data: vec![7; 8 << 20], held: held.clone() };
+        let before = Instant::now();
+        writer.write(Bytes::from_owner(piece)).await.expect("two nodes work");
+        longest = longest.max(before.elapsed());
+        peak = held.load(Relaxed).max(peak);
+        // What counts is what is there, but for what is cut into smaller chunks
+        assert!(held.load(Relaxed) <= budget.used() + 8 * MIB);
+    }
+    writer.close("etag", None).await.expect("two nodes work");
+    let copies = copies(&scene, "large").await;
+    let complete = copies.iter().filter(|copies| **copies == 3).count();
+    let (took, peak, chunks) = (start.elapsed(), peak / MIB, copies.len());
+    println!("{took:?} for 320 MiB, {longest:?} at most for 8, {peak} MiB at most, {complete} of {chunks}");
+    assert!(longest < Duration::from_secs(12), "{longest:?}");
+    assert!(took < Duration::from_secs(40), "{took:?}");
+    assert!(peak <= 64 + 8, "{peak} MiB");
+    assert!(copies.iter().all(|copies| *copies >= 2));
+    assert!(complete < chunks / 2, "{complete} of {chunks}");
 }
 
 #[compio_sim::test]

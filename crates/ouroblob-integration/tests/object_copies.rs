@@ -42,6 +42,10 @@ type MemoryClient = Client<MemoryCatalog, ouroblob_meta::MemoryMeta>;
 
 /// Writes an object, which a node that hangs must not slow down, and reads it at once.
 async fn write(client: &MemoryClient, name: &str, size: u64) {
+    write_within(client, name, size, SOON + Duration::from_millis(size / MIB * 20)).await;
+}
+
+async fn write_within(client: &MemoryClient, name: &str, size: u64, limit: Duration) {
     let content = Content { seed: size, size };
     let start = Instant::now();
     let writer = client.object_writer(BUCKET, name, WriterOptions::default()).await;
@@ -50,7 +54,6 @@ async fn write(client: &MemoryClient, name: &str, size: u64) {
         writer.write(piece).await.expect("two nodes work");
     }
     writer.close("etag", None).await.expect("two nodes work");
-    let limit = SOON + Duration::from_millis(size / MIB * 20);
     assert!(start.elapsed() < limit, "{name} took {:?}", start.elapsed());
     let reader = client.object_reader(BUCKET, name, ReaderOptions::default()).await.expect("it is there");
     content.check(reader, 0..size).await.expect("a copy can be read");
@@ -114,8 +117,9 @@ async fn test_the_compactor_makes_the_copies_that_never_come() {
     let scene = start(3).await;
     let budget = BufferBudget::new(16 * MIB);
     let client = scene.client.clone().with_buffers(budget.clone());
-    // What the node that hangs still should get doesn't pile up
-    write(&client, "large", 50 * MIB).await;
+    // What the node that hangs still should get doesn't pile up. While it uses up the memory,
+    // the client waits, until the node has done nothing for 10 seconds
+    write_within(&client, "large", 50 * MIB, Duration::from_secs(13)).await;
     assert!(budget.used() < 32 * MIB, "{}", budget.used());
     for number in 0..20 {
         write(&client, &format!("a{number}"), 1000).await;
