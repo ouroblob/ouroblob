@@ -35,6 +35,7 @@ fn test_a_config_with_everything() {
         zone = "a"
         dir = "/data"
         allow_unmounted = true
+        reserve = "7%"
 
         [oxia]
         address = "oxia:6648"
@@ -51,7 +52,7 @@ fn test_a_config_with_everything() {
         replica_address: String::new(),
         dir: "/data".into(),
         allow_unmounted: true,
-        reserve: Reserve::default(),
+        reserve: Reserve::Percent(7),
     };
     assert_eq!(config.node(), node);
 }
@@ -63,6 +64,21 @@ fn test_what_may_be_left_out() {
     assert_eq!(config.node().zone, "");
     assert_eq!(config.node().dir, Path::new("/ouroblob"));
     assert!(!config.node().allow_unmounted);
+}
+
+#[test]
+fn test_how_much_of_a_disk_is_left_free() {
+    let read = |reserve: &str| read(&SMALLEST.replace("id = 1", &format!("id = 1\nreserve = \"{reserve}\"")));
+    for (text, expected) in
+        [("0%", Reserve::Percent(0)), ("50%", Reserve::Percent(50)), ("200GiB", Reserve::Bytes(200 << 30))]
+    {
+        assert_eq!(read(text).expect(text).node().reserve, expected);
+    }
+    assert_eq!(self::read(SMALLEST).expect("reads it").node().reserve, Reserve::Default);
+    for text in ["", "5", "51%", "+5%", "5.5%", "-1GiB", "5GB", "99999999999999999999GiB", "99999999999GiB"] {
+        let error = read(text).expect_err(text);
+        assert!(error.contains(&format!("wrong size `{text}`")), "{error}");
+    }
 }
 
 #[test]

@@ -118,6 +118,9 @@ step = {{ quote . }}
 index = ${POD_INDEX}
 zone = "${ZONE:-{{ .Values.node.zone }}}"
 allow_unmounted = {{ .Values.node.allowUnmounted }}
+{{- with .Values.node.reserve }}
+reserve = {{ . | quote }}
+{{- end }}
 
 {{- $host := printf "${POD_NAME}.%s.%s.svc" (include "ouroblob.name" (dict "root" . "part" "node")) .Release.Namespace }}
 
