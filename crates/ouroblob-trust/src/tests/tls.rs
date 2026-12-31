@@ -143,3 +143,51 @@ async fn test_certificates_that_have_expired_are_of_no_use() {
         assert_eq!(call(&caller, endpoint).await.is_ok(), is_right);
     }
 }
+
+#[compio::test]
+async fn test_a_cluster_gets_tls_step_by_step() {
+    let (ours, other) = (ca(), ca());
+    let secrets = || Secrets { secret: Some(repeat_n('a', 32).collect()), ..Secrets::default() };
+    let step = |ca: &Ca, step| {
+        let certificates = certificates(ca, ca, "127.0.0.1");
+        Trust::new(secrets()).with_tls_step(certificates, step).expect("they are right")
+    };
+    let steps = || {
+        [
+            ("none", Trust::new(secrets())),
+            ("accept both", step(&ours, TlsStep::AcceptBoth)),
+            ("use", step(&ours, TlsStep::Use)),
+            ("only", step(&ours, TlsStep::Only)),
+        ]
+    };
+    for (at, (name, node_has)) in steps().into_iter().enumerate() {
+        let (_node, address) = node(node_has).await;
+        let call = async |caller: &Trust| {
+            let endpoint = caller.endpoint(&address.to_string()).expect("an address");
+            call(caller, endpoint).await
+        };
+        for (caller_at, (caller_name, caller)) in steps().iter().enumerate() {
+            // Those of the same step and the next one get along, also in the other direction
+            let uses_tls = caller_at >= 2;
+            let fits = if uses_tls { at >= 1 } else { at <= 2 };
+            let called = call(caller).await;
+            assert_eq!(called.is_ok(), fits, "{caller_name} calls {name}: {called:?}");
+            assert!(fits || at.abs_diff(caller_at) > 1);
+        }
+        call(&step(&other, TlsStep::Use)).await.expect_err("it has a certificate of another CA");
+    }
+}
+
+#[compio::test]
+async fn test_new_certificates_count_at_once_on_the_way_to_tls() {
+    let (old, new) = (ca(), ca());
+    let of = |ca: &Ca| certificates(ca, ca, "127.0.0.1");
+    let ours = Trust::new(Secrets::default()).with_tls_step(of(&old), TlsStep::Use).expect("they are right");
+    let (_node, address) = node(ours.clone()).await;
+    let caller = Trust::new(Secrets::default()).with_tls(of(&new)).expect("they are right");
+    let endpoint = || caller.endpoint(&address.to_string()).expect("an address");
+    call(&caller, endpoint()).await.expect_err("they are strangers");
+    ours.set_certificates(of(&new)).expect("they are right");
+    let error = call(&caller, endpoint()).await.expect_err("it has no secret").code();
+    assert_eq!(error, Code::Unauthenticated, "it is let in, but neither has a secret");
+}
