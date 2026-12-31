@@ -4,6 +4,7 @@ use compio::runtime::Runtime;
 use ouroblob_meta::OxiaTls;
 use ouroblob_meta::OxiaToken;
 use ouroblob_trust::Secrets;
+use ouroblob_trust::TlsStep;
 use rcgen::CertifiedKey;
 use rcgen::KeyPair;
 use rcgen::generate_simple_self_signed;
@@ -292,7 +293,15 @@ fn test_tls_begins_only_with_a_restart() {
     for (config, trust) in [(&tls, &trust), (&new, &encrypted)] {
         let error =
             config.apply(trust, &config.oxia()).expect_err("they would talk past each other").to_string();
-        assert_eq!(error, "TLS begins or ends only with a restart");
+        assert!(error.contains("only with a restart"), "{error}");
+    }
+    for (step, meant) in [("accept-both", TlsStep::AcceptBoth), ("use", TlsStep::Use)] {
+        let next = read(&format!(
+            "{SMALLEST}[cluster.tls]\nca = '''{cert}'''\ncertificate = '''{cert}'''\nkey = '''{key}'''\nstep = \"{step}\""
+        ));
+        let next = next.expect("reads it");
+        assert_eq!(next.trust().expect("it is right").tls_step(), Some(meant));
+        _ = next.apply(&encrypted, &next.oxia()).expect_err("it is another step");
     }
 }
 
