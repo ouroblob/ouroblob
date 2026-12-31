@@ -34,6 +34,8 @@ async fn grouped() -> ObjectScene {
         delete_delay: 20 * SECOND,
         look_again: 30 * SECOND,
         group_volume: 4 << 20,
+        // The nodes are in two zones
+        zone_safe_groups: false,
         ..CompactorOptions::default()
     };
     let meta = scene.store.connect();
@@ -115,6 +117,8 @@ async fn slow() {
         max_rate: 1 << 20,
         repair_rate: 1 << 20,
         group_volume: 16 << 20,
+        // The nodes are in two zones
+        zone_safe_groups: false,
         ..CompactorOptions::default()
     };
     let meta = scene.store.connect();

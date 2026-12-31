@@ -37,6 +37,7 @@ use crate::VolumeKey;
 use crate::VolumeList;
 use crate::compactor::Risks;
 use crate::free::PAUSE_EVERY;
+use crate::spread::Layout;
 use crate::spread::MAX_MISPLACED;
 use crate::spread::Misplaced;
 use crate::survey::Known;
@@ -290,12 +291,13 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             tracing::warn!(chunks, "there are too few nodes with room for all copies of some chunks");
         }
         if aim == Aim::All {
+            let scheme = self.scheme().await.ok().flatten();
             let stats = CompactorStats {
                 checked_ms: now_ms(),
                 chunks_short: short.get(),
                 chunks_failed: failed.get(),
                 records_unread: unread.get(),
-                keeps_copies: false,
+                keeps_copies: scheme.is_some_and(|scheme| self.layout(scheme) == Layout::Copies),
             };
             self.found.set(Some(stats));
             // The same for the groups, whose volumes were just listed

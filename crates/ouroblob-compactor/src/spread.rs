@@ -29,6 +29,17 @@ pub(crate) const MAX_MISPLACED: usize = 50_000;
 /// How many are moved at the same time.
 const MOVES: usize = 8;
 
+/// Which groups the zones allow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Layout {
+    /// Any, spread as evenly as possible. Copies wouldn't outlive the loss of a zone either.
+    Any,
+    /// Those that outlive the loss of a zone, for which there are enough zones and nodes.
+    Safe,
+    /// None, as no group would outlive what copies do.
+    Copies,
+}
+
 /// A chunk with too many copies in one zone.
 #[derive(Clone, Debug)]
 pub(crate) struct Misplaced {
@@ -39,10 +50,10 @@ pub(crate) struct Misplaced {
 }
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
-    /// Whether there are enough zones and nodes for groups that outlive the loss of a zone.
-    /// Those count that are away, too, unless they have been for so long that nobody can
-    /// expect them back.
-    pub(crate) fn can_outlive_zone(&self, scheme: Scheme) -> bool {
+    /// Returns which new groups there can be, so that old data is as safe in them as it was.
+    /// Zones and nodes that are away count, too, unless they have been for so long that nobody
+    /// can expect them back.
+    pub(crate) fn layout(&self, scheme: Scheme) -> Layout {
         let view = self.view();
         let mut zones = BTreeMap::<&str, usize>::new();
         for node in view.nodes.iter().filter(|node| !node.record.replica_address.is_empty()) {
@@ -60,7 +71,14 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
         }
         let most = scheme.volumes() - scheme.data();
-        zones.values().map(|nodes| *nodes.min(&most)).sum::<usize>() >= scheme.volumes()
+        let places: usize = zones.values().map(|nodes| *nodes.min(&most)).sum();
+        // With too few nodes, there are no groups anyway
+        let has_nodes = zones.values().sum::<usize>() >= scheme.volumes();
+        match zones.len() {
+            _ if places >= scheme.volumes() => Layout::Safe,
+            2.. if has_nodes && self.options.zone_safe_groups => Layout::Copies,
+            _ => Layout::Any,
+        }
     }
 
     /// Moves copies out of the zones that have too many of the same chunk. It stops after a

@@ -110,7 +110,8 @@ async fn test_no_zone_has_more_volumes_of_a_group_than_can_be_lost() {
 #[compio_sim::test]
 async fn test_two_zones_share_a_group_evenly() {
     let scene = old_objects(&["a", "a", "a", "a", "a", "b", "b", "b"], 60).await;
-    let (_, compactor) = scene.compactor(options(), 0.0);
+    let options = CompactorOptions { zone_safe_groups: false, ..options() };
+    let (_, compactor) = scene.compactor(options, 0.0);
     rounds(&compactor, 150).await;
     check_groups(&scene, 3).await;
 }

@@ -102,6 +102,8 @@ pub struct Compactor<C, M, N> {
     pub(crate) misplaced: RefCell<Vec<Misplaced>>,
     /// Where old data goes, if it goes anywhere.
     pub(crate) archive: Option<ArchiveWork>,
+    /// Whether it was told that no new groups are made, as copies are safer.
+    pub(crate) keeps_copies: Cell<bool>,
     /// What was done in this round, and since it has started.
     numbers: Cell<Numbers>,
     totals: Cell<Numbers>,
@@ -154,6 +156,7 @@ impl<C, M, N> Compactor<C, M, N> {
             stepping: Mutex::default(),
             misplaced: RefCell::default(),
             archive: None,
+            keeps_copies: Cell::default(),
             numbers: Cell::default(),
             totals: Cell::default(),
             found: Cell::default(),
@@ -398,6 +401,9 @@ pub struct CompactorOptions {
     pub delete_delay: Duration,
     /// Volumes of which less is used than this part, from 0 to 1, are emptied.
     pub max_used: f64,
+    /// Whether old data stays as copies where these outlive the loss of a zone, and no group
+    /// would. Otherwise groups are spread over the zones as evenly as possible.
+    pub zone_safe_groups: bool,
     /// About how large the volumes of a group are.
     pub group_volume: u64,
     /// About how many bytes it reads from each node in a second, and writes to it.
@@ -431,6 +437,7 @@ impl Default for CompactorOptions {
             max_write_time: MAX_WRITE_TIME,
             delete_delay: HOUR,
             max_used: 0.5,
+            zone_safe_groups: true,
             group_volume: 256 << 20,
             max_rate: 100 << 20,
             repair_rate: 400 << 20,

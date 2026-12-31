@@ -37,6 +37,7 @@ use crate::group_make::Restored;
 use crate::group_make::Source;
 use crate::group_make::Taken;
 use crate::restore::Way;
+use crate::spread::Layout;
 use crate::survey::Known;
 use crate::survey::Usage;
 use crate::view::Others;
@@ -66,7 +67,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Their chunks should go into new groups.
     pub(crate) async fn groups_look(&self, scheme: Option<Scheme>) -> VecDeque<Source> {
         let groups = self.survey.borrow().all_groups();
-        let can_outlive_zone = scheme.is_some_and(|scheme| self.can_outlive_zone(scheme));
+        let is_safe = scheme.is_some_and(|scheme| self.layout(scheme) == Layout::Safe);
         let looks = groups.iter().map(|group| async move {
             self.step().await;
             if !self.survey.borrow().groups.contains_key(&group.id)
@@ -80,7 +81,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
 
             let is_here = self.group_states(group).iter().all(|state| matches!(state, State::Here(_)));
             let shelves = group.volumes().map(|volume| volume.shelf);
-            if can_outlive_zone && is_here && !self.view().zones.is_safe(shelves, group.data.len()) {
+            if is_safe && is_here && !self.view().zones.is_safe(shelves, group.data.len()) {
                 let mut sources = self.group_sources(group, true);
                 sources.iter_mut().for_each(|source| source.must_move = true);
                 return sources;

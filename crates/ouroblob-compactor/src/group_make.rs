@@ -46,6 +46,7 @@ use crate::free::UsedChunk;
 use crate::repair::check_data;
 use crate::restore::PIECE;
 use crate::restore::Way;
+use crate::spread::Layout;
 use crate::survey::Known;
 use crate::survey::Usage;
 use crate::view::Others;
@@ -84,14 +85,34 @@ impl Default for Moves {
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Makes groups of the sources and of the old volumes that are in none, as long as
-    /// there is enough for a full one.
+    /// there is enough for a full one. If the zones allow no new groups, it takes only what is in
+    /// a group that is no better.
     pub(crate) async fn groups_make(
         &self,
         scheme: Scheme,
         mut sources: VecDeque<Source>,
     ) -> Result<(), Error> {
+        let layout = self.layout(scheme);
+        let keeps_copies = layout == Layout::Copies;
+        if keeps_copies {
+            let view = self.view();
+            sources.retain(|source| {
+                let group = self.survey.borrow().group_of(source.volume);
+                group.is_some_and(|group| {
+                    !view.zones.is_safe(group.volumes().map(|volume| volume.shelf), group.data.len())
+                })
+            });
+        }
+        if keeps_copies && !self.keeps_copies.get() {
+            tracing::warn!(
+                "old data stays as copies, which take more space than groups: there are too few zones, or nodes in them, for groups that outlive the loss of a zone, as copies do"
+            );
+        }
+        self.keeps_copies.set(keeps_copies);
+
         // The old volumes in no group that have something that is used
-        for volume in self.old_volumes().into_iter().filter(|volume| volume.kind == VolumeKind::Data) {
+        let old = if keeps_copies { Vec::new() } else { self.old_volumes() };
+        for volume in old.into_iter().filter(|volume| volume.kind == VolumeKind::Data) {
             let usage = match self.known.get(volume.key) {
                 Some(Known::Used { usage, .. }) => usage,
                 // Some of it may be readable
@@ -105,7 +126,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             sources.push_back(Source { volume: volume.key, bytes, largest, restored, must_move });
         }
 
-        let must_outlive = self.can_outlive_zone(scheme);
+        let must_outlive = layout == Layout::Safe;
         // Several at the same time, each from sources of its own
         let full = self.options.group_volume * scheme.data() as u64;
         let (left, taken) = (RefCell::new(sources), RefCell::default());
