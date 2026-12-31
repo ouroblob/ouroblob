@@ -25,6 +25,7 @@ use crate::KeyOrder;
 use crate::MetaCache;
 use crate::OxiaOptions;
 use crate::RecordVersion;
+use crate::Records;
 use crate::StoredRecord;
 use crate::encoding::invalid;
 use crate::keys::Deleted;
@@ -59,6 +60,8 @@ const PROBE: &str = "__ouroblob/order";
 /// How long to wait for a new session once the old one has ended, and how often to look.
 const SESSION_WAIT: Duration = Duration::from_secs(30);
 const SESSION_LOOK: Duration = Duration::from_millis(500);
+/// How often to ask again for a namespace that isn't there.
+const GONE_LOOK: Duration = Duration::from_secs(5);
 
 /// The keys of users, in a namespace of Oxia.
 #[derive(Clone, Debug)]
@@ -143,6 +146,32 @@ impl OxiaKeys {
         let listener = spawn(listen(keys.client.clone(), keys.cache.clone()));
         keys.listener.replace(Some(listener));
         Ok(keys)
+    }
+
+    /// Like [`connect`](Self::connect), but returns nothing if Oxia says for all of this time that it
+    /// doesn't have the namespace, while it reads from another one. An Oxia that has just started
+    /// doesn't have any for a moment.
+    ///
+    /// # Errors
+    ///
+    /// When Oxia can't be reached at some time.
+    pub async fn connect_or_gone(
+        ours: &impl Records,
+        options: OxiaOptions,
+        time: Duration,
+    ) -> Result<Option<Self>, Error> {
+        let started = Instant::now();
+        loop {
+            match Self::connect(options.clone(), None).await {
+                Err(Error::NoNamespace { .. }) => {}
+                result => return result.map(Some),
+            }
+            ours.record_get(&crate::CLUSTER_FORMAT.key()).await?;
+            if started.elapsed() >= time {
+                return Ok(None);
+            }
+            sleep(GONE_LOOK).await;
+        }
     }
 
     async fn connect_to(

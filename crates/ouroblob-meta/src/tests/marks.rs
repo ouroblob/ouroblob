@@ -9,6 +9,11 @@ fn new() -> (MemoryMeta, MemoryKeys) {
     (MemoryStore::new().connect(), MemoryNamespace::new(KeyOrder::Hierarchical).connect("a"))
 }
 
+/// Doesn't wait for anything.
+fn at_once(may_delete_keys: bool) -> GiveUp {
+    GiveUp { may_delete_keys, look_again_after: Duration::ZERO, pause: Duration::ZERO }
+}
+
 async fn mark_delete(keys: &MemoryKeys, number: usize) {
     let partition = Some(partitions()[number].as_str());
     keys.delete(&format!("{HIDDEN}mark-{number:04}"), Expected::Any, partition).await.expect("works");
@@ -128,8 +133,9 @@ async fn test_a_namespace_that_the_cluster_has_forgotten_gets_its_old_id() {
 async fn test_a_namespace_is_given_up_only_if_nobody_needs_it() {
     let (ours, namespace) = (MemoryStore::new().connect(), MemoryNamespace::new(KeyOrder::Hierarchical));
     let (user, person) = (namespace.connect("a"), namespace.connect("b"));
-    let give_up = async |may_delete_keys| namespace_give_up(&ours, Some(&person), "a", may_delete_keys).await;
-    let refused = |result: Result<Uuid, Error>| match result {
+    let give_up =
+        async |may_delete_keys| namespace_give_up(&ours, Some(&person), "a", at_once(may_delete_keys)).await;
+    let refused = |result: Result<GivenUp, Error>| match result {
         Err(Error::NamespaceTaken { reason, .. }) => reason.to_owned(),
         result => panic!("{result:?}"),
     };
@@ -144,7 +150,7 @@ async fn test_a_namespace_is_given_up_only_if_nobody_needs_it() {
     assert!(refused(give_up(false).await).contains("still has keys"));
     assert!(!namespace_given_up(&ours, id).await.expect("works"));
 
-    assert_eq!(give_up(true).await.expect("nobody needs it"), id);
+    assert_eq!(give_up(true).await.expect("nobody needs it"), GivenUp::Gone(id));
     assert!(namespace_given_up(&ours, id).await.expect("works"));
     assert_eq!(namespaces(&ours).await.expect("works"), []);
     assert!(refused(give_up(true).await).contains("doesn't know it"));
@@ -156,12 +162,12 @@ async fn test_a_namespace_is_given_up_only_if_nobody_needs_it() {
     assert_eq!(user.get("b/c", crate::Nearest::Equal, &place).await.expect("works"), None);
     // One that Oxia doesn't have any more
     let id = namespace_open(&ours, &user, "a").await.expect("opens it");
-    let result = namespace_give_up(&ours, None::<&MemoryKeys>, "a", false).await;
+    let result = namespace_give_up(&ours, None::<&MemoryKeys>, "a", at_once(false)).await;
     assert!(refused(result).contains("nobody can tell"));
-    let given_up = namespace_give_up(&ours, None::<&MemoryKeys>, "a", true).await;
-    assert_eq!(given_up.expect("nobody can use it"), id);
+    let given_up = namespace_give_up(&ours, None::<&MemoryKeys>, "a", at_once(true)).await;
+    assert_eq!(given_up.expect("nobody can use it"), GivenUp::Gone(id));
     let result = namespace_adopt(&ours, &user, "a").await;
-    assert!(refused(result).contains("it was given up"));
+    assert!(refused(result.map(GivenUp::Gone)).contains("it was given up"));
 }
 
 #[cfg_attr(compio_sim, compio_sim::test)]
@@ -175,12 +181,15 @@ async fn test_giving_up_goes_on_wherever_it_stopped() {
     // After the first write, which says that somebody is giving it up
     for writes in 1..4 {
         store.fail_write(writes, crate::WriteFault::Away);
-        assert!(namespace_give_up(&ours, Some(&theirs), "a", true).await.is_err(), "{writes}");
+        assert!(namespace_give_up(&ours, Some(&theirs), "a", at_once(true)).await.is_err(), "{writes}");
         store.set_away(false);
         let opened = namespace_open(&ours, &theirs, "a").await;
         assert!(opened.is_err(), "{writes}: {opened:?}");
     }
-    assert_eq!(namespace_give_up(&ours, Some(&theirs), "a", true).await.expect("goes on"), id);
+    assert_eq!(
+        namespace_give_up(&ours, Some(&theirs), "a", at_once(true)).await.expect("goes on"),
+        GivenUp::Gone(id)
+    );
     assert_ne!(namespace_open(&ours, &theirs, "a").await.expect("opens it"), id);
 }
 
@@ -195,19 +204,19 @@ async fn test_a_namespace_that_has_lost_keys_to_it_never_opens_again() {
         user.put(KeyPut { key: "b".to_owned(), ..KeyPut::default() }).await.expect("works");
         user.close().await.expect("closes it");
         namespace.fail_write(writes, crate::KeyFault::Dropped(Duration::ZERO));
-        assert!(namespace_give_up(&ours, Some(&person), "a", true).await.is_err(), "{writes}");
+        assert!(namespace_give_up(&ours, Some(&person), "a", at_once(true)).await.is_err(), "{writes}");
         assert!(!namespace.clear_fault(), "{writes}");
         assert!(!namespace_given_up(&ours, id).await.expect("works"));
         let opened = namespace_open(&ours, &person, "a").await;
         assert!(matches!(opened, Err(Error::NamespaceTaken { .. })), "{writes}: {opened:?}");
         // Somebody has allowed it already
-        let given_up = namespace_give_up(&ours, Some(&person), "a", false).await;
-        assert_eq!(given_up.expect("goes on"), id);
+        let given_up = namespace_give_up(&ours, Some(&person), "a", at_once(false)).await;
+        assert_eq!(given_up.expect("goes on"), GivenUp::Gone(id));
         assert!(marks_find(&person).await.expect("works").is_empty());
     }
 }
 
-/// Whoever refuses opens it again, so nobody else may delete anything then.
+/// If it isn't gone, then it is whole, though it may have to be taken back.
 #[cfg_attr(compio_sim, compio_sim::test)]
 #[cfg_attr(not(compio_sim), compio::test)]
 async fn test_two_who_give_up_a_namespace_agree() {
@@ -217,12 +226,14 @@ async fn test_two_who_give_up_a_namespace_agree() {
         let id = namespace_open(&ours, &user, "a").await.expect("opens it");
         user.put(KeyPut { key: "b".to_owned(), ..KeyPut::default() }).await.expect("works");
         user.close().await.expect("closes it");
-        let give_up =
-            async |may_delete_keys| namespace_give_up(&ours, Some(&person), "a", may_delete_keys).await;
+        let give_up = async |may_delete_keys| {
+            namespace_give_up(&ours, Some(&person), "a", at_once(may_delete_keys)).await
+        };
         let results = futures_util::future::join(give_up(true), give_up(false)).await;
         if namespace_given_up(&ours, id).await.expect("works") {
             assert_eq!(namespaces(&ours).await.expect("works"), [], "{results:?}");
         } else {
+            _ = namespace_take_back(&ours, "a").await;
             assert_eq!(namespace_open(&ours, &person, "a").await.expect("opens it"), id);
             let key = person.get("b", crate::Nearest::Equal, &KeyPlace::default()).await.expect("works");
             assert!(key.is_some(), "{results:?}");
@@ -241,10 +252,99 @@ async fn test_a_new_id_that_nothing_uses_is_not_given_up_instead_of_the_old_one(
     assert!(ours.record_delete("namespace:a", stored.version).await.expect("works"));
     // This leaves a new id
     assert!(namespace_open(&ours, &person, "a").await.is_err());
-    match namespace_give_up(&ours, Some(&person), "a", true).await {
+    match namespace_give_up(&ours, Some(&person), "a", at_once(true)).await {
         Err(Error::NamespaceTaken { reason, .. }) => assert!(reason.contains("accept-loss"), "{reason}"),
         result => panic!("{result:?}"),
     }
     assert_eq!(namespace_adopt(&ours, &person, "a").await.expect("adopts it"), id);
-    assert_eq!(namespace_give_up(&ours, Some(&person), "a", true).await.expect("nobody uses it"), id);
+    assert_eq!(
+        namespace_give_up(&ours, Some(&person), "a", at_once(true)).await.expect("nobody uses it"),
+        GivenUp::Gone(id)
+    );
+}
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_all_of_a_namespace_stays_for_a_day_after_it_was_given_up() {
+    let (ours, namespace) = (MemoryStore::new().connect(), MemoryNamespace::new(KeyOrder::Hierarchical));
+    let (user, person) = (namespace.connect("a"), namespace.connect("b"));
+    let id = namespace_open(&ours, &user, "a").await.expect("opens it");
+    user.put(KeyPut { key: "b".to_owned(), ..KeyPut::default() }).await.expect("works");
+    user.close().await.expect("closes it");
+    assert_eq!(namespaces_closed(&ours).await.expect("works"), []);
+    let result = namespace_take_back(&ours, "a").await;
+    assert!(matches!(result, Err(Error::NamespaceTaken { .. })), "{result:?}");
+
+    let how = GiveUp { look_again_after: Duration::ZERO, ..GiveUp::new(true) };
+    for _ in 0..2 {
+        let result = namespace_give_up(&ours, Some(&person), "a", how).await.expect("nobody uses it");
+        assert!(matches!(result, GivenUp::Closed(left) if left > how.pause / 2), "{result:?}");
+        assert!(namespace_open(&ours, &person, "a").await.is_err());
+        let closed = &namespaces_closed(&ours).await.expect("works")[0];
+        assert!(closed.closed_ms.is_some() && !closed.is_deleting, "{closed:?}");
+    }
+    // It has keys, but that doesn't open it again after it was closed
+    let result = namespace_give_up(&ours, Some(&person), "a", at_once(false)).await;
+    assert!(matches!(result, Err(Error::NamespaceTaken { .. })), "{result:?}");
+    assert!(namespace_open(&ours, &person, "a").await.is_err());
+    // Its data is still needed
+    assert_eq!(namespaces(&ours).await.expect("works"), [NamespaceEntry { id, name: "a".to_owned() }]);
+    assert!(!namespace_given_up(&ours, id).await.expect("works"));
+
+    namespace_take_back(&ours, "a").await.expect("nothing is deleted");
+    assert_eq!(namespace_open(&ours, &person, "a").await.expect("opens it"), id);
+    let found = person.get("b", crate::Nearest::Equal, &KeyPlace::default()).await.expect("works");
+    assert!(found.is_some());
+}
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_a_namespace_that_has_lost_a_mark_does_not_count_as_empty() {
+    let (ours, namespace) = (MemoryStore::new().connect(), MemoryNamespace::new(KeyOrder::Hierarchical));
+    let (user, person) = (namespace.connect("a"), namespace.connect("b"));
+    let id = namespace_open(&ours, &user, "a").await.expect("opens it");
+    user.close().await.expect("closes it");
+    mark_delete(&person, 7).await;
+    match namespace_give_up(&ours, Some(&person), "a", at_once(false)).await {
+        Err(Error::NamespaceTaken { reason, .. }) => assert!(reason.contains("has lost some"), "{reason}"),
+        result => panic!("{result:?}"),
+    }
+    let given_up = namespace_give_up(&ours, Some(&person), "a", at_once(true)).await;
+    assert_eq!(given_up.expect("somebody has said so"), GivenUp::Gone(id));
+}
+
+/// A client whose session has ended shows itself again, and stops once the namespace is given up.
+#[cfg(compio_sim)]
+#[compio_sim::test]
+async fn test_a_client_is_seen_until_its_namespace_is_given_up() {
+    let (store, namespace) = (MemoryStore::new(), MemoryNamespace::new(KeyOrder::Hierarchical));
+    let (ours, user, person) = (store.connect(), namespace.connect("a"), namespace.connect("b"));
+    let id = namespace_open(&ours, &user, "a").await.expect("opens it");
+    let (meta, keys) = (store.connect(), user.clone());
+    let task = compio::runtime::spawn(async move { namespace_stay(&meta, &keys, "a", id).await });
+    let how = GiveUp { pause: Duration::ZERO, ..GiveUp::new(true) };
+    for _ in 0..5 {
+        sleep(LOOK * 2).await;
+        // As if its session had ended
+        let clients = person.list(CLIENTS, CLIENTS_END, &KeyPlace::default()).await.expect("works");
+        let clients = clients.try_collect::<Vec<_>>().await.expect("works");
+        assert!(!clients.is_empty());
+        for client in clients {
+            person.delete(&client, Expected::Any, None).await.expect("works");
+        }
+        let result = namespace_give_up(&ours, Some(&person), "a", how).await;
+        assert!(matches!(result, Err(Error::NamespaceTaken { .. })), "{result:?}");
+        user.put(KeyPut { key: "b".to_owned(), ..KeyPut::default() }).await.expect("it goes on");
+    }
+    // One that nobody can see now, and that comes back later
+    let clients = person.list(CLIENTS, CLIENTS_END, &KeyPlace::default()).await.expect("works");
+    for client in clients.try_collect::<Vec<_>>().await.expect("works") {
+        person.delete(&client, Expected::Any, None).await.expect("works");
+    }
+    namespace_give_up(&ours, Some(&person), "a", GiveUp { look_again_after: Duration::ZERO, ..how })
+        .await
+        .expect("nobody sees it");
+    assert!(task.await.expect("it ends by itself"));
+    let put = user.put(KeyPut { key: "b".to_owned(), ..KeyPut::default() }).await;
+    assert!(matches!(put, Err(Error::Closed)), "{put:?}");
 }
