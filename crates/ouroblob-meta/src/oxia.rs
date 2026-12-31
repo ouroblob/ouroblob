@@ -49,6 +49,7 @@ use crate::clock::now_ms;
 use crate::config;
 use crate::encoding;
 use crate::format::FORMAT;
+use crate::format::OLDEST_FORMAT;
 use crate::key;
 use crate::keys::HIDDEN;
 use crate::keys::HIDDEN_END;
@@ -230,6 +231,9 @@ impl OxiaMeta {
         }
         if let Some(found) = format.filter(|format| *format > FORMAT) {
             return Err(Error::TooOld { found, known: FORMAT });
+        }
+        if let Some(found) = format.filter(|format| *format < OLDEST_FORMAT) {
+            return Err(Error::Skipped { found });
         }
         if format.is_none() {
             if !may_create {
