@@ -14,15 +14,17 @@ pub async fn connect() -> OxiaMeta {
     OxiaMeta::connect(options).await.expect("connects")
 }
 
-/// Changes the records of these kinds, `object` or `upload`, that have this text in them: they
-/// were written three days ago then. Returns how many there were that weren't old yet.
+/// Changes the records of these kinds, `object` or `upload`, that have this text in them or in
+/// their name: they were written three days ago then. Returns how many there were that weren't
+/// old yet.
 pub async fn make_old(meta: &OxiaMeta, kinds: &[&str], text: &str) -> usize {
     let mut count = 0;
     for kind in kinds {
         let (start, end) = (format!("{kind}:"), format!("{kind};"));
         for record in meta.record_scan(&start, &end, 100_000).await.expect("Oxia works") {
             let mut value = record.value.to_vec();
-            if !value.windows(text.len()).any(|found| found == text.as_bytes()) {
+            let is_meant = value.windows(text.len()).any(|found| found == text.as_bytes());
+            if !is_meant && !record.key.contains(text) {
                 continue;
             }
             // The time in the format of Protocol Buffers: the second field after an id of 16

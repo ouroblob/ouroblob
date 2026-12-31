@@ -78,7 +78,7 @@ impl Response {
     }
 
     /// Returns the texts of all elements with this name.
-    pub(crate) fn texts(&self, element: &str) -> Vec<String> {
+    pub fn texts(&self, element: &str) -> Vec<String> {
         let body = String::from_utf8_lossy(&self.body);
         let start = format!("<{element}>");
         let parts = body.split(&start).skip(1);
