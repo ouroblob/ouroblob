@@ -72,6 +72,9 @@ pub(crate) enum Error {
         "all data of the values in the namespace {0} will be deleted: say that you want that with --delete-data"
     )]
     DeletesData(String),
+    /// It wasn't given up now, but an earlier run has closed it.
+    #[error("{0}. The namespace stays closed: run this with --take-back to open it")]
+    StaysClosed(#[source] ouroblob_meta::Error),
     /// Something can't be done with a shelf.
     #[error("{0}")]
     Shelf(String),

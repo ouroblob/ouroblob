@@ -239,7 +239,7 @@ async fn log(ouroblob: &Ouroblob) -> Result<()> {
    ```
 
 3. A day later, run the command of step 2 again. **After that there is no way back:** the keys go at once, and the data after some days, like all that is deleted. Nothing is deleted if you never run it.
-4. Take the namespace out of the config of Oxia, or use its name for a new one.
+4. Take the namespace out of the config of Oxia, or use its name for a new one. **Use the name again only once no run of this command is left, and every program of the old namespace has ended,** also those on machines that are away: one that comes back can replace keys of the new namespace for some seconds, and the data of these is deleted later.
 
 What it refuses, and what to do then:
 

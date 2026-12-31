@@ -53,7 +53,7 @@ async fn test_a_namespace_is_forgotten_once_nobody_uses_it() {
     assert!(!is_done && told.contains("a program uses it"), "{told}");
     user.close().await.expect("closes it");
     let (is_done, told) = forget(&["users", "--delete-data"]);
-    assert!(!is_done && told.contains("still has keys"), "{told}");
+    assert!(!is_done && told.contains("still has keys") && !told.contains("stays closed"), "{told}");
     assert_eq!(meta.namespace_list().await.expect("works"), [id]);
 
     // Nobody can use it then, but all of it is still there
@@ -65,6 +65,8 @@ async fn test_a_namespace_is_forgotten_once_nobody_uses_it() {
     let status = program().arg("status").arg(&config).output().expect("runs");
     let status = String::from_utf8(status.stdout).expect("text");
     assert!(status.contains("the namespace users was given up"), "{status}");
+    let (is_done, told) = forget(&["users", "--delete-data"]);
+    assert!(!is_done && told.contains("still has keys") && told.contains("stays closed"), "{told}");
     let (is_done, told) = forget(&["users", "--take-back"]);
     assert!(is_done && told.contains("can be used again"), "{told}");
     let user = builder.connect(address).await.expect("connects");

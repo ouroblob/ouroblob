@@ -13,6 +13,7 @@ use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
 use ouroblob_meta::namespace_give_up;
 use ouroblob_meta::namespace_take_back;
+use ouroblob_meta::namespaces_closed;
 use serde::Deserialize;
 
 use crate::config_file;
@@ -55,12 +56,19 @@ pub(crate) fn run(runtime: &Runtime, config: &Path, name: &str, forget: Forget) 
         let gone_after = if deletes_keys { GONE_AFTER } else { Duration::ZERO };
         let keys = OxiaKeys::connect_or_gone(&meta, options, gone_after).await?;
         let given_up = namespace_give_up(&meta, keys.as_ref(), name, GiveUp::new(deletes_keys)).await;
+        // Programs that run may go on then, but none can start
+        let is_closed = given_up.is_err()
+            && namespaces_closed(&meta)
+                .await
+                .is_ok_and(|closed| closed.iter().any(|closed| closed.name == name && !closed.is_deleting));
         // Whatever happens to the connections, this is what counts
         if let Some(keys) = keys {
             _ = keys.close().await;
         }
         _ = meta.close().await;
-        Ok(match given_up? {
+        let given_up =
+            given_up.map_err(|error| if is_closed { Error::StaysClosed(error) } else { error.into() })?;
+        Ok(match given_up {
             GivenUp::Closed(left) => format!(
                 "nobody can use the namespace {name} any more, but nothing is deleted yet. Run this again in {} \
                  hours to delete it, or with --take-back to open it again\n",
