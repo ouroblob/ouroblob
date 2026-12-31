@@ -18,6 +18,7 @@ use crate::error::Error;
 use crate::gateway_config::GatewayConfig;
 use crate::stop::stop_signal;
 use crate::wait::unless_stopped;
+use crate::wait::until_free;
 use crate::wait::until_possible;
 
 /// The most memory for records that all threads together remember. It is a part of the
@@ -46,7 +47,10 @@ async fn run_gateway(
 ) -> Result<(), Error> {
     let mut stop = pin!(stop_signal());
     let open = async move || Ok(open_store(&oxia, &cache, &zone).await?.with_buffers(buffers.clone()));
-    let start = async { Ok(Server::start(options, open).await?) };
+    let start = async {
+        until_free(options.address).await;
+        Ok(Server::start(options, open).await?)
+    };
     let Some(server) = unless_stopped(stop.as_mut(), start).await? else { return Ok(()) };
     tracing::info!(address = %server.address(), "the gateway runs");
     let result = unless_stopped(stop, pending::<Result<(), _>>()).await;

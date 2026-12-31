@@ -16,6 +16,7 @@ use crate::config::Config;
 use crate::error::Error;
 use crate::stop::stop_signal;
 use crate::wait::unless_stopped;
+use crate::wait::until_free;
 use crate::wait::until_possible;
 
 /// How much longer than a session to wait for the id of the node, as Oxia needs a
@@ -51,6 +52,10 @@ async fn run_node(
     let mut server = None;
     let run = async {
         if let Some(listener) = listener {
+            until_free(listener.listen).await;
+            if let Some(address) = listener.internal_listen {
+                until_free(address).await;
+            }
             server = Some(Server::start(listener).await?);
             tracing::info!(address = options.data_address, slots = listener.slots, "serves its users");
         }

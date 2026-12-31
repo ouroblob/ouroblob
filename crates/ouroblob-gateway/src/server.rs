@@ -94,7 +94,7 @@ impl fmt::Debug for AccessKey {
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// It can't listen at the address.
-    #[error("can't listen at {address}")]
+    #[error("can't listen at {address}: {source}")]
     Listen {
         /// The address.
         address: SocketAddr,
