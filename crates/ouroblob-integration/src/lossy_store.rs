@@ -86,6 +86,10 @@ impl Records for LossyStore {
         self.ask(async || self.store.record_get(key).await).await
     }
 
+    async fn record_get_dated(&self, key: &str) -> Result<Option<(StoredRecord, u64)>, Error> {
+        self.ask(async || self.store.record_get_dated(key).await).await
+    }
+
     async fn record_get_cached(&self, key: &str) -> Result<Option<Bytes>, Error> {
         self.ask(async || self.store.record_get_cached(key).await).await
     }

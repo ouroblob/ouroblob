@@ -586,6 +586,14 @@ impl Records for OxiaMeta {
         self.cache.read_now(key, async || Ok(self.get(key).await?.map(stored))).await
     }
 
+    async fn record_get_dated(&self, key: &str) -> Result<Option<(StoredRecord, u64)>, Error> {
+        let found = self.get(key).await?;
+        Ok(found.map(|found| {
+            let written_ms = found.version.modified_timestamp;
+            (stored(found), written_ms)
+        }))
+    }
+
     async fn record_get_cached(&self, key: &str) -> Result<Option<Bytes>, Error> {
         self.get_cached(key).await
     }

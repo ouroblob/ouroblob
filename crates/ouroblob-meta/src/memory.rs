@@ -90,6 +90,8 @@ struct Record {
     session: Option<u64>,
     /// The number of the write it is from.
     version: RecordVersion,
+    /// When that was, by the clock of the store.
+    written_ms: u64,
 }
 
 impl Record {
@@ -139,9 +141,7 @@ impl MemoryStore {
     /// Returns what its clock says, in milliseconds since 1970. It goes on whatever happens to
     /// those of others.
     pub fn time_ms(&self) -> u64 {
-        let mut state = self.lock();
-        let (at, ms) = *state.clock.get_or_insert_with(|| (Instant::now(), now_ms()));
-        (ms + at.elapsed().as_millis() as u64).saturating_add_signed(state.clock_off_ms)
+        self.lock().time_ms()
     }
 
     /// Puts its clock so far ahead, or back.
@@ -229,6 +229,11 @@ impl State {
         Some(fault)
     }
 
+    fn time_ms(&mut self) -> u64 {
+        let (at, ms) = *self.clock.get_or_insert_with(|| (Instant::now(), now_ms()));
+        (ms + at.elapsed().as_millis() as u64).saturating_add_signed(self.clock_off_ms)
+    }
+
     fn value(&self, key: &str) -> Option<&[u8]> {
         self.records.get(key).map(|record| record.value.as_slice())
     }
@@ -236,7 +241,8 @@ impl State {
     fn put(&mut self, key: String, value: Vec<u8>, session: Option<u64>) -> RecordVersion {
         self.writes += 1;
         let version = RecordVersion(self.writes);
-        self.records.insert(key, Record { value, session, version });
+        let written_ms = self.time_ms();
+        self.records.insert(key, Record { value, session, version, written_ms });
         version
     }
 
@@ -534,6 +540,13 @@ impl Records for MemoryMeta {
             Some(memory) => memory.cache.read_now(key, async || self.get(key).await).await,
             None => self.get(key).await,
         }
+    }
+
+    async fn record_get_dated(&self, key: &str) -> Result<Option<(StoredRecord, u64)>, Error> {
+        wait_a_turn().await;
+        self.check()?;
+        let state = self.store.lock();
+        Ok(state.records.get(key).map(|record| (record.stored(key), record.written_ms)))
     }
 
     async fn record_get_cached(&self, key: &str) -> Result<Option<Bytes>, Error> {

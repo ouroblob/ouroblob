@@ -18,8 +18,9 @@ use prost::encoding::skip_field;
 use crate::Error;
 use crate::encoding::invalid;
 
-/// The highest format that this version of the program can read. 0.1.0 knows only 1.
-pub const FORMAT: u32 = 2;
+/// The highest format that this version of the program can read. 0.1.0 knows only 1, and 0.2.0
+/// only 2.
+pub const FORMAT: u32 = 3;
 
 /// The number of the field with the format of a record, in all records. Without it, every
 /// version can read the record.

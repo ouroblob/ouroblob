@@ -239,13 +239,13 @@ async fn test_what_only_a_newer_version_can_read_is_not_missing() {
     let upload = format!("/bucket/a?uploadId={}", created.text("UploadId").expect("it is made"));
     let parts = document(&[(1, &put_part(&client, &upload, "1", ""))]);
     assert_eq!(client.send("PUT", "/bucket/a", &[], "").status, 200);
-    // Gives the records that start with it the format 3, as if a newer gateway had written them
+    // Gives the records that start with it the format 100, as if a newer gateway had written them
     let meta = records.connect();
     let make_newer = async |start: &str| {
         let found = meta.record_scan(start, &format!("{start}~"), 10).await.expect("the store works");
         assert_eq!(found.len(), 1);
         for record in found {
-            let value = [&*record.value, b"\xa0\x06\x03"].concat();
+            let value = [&*record.value, b"\xa0\x06\x64"].concat();
             let put = meta.record_put(&record.key, value, Some(record.version)).await;
             put.expect("the store works").expect("nobody else writes it");
         }
