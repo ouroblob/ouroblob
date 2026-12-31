@@ -165,6 +165,10 @@ async fn test_chunks_that_are_announced_wait_for_room() {
         signs += 1;
     }
     assert!(signs <= 1, "{signs}");
+    // It announces another one instead, for which only the room of the first is left
+    let announced = WriteRequest { announced: MAX_CHUNK as u64, ..WriteRequest::default() };
+    sender.unbounded_send(announced).expect("it listens");
+    assert!(acks.message().await.expect("it works").expect("an answer").go);
     sender.unbounded_send(chunk(2, MAX_CHUNK)).expect("it listens");
     drop(sender);
     let ack = acks.message().await.expect("writes it").expect("an answer");

@@ -252,6 +252,8 @@ impl Ouroblob for Service {
                         let place = place.unwrap_or_else(|| room.take(chunk.data.len() as u64));
                         return Some(Ok((chunk, place)));
                     }
+                    // The client has given up the one before, and must not wait for its room
+                    drop(place.take());
                     let mut turn = room.enter(chunk.announced.min(MAX_CHUNK as u64));
                     let mut found = (&mut turn).now_or_never();
                     for _ in 0..SIGNS {
