@@ -9,12 +9,14 @@ mod client;
 #[cfg(not(compio_sim))]
 mod connect;
 mod copies;
+mod delete;
 mod door;
 mod error;
 #[allow(dead_code, reason = "the next patches use it")]
 mod exchange;
 mod failure;
 mod find;
+mod list;
 mod nodes;
 mod object;
 mod object_reader;
@@ -30,11 +32,16 @@ mod restores;
 mod value;
 mod write;
 
+pub use delete::Delete;
+pub use delete::DeleteRange;
 pub use failure::Error;
 pub use failure::Result;
 pub use find::Find;
 pub use find::Get;
 pub use find::Head;
+pub use list::List;
+pub use list::Scan;
+pub use list::Walk;
 pub use ouroblob::Ouroblob;
 pub use put::Always;
 pub use put::If;

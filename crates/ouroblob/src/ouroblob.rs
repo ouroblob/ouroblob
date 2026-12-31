@@ -12,13 +12,18 @@ use ouroblob_meta::OxiaKeys;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_types::Uuid;
 
+use crate::Delete;
+use crate::DeleteRange;
 use crate::Error;
 use crate::Find;
 use crate::Get;
 use crate::Head;
 use crate::IntoValue;
+use crate::List;
 use crate::Put;
 use crate::Result;
+use crate::Scan;
+use crate::Walk;
 use crate::objects::Client;
 
 /// The state of the cluster and the records of its data.
@@ -101,6 +106,41 @@ impl Ouroblob {
     /// Finds what is known about a value, without its data.
     pub fn head(&self, key: impl Into<String>) -> Head {
         Find::new(self.clone(), key.into())
+    }
+
+    /// Deletes a key. Its data takes space for about two more days.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] when there is no such key, [`Error::Conflict`] when it has another
+    /// version, and [`Error::Unknown`] when the answer was lost.
+    pub fn delete(&self, key: impl Into<String>) -> Delete {
+        Delete::new(self.clone(), key.into())
+    }
+
+    /// Deletes all keys from `start` to before `end`, in the order of the namespace. An empty `end`
+    /// is none. Others can see some of them gone and others not yet.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unknown`] when some or all of it may not be done.
+    pub fn delete_range(&self, start: impl Into<String>, end: impl Into<String>) -> DeleteRange {
+        DeleteRange::new(self.clone(), start.into(), end.into())
+    }
+
+    /// Returns the keys from `start` to before `end`, in the order of the namespace, as a stream.
+    /// An empty `end` is none.
+    ///
+    /// In a namespace of Oxia that isn't told otherwise, keys come first by how many `/` they have.
+    /// With `keySorting: natural`, they are in the order of their bytes.
+    pub fn list(&self, start: impl Into<String>, end: impl Into<String>) -> List {
+        Walk::new(self.clone(), start.into(), end.into())
+    }
+
+    /// Like [`list`](Self::list), but returns the values. The data of each only comes once it is
+    /// read.
+    pub fn scan(&self, start: impl Into<String>, end: impl Into<String>) -> Scan {
+        Walk::new(self.clone(), start.into(), end.into())
     }
 }
 

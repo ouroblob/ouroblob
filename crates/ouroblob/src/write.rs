@@ -37,7 +37,7 @@ const MAX_LISTED: usize = 16;
 const TRIES: usize = 3;
 /// The client of Oxia repeats a write by itself when a connection breaks, but not sooner than this.
 /// So what is answered earlier was only sent once.
-const REPEATED_AFTER: Duration = Duration::from_millis(100);
+pub(crate) const REPEATED_AFTER: Duration = Duration::from_millis(100);
 
 /// A piece that is stored, but that no key has yet.
 pub(crate) struct NewPiece {
