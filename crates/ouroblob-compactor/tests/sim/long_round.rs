@@ -12,6 +12,7 @@ use ouroblob_compactor::CompactorOptions;
 use crate::group::groups;
 use crate::group::old_objects;
 use crate::group::rounds;
+use crate::node::Node;
 use crate::nodes::Hook;
 use crate::nodes::RemoteNodes;
 use crate::scene::SECOND;
@@ -117,14 +118,19 @@ async fn test_what_has_only_one_copy_left_is_repaired_first() {
     }
 }
 
-/// All groups are written anew, for which there may be no room at once.
+/// Most groups are written anew, for which there may be no room at once.
 async fn damaged_groups_are_freed_while_others_are_saved() {
     let scene = old_objects(150).await;
     let (_, compactor) = scene.compactor(options(), 0.0);
     rounds(&compactor, 200).await;
-    let before = groups(&scene).await.len();
+    let made = groups(&scene).await;
+    let before = made.len();
     sleep(6000 * SECOND).await;
-    scene.nodes()[0].lose();
+    // The node that has volumes of the most groups, as some have only those of a few
+    let count = |node: &&Node| {
+        made.iter().filter(|group| group.volumes().any(|volume| volume.shelf == node.shelf_id())).count()
+    };
+    scene.nodes().iter().max_by_key(count).expect("there are some").lose();
     let (_, compactor) = scene.compactor(slow(), 0.0);
     // Until the shelf counts as lost, and all is saved
     let (mut numbers, mut rounds) = (compactor.round().await.expect("works"), 0);
