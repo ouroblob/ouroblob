@@ -220,6 +220,21 @@ async fn log(ouroblob: &Ouroblob) -> Result<()> {
 - All keys that begin with the name and `:journal-` belong to it. Whoever writes or deletes one breaks it.
 - **A `delete_range` over everything deletes journals, too.** The numbers begin at 1 again. Whoever reads gets `Restarted`, unless there are as many records as before by then: nobody can tell that.
 
+## Give up a namespace
+
+**Never take a namespace out of the config of Oxia first.** Then its keys are gone, which looks like a loss: the compactor doesn't delete its data any more, nor what lies in the same files, and no disk that you take out of service counts as empty. Have the cluster forget it instead, after you have stopped all programs that use it:
+
+```sh
+ouroblob forget-namespace /etc/ouroblob/compactor.toml NAMESPACE --delete-data                 # any config with [oxia]
+ouroblob forget-namespace /etc/ouroblob/compactor.toml NAMESPACE --delete-data --delete-keys   # also if it still has keys
+```
+
+**There is no way back.** The keys go at once, and the data after some days, like all that is deleted. After that, you can take the namespace out of the config of Oxia, or use its name for a new one.
+
+- It refuses while a program uses the namespace, as far as it can see: a program that has lost Oxia for a while is no longer seen. One that has crashed counts for some seconds more.
+- If somebody has taken it out of the config already, the same command puts that right.
+- If it stops halfway, run it again. Until then, no program can begin to use the namespace.
+
 ## Limits
 
 | | |
