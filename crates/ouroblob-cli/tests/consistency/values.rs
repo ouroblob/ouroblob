@@ -8,7 +8,6 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::io::BufRead;
 use std::io::BufReader;
@@ -51,8 +50,9 @@ use ouroblob_test_history::Last;
 use ouroblob_test_history::Watched;
 use ouroblob_test_history::Written;
 use ouroblob_test_history::check_journal;
-use ouroblob_test_history::check_keys;
+use ouroblob_test_history::check_keys_sent_twice;
 use ouroblob_test_history::check_watch;
+use ouroblob_test_oxia::OxiaCluster;
 use ouroblob_test_oxia::UsersServer;
 use rustix::process::Pid;
 use rustix::process::Signal;
@@ -209,10 +209,6 @@ impl User<'_> {
             KeyRequest::Put(value, _) if is_passing.get() => {
                 Some(self.key_event(key, start, KeyRequest::EndSession(value), KeyAnswer::Unknown))
             }
-            // The client of Oxia may send it twice, and the second one deletes what is there by then
-            KeyRequest::Delete(None) if now() - start >= Duration::from_millis(100) => {
-                Some(self.key_event(key, start, KeyRequest::DeleteRange, KeyAnswer::Unknown))
-            }
             _ => None,
         };
         let begins = self.key_event(key, start, request.clone(), KeyAnswer::Unknown);
@@ -288,8 +284,7 @@ impl User<'_> {
         let number = self.begin(told(KeyAnswer::Unknown).collect());
         let deleted = self.ouroblob.delete_range(from, to).await;
         let answer = if deleted.is_ok() { KeyAnswer::Deleted } else { KeyAnswer::Unknown };
-        // Also this can be done twice
-        self.end(number, told(answer).chain(told(KeyAnswer::Unknown)).collect());
+        self.end(number, told(answer).collect());
     }
 
     /// Returns whether it was answered.
@@ -412,6 +407,51 @@ async fn program_of_the_test() {
     user.ouroblob.close().await.expect("it closes");
 }
 
+/// What the keys of the users are in.
+enum Oxia {
+    /// One server, which is killed and started again.
+    One(Box<UsersServer>),
+    /// Three, of which one is killed, stopped or told to end.
+    Three(OxiaCluster),
+}
+
+impl Oxia {
+    /// Returns the address of any server.
+    fn address(&self, below: impl Fn(u64) -> u64) -> &str {
+        match self {
+            Self::One(server) => server.address(),
+            Self::Three(cluster) => {
+                let addresses = cluster.addresses();
+                &addresses[below(addresses.len() as u64) as usize]
+            }
+        }
+    }
+
+    async fn disturb(&self, below: impl Fn(u64) -> u64) {
+        match self {
+            Self::One(server) => {
+                sleep(Duration::from_millis(5000 + below(40_000))).await;
+                server.kill();
+                sleep(Duration::from_millis(below(5000))).await;
+                server.restart();
+            }
+            Self::Three(cluster) => {
+                sleep(Duration::from_millis(3000 + below(10_000))).await;
+                let server = below(cluster.addresses().len() as u64) as usize;
+                match below(4) {
+                    0 | 1 => cluster.signal(server, "KILL"),
+                    2 => cluster.signal(server, "TERM"),
+                    _ => {
+                        cluster.signal(server, "STOP");
+                        sleep(Duration::from_millis(below(10_000))).await;
+                        cluster.signal(server, "CONT");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A program that runs, and what it has written so far.
 struct Program {
     child: Child,
@@ -495,33 +535,6 @@ async fn watch(ouroblob: &Ouroblob, prefix: &str, with_current: bool, watched: &
     panic!("its client is open");
 }
 
-/// Returns the keys with a value that was there twice, as the client of Oxia has sent its put again
-/// after others had deleted it. That is known, and only another client of Oxia can change it.
-fn sent_twice(events: &[KeyEvent]) -> BTreeSet<String> {
-    let mut versions = HashMap::<(&str, u64), BTreeSet<(i64, i64)>>::new();
-    for event in events {
-        let found = match (&event.request, &event.answer) {
-            (KeyRequest::Put(value, _), KeyAnswer::Put(written)) => Some((*value, *written)),
-            (_, KeyAnswer::Found(found)) => *found,
-            _ => None,
-        };
-        if let Some((value, Written { id, modifications })) = found {
-            versions.entry((&event.key, value)).or_default().insert((id, modifications));
-        }
-    }
-    let is_twice = |((key, value), versions): (&(&str, u64), &BTreeSet<(i64, i64)>)| {
-        let put = events.iter().find(|event| {
-            event.key == *key && matches!(event.request, KeyRequest::Put(put, _) if put == *value)
-        });
-        let was_slow = put.is_some_and(|put| {
-            put.answer == KeyAnswer::Unknown || put.end - put.start >= Duration::from_millis(100)
-        });
-        let is_new = versions.last().is_some_and(|(_, modifications)| *modifications == 0);
-        (versions.len() > 1 && was_slow && is_new).then(|| (*key).to_owned())
-    };
-    versions.iter().filter_map(is_twice).collect()
-}
-
 /// Returns how each key is by the last reads, which have found it as it stays.
 fn last(events: &[KeyEvent], prefix: &str) -> HashMap<String, Last> {
     let last = KEYS.map(|key| {
@@ -544,6 +557,16 @@ fn last(events: &[KeyEvent], prefix: &str) -> HashMap<String, Last> {
 #[compio::test]
 #[ignore = "it takes as long as one wants: `just values-consistency`"]
 async fn test_all_programs_can_be_right() {
+    run(Oxia::One(Box::new(UsersServer::start()))).await;
+}
+
+#[compio::test]
+#[ignore = "it takes as long as one wants: `just leaders-consistency`"]
+async fn test_programs_are_right_while_leaders_change() {
+    run(Oxia::Three(OxiaCluster::start())).await;
+}
+
+async fn run(oxia: Oxia) {
     let time = Duration::from_secs(number("OUROBLOB_CONSISTENCY_SECONDS", 60));
     let seed = number("OUROBLOB_CONSISTENCY_SEED", fastrand::u64(..));
     eprintln!("the seed is {seed}, but the processes go their own ways");
@@ -554,9 +577,8 @@ async fn test_all_programs_can_be_right() {
         eprintln!("skipped: {error}");
         return;
     }
-    let server = UsersServer::start();
     // Until it has its namespaces. No node starts without them, and a client begins no cluster
-    let options = OxiaOptions { namespace: "default".to_owned(), ..OxiaOptions::new(server.address()) };
+    let options = OxiaOptions { namespace: "default".to_owned(), ..OxiaOptions::new(oxia.address(below)) };
     let started = Instant::now();
     while let Err(error) = OxiaMeta::connect(options.clone()).await
         && !matches!(error, ouroblob_meta::Error::NoCluster { .. })
@@ -564,23 +586,23 @@ async fn test_all_programs_can_be_right() {
         assert!(started.elapsed() < PATIENCE, "{error}");
         sleep(Duration::from_millis(200)).await;
     }
-    let nodes: Vec<_> = (1..=NODES).map(|id| start_node(dir.path(), id, server.address(), None)).collect();
+    let nodes: Vec<_> = (1..=NODES).map(|id| start_node(dir.path(), id, oxia.address(below), None)).collect();
     let keep = async || loop {
         nodes.iter().for_each(Restarted::keep);
         sleep(Duration::from_millis(50)).await;
     };
     // This client lives through all of it
-    let ouroblob = until(connect(server.address(), "the test"), keep()).await;
+    let ouroblob = until(connect(oxia.address(below), "the test"), keep()).await;
 
     let (end, clients) = (Instant::now() + time, Cell::new(0));
-    let (mut round, mut answers, mut twice, mut kills) = (0, 0, 0, 0);
+    let (mut round, mut answers, mut twice, mut soon, mut kills) = (0, 0, 0, 0, 0);
     while Instant::now() < end {
         round += 1;
         let prefix = format!("round{round}-");
         let told = RefCell::new(Vec::<Told>::new());
         let next = || {
             clients.set(clients.get() + 1);
-            Program::start(clients.get(), &prefix, below(u64::MAX), server.address())
+            Program::start(clients.get(), &prefix, below(u64::MAX), oxia.address(below))
         };
         let mut programs: Vec<_> = (0..PROGRAMS).map(|_| next()).collect();
         let is_over = Cell::new(false);
@@ -639,10 +661,7 @@ async fn test_all_programs_can_be_right() {
         };
         let disturb_oxia = async {
             while !is_over.get() {
-                sleep(Duration::from_millis(5000 + below(40_000))).await;
-                server.kill();
-                sleep(Duration::from_millis(below(5000))).await;
-                server.restart();
+                oxia.disturb(below).await;
             }
         };
         let (watched, notes) = (RefCell::default(), RefCell::new(Vec::new()));
@@ -702,11 +721,17 @@ async fn test_all_programs_can_be_right() {
             }
         }
         answers += keys.len() + journal.len();
-        let is_twice = sent_twice(&keys);
-        twice += is_twice.len();
         let last = last(&keys, &prefix);
-        keys.retain(|event| !is_twice.contains(&event.key));
-        check_keys(&keys, STALENESS).unwrap_or_else(|wrong| panic!("seed {seed}, round {round}: {wrong}"));
+        // The client of Oxia may send a change twice. That is known, and only another one can change it
+        let changes = check_keys_sent_twice(&keys, STALENESS)
+            .unwrap_or_else(|wrong| panic!("seed {seed}, round {round}: {wrong}"));
+        for change in changes {
+            let took = change.end - change.start;
+            eprintln!("known limit, a change was sent twice, and answered after {took:?}: {change:?}");
+            twice += 1;
+            // The client says that this can't be
+            soon += usize::from(took < Duration::from_millis(100) && change.answer != KeyAnswer::Unknown);
+        }
         check_journal(&journal).unwrap_or_else(|wrong| panic!("seed {seed}, round {round}: {wrong}"));
         for watched in &*watched.borrow() {
             let is_in = |key: &str, start: &str, end: &str| {
@@ -717,8 +742,8 @@ async fn test_all_programs_can_be_right() {
                 .unwrap_or_else(|wrong| panic!("seed {seed}, round {round}: {wrong}\n{:#?}", watched.heard));
         }
         eprintln!(
-            "{round} rounds, {answers} answers, {kills} programs killed, {twice} keys left out as a put was \
-             sent twice: all right"
+            "{round} rounds, {answers} answers, {kills} programs killed, and {twice} changes that were sent \
+             twice and seen, of which {soon} had their answer within 100 ms: all else is right"
         );
     }
     ouroblob.close().await.expect("it closes");

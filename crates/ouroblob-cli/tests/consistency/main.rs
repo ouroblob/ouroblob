@@ -124,7 +124,14 @@ impl Restarted {
         let is_right = is_told || (told.contains(&Signal::TERM) && status.success());
         let process = self.process.borrow();
         let lines = process.lines();
-        assert!(is_right, "{end}, which it should not: {:#?}", &lines[lines.len().saturating_sub(5)..]);
+        // Nobody can start without Oxia, which may be away here
+        let needs_oxia =
+            self.oxia.is_none() && lines.last().is_some_and(|line| line.contains("the meta store"));
+        assert!(
+            is_right || needs_oxia,
+            "{end}, which it should not: {:#?}",
+            &lines[lines.len().saturating_sub(5)..]
+        );
         drop(lines);
         drop(process);
         self.check_logs();

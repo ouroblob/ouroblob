@@ -88,6 +88,12 @@ consistency seconds="600":
 values-consistency seconds="600":
     OUROBLOB_CONSISTENCY_SECONDS={{seconds}} cargo test -p ouroblob-cli --test consistency -- --ignored --nocapture test_all_programs_can_be_right
 
+# The same with three servers of Oxia, whose leaders are killed or stopped, so that another one takes
+# their place. It says how often Oxia's client has sent a write twice.
+leaders-consistency seconds="600":
+    OUROBLOB_CONSISTENCY_SECONDS=60 cargo test -p ouroblob-meta --test keys_leaders -- --ignored --nocapture --test-threads 1
+    OUROBLOB_CONSISTENCY_SECONDS={{seconds}} cargo test -p ouroblob-cli --test consistency -- --ignored --nocapture test_programs_are_right_while_leaders_change
+
 # Give random input to all that parses what others have written, each test for so many seconds. It
 # begins with another seed each time, unless one is given.
 random seconds="60" seed="":
