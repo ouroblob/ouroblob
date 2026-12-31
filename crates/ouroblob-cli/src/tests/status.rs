@@ -126,6 +126,7 @@ async fn test_what_is_wrong_is_a_problem() {
         chunks_short: 3,
         chunks_failed: 2,
         records_unread: 1,
+        keeps_copies: false,
     };
     first.compactor_report(stats).await.expect("works");
     let found = ShelfCheck { damaged: 1, other: 2, missing: 3, mended: 2, ..ShelfCheck::default() };

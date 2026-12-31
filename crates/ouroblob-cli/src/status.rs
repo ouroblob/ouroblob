@@ -275,9 +275,13 @@ async fn look(
         problems.push(format!("the loss of one zone would make {count} groups unreadable"));
     }
 
-    let copies = found.map(|CompactorStats { checked_ms, chunks_short, chunks_failed, records_unread }| {
-        Copies { checked_ms, chunks_short, chunks_not_repaired: chunks_failed, records_unread }
-    });
+    let copies =
+        found.map(|CompactorStats { checked_ms, chunks_short, chunks_failed, records_unread, .. }| Copies {
+            checked_ms,
+            chunks_short,
+            chunks_not_repaired: chunks_failed,
+            records_unread,
+        });
     match &copies {
         None => problems.push(
             "the compactor has never looked at all copies: nobody repairs data if it doesn't run".to_owned(),

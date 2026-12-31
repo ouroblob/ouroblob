@@ -99,7 +99,13 @@ pub(crate) async fn test_how_shelves_are_is_listed_while_a_node_has_them(cluster
 pub(crate) async fn test_what_the_compactor_found_out_stays(cluster: &impl TestCluster) {
     let (compactor, client) = (cluster.join().await, cluster.join().await);
     for checked_ms in [5, 9] {
-        let stats = CompactorStats { checked_ms, chunks_short: 2, chunks_failed: 3, records_unread: 4 };
+        let stats = CompactorStats {
+            checked_ms,
+            chunks_short: 2,
+            chunks_failed: 3,
+            records_unread: 4,
+            keeps_copies: true,
+        };
         compactor.compactor_report(stats).await.expect("the store works");
         assert_eq!(client.compactor_stats().await.expect("reads it"), Some(stats));
     }
