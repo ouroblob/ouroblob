@@ -201,6 +201,48 @@ async fn test_small_objects_are_fast_while_large_ones_wait() {
     }
 }
 
+#[compio_sim::test]
+async fn test_what_is_stored_is_answered_soon_also_without_memory() {
+    let scene = ObjectScene::start(3, 3).await;
+    write(&scene, Content { seed: 1, size: 1000 }).await;
+    scene.client.until_copied().await;
+    // It goes on all the time, but is far behind the others
+    slow_down(&scene.nodes[0], Duration::from_secs(4));
+    let budget = BufferBudget::new(16 * MIB);
+    let client = scene.client.clone().with_buffers(budget.clone());
+    let content = Content { seed: 2, size: 4 * MIB };
+    let longest = Cell::new(Duration::ZERO);
+    let peak = Cell::new(0);
+    join_all((0..8).map(async |writer| {
+        for number in 0..3 {
+            let name = format!("b{writer}-{number}");
+            let writer = client.object_writer(BUCKET, &name, WriterOptions::default()).await;
+            let mut writer = writer.expect("the bucket is there");
+            for piece in content.pieces(0..content.size) {
+                writer.write(piece).await.expect("two nodes are fast");
+                peak.set(budget.used().max(peak.get()));
+            }
+            let start = Instant::now();
+            writer.close("etag", None).await.expect("two nodes are fast");
+            longest.set(start.elapsed().max(longest.get()));
+        }
+    }))
+    .await;
+    let mut complete = 0;
+    client.until_copied().await;
+    for writer in 0..8 {
+        for number in 0..3 {
+            let copies = copies(&scene, &format!("b{writer}-{number}")).await;
+            complete += u64::from(copies.iter().all(|copies| *copies == 3));
+        }
+    }
+    let (longest, peak) = (longest.get(), peak.get() / MIB);
+    println!("answers took {longest:?} at most, {complete} of 24 have three copies, {peak} MiB at most");
+    assert!(longest < Duration::from_secs(7), "{longest:?}");
+    // What the writers always have, and what goes on after an answer
+    assert!(peak <= 16 + 8 + 4, "{peak} MiB");
+}
+
 /// Data that counts as long as somebody has it.
 struct Counted {
     data: Vec<u8>,
