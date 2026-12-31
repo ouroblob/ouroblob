@@ -82,6 +82,11 @@ pub(crate) struct Turns {
     done: Cell<u64>,
     /// When the last one was confirmed.
     last: Cell<Option<Instant>>,
+    /// Since when the node has confirmed nothing and had room for nothing, although it has
+    /// something to do.
+    idle: Cell<Option<Instant>>,
+    /// Whether that was too long for somebody, and nothing has changed since then.
+    is_stuck: Cell<bool>,
 }
 
 impl Turns {
@@ -89,6 +94,9 @@ impl Turns {
     /// many that all before it are done, even if the node has taken others first.
     pub(crate) fn take(&self) -> u64 {
         let end = self.end();
+        if self.sent.get() == self.done.get() && !self.is_stuck.get() {
+            self.idle.set(Some(Instant::now()));
+        }
         self.sent.update(|sent| sent + 1);
         end
     }
@@ -107,6 +115,18 @@ impl Turns {
     pub(crate) fn confirm(&self) {
         self.done.update(|done| done + 1);
         self.last.set(Some(Instant::now()));
+        self.go_on();
+    }
+
+    /// Notes that the node goes on: it has confirmed a chunk, or has room for one.
+    pub(crate) fn go_on(&self) {
+        self.idle.set(Some(Instant::now()));
+        self.is_stuck.set(false);
+    }
+
+    /// Whether the node has something to do, and has not gone on for so long.
+    pub(crate) fn is_idle(&self, within: Duration) -> bool {
+        self.idle.get().is_some_and(|since| since.elapsed() >= within)
     }
 
     /// Whether the node is still busy with others before the chunk whose turn is over with
@@ -305,6 +325,14 @@ impl<K: Cluster> Nodes<K> {
         failures.retain(|_, failure| failure.since.elapsed() < MEMORY);
         failures.insert(node, Failure { since: Instant::now(), health, late: 0 });
         self.disconnect(node);
+    }
+
+    /// Notes that a node doesn't go on, so that for a while it only gets chunks that need it.
+    /// The next ones don't wait as long for it, unless it goes on.
+    pub(crate) fn note_stuck(&self, node: NodeId, turns: &Turns) {
+        turns.is_stuck.set(true);
+        let failure = Failure { since: Instant::now(), health: Health::Silent, late: 0 };
+        self.failures.borrow_mut().insert(node, failure);
     }
 
     /// Notes that an answer of a node is late. After a few of them, it counts as silent.

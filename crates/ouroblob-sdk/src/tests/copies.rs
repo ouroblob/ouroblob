@@ -1,3 +1,5 @@
+use bytes::Bytes;
+
 use super::*;
 
 /// Returns a stream with a chunk that isn't confirmed, although its turn is over.
@@ -5,6 +7,7 @@ fn overdue() -> StreamState {
     let stream = StreamState {
         waiting: RefCell::default(),
         sent: Cell::new(1),
+        announced: Cell::default(),
         turns: Rc::default(),
         confirmed: Cell::default(),
         dropped: Cell::default(),
@@ -23,7 +26,7 @@ fn overdue() -> StreamState {
 fn add(stream: &StreamState) {
     let (confirmed, _) = oneshot::channel();
     let turn_end = stream.turns.take();
-    let chunk = Waiting { confirmed, turn_end, since: Instant::now(), sign: None };
+    let chunk = Waiting { request: None, confirmed, turn_end, since: Instant::now(), sign: None };
     stream.waiting.borrow_mut().push_back(chunk);
 }
 
@@ -69,4 +72,37 @@ fn test_signs_for_the_next_chunk_say_nothing_about_one_that_was_sent() {
     assert!(!stream.goes_on(ACK_TIMEOUT));
     stream.waiting.borrow_mut().pop_front();
     assert!(stream.goes_on(Duration::from_secs(1)));
+}
+
+#[test]
+fn test_a_chunk_that_nobody_waits_for_is_never_sent_and_keeps_no_data() {
+    let stream = overdue();
+    stream.let_go();
+    // The node has it already, and still confirms it
+    assert_eq!(stream.waiting.borrow().len(), 1);
+    let add = |size: usize| {
+        let (confirmed, receiver) = oneshot::channel();
+        let data = Bytes::from(vec![7; size]);
+        let request = Some(WriteRequest { data: data.clone(), ..WriteRequest::default() });
+        let chunk = Waiting { request, confirmed, turn_end: 0, since: Instant::now(), sign: None };
+        stream.waiting.borrow_mut().push_back(chunk);
+        stream.turns.take();
+        (data, receiver)
+    };
+    let (large, small) = (ANNOUNCED + 1, 10);
+    let (first, second, third, fourth) = (add(large), add(large), add(small), add(large));
+    let announced = stream.next(false).expect("the first is announced");
+    assert_eq!((announced.announced, announced.data.len()), (large as u64, 0));
+    // The node answers for the first, so its place stays
+    drop((first.1, second.1));
+    stream.let_go();
+    assert!(first.0.is_unique() && second.0.is_unique());
+    assert_eq!(stream.waiting.borrow().len(), 4);
+    // Instead of it, the next ones come, but a large one only once there is room for it, too
+    assert_eq!(stream.next(true).expect("there are others").data.len(), small);
+    assert_eq!(stream.next(false).expect("there is another").announced, large as u64);
+    assert_eq!(stream.next(true).expect("it has room").data.len(), large);
+    assert!(stream.next(false).is_none());
+    assert_eq!((stream.sent.get(), stream.waiting.borrow().len()), (3, 3));
+    drop((third, fourth));
 }

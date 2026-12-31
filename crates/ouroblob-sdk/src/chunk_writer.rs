@@ -37,8 +37,8 @@ const PIECE: usize = 1 << 20;
 /// How long to wait for the last copies once a majority of the nodes has everything. One
 /// that comes later costs another write in the catalog, and most come in this time.
 const PATIENCE: Duration = Duration::from_micros(300);
-/// How many objects and parts may wait for their last copies at once.
-const MAX_LATE: usize = 1000;
+/// How many objects and parts may wait for their last copies in the background at once.
+const MAX_LATE: usize = 10_000;
 /// How often to look whether all are done.
 const LOOK_EVERY: Duration = Duration::from_millis(10);
 
@@ -90,16 +90,22 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
         while !data.is_empty() {
             if self.buffer.is_empty() {
                 // If the budget is used up, it waits for the chunks of this writer that are on
-                // their way, and goes on with a small one if there are none
+                // their way, also for their last copies: a client that is slower is better than
+                // a copy that is missing. It goes on with a small one if there are none
                 let length = if self.size > MAX_CHUNK as u64 { MAX_CHUNK } else { PIECE };
                 self.buffers = loop {
                     if let Some(buffers) = self.budget.try_take(length as u64) {
                         break buffers;
                     }
-                    if self.writing.is_empty() {
-                        break self.budget.take(PIECE as u64);
+                    if self.confirm().await? {
+                        continue;
                     }
-                    self.confirm().await?;
+                    let Some((_, late)) = self.copying.first_mut() else {
+                        break self.budget.take(PIECE as u64);
+                    };
+                    late.wanted.set(true);
+                    late.until_done().await;
+                    self.note_copies();
                 };
                 self.buffer.reserve(if self.buffers.len() == MAX_CHUNK { MAX_CHUNK } else { 0 });
                 if self.buffers.len() == MAX_CHUNK && data.len() >= MAX_CHUNK {
@@ -165,17 +171,18 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
         let mut buffers = replace(&mut self.buffers, self.budget.take(0));
         buffers.shrink((buffers.len() - data.len()) as u64);
         let (length, crc32c) = (data.len() as u64, crc32c(&data));
+        let data = Bytes::from_owner(Counted { data, _buffers: buffers });
         let request = WriteRequest { crc32c, data, owner: self.owner.clone(), sync: false, announced: 0 };
         let offsets = Rc::<RefCell<Vec<Offset>>>::default();
         let (sender, stored) = oneshot::channel();
-        let (copies, shared) = (self.copies.clone(), offsets.clone());
-        // It goes on while the caller gets more data. The data counts until the last copy is
-        // there
+        let (copies, shared, budget) = (self.copies.clone(), offsets.clone(), self.budget.clone());
+        let wanted = Rc::<Cell<bool>>::default();
+        let is_wanted = wanted.clone();
+        // It goes on while the caller gets more data
         let task = spawn(async move {
-            copies.write(request, &shared, sender).await;
-            drop(buffers);
+            copies.write(request, &shared, sender, || is_wanted.get() || is_used_up(&budget)).await;
         });
-        self.writing.push_back(ChunkWrite { length, crc32c, offsets, stored, task });
+        self.writing.push_back(ChunkWrite { length, crc32c, offsets, stored, wanted, task });
         Ok(())
     }
 
@@ -197,6 +204,24 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
             !chunk.task.is_finished()
         });
     }
+}
+
+/// The data of a chunk, which counts in the budget until nobody has it any more, whether it
+/// waits or is being sent.
+struct Counted {
+    data: Bytes,
+    _buffers: Buffers,
+}
+
+impl AsRef<[u8]> for Counted {
+    fn as_ref(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+/// Whether there isn't even room for a small chunk.
+fn is_used_up(budget: &BufferBudget) -> bool {
+    budget.used().saturating_add(PIECE as u64) > budget.limit()
 }
 
 /// What was written, and what is still going on.
@@ -233,6 +258,8 @@ struct ChunkWrite {
     offsets: Rc<RefCell<Vec<Offset>>>,
     /// Says when a majority of the nodes has it, or that it fails.
     stored: oneshot::Receiver<Result<(), Error>>,
+    /// Whether somebody waits until no more copies will come.
+    wanted: Rc<Cell<bool>>,
     task: JoinHandle<()>,
 }
 
@@ -275,14 +302,15 @@ impl<C, K> Client<C, K> {
 
 impl<C: Catalog + 'static, K> Client<C, K> {
     /// Adds the copies to the record of the owner that come after it was written, in the
-    /// background. If there are too many, or their data takes too much memory, the
-    /// compactor has to make them.
-    pub(crate) fn add_late(&self, owner: ChunkOwner, late: LateChunks) {
+    /// background. If there are too many, or their data takes too much memory, it waits for
+    /// them, and so does the client. The compactor makes those that don't come.
+    pub(crate) async fn add_late(&self, owner: ChunkOwner, late: LateChunks) {
         let LateChunks { chunks, started } = late;
-        let is_full = self.late.0.get() >= MAX_LATE || self.buffers.used() > self.buffers.limit() / 2;
-        if chunks.is_empty() || is_full {
+        if chunks.is_empty() {
             return;
         }
+        let is_full = self.late.0.get() >= MAX_LATE || is_used_up(&self.buffers);
+        chunks.iter().for_each(|late| late.chunk.wanted.set(is_full));
         let (catalog, running) = (self.catalog.clone(), LateCopy(self.late.clone()));
         self.late.0.update(|count| count + 1);
         let add = async move {
@@ -299,7 +327,11 @@ impl<C: Catalog + 'static, K> Client<C, K> {
             }
             drop(running);
         };
-        spawn(add).detach();
+        if is_full {
+            add.await;
+        } else {
+            spawn(add).detach();
+        }
     }
 }
 
