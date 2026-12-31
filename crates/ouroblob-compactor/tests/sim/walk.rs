@@ -88,13 +88,22 @@ async fn what_is_old_is_deleted() {
     rounds(&compactor, 200).await;
     assert_eq!(names().await.len(), 4, "an older version may still run");
     meta.config_set(CLUSTER_FORMAT, 2).await.expect("works");
-    let numbers = rounds(&compactor, 400).await;
+    rounds(&compactor, 400).await;
     assert_eq!(names().await, ["logs/new", "other"]);
     assert!(catalog.upload_get(BUCKET, "logs/started", old).await.expect("works").is_none());
     assert!(catalog.upload_get(BUCKET, "started", kept).await.expect("works").is_some());
-    assert!(numbers.iter().any(|numbers| numbers.volumes_freed > 0));
     for name in ["logs/new", "other"] {
         scene.read_once(name, Duration::ZERO).await;
+        scene.delete(name).await;
+    }
+
+    // A volume of which half is used stays, so only without the others all of the space must be free
+    for node in scene.nodes() {
+        node.close().await;
+    }
+    rounds(&compactor, 400).await;
+    for node in scene.nodes() {
+        assert_eq!(node.volumes().await.expect("the node runs"), [], "something is left");
     }
 }
 
