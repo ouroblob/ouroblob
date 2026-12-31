@@ -66,6 +66,20 @@ pub fn forgetful_address() -> &'static str {
 /// When it can't be started.
 pub fn users_address() -> &'static str {
     static SERVER: OnceLock<Server> = OnceLock::new();
+    with_users(&SERVER)
+}
+
+/// Like [`users_address`], for two more servers.
+///
+/// # Panics
+///
+/// When they can't be started.
+pub fn two_users_addresses() -> [&'static str; 2] {
+    static SERVERS: [OnceLock<Server>; 2] = [const { OnceLock::new() }; 2];
+    SERVERS.each_ref().map(with_users)
+}
+
+fn with_users(server: &'static OnceLock<Server>) -> &'static str {
     let start = || {
         // It tells the clients its address, so the port must be known before
         let port = TcpListener::bind("127.0.0.1:0").and_then(|listener| listener.local_addr());
@@ -79,7 +93,7 @@ pub fn users_address() -> &'static str {
                    --metrics-addr 0.0.0.0:8081 & exec oxia server";
         start(run, &[("/test/cluster.yaml", cluster)], port)
     };
-    &SERVER.get_or_init(start).address
+    &server.get_or_init(start).address
 }
 
 /// Runs a script in a container with Oxia and these files, and waits until a server has started.

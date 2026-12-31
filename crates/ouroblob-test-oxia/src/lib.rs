@@ -10,4 +10,5 @@ pub use secured::secured;
 pub use server::address;
 pub use server::forgetful_address;
 pub use server::natural_address;
+pub use server::two_users_addresses;
 pub use server::users_address;
