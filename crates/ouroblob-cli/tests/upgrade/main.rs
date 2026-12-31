@@ -458,7 +458,7 @@ impl Cluster {
             }
             sleep(Duration::from_secs(3)).await;
             let (is_done, told) = self.finish();
-            assert!(is_done && told.contains("has format 2 now"), "{told}");
+            assert!(is_done && told.contains("has format 3 now"), "{told}");
             assert!(self.finish().1.contains("nothing to do"));
             sleep(Duration::from_secs(3)).await;
         })

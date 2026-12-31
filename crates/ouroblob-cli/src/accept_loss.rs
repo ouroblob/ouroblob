@@ -6,7 +6,9 @@ use compio::runtime::Runtime;
 use ouroblob_catalog::Guards;
 use ouroblob_catalog::OxiaCatalog;
 use ouroblob_meta::Meta;
+use ouroblob_meta::Namespaces;
 use ouroblob_meta::OxiaMeta;
+use ouroblob_meta::marks_renew;
 use serde::Deserialize;
 
 use crate::config_file;
@@ -25,7 +27,17 @@ pub(crate) fn run(runtime: &Runtime, config: &Path) -> Result<String, Error> {
     runtime.block_on(async {
         let config: Config = config_file::read(config, |config: &Config| config.oxia.check()).await?;
         let meta = OxiaMeta::connect(config.oxia.options()).await?;
-        let renewed = OxiaCatalog::new(meta.clone()).guards_renew().await;
+        let renew = async {
+            let mut renewed = OxiaCatalog::new(meta.clone()).guards_renew().await?;
+            // Those of the users, too
+            for namespace in meta.namespace_list().await? {
+                if let Some(keys) = meta.namespace_keys(namespace).await? {
+                    renewed += marks_renew(&keys, namespace).await?;
+                }
+            }
+            Ok(renewed)
+        };
+        let renewed = renew.await;
         let closed = meta.close().await;
         let renewed = renewed.map_err(Error::Catalog)?;
         closed?;
