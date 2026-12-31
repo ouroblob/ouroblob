@@ -177,6 +177,19 @@ chart:
     if [ -z "$alone" ] || [ "$alone" != "$second" ]; then
         echo "a key of the chart depends on its place in the list"; exit 1
     fi
+    # `gateway` was the name of `s3` before 0.3.0
+    values=enabled=true,replicas=0,accessKey=a,secretKey=b,tlsSecret=c,service.port=80,resources.requests.cpu=2,moreKeys[0].accessKey=d,moreKeys[0].existingSecret=d
+    of_name() {
+        helm template ouroblob charts/ouroblob --set "cluster.existingSecret=a,$1.$(echo "$values" | sed "s/,/,$1./g")"
+    }
+    if [ "$(of_name s3)" != "$(of_name gateway)" ]; then
+        echo "the values of the gateway mean something else under their old name"; exit 1
+    fi
+    for values in s3.enabled=false gateway.enabled=false; do
+        if helm template ouroblob charts/ouroblob --set "$values" | grep -q gateway.toml; then
+            echo "$values does nothing"; exit 1
+        fi
+    done
 
 # Check that a tag such as v0.1.0 is the version of the program and of the chart.
 [positional-arguments]
