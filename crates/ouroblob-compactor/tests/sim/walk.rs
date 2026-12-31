@@ -14,6 +14,8 @@ use ouroblob_catalog::NewUpload;
 use ouroblob_catalog::Read;
 use ouroblob_compactor::Nodes;
 use ouroblob_compactor::VolumeKey;
+use ouroblob_meta::CLUSTER_FORMAT;
+use ouroblob_meta::Meta;
 use ouroblob_meta::Records;
 use ouroblob_meta::WriteFault;
 
@@ -72,7 +74,8 @@ async fn what_is_old_is_deleted() {
         ..ExpiryRule::default()
     };
     catalog.bucket_configure(BUCKET, BucketChange::Expiry(vec![rule])).await.expect("configures it");
-    let (_, compactor) = scene.compactor(options(), 0.0);
+    let (meta, compactor) = scene.compactor(options(), 0.0);
+    meta.config_set(CLUSTER_FORMAT, 1).await.expect("works");
     let names = async || {
         let objects = catalog.object_list(BUCKET, "", "", "", 10).await.expect("works").objects;
         objects.into_iter().map(|(name, _)| name).collect::<Vec<_>>()
@@ -82,6 +85,9 @@ async fn what_is_old_is_deleted() {
 
     sleep(2 * 24 * 60 * 60 * SECOND).await;
     scene.put("logs/new", Duration::ZERO).await;
+    rounds(&compactor, 200).await;
+    assert_eq!(names().await.len(), 4, "an older version may still run");
+    meta.config_set(CLUSTER_FORMAT, 2).await.expect("works");
     let numbers = rounds(&compactor, 400).await;
     assert_eq!(names().await, ["logs/new", "other"]);
     assert!(catalog.upload_get(BUCKET, "logs/started", old).await.expect("works").is_none());
