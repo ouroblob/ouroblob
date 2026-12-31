@@ -112,7 +112,8 @@ upgrade-test old:
     set -eu
     OUROBLOB_OLD=$(realpath "$1")
     export OUROBLOB_OLD
-    for test in test_an_upgrade_without_a_stop test_an_upgrade_that_stops_halfway; do
+    for test in test_an_upgrade_without_a_stop test_an_upgrade_that_stops_halfway \
+        test_programs_with_keys_wait_until_an_upgrade_is_finished; do
         cargo test -p ouroblob-cli --test upgrade -- --ignored --exact --nocapture "$test"
     done
 
