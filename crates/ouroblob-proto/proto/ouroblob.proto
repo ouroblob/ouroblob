@@ -97,8 +97,8 @@ message Request {
     // Up to 64 KiB. It must say how many bytes it wants.
     ReadRequest read = 3;
     // Nobody waits any more for the earlier request with this id. If it has no answer yet, it
-    // gets one now: `CANCELLED`, or what it was if that comes first. A chunk may be written all
-    // the same. This has no answer of its own.
+    // gets one now, which is `CANCELLED`. For a write, that means that nobody knows whether the
+    // chunk is written, and never that it is not. This has no answer of its own.
     Cancel cancel = 4;
   }
 }
@@ -133,7 +133,8 @@ message Response {
 message Failure {
   // A code of gRPC, which means the same as if the call `Write` or `Read` had ended with it. So
   // `ABORTED` says that the node has too much to do, and nothing is wrong with it. `UNIMPLEMENTED`
-  // is also the answer to a kind of request that the node doesn't know.
+  // is also the answer to a kind of request that the node doesn't know. `CANCELLED` is the answer
+  // to a request that the client has cancelled: see `Request`.
   uint32 code = 1;
   string message = 2;
 }
