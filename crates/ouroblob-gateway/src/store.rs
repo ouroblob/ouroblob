@@ -43,6 +43,9 @@ pub enum StoreError {
     /// whether this was done: the client should try again.
     #[error("others change the object all the time")]
     Busy,
+    /// An older version may still run, which doesn't know it.
+    #[error("the cluster can't do this before its upgrade is finished")]
+    NotUpgraded,
     /// It has too much to do already: the client should wait before it tries again.
     #[error("the store has too much to do")]
     Overloaded,

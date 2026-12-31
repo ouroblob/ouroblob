@@ -14,6 +14,7 @@
 use std::time::Instant;
 
 use futures_util::future::join_all;
+use ouroblob_meta::CLUSTER_FORMAT;
 use ouroblob_meta::Meta;
 use ouroblob_meta::Records;
 use ouroblob_meta::StoredRecord;
@@ -35,6 +36,7 @@ use crate::UploadRecord;
 use crate::bucket::BucketRef;
 use crate::encoding::Completing;
 use crate::encoding::StartedUpload;
+use crate::encoding::TAGS_FORMAT;
 use crate::encoding::decode_upload;
 use crate::encoding::encode_upload;
 use crate::key;
@@ -51,6 +53,9 @@ impl<S: Meta + Records> RecordCatalog<S> {
     ) -> Result<Uuid, Error> {
         let id = Uuid::new_v4();
         key::check_name(name)?;
+        if !upload.tags.is_empty() && self.store.config_get(CLUSTER_FORMAT).await? < TAGS_FORMAT {
+            return Err(Error::NotUpgraded);
+        }
         let record = UploadRecord { created_ms: now_ms(), upload };
         let value = encode_upload(&StartedUpload { record, completing: None, aborted_ms: None }, &[]);
         let end = Instant::now() + self.patience;

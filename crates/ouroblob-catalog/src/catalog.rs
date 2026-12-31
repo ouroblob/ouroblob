@@ -218,7 +218,8 @@ pub trait Catalog: Archives + Groups {
     ///
     /// # Errors
     ///
-    /// When there is no such bucket, the name is not allowed, or the store fails.
+    /// When there is no such bucket, the name is not allowed, or the store fails. When it has
+    /// tags, and older versions can still be a part of the cluster, which don't know them.
     async fn upload_create(&self, bucket: &str, name: &str, upload: NewUpload) -> Result<Uuid, Error>;
 
     /// Returns an upload, if it is neither completed nor aborted. One that a process has

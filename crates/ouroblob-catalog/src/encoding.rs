@@ -288,6 +288,9 @@ fn to_chunks(chunks: Vec<StoredChunk>) -> Vec<Chunk> {
     chunks.into_iter().map(chunk).collect()
 }
 
+/// The format of an upload with tags. Older versions would make an object without them.
+pub(crate) const TAGS_FORMAT: u32 = 2;
+
 // Each returns the record that takes the place of `old`. That is empty if the record is a new
 // one, whatever it replaces.
 
@@ -416,11 +419,10 @@ pub(crate) fn encode_upload(upload: &StartedUpload, old: &[u8]) -> Vec<u8> {
     let over = upload.completing.and_then(|completing| completing.over).map(Vec::from).unwrap_or_default();
     let completing_ms = upload.completing.map_or(0, |completing| completing.since_ms);
     let aborted_ms = upload.aborted_ms.unwrap_or_default();
-    // Older versions would make an object without them
     let has_tags = !tags.is_empty();
     let stored = StoredUpload { created_ms, headers, metadata, over, completing_ms, aborted_ms, tags };
     let value = keep_unknown::<StoredUpload>(stored.encode_to_vec(), old);
-    if has_tags { with_format(value, 2) } else { value }
+    if has_tags { with_format(value, TAGS_FORMAT) } else { value }
 }
 
 pub(crate) fn decode_upload(key: &str, value: &[u8]) -> Result<StartedUpload, Error> {
