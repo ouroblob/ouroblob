@@ -3,9 +3,9 @@ use std::io;
 use std::io::IsTerminal;
 use std::io::Write;
 
-use ouroblob_gateway::ServerOptions;
 use ouroblob_meta::OxiaOptions;
 use ouroblob_node::NodeOptions;
+use ouroblob_s3::ServerOptions;
 
 const LOGO: &str = include_str!("logo.txt");
 

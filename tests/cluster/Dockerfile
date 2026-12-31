@@ -29,7 +29,7 @@ tests() {
 
 RUSTFLAGS="--cfg compio_sim" CARGO_TARGET_DIR=target/sim tests sim --tests \
     -p ouroblob-catalog -p ouroblob-compactor -p ouroblob-integration -p ouroblob-meta -p ouroblob-node -p ouroblob-shelf
-tests random --lib -p ouroblob-catalog -p ouroblob-gateway -p ouroblob-meta -p ouroblob-shelf
+tests random --lib -p ouroblob-catalog -p ouroblob-meta -p ouroblob-s3 -p ouroblob-shelf
 tests random --test service -p ouroblob-server
 cargo build --locked --release --jobs "$JOBS" --package ouroblob-test-s3
 cp target/release/ouroblob-consistency target/release/ouroblob-day /tests/

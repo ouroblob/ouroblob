@@ -117,6 +117,36 @@ async fn test_an_upload_is_completed_by_two_at_once() {
     }
 }
 
+/// The one that is done deletes the object, while the other one may still be at it.
+#[compio::test]
+async fn test_an_object_that_was_deleted_is_not_completed_again() {
+    let store = ouroblob_meta::MemoryStore::new();
+    let open = async move || {
+        let meta = store.connect();
+        Ok(ouroblob::objects::Client::new(ouroblob_catalog::MemoryCatalog::new(meta.clone()), meta, ""))
+    };
+    // Each request can come to another thread
+    let client = Client::start_on(open, |options| options.threads = std::num::NonZeroUsize::new(4)).await;
+    client.send("PUT", "/bucket", &[], "");
+    for round in 0..50 {
+        let object = format!("/bucket/{round}");
+        let answer = client.send("POST", &format!("{object}?uploads"), &[], "");
+        let upload = format!("{object}?uploadId={}", answer.text("UploadId").expect("it is made"));
+        let parts = document(&[(1, &put_part(&client, &upload, "1", ""))]);
+        let complete = || client.send("POST", &upload, &[], &parts);
+        let late = std::thread::scope(|scope| {
+            let late = scope.spawn(complete);
+            assert_eq!(complete().status, 200, "{round}");
+            assert_eq!(client.send("DELETE", &object, &[], "").status, 204, "{round}");
+            late.join().expect("answers")
+        });
+        assert!(late.status == 200 || late.error() == (404, "NoSuchUpload"), "{round}: {}", late.body);
+        assert_eq!(client.send("HEAD", &object, &[], "").status, 404, "{round}");
+        assert_eq!(complete().error(), (404, "NoSuchUpload"), "{round}");
+        assert_eq!(client.send("HEAD", &object, &[], "").status, 404, "{round}");
+    }
+}
+
 /// Uploads the parts `1111…` and `2` with checksums, and completes the upload.
 async fn upload(algorithm: Algorithm, headers: &[(&str, &str)], change: impl Fn(String) -> String) -> Answer {
     let client = Client::start().await;

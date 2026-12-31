@@ -7,12 +7,12 @@ use compio::runtime::Runtime;
 use ouroblob::objects::Client;
 use ouroblob::objects::memory;
 use ouroblob_catalog::OxiaCatalog;
-use ouroblob_gateway::Server;
-use ouroblob_gateway::StoreError;
 use ouroblob_meta::MetaCache;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
 use ouroblob_metrics::Page;
+use ouroblob_s3::Server;
+use ouroblob_s3::StoreError;
 use ouroblob_trust::Trust;
 
 use crate::error::Error;
@@ -69,7 +69,7 @@ async fn run_gateway(path: &Path, config: GatewayConfig, shown: &Shown) -> Resul
     let own = |trust: &Trust, server: &Server| [("cluster", trust.validity()), ("s3", server.validity())];
     let (of_trust, of_server) = (trust.clone(), Rc::downgrade(&server));
     let write = move |page: &mut Page| {
-        ouroblob_gateway::metrics(page);
+        ouroblob_s3::metrics(page);
         shared.metrics(page);
         if let Some(server) = of_server.upgrade() {
             certificates(page, &own(&of_trust, &server));

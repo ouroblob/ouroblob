@@ -39,8 +39,9 @@ node:
   resources:
     requests: {cpu: 500m, memory: 1Gi}
 
-# The gateway, which speaks S3.
-gateway:
+# The gateway, which speaks S3. Before 0.3.0, this was called `gateway`. That name still works, and
+# what is set there counts more than this.
+s3:
   enabled: true
   replicas: 2
   # The keys that clients need. Without them they are random, and stay the same on an

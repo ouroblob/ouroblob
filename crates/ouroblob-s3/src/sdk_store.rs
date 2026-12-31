@@ -1,16 +1,13 @@
-//! How the SDK says what the gateway knows of buckets and objects.
+//! How the SDK says what the gateway knows of buckets and objects. Their bytes are in [`crate::data`].
 
 use std::collections::BTreeMap;
 
-use bytes::Bytes;
 use ouroblob::objects::BucketChange;
-use ouroblob::objects::ByteRange;
 use ouroblob::objects::CatalogError;
 use ouroblob::objects::Client;
 use ouroblob::objects::Error;
 use ouroblob::objects::MetaError;
 use ouroblob::objects::PartRef;
-use ouroblob::objects::ReaderOptions;
 use ouroblob::objects::UploadOptions;
 use ouroblob_catalog::Catalog;
 use ouroblob_meta::Cluster;
@@ -21,7 +18,6 @@ use crate::Object;
 use crate::ObjectEntry;
 use crate::ObjectList;
 use crate::ObjectPart;
-use crate::ObjectReader;
 use crate::Part;
 use crate::PartId;
 use crate::PartList;
@@ -31,14 +27,16 @@ use crate::StoreError;
 use crate::Upload;
 use crate::UploadEntry;
 use crate::UploadList;
-use crate::Writer;
 use crate::WriterOptions;
+use crate::data::SdkObjectReader;
+use crate::data::SdkObjectWriter;
+use crate::data::SdkPartWriter;
 
 /// Stores the objects on the nodes of ouroblob.
 impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
-    type ObjectWriter = ouroblob::objects::ObjectWriter<C, K>;
+    type ObjectWriter = SdkObjectWriter<C, K>;
     type ObjectReader = SdkObjectReader<C, K>;
-    type PartWriter = ouroblob::objects::PartWriter<C, K>;
+    type PartWriter = SdkPartWriter<C, K>;
 
     async fn bucket_create(&self, bucket: &str) -> Result<(), StoreError> {
         self.bucket_create(bucket).await?;
@@ -70,7 +68,7 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
         let WriterOptions { headers, metadata, tags, condition } = options;
         let condition = condition.map(sdk_condition);
         let options = ouroblob::objects::WriterOptions { headers, metadata, tags, condition };
-        Ok(self.object_writer(bucket, name, options).await?)
+        SdkObjectWriter::open(self, bucket, name, options).await
     }
 
     async fn object_reader(
@@ -79,15 +77,7 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
         name: &str,
         range: Option<Range>,
     ) -> Result<Self::ObjectReader, StoreError> {
-        let options = ReaderOptions {
-            range: range.map(|range| match range {
-                Range::From(first) => ByteRange::From(first),
-                Range::Between(first, last) => ByteRange::Within(first..last.saturating_add(1)),
-                Range::Last(length) => ByteRange::Last(length),
-            }),
-        };
-        let reader = self.object_reader(bucket, name, options).await?;
-        Ok(SdkObjectReader { object: reader.object().clone().into(), reader })
+        SdkObjectReader::open(self, bucket, name, range).await
     }
 
     async fn object_head(&self, bucket: &str, name: &str) -> Result<Object, StoreError> {
@@ -134,7 +124,7 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
     }
 
     async fn upload_writer(&self, upload: &Upload, part: u32) -> Result<Self::PartWriter, StoreError> {
-        Ok(self.upload_writer(&sdk_upload(upload)?, part).await?)
+        SdkPartWriter::open(self, &sdk_upload(upload)?, part).await
     }
 
     async fn upload_parts(&self, upload: &Upload, parts: &[PartId]) -> Result<Vec<Part>, StoreError> {
@@ -153,7 +143,12 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
         let parts = numbers_and_etags(parts);
         let condition = condition.map(sdk_condition);
         let upload = sdk_upload(upload)?;
-        Ok(self.upload_complete(&upload, &parts, etag, checksum, condition.as_ref()).await?.into())
+        match self.upload_complete(&upload, &parts, etag, checksum, condition.as_ref()).await {
+            Ok(object) => Ok(object.into()),
+            // The object was made, by this request or another one, and somebody has deleted it since
+            Err(Error::Gone) => Err(StoreError::NoUpload),
+            Err(error) => Err(error.into()),
+        }
     }
 
     async fn upload_abort(&self, upload: &Upload) -> Result<(), StoreError> {
@@ -184,47 +179,6 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
 
     async fn until_settled(&self) {
         self.until_copied().await;
-    }
-}
-
-impl<C: Catalog + 'static, K: Cluster + 'static> Writer for ouroblob::objects::ObjectWriter<C, K> {
-    type Written = Object;
-
-    async fn write(&mut self, data: Bytes) -> Result<(), StoreError> {
-        Ok(self.write(data).await?)
-    }
-
-    async fn close(self, etag: String, checksum: Option<String>) -> Result<Object, StoreError> {
-        Ok(self.close(etag, checksum).await?.into())
-    }
-}
-
-impl<C: Catalog + 'static, K: Cluster + 'static> Writer for ouroblob::objects::PartWriter<C, K> {
-    type Written = Part;
-
-    async fn write(&mut self, data: Bytes) -> Result<(), StoreError> {
-        Ok(self.write(data).await?)
-    }
-
-    async fn close(self, etag: String, checksum: Option<String>) -> Result<Part, StoreError> {
-        Ok(self.close(etag, checksum).await?.into())
-    }
-}
-
-/// Reads an object from the nodes of ouroblob.
-#[derive(Debug)]
-pub struct SdkObjectReader<C, K> {
-    reader: ouroblob::objects::ObjectReader<C, K>,
-    object: Object,
-}
-
-impl<C: Catalog + 'static, K: Cluster + 'static> ObjectReader for SdkObjectReader<C, K> {
-    fn object(&self) -> &Object {
-        &self.object
-    }
-
-    async fn read(&mut self) -> Result<Option<Bytes>, StoreError> {
-        Ok(self.reader.read().await?)
     }
 }
 

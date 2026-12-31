@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ouroblob-archive", "crates/ouroblob-catalog", "crates/ouroblob-cli", "crates/ouroblob-compactor", "crates/ouroblob-gateway", "crates/ouroblob-group", "crates/ouroblob-integration", "crates/ouroblob-meta", "crates/ouroblob-metrics", "crates/ouroblob-node", "crates/ouroblob-proto", "crates/ouroblob", "crates/ouroblob-server", "crates/ouroblob-shelf", "crates/ouroblob-signature", "crates/ouroblob-test-bucket", "crates/ouroblob-test-history", "crates/ouroblob-test-oxia", "crates/ouroblob-test-random", "crates/ouroblob-test-s3", "crates/ouroblob-trust", "crates/ouroblob-types"]
+members = ["crates/ouroblob-archive", "crates/ouroblob-catalog", "crates/ouroblob-cli", "crates/ouroblob-compactor", "crates/ouroblob-group", "crates/ouroblob-integration", "crates/ouroblob-meta", "crates/ouroblob-metrics", "crates/ouroblob-node", "crates/ouroblob-proto", "crates/ouroblob-s3", "crates/ouroblob", "crates/ouroblob-server", "crates/ouroblob-shelf", "crates/ouroblob-signature", "crates/ouroblob-test-bucket", "crates/ouroblob-test-history", "crates/ouroblob-test-oxia", "crates/ouroblob-test-random", "crates/ouroblob-test-s3", "crates/ouroblob-trust", "crates/ouroblob-types"]
 
 [workspace.package]
 version = "0.2.0"
@@ -15,12 +15,12 @@ repository = "https://github.com/ouroblob/ouroblob"
 ouroblob-archive = { path = "crates/ouroblob-archive" }
 ouroblob-catalog = { path = "crates/ouroblob-catalog" }
 ouroblob-compactor = { path = "crates/ouroblob-compactor" }
-ouroblob-gateway = { path = "crates/ouroblob-gateway" }
 ouroblob-group = { path = "crates/ouroblob-group" }
 ouroblob-meta = { path = "crates/ouroblob-meta" }
 ouroblob-metrics = { path = "crates/ouroblob-metrics" }
 ouroblob-node = { path = "crates/ouroblob-node" }
 ouroblob-proto = { path = "crates/ouroblob-proto" }
+ouroblob-s3 = { path = "crates/ouroblob-s3" }
 ouroblob = { path = "crates/ouroblob" }
 ouroblob-server = { path = "crates/ouroblob-server" }
 ouroblob-shelf = { path = "crates/ouroblob-shelf" }

@@ -51,7 +51,7 @@ pub(crate) enum Error {
     Server(#[from] ouroblob_server::Error),
     /// The gateway can't start.
     #[error(transparent)]
-    Gateway(#[from] ouroblob_gateway::Error),
+    Gateway(#[from] ouroblob_s3::Error),
     /// The compactor can't start.
     #[error(transparent)]
     Compactor(#[from] ouroblob_compactor::Error),

@@ -2483,11 +2483,11 @@ dependencies = [
  "ouroblob-archive",
  "ouroblob-catalog",
  "ouroblob-compactor",
- "ouroblob-gateway",
  "ouroblob-meta",
  "ouroblob-metrics",
  "ouroblob-node",
  "ouroblob-proto",
+ "ouroblob-s3",
  "ouroblob-server",
  "ouroblob-shelf",
  "ouroblob-test-bucket",
@@ -2533,40 +2533,6 @@ dependencies = [
  "ouroblob-trust",
  "ouroblob-types",
  "thiserror 2.0.27",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "ouroblob-gateway"
-version = "0.2.0"
-dependencies = [
- "base64 0.22.1",
- "bytes",
- "compio",
- "crc-fast",
- "cyper-core",
- "futures-channel",
- "futures-rustls",
- "futures-util",
- "httpdate",
- "hyper",
- "md-5",
- "ouroblob",
- "ouroblob-catalog",
- "ouroblob-meta",
- "ouroblob-metrics",
- "ouroblob-signature",
- "ouroblob-test-random",
- "ouroblob-trust",
- "quick-xml",
- "rcgen",
- "rustix",
- "serde",
- "sha1",
- "sha2",
- "thiserror 2.0.27",
- "time",
  "tracing",
  "uuid",
 ]
@@ -2669,6 +2635,40 @@ dependencies = [
  "grpc-compio",
  "grpc-compio-build",
  "prost 0.14.6",
+]
+
+[[package]]
+name = "ouroblob-s3"
+version = "0.2.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "compio",
+ "crc-fast",
+ "cyper-core",
+ "futures-channel",
+ "futures-rustls",
+ "futures-util",
+ "httpdate",
+ "hyper",
+ "md-5",
+ "ouroblob",
+ "ouroblob-catalog",
+ "ouroblob-meta",
+ "ouroblob-metrics",
+ "ouroblob-signature",
+ "ouroblob-test-random",
+ "ouroblob-trust",
+ "quick-xml",
+ "rcgen",
+ "rustix",
+ "serde",
+ "sha1",
+ "sha2",
+ "thiserror 2.0.27",
+ "time",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
