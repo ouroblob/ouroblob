@@ -313,7 +313,7 @@ async fn hanging() {
         // Two at once, as they go to different disks then
         let mut volumes = Vec::new();
         for _ in 0..2 {
-            let volume = nodes.volume_create(scene.nodes[0].id(), VolumeKind::Data, 1 << 20).await;
+            let volume = nodes.volume_create(scene.nodes[0].id(), VolumeKind::Data, 1 << 20, false).await;
             volumes.push(volume.expect("has room"));
         }
         for mut volume in volumes {
