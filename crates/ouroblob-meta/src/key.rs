@@ -50,8 +50,11 @@ pub(crate) fn online_shelf(key: &str) -> Option<ShelfId> {
     key.strip_prefix(SHELVES_ONLINE)?.parse().ok().map(ShelfId::new)
 }
 
-/// Is there as long as the process lives that is the compactor.
-pub(crate) const COMPACTOR: &str = "compactor:online";
+/// Is there as long as the process lives that is the compactor. Since format 3 it has another key, and
+/// a record that stays is at the old one, so that no compactor of 0.2.0 ever gets it.
+pub(crate) const COMPACTOR: &str = "compactor:working";
+#[cfg(not(compio_sim))]
+pub(crate) const OLD_COMPACTOR: &str = "compactor:online";
 
 /// Holds what the last compactor has found out. It stays when that one ends.
 pub(crate) const COMPACTOR_STATS: &str = "compactor:stats";

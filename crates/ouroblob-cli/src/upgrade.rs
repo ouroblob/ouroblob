@@ -41,6 +41,8 @@ pub(crate) fn finish(runtime: &Runtime, config: &Path) -> Result<String, Error> 
                 return Ok(Err(Error::OldParts(old.join(", "))));
             }
             meta.config_set(CLUSTER_FORMAT, FORMAT).await?;
+            // If a compactor works, it does that itself in a moment
+            meta.old_compactors_stop().await?;
             Ok::<_, ouroblob_meta::Error>(Ok(format!(
                 "the cluster has format {FORMAT} now, instead of {format}: no older version can start any more. \
                  If older gateways, waiting compactors or programs with the SDK still run, stop them now\n"

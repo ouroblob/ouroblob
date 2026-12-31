@@ -64,6 +64,16 @@ pub enum Error {
         /// The highest one that this version knows.
         known: u32,
     },
+    /// The last upgrade isn't finished, so a version may still run that is too old to work with this
+    /// one.
+    #[error(
+        "the upgrade of the cluster to 0.2.0 isn't finished: it has format {found}. Go to 0.2.0 first, and run \
+         its `ouroblob finish-upgrade`"
+    )]
+    Skipped {
+        /// The format of the cluster.
+        found: u32,
+    },
     /// Older versions of the program may still run, which don't know this.
     #[error(
         "the cluster has format {found}, and this needs {needed}. Once nothing older runs any more, run \

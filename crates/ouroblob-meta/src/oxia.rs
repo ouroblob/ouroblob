@@ -49,6 +49,7 @@ use crate::clock::now_ms;
 use crate::config;
 use crate::encoding;
 use crate::format::FORMAT;
+use crate::format::OLDEST_FORMAT;
 use crate::key;
 use crate::keys::HIDDEN;
 use crate::keys::HIDDEN_END;
@@ -231,6 +232,9 @@ impl OxiaMeta {
         if let Some(found) = format.filter(|format| *format > FORMAT) {
             return Err(Error::TooOld { found, known: FORMAT });
         }
+        if let Some(found) = format.filter(|format| *format < OLDEST_FORMAT) {
+            return Err(Error::Skipped { found });
+        }
         if format.is_none() {
             if !may_create {
                 return Err(Error::NoCluster { namespace: options.namespace });
@@ -286,8 +290,42 @@ impl OxiaMeta {
     ///
     /// When Oxia fails.
     pub async fn compactor_format(&self) -> Result<Option<u32>, Error> {
-        let found = self.get(key::COMPACTOR).await?;
-        found.map(|found| encoding::decode_compactor(key::COMPACTOR, value(&found))).transpose()
+        for key in [key::COMPACTOR, key::OLD_COMPACTOR] {
+            // The one that stays is no claim
+            if let Some(found) = self.get(key).await?.filter(|found| found.version.session_id.is_some()) {
+                return encoding::decode_compactor(key, value(&found)).map(Some);
+            }
+        }
+        Ok(None)
+    }
+
+    /// Keeps the compactors of 0.2.0 from ever working again: they know neither the values of users
+    /// nor format 3, but one that waits since before the upgrade was finished doesn't notice that. To
+    /// them, it looks as if another process was the compactor for good, and they go on waiting.
+    ///
+    /// Returns false if another process is the compactor in the old way. One of this version does
+    /// this itself a moment after the cluster has the format.
+    ///
+    /// # Errors
+    ///
+    /// When Oxia fails.
+    pub async fn old_compactors_stop(&self) -> Result<bool, Error> {
+        loop {
+            let found = self.get(key::OLD_COMPACTOR).await?;
+            let put = self.client.put(key::OLD_COMPACTOR, encoding::encode_compactor());
+            // Without a session, so it stays
+            let put = match &found {
+                Some(found) if found.version.session_id.is_none() => return Ok(true),
+                Some(found) if !self.is_ours(found) => return Ok(false),
+                Some(found) => put.expected_version_id(found.version.version_id),
+                None => put.expected_record_not_exists(),
+            };
+            match put.await {
+                // Looks again, whoever has written it
+                Ok(_) | Err(OxiaError::UnexpectedVersionId) => {}
+                Err(error) => return Err(store(error)),
+            }
+        }
     }
 
     async fn scan(&self, start: &str, end: &str, limit: usize) -> Result<Vec<GetResult>, Error> {
@@ -570,7 +608,15 @@ impl Meta for OxiaMeta {
     }
 
     async fn compactor_claim(&self) -> Result<Claim, Error> {
-        self.claim(key::COMPACTOR, encoding::encode_compactor()).await?.map_err(|_| Error::CompactorClaimed)
+        // While one of them still has the old claim, it may work
+        let key = if self.config_get(CLUSTER_FORMAT).await? < 3 {
+            key::OLD_COMPACTOR
+        } else if self.old_compactors_stop().await? {
+            key::COMPACTOR
+        } else {
+            return Err(Error::CompactorClaimed);
+        };
+        self.claim(key, encoding::encode_compactor()).await?.map_err(|_| Error::CompactorClaimed)
     }
 
     async fn compactor_report(&self, stats: CompactorStats) -> Result<(), Error> {

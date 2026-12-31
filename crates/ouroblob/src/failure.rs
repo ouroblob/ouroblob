@@ -87,6 +87,9 @@ impl From<MetaError> for Error {
             MetaError::NamespaceTaken { .. }
             | MetaError::NoNamespace { .. }
             | MetaError::NoCluster { .. } => Self::Invalid(reason),
+            MetaError::Skipped { .. } => {
+                Self::NotSupported("the upgrade of the cluster to 0.2.0 isn't finished")
+            }
             MetaError::NotUpgraded { .. } => Self::NotSupported(
                 "it needs `ouroblob finish-upgrade`, once nothing older than 0.3.0 runs any more",
             ),
