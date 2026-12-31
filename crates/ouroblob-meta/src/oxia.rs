@@ -188,27 +188,8 @@ impl OxiaMeta {
     /// When Oxia can't be reached or doesn't have the namespace, or the cluster needs a newer
     /// version.
     pub async fn connect_with(options: OxiaOptions, cache: MetaCache) -> Result<Self, Error> {
-        reach(&options.address).await?;
-        let identity = Uuid::new_v4().to_string();
-        let mut client = OxiaClient::builder()
-            .service_address(options.address)
-            .namespace(options.namespace)
-            .session_timeout(options.session_timeout)
-            .identity(identity.clone());
-        if let Some(token) = options.token {
-            client = client.auth_token_provider(move || token.get());
-        }
-        if let Some(OxiaTls { ca, identity }) = options.tls {
-            let mut tls = TlsOptions::new();
-            if let Some(ca) = ca {
-                tls = tls.trusted_ca_pem(ca);
-            }
-            if let Some((certificate, key)) = identity {
-                tls = tls.identity_pem(certificate, key);
-            }
-            client = client.tls(tls);
-        }
-        let client = client.build().await.map_err(store)?;
+        let (identity, session_timeout) = (Uuid::new_v4().to_string(), options.session_timeout);
+        let client = connect(options, identity.clone()).await?;
         for (key, value) in config::defaults() {
             match client.put(key, value).expected_record_not_exists().await {
                 // Somebody has set it already
@@ -227,7 +208,7 @@ impl OxiaMeta {
         Ok(Self {
             client,
             identity,
-            session_timeout: options.session_timeout,
+            session_timeout,
             claims: Rc::default(),
             cache,
             listener: Rc::new(RefCell::new(Some(listener))),
@@ -698,6 +679,30 @@ async fn listen(client: OxiaClient, cache: MetaCache) {
     }
 }
 
+/// Connects to a namespace of Oxia. The records of its sessions say that they are of this identity.
+pub(crate) async fn connect(options: OxiaOptions, identity: String) -> Result<OxiaClient, Error> {
+    reach(&options.address).await?;
+    let mut client = OxiaClient::builder()
+        .service_address(options.address)
+        .namespace(options.namespace)
+        .session_timeout(options.session_timeout)
+        .identity(identity);
+    if let Some(token) = options.token {
+        client = client.auth_token_provider(move || token.get());
+    }
+    if let Some(OxiaTls { ca, identity }) = options.tls {
+        let mut tls = TlsOptions::new();
+        if let Some(ca) = ca {
+            tls = tls.trusted_ca_pem(ca);
+        }
+        if let Some((certificate, key)) = identity {
+            tls = tls.identity_pem(certificate, key);
+        }
+        client = client.tls(tls);
+    }
+    client.build().await.map_err(store)
+}
+
 /// Fails if nobody listens at the address. The client itself would go on for half
 /// a minute, and then not tell why it gave up.
 async fn reach(address: &str) -> Result<(), Error> {
@@ -709,7 +714,7 @@ async fn reach(address: &str) -> Result<(), Error> {
     }
 }
 
-fn store(error: OxiaError) -> Error {
+pub(crate) fn store(error: OxiaError) -> Error {
     if error.is_retryable() || matches!(error, OxiaError::Timeout) {
         Error::Unreachable(Box::new(error))
     } else {

@@ -28,7 +28,7 @@ use ouroblob_proto::replica::VolumeId;
 use ouroblob_shelf::ChunkRange;
 use ouroblob_types::Offset;
 
-use crate::Client;
+use crate::objects::Client;
 
 /// How much is restored at once. Readers share such pieces.
 const PIECE: u64 = 1 << 20;

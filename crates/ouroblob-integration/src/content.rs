@@ -5,7 +5,7 @@ use bytes::Bytes;
 use compio_sim::rand;
 use compio_sim::rand::below;
 use compio_sim::rand::chance;
-use ouroblob_sdk::ObjectReader;
+use ouroblob::objects::ObjectReader;
 
 const CHUNK: u64 = 8 << 20;
 
@@ -68,7 +68,7 @@ impl Content {
         self,
         mut reader: ObjectReader<C, K>,
         range: Range<u64>,
-    ) -> Result<(), ouroblob_sdk::Error>
+    ) -> Result<(), ouroblob::objects::Error>
     where
         C: ouroblob_catalog::Catalog + 'static,
         K: ouroblob_meta::Cluster + 'static,

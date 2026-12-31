@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 bytes.workspace = true
 futures-channel.workspace = true
+futures-util = { workspace = true, features = ["alloc"] }
 lru.workspace = true
 ouroblob-metrics.workspace = true
 ouroblob-types.workspace = true
@@ -23,7 +24,6 @@ thiserror.workspace = true
 # The client runs on the real compio, so simulated builds go without it.
 [target.'cfg(not(compio_sim))'.dependencies]
 compio = { workspace = true, features = ["net", "time"] }
-futures-util = { workspace = true, features = ["alloc"] }
 oxia-client.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
@@ -35,4 +35,3 @@ ouroblob-test-random.workspace = true
 [target.'cfg(compio_sim)'.dev-dependencies]
 compio-dst = { workspace = true, features = ["macros"] }
 compio-sim.workspace = true
-futures-util.workspace = true

@@ -18,12 +18,12 @@ use std::time::Instant;
 use bytes::Bytes;
 use compio::runtime::Runtime;
 use futures_util::future::join_all;
+use ouroblob::objects::Error;
+use ouroblob::objects::OxiaClient;
+use ouroblob::objects::ReaderOptions;
+use ouroblob::objects::WriterOptions;
 use ouroblob_meta::BUCKET_REPLICAS;
 use ouroblob_meta::Meta;
-use ouroblob_sdk::Error;
-use ouroblob_sdk::OxiaClient;
-use ouroblob_sdk::ReaderOptions;
-use ouroblob_sdk::WriterOptions;
 
 use crate::cluster::Cluster;
 

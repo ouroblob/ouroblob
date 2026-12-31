@@ -97,7 +97,7 @@ async fn test_an_upload_is_completed_by_two_at_once() {
     let store = ouroblob_meta::MemoryStore::new();
     let open = async move || {
         let meta = store.connect();
-        Ok(ouroblob_sdk::Client::new(ouroblob_catalog::MemoryCatalog::new(meta.clone()), meta, ""))
+        Ok(ouroblob::objects::Client::new(ouroblob_catalog::MemoryCatalog::new(meta.clone()), meta, ""))
     };
     // Each request can come to another thread
     let client = Client::start_on(open, |options| options.threads = std::num::NonZeroUsize::new(4)).await;
@@ -231,7 +231,7 @@ async fn test_what_only_a_newer_version_can_read_is_not_missing() {
     let opened = records.clone();
     let open = async move || {
         let meta = opened.connect();
-        Ok(ouroblob_sdk::Client::new(ouroblob_catalog::MemoryCatalog::new(meta.clone()), meta, ""))
+        Ok(ouroblob::objects::Client::new(ouroblob_catalog::MemoryCatalog::new(meta.clone()), meta, ""))
     };
     let client = Client::start_on(open, |_| {}).await;
     client.send("PUT", "/bucket", &[], "");

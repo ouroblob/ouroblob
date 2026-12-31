@@ -12,8 +12,8 @@ use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
 use ouroblob_types::ShelfId;
 
-use crate::Client;
-use crate::Error;
+use crate::objects::Client;
+use crate::objects::Error;
 
 /// The archives that this client may read.
 #[derive(Debug, Default)]

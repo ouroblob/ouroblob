@@ -31,12 +31,12 @@ use ouroblob_proto::ReadRequest;
 use ouroblob_types::Uuid;
 use ouroblob_types::crc32c;
 
-use crate::Client;
-use crate::Error;
-use crate::Object;
-use crate::ReaderOptions;
 use crate::buffer_budget::Buffers;
 use crate::nodes::Health;
+use crate::objects::Client;
+use crate::objects::Error;
+use crate::objects::Object;
+use crate::objects::ReaderOptions;
 
 /// How much is read at once at first, and always at least.
 const PIECE: u64 = 1 << 20;

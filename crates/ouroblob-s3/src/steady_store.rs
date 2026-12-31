@@ -5,7 +5,7 @@ use std::rc::Rc;
 use bytes::Bytes;
 use futures_channel::mpsc;
 use futures_channel::oneshot;
-use ouroblob_sdk::BucketChange;
+use ouroblob::objects::BucketChange;
 
 use crate::Bucket;
 use crate::Condition;

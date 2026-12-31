@@ -3,17 +3,17 @@
 use std::collections::BTreeMap;
 
 use bytes::Bytes;
+use ouroblob::objects::BucketChange;
+use ouroblob::objects::ByteRange;
+use ouroblob::objects::CatalogError;
+use ouroblob::objects::Client;
+use ouroblob::objects::Error;
+use ouroblob::objects::MetaError;
+use ouroblob::objects::PartRef;
+use ouroblob::objects::ReaderOptions;
+use ouroblob::objects::UploadOptions;
 use ouroblob_catalog::Catalog;
 use ouroblob_meta::Cluster;
-use ouroblob_sdk::BucketChange;
-use ouroblob_sdk::ByteRange;
-use ouroblob_sdk::CatalogError;
-use ouroblob_sdk::Client;
-use ouroblob_sdk::Error;
-use ouroblob_sdk::MetaError;
-use ouroblob_sdk::PartRef;
-use ouroblob_sdk::ReaderOptions;
-use ouroblob_sdk::UploadOptions;
 
 use crate::Bucket;
 use crate::Condition;
@@ -36,9 +36,9 @@ use crate::WriterOptions;
 
 /// Stores the objects on the nodes of ouroblob.
 impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
-    type ObjectWriter = ouroblob_sdk::ObjectWriter<C, K>;
+    type ObjectWriter = ouroblob::objects::ObjectWriter<C, K>;
     type ObjectReader = SdkObjectReader<C, K>;
-    type PartWriter = ouroblob_sdk::PartWriter<C, K>;
+    type PartWriter = ouroblob::objects::PartWriter<C, K>;
 
     async fn bucket_create(&self, bucket: &str) -> Result<(), StoreError> {
         self.bucket_create(bucket).await?;
@@ -69,7 +69,7 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
     ) -> Result<Self::ObjectWriter, StoreError> {
         let WriterOptions { headers, metadata, tags, condition } = options;
         let condition = condition.map(sdk_condition);
-        let options = ouroblob_sdk::WriterOptions { headers, metadata, tags, condition };
+        let options = ouroblob::objects::WriterOptions { headers, metadata, tags, condition };
         Ok(self.object_writer(bucket, name, options).await?)
     }
 
@@ -187,7 +187,7 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Store for Client<C, K> {
     }
 }
 
-impl<C: Catalog + 'static, K: Cluster + 'static> Writer for ouroblob_sdk::ObjectWriter<C, K> {
+impl<C: Catalog + 'static, K: Cluster + 'static> Writer for ouroblob::objects::ObjectWriter<C, K> {
     type Written = Object;
 
     async fn write(&mut self, data: Bytes) -> Result<(), StoreError> {
@@ -199,7 +199,7 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Writer for ouroblob_sdk::Object
     }
 }
 
-impl<C: Catalog + 'static, K: Cluster + 'static> Writer for ouroblob_sdk::PartWriter<C, K> {
+impl<C: Catalog + 'static, K: Cluster + 'static> Writer for ouroblob::objects::PartWriter<C, K> {
     type Written = Part;
 
     async fn write(&mut self, data: Bytes) -> Result<(), StoreError> {
@@ -214,7 +214,7 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Writer for ouroblob_sdk::PartWr
 /// Reads an object from the nodes of ouroblob.
 #[derive(Debug)]
 pub struct SdkObjectReader<C, K> {
-    reader: ouroblob_sdk::ObjectReader<C, K>,
+    reader: ouroblob::objects::ObjectReader<C, K>,
     object: Object,
 }
 
@@ -232,16 +232,17 @@ fn numbers_and_etags(parts: &[PartId]) -> Vec<(u32, String)> {
     parts.iter().map(|part| (part.number, part.etag.clone())).collect()
 }
 
-impl From<ouroblob_sdk::Bucket> for Bucket {
-    fn from(bucket: ouroblob_sdk::Bucket) -> Self {
-        let ouroblob_sdk::Bucket { name, created, cors, expiry, .. } = bucket;
+impl From<ouroblob::objects::Bucket> for Bucket {
+    fn from(bucket: ouroblob::objects::Bucket) -> Self {
+        let ouroblob::objects::Bucket { name, created, cors, expiry, .. } = bucket;
         Self { name, created, cors, expiry }
     }
 }
 
-impl From<ouroblob_sdk::Object> for Object {
-    fn from(object: ouroblob_sdk::Object) -> Self {
-        let ouroblob_sdk::Object { size, etag, checksum, created, headers, metadata, tags, parts } = object;
+impl From<ouroblob::objects::Object> for Object {
+    fn from(object: ouroblob::objects::Object) -> Self {
+        let ouroblob::objects::Object { size, etag, checksum, created, headers, metadata, tags, parts } =
+            object;
         let parts = parts.into_iter().map(ObjectPart::from).collect();
         Self { size, etag, checksum, modified: created, headers, metadata, tags, parts }
     }
@@ -254,16 +255,16 @@ impl From<PartRef> for ObjectPart {
     }
 }
 
-impl From<ouroblob_sdk::Part> for Part {
-    fn from(part: ouroblob_sdk::Part) -> Self {
-        let ouroblob_sdk::Part { number, size, etag, checksum, created } = part;
+impl From<ouroblob::objects::Part> for Part {
+    fn from(part: ouroblob::objects::Part) -> Self {
+        let ouroblob::objects::Part { number, size, etag, checksum, created } = part;
         Self { number, size, etag, checksum, modified: created }
     }
 }
 
-impl From<ouroblob_sdk::ObjectList> for ObjectList {
-    fn from(list: ouroblob_sdk::ObjectList) -> Self {
-        let entry = |(name, object): (String, ouroblob_sdk::Object)| ObjectEntry {
+impl From<ouroblob::objects::ObjectList> for ObjectList {
+    fn from(list: ouroblob::objects::ObjectList) -> Self {
+        let entry = |(name, object): (String, ouroblob::objects::Object)| ObjectEntry {
             name,
             size: object.size,
             etag: object.etag,
@@ -274,22 +275,22 @@ impl From<ouroblob_sdk::ObjectList> for ObjectList {
     }
 }
 
-impl From<ouroblob_sdk::UploadEntry> for UploadEntry {
-    fn from(entry: ouroblob_sdk::UploadEntry) -> Self {
+impl From<ouroblob::objects::UploadEntry> for UploadEntry {
+    fn from(entry: ouroblob::objects::UploadEntry) -> Self {
         Self { name: entry.upload.name, id: entry.upload.id.to_string(), created: entry.created }
     }
 }
 
 /// Finds an upload that the client has named. One whose id is none was never there.
-fn sdk_upload(upload: &Upload) -> Result<ouroblob_sdk::Upload, StoreError> {
+fn sdk_upload(upload: &Upload) -> Result<ouroblob::objects::Upload, StoreError> {
     let Upload { bucket, name, id } = upload.clone();
-    Ok(ouroblob_sdk::Upload { bucket, name, id: id.parse().map_err(|_| StoreError::NoUpload)? })
+    Ok(ouroblob::objects::Upload { bucket, name, id: id.parse().map_err(|_| StoreError::NoUpload)? })
 }
 
-fn sdk_condition(condition: Condition) -> ouroblob_sdk::Condition {
+fn sdk_condition(condition: Condition) -> ouroblob::objects::Condition {
     match condition {
-        Condition::Absent => ouroblob_sdk::Condition::IfNotExists,
-        Condition::Etag(etag) => ouroblob_sdk::Condition::IfMatch(etag),
+        Condition::Absent => ouroblob::objects::Condition::IfNotExists,
+        Condition::Etag(etag) => ouroblob::objects::Condition::IfMatch(etag),
     }
 }
 

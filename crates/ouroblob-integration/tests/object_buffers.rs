@@ -19,6 +19,10 @@ use futures_util::future::join;
 use futures_util::future::join_all;
 use futures_util::future::select;
 use futures_util::future::try_join_all;
+use ouroblob::objects::BufferBudget;
+use ouroblob::objects::Error;
+use ouroblob::objects::ReaderOptions;
+use ouroblob::objects::WriterOptions;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Contents;
 use ouroblob_catalog::MemoryCatalog;
@@ -27,10 +31,6 @@ use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
 use ouroblob_integration::StorageNode;
-use ouroblob_sdk::BufferBudget;
-use ouroblob_sdk::Error;
-use ouroblob_sdk::ReaderOptions;
-use ouroblob_sdk::WriterOptions;
 
 const MIB: u64 = 1 << 20;
 

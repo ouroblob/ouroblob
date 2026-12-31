@@ -1,6 +1,6 @@
 [package]
-name = "ouroblob-sdk"
-description = "Stores objects in ouroblob"
+name = "ouroblob"
+description = "The client of ouroblob"
 publish = false
 version.workspace = true
 edition.workspace = true

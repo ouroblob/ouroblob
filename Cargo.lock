@@ -2403,6 +2403,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
+name = "ouroblob"
+version = "0.2.0"
+dependencies = [
+ "bytes",
+ "compio",
+ "compio-dst",
+ "fastrand",
+ "futures-channel",
+ "futures-util",
+ "grpc-compio",
+ "ouroblob-archive",
+ "ouroblob-catalog",
+ "ouroblob-group",
+ "ouroblob-meta",
+ "ouroblob-proto",
+ "ouroblob-shelf",
+ "ouroblob-trust",
+ "ouroblob-types",
+ "rustix",
+ "thiserror 2.0.27",
+ "tracing",
+]
+
+[[package]]
 name = "ouroblob-archive"
 version = "0.2.0"
 dependencies = [
@@ -2455,6 +2479,7 @@ dependencies = [
  "fastrand",
  "futures-util",
  "grpc-compio",
+ "ouroblob",
  "ouroblob-archive",
  "ouroblob-catalog",
  "ouroblob-compactor",
@@ -2463,7 +2488,6 @@ dependencies = [
  "ouroblob-node",
  "ouroblob-proto",
  "ouroblob-s3",
- "ouroblob-sdk",
  "ouroblob-server",
  "ouroblob-shelf",
  "ouroblob-test-bucket",
@@ -2540,13 +2564,13 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "grpc-compio",
+ "ouroblob",
  "ouroblob-catalog",
  "ouroblob-compactor",
  "ouroblob-meta",
  "ouroblob-metrics",
  "ouroblob-node",
  "ouroblob-proto",
- "ouroblob-sdk",
  "ouroblob-server",
  "ouroblob-shelf",
  "ouroblob-test-bucket",
@@ -2628,10 +2652,10 @@ dependencies = [
  "httpdate",
  "hyper",
  "md-5",
+ "ouroblob",
  "ouroblob-catalog",
  "ouroblob-meta",
  "ouroblob-metrics",
- "ouroblob-sdk",
  "ouroblob-signature",
  "ouroblob-test-random",
  "ouroblob-trust",
@@ -2645,30 +2669,6 @@ dependencies = [
  "time",
  "tracing",
  "uuid",
-]
-
-[[package]]
-name = "ouroblob-sdk"
-version = "0.2.0"
-dependencies = [
- "bytes",
- "compio",
- "compio-dst",
- "fastrand",
- "futures-channel",
- "futures-util",
- "grpc-compio",
- "ouroblob-archive",
- "ouroblob-catalog",
- "ouroblob-group",
- "ouroblob-meta",
- "ouroblob-proto",
- "ouroblob-shelf",
- "ouroblob-trust",
- "ouroblob-types",
- "rustix",
- "thiserror 2.0.27",
- "tracing",
 ]
 
 [[package]]

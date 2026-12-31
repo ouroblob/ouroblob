@@ -10,15 +10,15 @@ use ouroblob_catalog::NewPart;
 use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
 
-use crate::Client;
-use crate::Condition;
-use crate::Error;
-use crate::Object;
-use crate::Part;
-use crate::Upload;
-use crate::WriterOptions;
 use crate::chunk_writer::ChunkWriter;
 use crate::chunk_writer::Written;
+use crate::objects::Client;
+use crate::objects::Condition;
+use crate::objects::Error;
+use crate::objects::Object;
+use crate::objects::Part;
+use crate::objects::Upload;
+use crate::objects::WriterOptions;
 
 /// Writes an object, which exists only once this is closed. If it is dropped before,
 /// nothing is left.

@@ -8,13 +8,13 @@ use compio_sim::net;
 use compio_sim::net::Group;
 use compio_sim::rand::below;
 use futures_util::future::join;
+use ouroblob::objects::Client;
+use ouroblob::objects::ReaderOptions;
+use ouroblob::objects::WriterOptions;
 use ouroblob_catalog::MemoryCatalog;
 use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
-use ouroblob_sdk::Client;
-use ouroblob_sdk::ReaderOptions;
-use ouroblob_sdk::WriterOptions;
 
 /// The gateway is in the same zone as the nodes with an odd number, and is lost with them
 /// right after it has confirmed an object.

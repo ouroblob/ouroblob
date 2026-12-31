@@ -1,10 +1,10 @@
 use bytes::Bytes;
-use ouroblob_sdk::ByteRange;
-use ouroblob_sdk::Error;
-use ouroblob_sdk::ObjectReader;
-use ouroblob_sdk::OxiaClient;
-use ouroblob_sdk::ReaderOptions;
-use ouroblob_sdk::WriterOptions;
+use ouroblob::objects::ByteRange;
+use ouroblob::objects::Error;
+use ouroblob::objects::ObjectReader;
+use ouroblob::objects::OxiaClient;
+use ouroblob::objects::ReaderOptions;
+use ouroblob::objects::WriterOptions;
 
 pub const CHUNK: usize = 8 << 20;
 pub const BUCKET: &str = "bucket";

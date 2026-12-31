@@ -13,6 +13,11 @@ use compio_sim::net;
 use compio_sim::net::Group;
 use compio_sim::rand::below;
 use futures_util::future::join_all;
+use ouroblob::objects::BufferBudget;
+use ouroblob::objects::Client;
+use ouroblob::objects::Error;
+use ouroblob::objects::ReaderOptions;
+use ouroblob::objects::WriterOptions;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Checks;
 use ouroblob_catalog::Contents;
@@ -28,11 +33,6 @@ use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
 use ouroblob_integration::trust;
-use ouroblob_sdk::BufferBudget;
-use ouroblob_sdk::Client;
-use ouroblob_sdk::Error;
-use ouroblob_sdk::ReaderOptions;
-use ouroblob_sdk::WriterOptions;
 
 const MIB: u64 = 1 << 20;
 /// Longer than small objects take, and less than it takes until a node counts as late.

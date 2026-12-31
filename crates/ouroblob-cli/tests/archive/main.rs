@@ -17,6 +17,7 @@ use std::net::Ipv4Addr;
 use std::time::Duration;
 use std::time::Instant;
 
+use ouroblob::objects::ReaderOptions;
 use ouroblob_archive::Bucket;
 use ouroblob_archive::BucketOptions;
 use ouroblob_catalog::OxiaCatalog;
@@ -24,7 +25,6 @@ use ouroblob_compactor::ArchiveOptions;
 use ouroblob_compactor::Compactor;
 use ouroblob_compactor::CompactorOptions;
 use ouroblob_compactor::GrpcNodes;
-use ouroblob_sdk::ReaderOptions;
 use ouroblob_test_bucket::TestBucket;
 use ouroblob_test_oxia::address;
 use rustix::process::Signal;

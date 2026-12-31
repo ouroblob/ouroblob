@@ -14,8 +14,8 @@ use hyper::header::ACCESS_CONTROL_REQUEST_METHOD;
 use hyper::header::HeaderValue;
 use hyper::header::ORIGIN;
 use hyper::header::VARY;
-use ouroblob_sdk::BucketChange;
-use ouroblob_sdk::CorsRule;
+use ouroblob::objects::BucketChange;
+use ouroblob::objects::CorsRule;
 
 use crate::Bucket;
 use crate::Store;
