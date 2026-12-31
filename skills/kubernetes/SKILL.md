@@ -100,7 +100,7 @@ spec:
   usages: [server auth, client auth]
 ```
 
-Pods see a new certificate, key or secret a minute or two after it has changed, and need no restart. To begin or end with `cluster.tlsSecret`, scale everything down first.
+Pods see a new certificate, key or secret a minute or two after it has changed, and need no restart. To begin with `cluster.tlsSecret` while the cluster works, [take three steps](../disks/SKILL.md#tls): `helm upgrade` with `cluster.tlsStep=accept-both`, then with `use`, then without it. Wait for `kubectl rollout status` of the nodes, gateways and the compactor after each.
 
 ## An image of your own
 
