@@ -232,8 +232,10 @@ impl Cluster {
             let data = Proxy::start(listen.clone());
             let config = format!(
                 "id = {id}\ndir = {shelves:?}\nallow_unmounted = true\n\
-             server = {{ listen = \"{listen}\", advertise = \"{}\", slots = 2 }}\n{}",
+             cluster.insecure_internal = true\n\
+             server = {{ listen = \"{listen}\", advertise = \"{}\", internal_listen = \"{}\", slots = 2 }}\n{}",
                 data.address,
+                free_address(),
                 section(&oxia)
             );
             Restarted::new(format!("node {id}"), oxia, Some(data), move || Node::start(&config))

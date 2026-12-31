@@ -270,6 +270,10 @@ impl<N: Nodes> Nodes for Watched<N> {
         self.call(self.owner(volume.shelf), Purpose::Read, QUICK, read).await
     }
 
+    async fn clock(&self, node: NodeId) -> Result<u64, Error> {
+        self.call(Some(node), Purpose::Read, QUICK, Box::pin(self.nodes.clock(node))).await
+    }
+
     async fn chunk_check(&self, shelf: ShelfId, copies: &[ExpectedCopy]) -> Result<Vec<CopyState>, Error> {
         let check = Box::pin(self.nodes.chunk_check(shelf, copies));
         self.call(self.owner(shelf), Purpose::Read, CHUNK, check).await

@@ -44,6 +44,9 @@ pub(crate) const COMPACTOR: &str = "compactor:online";
 
 /// Holds what the last compactor has found out. It stays when that one ends.
 pub(crate) const COMPACTOR_STATS: &str = "compactor:stats";
+/// Is empty. It is written to hear what the clock of the store says.
+#[cfg(not(compio_sim))]
+pub(crate) const CLOCK: &str = "clock";
 
 /// The keys of the live nodes and their stats start with it, and no others.
 pub(crate) const NODES: &str = "node:online:";

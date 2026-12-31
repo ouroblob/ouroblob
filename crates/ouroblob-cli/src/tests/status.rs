@@ -127,6 +127,7 @@ async fn test_what_is_wrong_is_a_problem() {
         chunks_failed: 2,
         records_unread: 1,
         keeps_copies: true,
+        clocks_apart: true,
     };
     first.compactor_report(stats).await.expect("works");
     let found = ShelfCheck { damaged: 1, other: 2, missing: 3, mended: 2, ..ShelfCheck::default() };
@@ -152,12 +153,13 @@ async fn test_what_is_wrong_is_a_problem() {
         "2 chunks could not be repaired",
         "1 records can't be read",
         "4 copies are bad and could not be replaced",
+        "the clocks of the machines are apart",
         "the last daily check of a shelf began 31d 0h ago",
     ] {
         let is_there = status.problems.iter().any(|problem| problem.contains(expected));
         assert!(is_there, "{expected} is not in {:#?}", status.problems);
     }
-    assert_eq!(status.problems.len(), 11, "{:#?}", status.problems);
+    assert_eq!(status.problems.len(), 12, "{:#?}", status.problems);
     assert!(status.text(NOW).contains("Copies of chunks: 5 had too few, 7h 0m ago\n"));
     assert!(status.text(NOW).contains("Old data stays as copies"));
 

@@ -8,6 +8,7 @@ use std::task::Poll;
 use std::task::Waker;
 
 use ouroblob_meta::MemoryStore;
+use ouroblob_meta::now_ms;
 
 use super::*;
 use crate::BucketChange;
@@ -113,14 +114,14 @@ fn test_a_rule_counts_for_what_fits_all_of_it() {
 #[cfg_attr(not(compio_sim), compio::test)]
 async fn test_only_old_objects_are_deleted_and_only_while_the_rule_is_there() {
     let catalog = catalog(vec![ExpiryRule { prefix: "logs/".into(), ..rule() }]).await;
-    let expire = async |name| catalog.object_expire(BUCKET, name).await.expect("works");
+    let expire = async |name| catalog.object_expire(BUCKET, name, now_ms()).await.expect("works");
     for (name, days) in [("logs/old", 4), ("logs/older", 9), ("logs/new", 1), ("other", 9)] {
         write_old(&catalog, name, days).await;
     }
     assert!(expire("logs/old").await);
     assert!(!expire("logs/old").await, "it is gone");
     assert!(!expire("logs/new").await && !expire("other").await);
-    assert!(!catalog.object_expire("missing", "logs/older").await.expect("works"));
+    assert!(!catalog.object_expire("missing", "logs/older", now_ms()).await.expect("works"));
     catalog.bucket_configure(BUCKET, BucketChange::Expiry(Vec::new())).await.expect("configures it");
     assert!(!expire("logs/older").await);
     let left = catalog.object_list(BUCKET, "", "", "", 10).await.expect("lists them").objects;
@@ -145,7 +146,7 @@ async fn test_only_old_uploads_are_aborted() {
             .await;
         assert!(put.expect("works").is_some());
 
-        let expire = async || catalog.upload_expire(BUCKET, "a", upload).await.expect("works");
+        let expire = async || catalog.upload_expire(BUCKET, "a", upload, now_ms()).await.expect("works");
         assert_eq!(expire().await, expires);
         assert!(!expire().await);
         let found = catalog.upload_get(BUCKET, "a", upload).await.expect("reads it");
@@ -182,7 +183,8 @@ fn test_an_object_that_replaces_an_old_one_stays() {
                 commit().await.expect("nobody else is there now");
             }
         };
-        let expire = async { is_expired.set(catalog.object_expire(BUCKET, "a").await.expect("works")) };
+        let expire =
+            async { is_expired.set(catalog.object_expire(BUCKET, "a", now_ms()).await.expect("works")) };
         let mut running: Vec<Pin<Box<dyn Future<Output = ()>>>> = vec![Box::pin(write), Box::pin(expire)];
         while !running.is_empty() {
             let index = next(running.len());

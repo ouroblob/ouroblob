@@ -379,21 +379,23 @@ pub trait Catalog: Archives + Checks + Groups {
     async fn object_drop_empty(&self, bucket: &str, name: &str, min_age: Duration) -> Result<bool, Error>;
 
     /// Deletes an object if a rule of its bucket says so: see [`BucketRecord::expiry`]. It
-    /// looks at both again. Returns whether it has deleted it.
+    /// looks at both again. `now_ms` is the time to go by, in milliseconds since 1970: whoever
+    /// calls this must be sure that the clock is right. Returns whether it has deleted it.
     ///
     /// Whoever replaces it at the same moment may hear [`Error::Busy`], and then writes again.
     ///
     /// # Errors
     ///
     /// When a name is not allowed, or the store fails. It may be deleted all the same.
-    async fn object_expire(&self, bucket: &str, name: &str) -> Result<bool, Error>;
+    async fn object_expire(&self, bucket: &str, name: &str, now_ms: u64) -> Result<bool, Error>;
 
     /// Like [`Self::object_expire`], for an upload, which it aborts.
     ///
     /// # Errors
     ///
     /// When a name is not allowed, or the store fails. It may be aborted all the same.
-    async fn upload_expire(&self, bucket: &str, name: &str, upload: Uuid) -> Result<bool, Error>;
+    async fn upload_expire(&self, bucket: &str, name: &str, upload: Uuid, now_ms: u64)
+    -> Result<bool, Error>;
 
     /// Returns up to `limit` objects of the bucket with this id, from where the last page
     /// says. Unlike [`Self::object_list`], it goes on after a record that can't be read.

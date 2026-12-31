@@ -77,6 +77,13 @@ pub trait Nodes {
     ///
     /// When no node has the shelf, or its node fails.
     async fn chunk_check(&self, shelf: ShelfId, copies: &[ExpectedCopy]) -> Result<Vec<CopyState>, Error>;
+
+    /// Returns what the clock of a node says, in milliseconds since 1970.
+    ///
+    /// # Errors
+    ///
+    /// When the node fails, or is of a version that doesn't say it.
+    async fn clock(&self, node: NodeId) -> Result<u64, Error>;
 }
 
 /// The most copies that a node compares for one call.

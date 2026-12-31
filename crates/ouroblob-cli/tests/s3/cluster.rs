@@ -43,9 +43,10 @@ impl Cluster {
         for id in 1..=nodes {
             let shelves = dir.path().join(format!("node{id}"));
             fs::create_dir_all(shelves.join("disk1")).expect("creates it");
-            let listen = free_address();
+            let (listen, internal) = (free_address(), free_address());
             let config = format!(
-                "id = {id}\ndir = {shelves:?}\nallow_unmounted = true\nserver = {{ listen = \"{listen}\", slots = 2 }}\n"
+                "id = {id}\ndir = {shelves:?}\nallow_unmounted = true\ncluster.insecure_internal = true\n\
+                 server = {{ listen = \"{listen}\", internal_listen = \"{internal}\", slots = 2 }}\n"
             );
             let node = Node::start(&(config + &oxia()));
             node.wait_for("opened the shelf");

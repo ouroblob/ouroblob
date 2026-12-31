@@ -160,15 +160,20 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
         }
 
+        if aim == Aim::All {
+            self.clocks_apart.set(false);
+        }
         // Whoever still uses an older gateway can neither see the rules nor remove them
         let format = self.cluster.config_get(CLUSTER_FORMAT).await;
-        let may_expire = aim == Aim::All && format.is_ok_and(|format| format >= EXPIRY_FORMAT);
+        // Nor may anything go in this round once a clock is wrong
+        let may_expire = Cell::new(aim == Aim::All && format.is_ok_and(|format| format >= EXPIRY_FORMAT));
         let buckets = self.all_buckets().await?;
         if !buckets.damaged.is_empty() {
             is_complete.set(false);
         }
         for (bucket, record) in buckets.found {
             let expired = Cell::new(0_u64);
+            let has_rules = record.expiry.iter().any(|rule| rule.is_enabled);
             let walk = Walk {
                 aim,
                 lost,
@@ -195,9 +200,15 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 let page = self.again.call(list).await?;
                 page.damaged.iter().for_each(|error| self.note_unread(walk, error));
                 for upload in page.found {
-                    if may_expire && record.upload_is_expired(&upload.name, &upload.record, now_ms()) {
-                        let expire =
-                            async || self.catalog.upload_expire(&bucket, &upload.name, upload.id).await;
+                    // Asks the clocks again after a while
+                    let time = if may_expire.get() && has_rules { self.agreed_ms().await } else { None };
+                    may_expire.set(may_expire.get() && (time.is_some() || !has_rules));
+                    if let Some(now_ms) = time
+                        && record.upload_is_expired(&upload.name, &upload.record, now_ms)
+                    {
+                        let expire = async || {
+                            self.catalog.upload_expire(&bucket, &upload.name, upload.id, now_ms).await
+                        };
                         if self.unless_unread(walk, self.again.call(expire).await)? == Some(true) {
                             expired.set(expired.get() + 1);
                             continue;
@@ -232,9 +243,13 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 let page = self.again.call(list).await?;
                 page.damaged.iter().for_each(|error| self.note_unread(walk, error));
                 let (record, expired) = (&record, &expired);
+                let time = if may_expire.get() && has_rules { self.agreed_ms().await } else { None };
+                may_expire.set(may_expire.get() && (time.is_some() || !has_rules));
                 let repairs = page.found.iter().map(|(name, object)| async move {
-                    if may_expire && record.object_is_expired(name, object, now_ms()) {
-                        let expire = async || self.catalog.object_expire(walk.bucket, name).await;
+                    if let Some(now_ms) = time
+                        && record.object_is_expired(name, object, now_ms)
+                    {
+                        let expire = async || self.catalog.object_expire(walk.bucket, name, now_ms).await;
                         if self.unless_unread(walk, self.again.call(expire).await)? == Some(true) {
                             expired.set(expired.get() + 1);
                             return Ok(());
@@ -298,6 +313,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 chunks_failed: failed.get(),
                 records_unread: unread.get(),
                 keeps_copies: scheme.is_some_and(|scheme| self.layout(scheme) == Layout::Copies),
+                clocks_apart: self.clocks_apart.get(),
             };
             self.found.set(Some(stats));
             // The same for the groups, whose volumes were just listed

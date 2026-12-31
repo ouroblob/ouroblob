@@ -195,6 +195,11 @@ impl<K: Cluster> Nodes for GrpcNodes<K> {
         Ok(data.freeze())
     }
 
+    async fn clock(&self, node: NodeId) -> Result<u64, Error> {
+        let client = self.clients.replica(node).await?;
+        Ok(in_time(client.clock(replica::ClockRequest {})).await?.into_inner().now_ms)
+    }
+
     async fn chunk_check(&self, shelf: ShelfId, copies: &[ExpectedCopy]) -> Result<Vec<CopyState>, Error> {
         let chunk = |copy: &ExpectedCopy| replica::ExpectedChunk {
             volume: copy.offset.volume.get(),

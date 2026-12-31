@@ -30,6 +30,9 @@ service Replica {
   // Compares chunks with what they should be, by the checksums in their headers. It
   // doesn't read their data, and leaves most of the time of the disk to others.
   rpc ChunkCheck(ChunkCheckRequest) returns (ChunkCheckResponse);
+
+  // Says what the clock of the node says. Nothing old is deleted if clocks are apart.
+  rpc Clock(ClockRequest) returns (ClockResponse);
 }
 
 message VolumeId {
@@ -149,6 +152,13 @@ message VolumeReadRequest {
 message VolumeReadResponse {
   bytes data = 1;
   fixed32 crc32c = 2;
+}
+
+message ClockRequest {}
+
+message ClockResponse {
+  // In milliseconds since 1970.
+  uint64 now_ms = 1;
 }
 
 message ChunkCheckRequest {

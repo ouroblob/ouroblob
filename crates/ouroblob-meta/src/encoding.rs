@@ -127,6 +127,8 @@ struct Compaction {
     records_unread: u64,
     #[prost(bool, tag = "5")]
     keeps_copies: bool,
+    #[prost(bool, tag = "6")]
+    clocks_apart: bool,
 }
 
 /// Declares the stored numbers of an enum. 0 means that it is not set.
@@ -292,14 +294,23 @@ pub(crate) fn encode_shelf_stats(stats: ShelfStats) -> Vec<u8> {
 }
 
 pub(crate) fn encode_compactor_stats(stats: CompactorStats) -> Vec<u8> {
-    let CompactorStats { checked_ms, chunks_short, chunks_failed, records_unread, keeps_copies } = stats;
-    Compaction { checked_ms, chunks_short, chunks_failed, records_unread, keeps_copies }.encode_to_vec()
+    let CompactorStats {
+        checked_ms,
+        chunks_short,
+        chunks_failed,
+        records_unread,
+        keeps_copies,
+        clocks_apart,
+    } = stats;
+    Compaction { checked_ms, chunks_short, chunks_failed, records_unread, keeps_copies, clocks_apart }
+        .encode_to_vec()
 }
 
 pub(crate) fn decode_compactor_stats(key: &str, value: &[u8]) -> Result<CompactorStats, Error> {
     let stats: Compaction = read_record(key, value)?;
-    let Compaction { checked_ms, chunks_short, chunks_failed, records_unread, keeps_copies } = stats;
-    Ok(CompactorStats { checked_ms, chunks_short, chunks_failed, records_unread, keeps_copies })
+    let Compaction { checked_ms, chunks_short, chunks_failed, records_unread, keeps_copies, clocks_apart } =
+        stats;
+    Ok(CompactorStats { checked_ms, chunks_short, chunks_failed, records_unread, keeps_copies, clocks_apart })
 }
 
 pub(crate) fn decode_shelf_stats(key: &str, value: &[u8]) -> Result<ShelfStats, Error> {

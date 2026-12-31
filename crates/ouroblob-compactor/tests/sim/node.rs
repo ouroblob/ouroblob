@@ -63,6 +63,8 @@ pub struct Node {
     unsynced: RefCell<Vec<(Instant, u64)>>,
     /// Where that begins.
     synced: Cell<u64>,
+    /// How far its clock is off.
+    pub clock_off_ms: Cell<i64>,
     /// Whether it knows that its shelf should become empty.
     pub is_closed: Cell<bool>,
     /// Where it says that it is from its next start on.
@@ -92,7 +94,7 @@ impl Node {
     pub fn new(id: u64, store: &MemoryStore) -> Self {
         let (running, session, left_open) = Default::default();
         let (free_bytes, sick) = (Cell::new(1 << 40), Cell::default());
-        let (unsynced, synced, is_closed, zone) = Default::default();
+        let (unsynced, synced, is_closed, zone, clock_off_ms) = Default::default();
         let store = store.clone();
         let id = NodeId::new(id);
         let owner = Cell::new(id);
@@ -107,9 +109,15 @@ impl Node {
             sick,
             unsynced,
             synced,
+            clock_off_ms,
             is_closed,
             zone,
         }
+    }
+
+    /// What its clock says.
+    pub fn clock_ms(&self) -> u64 {
+        self.store.time_ms().saturating_add_signed(self.clock_off_ms.get())
     }
 
     pub fn shelf_id(&self) -> ShelfId {

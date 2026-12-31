@@ -62,6 +62,14 @@ pub trait Cluster {
     ///
     /// When the store fails or has a damaged record.
     async fn compactor_stats(&self) -> Result<Option<CompactorStats>, Error>;
+
+    /// Returns what the clock of the store says, in milliseconds since 1970. It writes a record
+    /// for that.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    async fn store_time(&self) -> Result<u64, Error>;
 }
 
 #[cfg(test)]

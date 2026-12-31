@@ -2,7 +2,6 @@
 
 use ouroblob_meta::Meta;
 use ouroblob_meta::Records;
-use ouroblob_meta::now_ms;
 use ouroblob_types::Uuid;
 
 use crate::BucketRecord;
@@ -72,14 +71,14 @@ impl BucketRecord {
 }
 
 impl<S: Meta + Records> RecordCatalog<S> {
-    pub(crate) async fn object_expire(&self, bucket: &str, name: &str) -> Result<bool, Error> {
+    pub(crate) async fn object_expire(&self, bucket: &str, name: &str, now_ms: u64) -> Result<bool, Error> {
         key::check_name(name)?;
         let Some(bucket) = self.bucket_get(bucket, Read::Fresh).await? else { return Ok(false) };
         let key = key::object(bucket.id, name)?;
         let Some(found) = self.object_find(&key).await? else { return Ok(false) };
         // Only the one that was read, with these tags. If its chunks have moved, the next walk
         // finds it again
-        let is_expired = bucket.object_is_expired(name, &found.object, now_ms());
+        let is_expired = bucket.object_is_expired(name, &found.object, now_ms);
         if !is_expired || !self.store.record_delete(&key, found.stored.version).await? {
             return Ok(false);
         }
@@ -87,12 +86,18 @@ impl<S: Meta + Records> RecordCatalog<S> {
         Ok(true)
     }
 
-    pub(crate) async fn upload_expire(&self, bucket: &str, name: &str, upload: Uuid) -> Result<bool, Error> {
+    pub(crate) async fn upload_expire(
+        &self,
+        bucket: &str,
+        name: &str,
+        upload: Uuid,
+        now_ms: u64,
+    ) -> Result<bool, Error> {
         key::check_name(name)?;
         let Some(found) = self.bucket_get(bucket, Read::Fresh).await? else { return Ok(false) };
         let object = key::object(found.id, name)?;
         let Some((started, _)) = self.upload_find_going(&object, upload).await? else { return Ok(false) };
-        if !found.upload_is_expired(name, &started.record, now_ms()) {
+        if !found.upload_is_expired(name, &started.record, now_ms) {
             return Ok(false);
         }
         match self.upload_abort(bucket, name, upload).await {

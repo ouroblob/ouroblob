@@ -8,6 +8,7 @@ use std::sync::PoisonError;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
 use std::task::Poll;
+use std::time::Instant;
 
 use bytes::Bytes;
 use ouroblob_types::NodeId;
@@ -70,6 +71,9 @@ struct State {
     changes: Option<Vec<(String, Option<i64>)>>,
     /// The next fault, and how many writes of [`Records`] go well before it.
     fault: Option<(usize, WriteFault)>,
+    /// What its clock said at some time, and how far it is off since.
+    clock: Option<(Instant, u64)>,
+    clock_off_ms: i64,
 }
 
 #[derive(Debug)]
@@ -92,9 +96,11 @@ impl Record {
 }
 
 impl MemoryStore {
-    /// Makes an empty store.
+    /// Makes an empty store, whose clock is right.
     pub fn new() -> Self {
-        Self::default()
+        let store = Self::default();
+        store.time_ms();
+        store
     }
 
     /// Connects a process to the store, with a session of its own. Writes the
@@ -121,6 +127,19 @@ impl MemoryStore {
         }
         let memory = Memory { cache, heard: heard.into(), _listening: listening };
         MemoryMeta { memory: Some(Arc::new(memory)), ..self.connect() }
+    }
+
+    /// Returns what its clock says, in milliseconds since 1970. It goes on whatever happens to
+    /// those of others.
+    pub fn time_ms(&self) -> u64 {
+        let mut state = self.lock();
+        let (at, ms) = *state.clock.get_or_insert_with(|| (Instant::now(), now_ms()));
+        (ms + at.elapsed().as_millis() as u64).saturating_add_signed(state.clock_off_ms)
+    }
+
+    /// Puts its clock so far ahead, or back.
+    pub fn set_clock_off(&self, ms: i64) {
+        self.lock().clock_off_ms = ms;
     }
 
     /// Makes every operation fail, or work again, as when the store can't be
@@ -478,6 +497,12 @@ impl Cluster for MemoryMeta {
         let key = key::COMPACTOR_STATS;
         let found = self.record_get(key).await?;
         found.map(|found| encoding::decode_compactor_stats(key, &found.value)).transpose()
+    }
+
+    async fn store_time(&self) -> Result<u64, Error> {
+        wait_a_turn().await;
+        self.check()?;
+        Ok(self.store.time_ms())
     }
 }
 

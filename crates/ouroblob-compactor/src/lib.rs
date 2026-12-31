@@ -3,6 +3,7 @@
 
 mod archive;
 mod check;
+mod clocks;
 mod compactor;
 mod compare;
 mod error;
