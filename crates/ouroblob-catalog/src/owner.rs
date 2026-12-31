@@ -39,10 +39,11 @@ impl ChunkOwner {
     ///
     /// When there are too many pieces, or the key and the partition are too long.
     pub fn value(owner: &ValueOwner<'_>) -> Result<Self, Error> {
-        let ValueOwner { namespace, pieces, partition, key } = owner;
+        let ValueOwner { namespace, pieces, partition, key, is_numbered } = owner;
         let pieces = pieces.iter().map(Uuid::to_string).collect::<Vec<_>>().join(",");
         let length = partition.map_or_else(|| "-".to_owned(), |partition| partition.len().to_string());
-        let text = format!("{VALUES}{namespace}:{pieces}:{length}:{}{key}", partition.unwrap_or_default());
+        let kind = if *is_numbered { NUMBERED } else { VALUES };
+        let text = format!("{kind}{namespace}:{pieces}:{length}:{}{key}", partition.unwrap_or_default());
         if text.len() > MAX_OWNER { Err(Error::KeyTooLong { most: MAX_OWNER }) } else { Ok(Self(text)) }
     }
 
@@ -62,8 +63,10 @@ impl ChunkOwner {
     }
 }
 
-/// What the owners of values start with. No key of a record does.
+/// What the owners of values start with, and of those whose keys get numbers. No key of a record
+/// does.
 const VALUES: &str = "value:";
+const NUMBERED: &str = "numbered:";
 /// The longest owner that a node takes.
 const MAX_OWNER: usize = 4096;
 
@@ -76,14 +79,18 @@ pub struct ValueOwner<'a> {
     pub pieces: Vec<Uuid>,
     /// The partition that the key was written with.
     pub partition: Option<&'a str>,
-    /// The key. If it was still to get numbers, it is without them, and the record is found by
-    /// a piece.
+    /// The key.
     pub key: &'a str,
+    /// Whether the key was still to get numbers, and is without them here. Its record is found by
+    /// a piece then, in the index [`PIECES`](ouroblob_meta::PIECES).
+    pub is_numbered: bool,
 }
 
 impl<'a> ValueOwner<'a> {
     fn parse(text: &'a str) -> Option<Self> {
-        let mut fields = text.strip_prefix(VALUES)?.splitn(4, ':');
+        let numbered = text.strip_prefix(NUMBERED);
+        let is_numbered = numbered.is_some();
+        let mut fields = numbered.or_else(|| text.strip_prefix(VALUES))?.splitn(4, ':');
         let namespace = fields.next()?.parse().ok()?;
         let pieces = fields.next()?.split(',').map(|piece| piece.parse().ok()).collect::<Option<_>>()?;
         let (length, rest) = (fields.next()?, fields.next()?);
@@ -91,7 +98,7 @@ impl<'a> ValueOwner<'a> {
             "-" => (None, rest),
             length => rest.split_at_checked(length.parse().ok()?).map(|(first, key)| (Some(first), key))?,
         };
-        Some(Self { namespace, pieces, partition, key })
+        Some(Self { namespace, pieces, partition, key, is_numbered })
     }
 }
 

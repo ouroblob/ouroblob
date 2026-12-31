@@ -16,6 +16,10 @@ pub const HIDDEN: &str = "__ouroblob/";
 /// Comes after all of them, in both orders.
 pub(crate) const HIDDEN_END: &str = "__ouroblob/\u{10ffff}";
 
+/// An index of the ids of pieces, for the keys that got numbers: nobody knows such a key before it
+/// is written. Oxia writes it together with the key. Its name can't have a `/`.
+pub const PIECES: &str = "__ouroblob-pieces";
+
 /// How the keys of a namespace are sorted. It is chosen when that is made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyOrder {

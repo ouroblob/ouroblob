@@ -28,7 +28,8 @@ pub struct ValueRecord {
     /// Its data, in order. An empty value has none.
     pub pieces: Vec<Piece>,
     /// The indexes that it is in, with its key in each. Oxia has them as well, but doesn't tell, and
-    /// whoever writes the record again has to give all of them.
+    /// whoever writes the record again has to give all of them. That includes
+    /// [`PIECES`](ouroblob_meta::PIECES).
     pub indexes: Vec<(String, String)>,
 }
 

@@ -49,6 +49,7 @@ pub use keys::KeyRecord;
 pub use keys::KeyVersion;
 pub use keys::Keys;
 pub use keys::Nearest;
+pub use keys::PIECES;
 pub use keys_memory::MemoryKeys;
 pub use keys_memory::MemoryNamespace;
 #[cfg(not(compio_sim))]
