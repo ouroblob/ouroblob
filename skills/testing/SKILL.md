@@ -56,6 +56,8 @@ k delete statefulset,deployment,job,pod,service,configmap,secret,pdb,networkpoli
 
 The clients write, read, list and delete the same few objects, with and without conditions and in parts. For each object, there must be an order of all requests in which every answer is right: nothing confirmed is lost, nothing deleted comes back, a read returns one whole version, and of several writes with the same condition only one succeeds. Through one gateway, nothing older than what it has said before is ever read. Through another one, reads may return what was replaced or deleted up to `OUROBLOB_CONSISTENCY_STALENESS_MS` before, 11000 by default, but lists are never late. If the answers can't be true, the test prints all requests for the object.
 
+One thing is known, and `just consistency` allows it: if an answer is lost, the client of Oxia sends a write again. If others have replaced and deleted the object since, it comes back while it is still being written. The test names each such write and counts them, and fails if there is more than one, and one more for each 10,000 answers.
+
 Some versions have tags, which must be those of the version that is there, and somebody else replaces them, which must change nothing else. `just consistency` also runs a compactor. Some objects have a tag by which the bucket lets them last a day, and the test makes them three days old in Oxia: the compactor may delete these at any time, but never the version that has just taken the place of one.
 
 `ouroblob-consistency` does the same with a cluster that runs already, while somebody else kills its parts. The environment tells it all:
