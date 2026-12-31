@@ -209,15 +209,17 @@ impl Shelves {
 /// Room that is left alone on each node.
 const RESERVE: u64 = 1 << 30;
 
-/// Returns how much room a node has for what frees space, also where users write no more.
+/// Returns how much is free on the disks of a node, also on those that are full for users.
 pub(crate) fn free_bytes(node: &Node) -> u64 {
     let stats = node.stats.unwrap_or_default();
     stats.ssd.free_bytes + stats.hdd.free_bytes
 }
 
-/// Whether a node can take so many bytes more.
-pub(crate) fn has_room(node: &Node, bytes: u64) -> bool {
-    free_bytes(node) > RESERVE + bytes
+/// Whether a node can take so many bytes more. What doesn't free space in the end goes only to
+/// one that isn't full for users, or there would soon be no room left to free any.
+pub(crate) fn has_room(node: &Node, bytes: u64, frees_space: bool) -> bool {
+    let is_open = node.stats.is_some_and(|stats| stats.ssd.writable + stats.hdd.writable > 0);
+    (is_open || frees_space) && free_bytes(node) > RESERVE + bytes
 }
 
 /// Where the other copies of a chunk are, or the other volumes of a group.
@@ -231,6 +233,8 @@ pub(crate) struct Others {
     pub(crate) preferred: Option<NodeId>,
     /// How many others there may be in the zone of the new one, if not any number.
     pub(crate) most: Option<usize>,
+    /// Whether the new one takes the place of more than it needs, which is freed then.
+    pub(crate) frees_space: bool,
 }
 
 impl Others {
@@ -251,7 +255,9 @@ impl Others {
 /// the others as possible. Of those, one with more room is more likely.
 pub(crate) fn node_pick(nodes: &[Node], others: &Others, bytes: u64, rates: &Rates) -> Option<NodeId> {
     let usable = nodes.iter().filter(|node| {
-        !others.nodes.contains(&node.id) && !node.record.data_address.is_empty() && has_room(node, bytes)
+        !others.nodes.contains(&node.id)
+            && !node.record.data_address.is_empty()
+            && has_room(node, bytes, others.frees_space)
     });
     let rank = |node: &Node| (others.count_in(&node.record.zone), Some(node.id) != others.preferred);
     let mut ranked: Vec<_> = usable.map(|node| (rank(node), node)).collect();

@@ -43,7 +43,12 @@ async fn moves(nodes: usize, size: usize, count: usize, options: CompactorOption
         for step in 0..3 {
             let node = scene.nodes()[(index + step) % nodes].id;
             offsets.push(
-                scene.client.nodes.chunk_write(node, owner.clone(), data.clone()).await.expect("works"),
+                scene
+                    .client
+                    .nodes
+                    .chunk_write(node, owner.clone(), data.clone(), false)
+                    .await
+                    .expect("works"),
             );
         }
         let chunks = vec![Chunk { length: size as u64, crc32c: crc32c::crc32c(&data), offsets }];

@@ -45,20 +45,33 @@ pub trait Nodes {
     /// one.
     async fn chunk_read(&self, offset: Offset, crc32c: u32) -> Result<Bytes, Error>;
 
-    /// Writes a chunk to a node, and returns where it is. It is on disk then.
+    /// Writes a chunk to a node, and returns where it is. It is on disk then. If it
+    /// `frees_space` in the end, it may go to a disk that is full for users.
     ///
     /// # Errors
     ///
     /// When the node fails. The chunk may be there all the same, and nobody knows it.
-    async fn chunk_write(&self, node: NodeId, owner: Bytes, data: Bytes) -> Result<Offset, Error>;
+    async fn chunk_write(
+        &self,
+        node: NodeId,
+        owner: Bytes,
+        data: Bytes,
+        frees_space: bool,
+    ) -> Result<Offset, Error>;
 
-    /// Starts to write a whole volume of about that length to a node.
+    /// Starts to write a whole volume of about that length to a node. If it `frees_space` in the
+    /// end, it may go to a disk that is full for users.
     ///
     /// # Errors
     ///
     /// When the node fails or has no room.
-    async fn volume_create(&self, node: NodeId, kind: VolumeKind, length: u64)
-    -> Result<Self::Writer, Error>;
+    async fn volume_create(
+        &self,
+        node: NodeId,
+        kind: VolumeKind,
+        length: u64,
+        frees_space: bool,
+    ) -> Result<Self::Writer, Error>;
 
     /// Reads a range of the bytes of a volume that nobody writes to any more. Behind its
     /// end there are zeros, so the result is as long as the range. Of a volume with parity,

@@ -230,19 +230,31 @@ impl Nodes for RemoteNodes {
         self.call(read).await.inspect(|data| count(data.len()))
     }
 
-    async fn chunk_write(&self, node: NodeId, owner: Bytes, data: Bytes) -> Result<Offset, Error> {
+    async fn chunk_write(
+        &self,
+        node: NodeId,
+        owner: Bytes,
+        data: Bytes,
+        frees_space: bool,
+    ) -> Result<Offset, Error> {
         self.reach(self.node(node), true).await?;
         if self.is_compactor {
             *self.moved.borrow_mut().entry(node).or_default() += data.len() as u64;
         }
-        self.call(self.node(node).write(owner, data, self.is_compactor)).await
+        self.call(self.node(node).write(owner, data, self.is_compactor, frees_space)).await
     }
 
-    async fn volume_create(&self, node: NodeId, kind: VolumeKind, _: u64) -> Result<RemoteWriter, Error> {
+    async fn volume_create(
+        &self,
+        node: NodeId,
+        kind: VolumeKind,
+        _: u64,
+        frees_space: bool,
+    ) -> Result<RemoteWriter, Error> {
         self.reach(self.node(node), true).await?;
         let create = async {
             let shelf = self.node(node).open_shelf()?.shelf.clone();
-            self.node(node).check_room(true).await?;
+            self.node(node).check_room(frees_space).await?;
             let place = shelf.volume_reserve();
             let writer = match kind {
                 VolumeKind::Data => Writer::Data(place.data_writer().await.map_err(failed)?),

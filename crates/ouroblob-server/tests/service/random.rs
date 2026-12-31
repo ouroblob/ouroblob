@@ -166,7 +166,8 @@ async fn test_no_message_stops_a_node() {
                 _ => {
                     let kind = random.below(4) as i32;
                     let avoid_shelves = (0..random.below(3)).map(|_| id(random).max(2)).collect();
-                    let start = VolumeWriteStart { kind, length: random.number(), avoid_shelves };
+                    let start =
+                        VolumeWriteStart { kind, length: random.number(), avoid_shelves, frees_space: false };
                     let mut parts = vec![Part::Start(start)];
                     for _ in 0..random.below(4) {
                         let (data, crc32c) = data(random);

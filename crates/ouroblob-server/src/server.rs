@@ -220,7 +220,7 @@ impl Server {
             let reservation = match users {
                 Ok(reservation) => Ok((reservation, false)),
                 Err(_) if frees_space => {
-                    let reserve = |disk| ctl.reserve_elsewhere(disk, 0, &[]);
+                    let reserve = |disk| ctl.reserve_elsewhere(disk, 0, &[], true);
                     let reserved = reserve(Disk::Ssd).or_else(|_| reserve(Disk::Hdd));
                     reserved.map(|reservation| (reservation, true))
                 }
@@ -235,8 +235,8 @@ impl Server {
         };
         let answer_replicas = async {
             let Some(places) = places else { return };
-            while let Some(PlaceRequest { len, avoid, answer }) = places.next().await {
-                let reserve = |disk| ctl.reserve_elsewhere(disk, len, &avoid);
+            while let Some(PlaceRequest { len, avoid, frees_space, answer }) = places.next().await {
+                let reserve = |disk| ctl.reserve_elsewhere(disk, len, &avoid, frees_space);
                 // Nobody may need it any more
                 let _ = answer.send(reserve(Disk::Ssd).or_else(|_| reserve(Disk::Hdd)));
             }

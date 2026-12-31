@@ -352,8 +352,8 @@ async fn longer_than_a_connection() {
     let nodes = GrpcNodes::new(scene.store.connect()).with_trust(trust());
     let id = scene.nodes[0].id();
     // Written by somebody who comes back after each minute or so
-    let mut writer = nodes.volume_create(id, VolumeKind::Data, 1 << 20).await.expect("there is room");
-    let mut half = nodes.volume_create(id, VolumeKind::Parity, 1 << 20).await.expect("there is room");
+    let mut writer = nodes.volume_create(id, VolumeKind::Data, 1 << 20, false).await.expect("there is room");
+    let mut half = nodes.volume_create(id, VolumeKind::Parity, 1 << 20, false).await.expect("there is room");
     let (volume, gone) = (writer.volume(), half.volume());
     let mut written = Vec::new();
     for _ in 0..200 {

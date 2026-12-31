@@ -69,10 +69,14 @@ fn test_a_node_without_room_or_service_is_never_taken() {
 }
 
 #[test]
-fn test_a_node_that_is_full_for_users_is_taken() {
+fn test_a_node_that_is_full_for_users_is_taken_only_by_what_frees_space() {
     let mut full = node(3, "a", 5);
     full.stats.as_mut().expect("it has some").ssd.writable = 0;
-    assert_eq!(pick(&[full], &[], None), Some(3));
+    let picked = |frees_space: bool| {
+        let others = Others { frees_space, ..Others::default() };
+        node_pick(std::slice::from_ref(&full), &others, 0, &Rates::new(1, 1))
+    };
+    assert_eq!((picked(false), picked(true)), (None, Some(NodeId::new(3))));
 }
 
 #[test]

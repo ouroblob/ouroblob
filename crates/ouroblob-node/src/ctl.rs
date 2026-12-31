@@ -772,13 +772,21 @@ impl<M: Meta> Ctl<M> {
     }
 
     /// Like [`reserve`](Self::reserve), for a volume of about `len` bytes that must not be
-    /// on some shelves, and for whoever frees space: also where users can't write any more.
+    /// on some shelves. If it `frees_space` in the end, it may also be where users can't write any
+    /// more.
     ///
     /// # Errors
     ///
     /// When there is no such shelf.
-    pub fn reserve_elsewhere(&self, disk: Disk, len: u64, avoid: &[ShelfId]) -> Result<Reservation, Error> {
-        self.reserve_with(disk, len, avoid, Reserve::Bytes(0))
+    pub fn reserve_elsewhere(
+        &self,
+        disk: Disk,
+        len: u64,
+        avoid: &[ShelfId],
+        frees_space: bool,
+    ) -> Result<Reservation, Error> {
+        let reserve = if frees_space { Reserve::Bytes(0) } else { self.options.reserve };
+        self.reserve_with(disk, len, avoid, reserve)
     }
 
     fn reserve_with(

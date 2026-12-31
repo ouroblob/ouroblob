@@ -252,7 +252,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                 break;
             };
             let write = async {
-                let offset = self.nodes.chunk_write(node, owner.clone(), data.clone()).await?;
+                let offset =
+                    self.nodes.chunk_write(node, owner.clone(), data.clone(), places.frees_space).await?;
                 self.survey.borrow_mut().written.insert(offset.into());
                 // Whatever was known when the node was picked
                 self.place_check(offset, &others).await?;

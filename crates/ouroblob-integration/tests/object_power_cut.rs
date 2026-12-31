@@ -109,7 +109,7 @@ async fn test_what_the_compactor_writes_is_on_disk() {
         let nodes = GrpcNodes::new(scene.store.connect()).with_trust(trust());
         let data = Bytes::from(vec![turn; 100_000]);
         let owner = Bytes::from_static(b"anybody");
-        let offset = nodes.chunk_write(scene.nodes[0].id(), owner, data.clone()).await.expect("works");
+        let offset = nodes.chunk_write(scene.nodes[0].id(), owner, data.clone(), false).await.expect("works");
         cut_power(&scene, 0).await;
         // Without the connections that are broken now
         let nodes = GrpcNodes::new(scene.store.connect()).with_trust(trust());

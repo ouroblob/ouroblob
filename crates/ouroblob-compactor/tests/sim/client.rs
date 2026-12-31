@@ -100,7 +100,8 @@ impl Client {
                 let in_zone = |node: &Node| zones.iter().filter(|zone| **zone == *node.zone.borrow()).count();
                 let best = (0..nodes.len()).min_by_key(|index| in_zone(nodes[*index]));
                 let node = nodes.remove(best.expect("there are some"));
-                let written = self.nodes.chunk_write(node.owner.get(), owner.clone(), data.clone()).await;
+                let written =
+                    self.nodes.chunk_write(node.owner.get(), owner.clone(), data.clone(), false).await;
                 if let Ok(offset) = written {
                     offsets.push(offset);
                     zones.push(node.zone.borrow().clone());
@@ -136,7 +137,7 @@ impl Client {
                 nodes.sort_by_key(|node| others.iter().filter(|other| other.zone == node.zone).count());
                 let node = nodes.first().expect("there are more").id;
                 let bytes = Bytes::copy_from_slice(owner.as_str().as_bytes());
-                if let Ok(offset) = client.nodes.chunk_write(node, bytes, data).await {
+                if let Ok(offset) = client.nodes.chunk_write(node, bytes, data, false).await {
                     let offsets = [chunk.offsets.clone(), vec![offset]].concat();
                     _ = client
                         .catalog
@@ -190,7 +191,7 @@ impl Client {
         let mut offsets = Vec::new();
         for node in &nodes[..REPLICAS] {
             let data = if offsets.is_empty() { Bytes::from(vec![255; 5000]) } else { right.clone() };
-            offsets.push(self.nodes.chunk_write(*node, owner.clone(), data).await.expect("works"));
+            offsets.push(self.nodes.chunk_write(*node, owner.clone(), data, false).await.expect("works"));
         }
         let (length, etag) = (right.len() as u64, etag(&right));
         let chunks = vec![Chunk { length, crc32c: crc32c::crc32c(&right), offsets }];

@@ -392,7 +392,7 @@ async fn test_a_whole_volume_goes_to_another_shelf_that_has_room_for_all_of_it()
     }
     let place = |len, avoid: &[u64]| {
         let avoid: Vec<_> = avoid.iter().copied().map(ShelfId::new).collect();
-        Some(ctl.reserve_elsewhere(Disk::Ssd, len, &avoid).ok()?.shelf().info().id.get())
+        Some(ctl.reserve_elsewhere(Disk::Ssd, len, &avoid, true).ok()?.shelf().info().id.get())
     };
     assert_eq!(place(0, &[]), Some(2));
     assert_eq!(place(256 << 20, &[2]), Some(3));
@@ -1600,12 +1600,13 @@ async fn test_users_leave_room_on_a_full_disk_for_what_frees_space() {
     shelf.set_free_bytes(20 * GIB - 1);
     sleep(MEASURED + SOON).await;
     assert_no_shelf(&ctl, Disk::Ssd);
-    ctl.reserve_elsewhere(Disk::Ssd, 0, &[]).expect("there is room for that");
+    ctl.reserve_elsewhere(Disk::Ssd, 0, &[], true).expect("there is room for that");
+    assert!(ctl.reserve_elsewhere(Disk::Ssd, 0, &[], false).is_err(), "it frees nothing");
     let stats = store.node_stats(NODE).expect("was reported").ssd;
     assert_eq!((stats.writable, stats.free_bytes), (0, 20 * GIB - 1));
 
     shelf.set_free_bytes(GIB - 1);
-    assert!(ctl.reserve_elsewhere(Disk::Ssd, 0, &[]).is_err(), "the disk needs the rest");
+    assert!(ctl.reserve_elsewhere(Disk::Ssd, 0, &[], true).is_err(), "the disk needs the rest");
     shelf.set_free_bytes(21 * GIB);
     sleep(MEASURED + SOON).await;
     assert_eq!(writable(&store), 1);

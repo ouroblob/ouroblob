@@ -116,6 +116,9 @@ message VolumeWriteStart {
   uint64 length = 2;
   // Shelves that must not have it.
   repeated uint64 avoid_shelves = 3;
+  // Whether it may take what users leave free on each disk, as it takes the place of more
+  // than it needs, which is freed then.
+  bool frees_space = 4;
 }
 
 message WriteChunk {

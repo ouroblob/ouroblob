@@ -156,11 +156,17 @@ impl<K: Cluster> Nodes for GrpcNodes<K> {
         Ok(data.freeze())
     }
 
-    async fn chunk_write(&self, node: NodeId, owner: Bytes, data: Bytes) -> Result<Offset, Error> {
+    async fn chunk_write(
+        &self,
+        node: NodeId,
+        owner: Bytes,
+        data: Bytes,
+        frees_space: bool,
+    ) -> Result<Offset, Error> {
         let client = self.clients.users(node).await?;
         // It may take the place of one that is on disk
         let request =
-            WriteRequest { crc32c: crc32c(&data), data, owner, sync: true, announced: 0, frees_space: true };
+            WriteRequest { crc32c: crc32c(&data), data, owner, sync: true, announced: 0, frees_space };
         let mut acks = in_time(client.write(stream::iter([request]))).await?.into_inner();
         let ack = in_time(acks.message()).await?.and_then(|ack| ack.offset);
         let offset = ack.ok_or_else(|| Error::Node("it hasn't confirmed a chunk".to_owned()))?;
@@ -173,8 +179,14 @@ impl<K: Cluster> Nodes for GrpcNodes<K> {
         })
     }
 
-    async fn volume_create(&self, node: NodeId, kind: VolumeKind, length: u64) -> Result<GrpcWriter, Error> {
-        GrpcWriter::start(self.clients.replica(node).await?, kind, length).await
+    async fn volume_create(
+        &self,
+        node: NodeId,
+        kind: VolumeKind,
+        length: u64,
+        frees_space: bool,
+    ) -> Result<GrpcWriter, Error> {
+        GrpcWriter::start(self.clients.replica(node).await?, kind, length, frees_space).await
     }
 
     async fn volume_read(&self, volume: VolumeKey, range: Range<u64>) -> Result<Bytes, Error> {
@@ -260,12 +272,13 @@ impl GrpcWriter {
         client: ReplicaClient<Channel>,
         kind: VolumeKind,
         length: u64,
+        frees_space: bool,
     ) -> Result<Self, Error> {
         let kind = match kind {
             VolumeKind::Data => replica::VolumeKind::Data,
             VolumeKind::Parity => replica::VolumeKind::Parity,
         };
-        let start = VolumeWriteStart { kind: kind.into(), length, avoid_shelves: Vec::new() };
+        let start = VolumeWriteStart { kind: kind.into(), length, avoid_shelves: Vec::new(), frees_space };
         let (parts, receiver) = mpsc::channel(WAITING);
         let answers = in_time(client.volume_write(receiver)).await?.into_inner();
         // Known once the node has answered
