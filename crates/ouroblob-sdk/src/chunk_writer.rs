@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::mem::replace;
+use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -10,8 +11,8 @@ use bytes::BytesMut;
 use compio::runtime::JoinHandle;
 use compio::runtime::spawn;
 use compio::time::sleep;
-use compio::time::timeout;
 use futures_channel::oneshot;
+use futures_util::future::select;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Chunk;
 use ouroblob_catalog::ChunkOwner;
@@ -145,7 +146,7 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
             }
         };
         // It is fine if they take longer
-        _ = timeout(PATIENCE, copy).await;
+        _ = select(pin!(copy), pin!(sleep(PATIENCE))).await;
         self.note_copies();
         let late = self.copying.into_iter().map(|(index, chunk)| {
             let offsets = self.written[index].offsets.clone();
