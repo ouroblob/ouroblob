@@ -153,3 +153,28 @@ async fn test_a_full_cluster_that_loses_two_of_six_nodes_is_whole_again_with_a_n
     scene.check(3).await;
     drop(reports);
 }
+
+/// That it had nowhere to go doesn't change what is known about a volume.
+#[compio_sim::test]
+async fn test_a_volume_that_had_no_place_to_go_is_emptied_once_there_is_room() {
+    let (scene, _, reports) = small_disks(4, 0, 0).await;
+    let names = fill(&scene, 0).await;
+    delete_most(&scene, &names).await;
+    for node in scene.nodes() {
+        node.close().await;
+        // Nothing fits, whatever it is for
+        node.capacity.set(Some(0));
+    }
+    sleep(61 * SECOND).await;
+    let look_again = Duration::from_secs(3600);
+    let (_, compactor) = scene.compactor(CompactorOptions { look_again, ..options() }, 0.0);
+    let before = rounds(&compactor, 100).await;
+    assert_eq!(before.iter().map(|round| round.bytes_moved).sum::<u64>(), 0);
+    for node in scene.nodes() {
+        node.capacity.set(Some(4 << 20));
+    }
+    let after = rounds(&compactor, 100).await;
+    assert!(after.iter().map(|round| round.bytes_moved).sum::<u64>() > 0, "nobody tries again");
+    scene.check(3).await;
+    drop(reports);
+}
