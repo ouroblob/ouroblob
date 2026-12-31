@@ -44,13 +44,16 @@ async fn test_any_range_of_a_chunk_is_read() {
     let (server, archive, chunks) = start().await;
     for (offset, data) in chunks {
         let (length, crc) = (data.len() as u64, crc32c(&data));
+        // It remembers what comes before the data
+        let mut is_known = false;
         for (start, end) in
             [(0, length), (0, length / 9), (length / 2, length), (length - length / 9, length)]
         {
             let found = archive.chunk_read(offset, length, crc, start..end).await.expect("reads");
             assert!(found == data.slice(start as usize..end as usize), "{start}..{end} of {length}");
             let requests = server.take_asked().len();
-            assert_eq!(requests, if start >= GAP { 2 } else { 1 }, "{start}..{end} of {length}");
+            assert_eq!(requests, if start >= GAP && !is_known { 2 } else { 1 }, "{start}..{end} of {length}");
+            is_known = true;
         }
     }
 }
@@ -88,4 +91,23 @@ async fn test_only_what_was_written_is_returned() {
     }
     let other = Offset { volume: VolumeId::new(2), ..offset };
     assert!(matches!(read(other, length, crc).await, Err(Error::NotFound(_))));
+}
+
+#[compio::test]
+async fn test_a_part_of_a_chunk_has_the_crc_of_all_behind_it() {
+    let (server, archive, chunks) = start().await;
+    let (offset, data) = chunks[3].clone();
+    let (length, crc) = (data.len() as u64, crc32c(&data));
+    let name = archive.volume_name(offset.volume);
+    let mut bytes = server.get(&name).expect("it is there").to_vec();
+    // The first block, and its CRC after the header
+    let (at, blocks) = (offset.position as usize, data.len().div_ceil(64 << 10));
+    let block = at + 64 + 4 * blocks;
+    bytes[block] ^= 1;
+    let forged = crc32c(&bytes[block..block + (64 << 10)]);
+    bytes[at + 64..at + 68].copy_from_slice(&forged.to_le_bytes());
+    server.set(&name, Some(bytes.into()));
+    assert!(archive.chunk_read(offset, length, crc, 0..length).await.is_err(), "all of it");
+    let part = archive.chunk_read(offset, length, crc, 0..10).await;
+    assert!(part.is_err(), "it returns {part:?}, but {:?} was written", &data[..10]);
 }
