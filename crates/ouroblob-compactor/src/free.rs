@@ -65,6 +65,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             tracing::warn!(%error, "can't find out which nodes there are now");
         }
         // Also for those that look at the catalog now
+        _ = self.keys_check(Instant::now(), None).await;
         if self.guards_check(Instant::now()).await.is_err() {
             self.paused.set(Some(Instant::now()));
             return;
@@ -323,6 +324,8 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         if self.guards_check(began).await.is_err() {
             return false;
         }
+        // Nobody knows yet whether it has data of users
+        _ = self.keys_check(began, None).await;
         self.count(|numbers| numbers.volumes_read += 1);
         let (mut usage, mut namespaces, mut is_left) = (Usage::default(), BTreeSet::new(), false);
         let mut chunks = pin!(self.all_chunks(volume.key));
@@ -344,19 +347,10 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                 usage.largest = usage.largest.max(size);
             }
         }
-        // Only after the last key was read
+        // Only after the last key was read. If some are lost, it is looked at again later, as if it
+        // was still read. The round tells about it
         if usage.chunks == 0 && !namespaces.is_empty() {
-            let is_whole = async || self.catalog.values_are_whole(&namespaces).await;
-            let error = match self.again.call(is_whole).await {
-                Ok(true) => None,
-                Ok(false) => Some(Error::KeysLost),
-                Err(error) => Some(error.into()),
-            };
-            if let Some(error) = error {
-                self.known.forget(volume.key);
-                self.note_unknown(volume, &error);
-                return false;
-            }
+            is_left |= self.keys_check(began, Some(&namespaces)).await.is_err();
         }
         let now = Instant::now();
         if usage.chunks > 0 || is_left {
