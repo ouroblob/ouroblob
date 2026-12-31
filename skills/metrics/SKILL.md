@@ -5,6 +5,8 @@ description: Watch a cluster with ouroblob status, Prometheus metrics and health
 
 # Watch a cluster
 
+> **This is for 0.3.0, which isn't published yet.** For 0.2.0, see [the guides at the tag v0.2.0](https://github.com/ouroblob/ouroblob/tree/v0.2.0/skills).
+
 ## At a glance
 
 `ouroblob status <config file>` shows the nodes, their disks, how much space is left, whether data has fewer copies than it should, and what the last daily check has found. It takes the config of any node, gateway or compactor. With `--json` it is for programs.
