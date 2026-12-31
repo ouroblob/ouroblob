@@ -5,6 +5,8 @@ use ouroblob_test_bucket::Asked;
 use ouroblob_test_bucket::Fault;
 use ouroblob_test_bucket::TestBucket;
 
+use compio::time::timeout;
+
 use super::*;
 
 /// How long the server may do nothing in these tests.

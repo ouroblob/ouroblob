@@ -8,6 +8,7 @@ use compio::io::AsyncRead;
 use compio::io::AsyncWriteExt;
 use compio::net::TcpListener;
 use compio::runtime::spawn;
+use compio::time::timeout;
 use futures_util::future::join_all;
 
 use super::*;
