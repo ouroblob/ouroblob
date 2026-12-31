@@ -5,6 +5,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -134,6 +136,7 @@ pub struct MemoryKeys {
     namespace: MemoryNamespace,
     session: i64,
     identity: String,
+    is_closed: Arc<AtomicBool>,
 }
 
 impl MemoryNamespace {
@@ -149,7 +152,8 @@ impl MemoryNamespace {
     pub fn connect(&self, identity: &str) -> MemoryKeys {
         let mut state = self.lock();
         state.sessions += 1;
-        MemoryKeys { namespace: self.clone(), session: state.sessions, identity: identity.to_owned() }
+        let (session, is_closed) = (state.sessions, Arc::default());
+        MemoryKeys { namespace: self.clone(), session, identity: identity.to_owned(), is_closed }
     }
 
     /// Makes every operation fail, or work again, as when the store can't be reached.
@@ -280,12 +284,17 @@ impl State {
 }
 
 impl MemoryKeys {
+    /// Like [`MemoryNamespace::reach`], unless this process has closed its client.
+    fn reach(&self) -> Result<MutexGuard<'_, State>, Error> {
+        if self.is_closed.load(Relaxed) { Err(Error::Closed) } else { self.namespace.reach() }
+    }
+
     fn put_now(&self, state: &mut State, mut put: KeyPut) -> Result<Option<(String, KeyVersion)>, Error> {
         let shard = shard_of(put.partition.as_deref().unwrap_or(&put.key));
         if !put.steps.is_empty() {
             let is_allowed = put.partition.is_some() && put.expected == Expected::Any && put.steps[0] > 0;
             if !is_allowed {
-                return Err(Error::Store("steps need a partition, no condition, and more than 0".into()));
+                return Err(Error::NotDone("steps need a partition, no condition, and more than 0".into()));
             }
             // Whatever comes last before the highest number counts, also what was written without
             // steps, and a number without a step stays
@@ -348,7 +357,7 @@ impl MemoryKeys {
     ) -> Result<T, Error> {
         wait_a_turn().await;
         let done = {
-            let mut state = self.namespace.reach()?;
+            let mut state = self.reach()?;
             let mut fault = state.next_fault();
             if let Some(KeyFault::Repeated(answer)) = fault
                 && is_new
@@ -376,7 +385,7 @@ impl MemoryKeys {
             Ok(done) => Ok(done),
             Err((answer, KeyFault::Slow(_) | KeyFault::Repeated(_))) => {
                 sleep(answer).await;
-                run(&mut *self.namespace.reach()?)
+                run(&mut *self.reach()?)
             }
             Err((answer, fault)) => {
                 if let KeyFault::Late { done, .. } = fault {
@@ -428,7 +437,7 @@ impl Keys for MemoryKeys {
 
     async fn get(&self, key: &str, nearest: Nearest, place: &KeyPlace) -> Result<Option<KeyRecord>, Error> {
         wait_a_turn().await;
-        let state = self.namespace.reach()?;
+        let state = self.reach()?;
         let (order, no_index) = (self.namespace.order, place.index.is_none());
         let mut place = place.clone();
         if nearest == Nearest::Equal && no_index {
@@ -517,7 +526,7 @@ impl Keys for MemoryKeys {
         place: &KeyPlace,
     ) -> Result<LocalBoxStream<'static, Result<KeyRecord, Error>>, Error> {
         wait_a_turn().await;
-        let state = self.namespace.reach()?;
+        let state = self.reach()?;
         let shards = self.namespace.range(&state, start, end, place).into_iter();
         let mut shards: Vec<_> = shards.map(|found| found.into_iter().peekable()).collect();
         let mut found = Vec::new();
@@ -534,7 +543,7 @@ impl Keys for MemoryKeys {
 
     async fn changes(&self) -> Result<LocalBoxStream<'static, KeyChange>, Error> {
         let (sender, changes) = mpsc::unbounded();
-        let mut state = self.namespace.reach()?;
+        let mut state = self.reach()?;
         let skips = state.waiting.len();
         state.listeners.push(Listener { sender, skips });
         drop(state);
@@ -566,6 +575,7 @@ impl Keys for MemoryKeys {
     }
 
     async fn close(&self) -> Result<(), Error> {
+        self.is_closed.store(true, Relaxed);
         self.end_session();
         Ok(())
     }

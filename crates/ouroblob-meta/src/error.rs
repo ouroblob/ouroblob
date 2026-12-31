@@ -96,6 +96,12 @@ pub enum Error {
     /// The store has lost the last number that a shelf got. Another disk may have the next one.
     #[error("Oxia has lost records, so no new disk can get a number: see skills/backup")]
     SequenceLost,
+    /// This process has closed the client of the store, so nothing was asked.
+    #[error("the client is closed")]
+    Closed,
+    /// The write was refused before it could change anything.
+    #[error("nothing was written: {0}")]
+    NotDone(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The store of the cluster state can't be reached, or doesn't answer. It may
     /// work later.
     #[error("the meta store can't be reached: {0}")]

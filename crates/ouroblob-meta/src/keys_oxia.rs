@@ -1,5 +1,8 @@
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
+use std::time::Instant;
 
 use ::oxia::ComparisonType;
 use ::oxia::GetResult;
@@ -10,6 +13,7 @@ use ::oxia::Version;
 use bytes::Bytes;
 use compio::runtime::JoinHandle;
 use compio::runtime::spawn;
+use compio::time::sleep;
 use futures_util::StreamExt;
 use futures_util::TryStreamExt;
 use futures_util::stream::LocalBoxStream;
@@ -52,6 +56,10 @@ fn index_end(order: KeyOrder) -> String {
 /// A hidden key, only written to find out how a namespace is sorted.
 const PROBE: &str = "__ouroblob/order";
 
+/// How long to wait for a new session once the old one has ended, and how often to look.
+const SESSION_WAIT: Duration = Duration::from_secs(30);
+const SESSION_LOOK: Duration = Duration::from_millis(500);
+
 /// The keys of users, in a namespace of Oxia.
 #[derive(Clone, Debug)]
 pub struct OxiaKeys {
@@ -62,6 +70,7 @@ pub struct OxiaKeys {
     /// The task that tells the cache what has changed, until this is closed or the last clone is
     /// gone. Without it, nothing is remembered.
     listener: Rc<RefCell<Option<JoinHandle<()>>>>,
+    is_closed: Rc<Cell<bool>>,
 }
 
 /// A key as it is remembered.
@@ -142,12 +151,18 @@ impl OxiaKeys {
         let found = client.list("__ouroblob0", HIDDEN_END).await.map_err(store)?;
         let is_hierarchical = found.iter().any(|key| key == PROBE);
         let order = if is_hierarchical { KeyOrder::Hierarchical } else { KeyOrder::Natural };
-        Ok(Self { client, order, identity: identity.into(), cache, listener: Rc::default() })
+        let (listener, is_closed) = Default::default();
+        Ok(Self { client, order, identity: identity.into(), cache, listener, is_closed })
     }
 
     /// Returns what tells this client's sessions from those of others.
     pub fn identity(&self) -> &str {
         &self.identity
+    }
+
+    /// Oxia's client can't tell whether a write was sent before it was closed.
+    fn check_open(&self) -> Result<(), Error> {
+        if self.is_closed.get() { Err(Error::Closed) } else { Ok(()) }
     }
 
     /// Reads a key from Oxia, as it is to be remembered.
@@ -187,29 +202,40 @@ impl Keys for OxiaKeys {
     }
 
     async fn put(&self, put: KeyPut) -> Result<Option<(String, KeyVersion)>, Error> {
+        self.check_open()?;
         let KeyPut { key, value, expected, partition, steps, indexes, is_ephemeral } = put;
+        let started = Instant::now();
         // Nobody knows the name of one that gets numbers yet
         let cache_key = cache_key(&key, partition.as_deref()).filter(|_| steps.is_empty());
         let write = cache_key.as_deref().map(|cache_key| (cache_key, self.cache.begin(cache_key, false)));
-        let mut put = self.client.put(key, value.clone());
-        put = match expected {
-            Expected::Any => put,
-            Expected::Absent => put.expected_record_not_exists(),
-            Expected::Version(id) => put.expected_version_id(id),
+        let result = loop {
+            let mut put = self.client.put(key.as_str(), value.clone());
+            put = match expected {
+                Expected::Any => put,
+                Expected::Absent => put.expected_record_not_exists(),
+                Expected::Version(id) => put.expected_version_id(id),
+            };
+            if let Some(partition) = &partition {
+                put = put.partition_key(partition);
+            }
+            if !steps.is_empty() {
+                put = put.sequence_key_deltas(steps.clone());
+            }
+            for (name, key) in &indexes {
+                put = put.secondary_index(name, key);
+            }
+            if is_ephemeral {
+                put = put.ephemeral();
+            }
+            match put.await {
+                // The client starts a new one once it has noticed
+                Err(OxiaError::SessionExpired) if started.elapsed() < SESSION_WAIT => {
+                    sleep(SESSION_LOOK).await
+                }
+                result => break result,
+            }
         };
-        if let Some(partition) = partition {
-            put = put.partition_key(partition);
-        }
-        if !steps.is_empty() {
-            put = put.sequence_key_deltas(steps);
-        }
-        for (name, key) in indexes {
-            put = put.secondary_index(name, key);
-        }
-        if is_ephemeral {
-            put = put.ephemeral();
-        }
-        match put.await {
+        match result {
             Ok(put) => {
                 let version = version(put.version);
                 if let Some((cache_key, write)) = write {
@@ -218,11 +244,18 @@ impl Keys for OxiaKeys {
                 Ok(Some((put.key, version)))
             }
             Err(OxiaError::UnexpectedVersionId) => Ok(None),
+            // If an earlier try was done, it has gone away with that session
+            Err(
+                error @ (OxiaError::SessionExpired
+                | OxiaError::RequestTooLarge
+                | OxiaError::InvalidArgument(_)),
+            ) => Err(Error::NotDone(Box::new(error))),
             Err(error) => Err(store(error)),
         }
     }
 
     async fn get(&self, key: &str, nearest: Nearest, place: &KeyPlace) -> Result<Option<KeyRecord>, Error> {
+        self.check_open()?;
         let partition = place.partition.as_deref();
         if nearest == Nearest::Equal
             && place.index.is_none()
@@ -276,6 +309,7 @@ impl Keys for OxiaKeys {
     }
 
     async fn delete(&self, key: &str, expected: Expected, partition: Option<&str>) -> Result<Deleted, Error> {
+        self.check_open()?;
         let cache_key = cache_key(key, partition);
         // It forgets the key when it is dropped, whatever has become of it
         let _write = cache_key.as_deref().map(|cache_key| self.cache.begin(cache_key, false));
@@ -295,6 +329,7 @@ impl Keys for OxiaKeys {
     }
 
     async fn delete_range(&self, start: &str, end: &str, partition: Option<&str>) -> Result<(), Error> {
+        self.check_open()?;
         for (start, end) in around_hidden(self.order, start, end) {
             let mut delete = self.client.delete_range(start, end);
             if let Some(partition) = partition {
@@ -341,6 +376,7 @@ impl Keys for OxiaKeys {
         end: &str,
         place: &KeyPlace,
     ) -> Result<LocalBoxStream<'static, Result<KeyRecord, Error>>, Error> {
+        self.check_open()?;
         let end =
             if place.index.is_some() && end.is_empty() { index_end(self.order) } else { end.to_owned() };
         let mut scan = self.client.range_scan(start, end);
@@ -381,6 +417,7 @@ impl Keys for OxiaKeys {
     }
 
     async fn close(&self) -> Result<(), Error> {
+        self.is_closed.set(true);
         self.listener.take();
         self.client.close().await.map_err(store)
     }
