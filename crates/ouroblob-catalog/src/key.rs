@@ -99,7 +99,7 @@ pub(crate) fn decode_name(name: &str) -> String {
 
 /// Returns the first text after all those that start with `prefix`, which isn't
 /// empty and doesn't start with the last character there is.
-pub(crate) fn after(prefix: &str) -> String {
+pub fn after(prefix: &str) -> String {
     let mut text = prefix.to_owned();
     while let Some(last) = text.pop() {
         // Characters are in the order of their bytes. Some numbers are none

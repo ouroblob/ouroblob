@@ -89,12 +89,8 @@ impl Update {
             // The key has the data all the time, so nobody deletes that meanwhile
             match ouroblob.0.key_write(&put, Some(before), is_ours, Stopwatch::start()).await? {
                 KeyWrite::Done(result) => return Ok(result),
-                KeyWrite::Changed { .. } if expected.is_none() => {}
-                KeyWrite::Changed { was_ours: true, .. } => {
-                    let reason = "no answer came, and others have changed the key since";
-                    return Err(Error::Unknown(reason.to_owned()));
-                }
-                KeyWrite::Changed { found, .. } => {
+                KeyWrite::Changed(_) if expected.is_none() => {}
+                KeyWrite::Changed(found) => {
                     return Err(conflict(found.map(|found| found.version.into())));
                 }
             }

@@ -7,6 +7,7 @@ use futures_util::TryStreamExt;
 use futures_util::stream;
 use ouroblob::Error;
 use ouroblob::Event;
+use ouroblob::Grouped;
 use ouroblob::Ouroblob;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
@@ -132,4 +133,25 @@ async fn test_an_update_changes_only_what_it_says() {
         found.record.attributes.iter().map(|(name, text)| format!("{name}{text}")).collect();
     assert_eq!((found.record.key.as_str(), attributes), ("a", vec!["b3".to_owned(), "c4".to_owned()]));
     assert_eq!(found.value.bytes().await.expect("works"), Bytes::from_static(b"one"));
+}
+
+#[compio_sim::test]
+async fn test_a_list_jumps_over_groups() {
+    let scene = ObjectScene::start(3, 3).await;
+    let ouroblob = open(&scene).await;
+    for key in ["a", "b/1", "b/2/x", "b/2/y", "b/3", "b/4/z", "c/1"] {
+        ouroblob.put(key, "").await.expect("works");
+    }
+    let list = async |start, end, limit| {
+        let list = ouroblob.list(start, end).limit(limit).group_by("/");
+        let show = |found| match found {
+            Grouped::One(key) => key,
+            Grouped::Group(group) => format!("<{group}>"),
+        };
+        list.map_ok(show).try_collect::<Vec<_>>().await.expect("works")
+    };
+    assert_eq!(list("", "", 9).await, ["a", "<b/>", "<c/>"]);
+    assert_eq!(list("b/", "b0", 9).await, ["b/1", "<b/2/>", "b/3", "<b/4/>"]);
+    assert_eq!(list("b/", "b0", 2).await, ["b/1", "<b/2/>"]);
+    assert_eq!(list("b/20", "b0", 9).await, ["b/3", "<b/4/>"]);
 }

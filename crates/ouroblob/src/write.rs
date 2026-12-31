@@ -54,12 +54,8 @@ pub(crate) struct NewPiece {
 /// What has become of a write that others may have been in the way of.
 pub(crate) enum KeyWrite {
     Done(PutResult),
-    Changed {
-        /// What is there now.
-        found: Option<KeyRecord>,
-        /// Whether it may have been done before others have changed it.
-        was_ours: bool,
-    },
+    /// Others were faster, so it was never there, and never will be. This is there now.
+    Changed(Option<KeyRecord>),
 }
 
 impl Inner {
@@ -93,9 +89,13 @@ impl Inner {
         Ok(NewPiece { piece, started, late_owner: LateOwner::Piece { id, record, stored }, late })
     }
 
-    /// Writes a key over the version `before`, or if there is none, whatever `put` expects. If no
-    /// answer comes, it looks whether what is there `is_ours`, and tries again if nothing has
-    /// changed. The data is there since `started`.
+    /// Writes a key over the version `before`, or if there is none, as `put` says. If no answer
+    /// comes, it looks whether what is there `is_ours`, and tries again as long as the version
+    /// `before` is still there. The data is there since `started`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unknown`] if it may have been there before others have changed the key.
     pub(crate) async fn key_write(
         &self,
         put: &KeyPut,
@@ -104,34 +104,42 @@ impl Inner {
         started: Stopwatch,
     ) -> Result<KeyWrite> {
         let place = KeyPlace { partition: put.partition.clone(), index: None };
-        let mut failure = None;
+        // Whether it may be done although no answer says so, by any of the tries
+        let (mut is_in_doubt, mut failure) = (false, None);
         for _ in 0..TRIES {
             // Each time, as what no key has for so long may be deleted
             if started.elapsed() >= MAX_WRITE_TIME {
                 break;
             }
             let asked = Stopwatch::start();
-            failure = match self.keys.put(put.clone()).await {
+            match self.keys.put(put.clone()).await {
                 Ok(Some((key, version))) => {
                     return Ok(KeyWrite::Done(PutResult { key, version: version.into() }));
                 }
-                Ok(None) => None,
-                Err(error) => Some(error.to_string()),
-            };
-            let was_repeated = failure.is_some() || asked.elapsed() >= REPEATED_AFTER;
+                Ok(None) => is_in_doubt |= asked.elapsed() >= REPEATED_AFTER,
+                Err(error) => {
+                    is_in_doubt = true;
+                    failure = Some(error.to_string());
+                }
+            }
             let found = self.keys.get(&put.key, Nearest::Equal, &place).await;
             let found = found.map_err(|error| Error::Unknown(error.to_string()))?;
             if let Some(found) = found.as_ref().filter(|found| is_ours(found)) {
                 let (key, version) = (found.key.clone(), found.version.clone().into());
                 return Ok(KeyWrite::Done(PutResult { key, version }));
             }
-            let now = found.as_ref().map(|found| &found.version);
-            if failure.is_none() || now.map(|now| now.id) != before.map(|before| before.id) {
-                // After a single write there was no room for ours
-                let is_next = before.zip(now).is_some_and(|(before, now)| {
-                    now.created_ms == before.created_ms && now.modifications == before.modifications + 1
-                });
-                return Ok(KeyWrite::Changed { was_ours: was_repeated && !is_next, found });
+            // After a single write by others, there was no room for ours
+            let is_next = before.zip(found.as_ref()).is_some_and(|(before, now)| {
+                let now = &now.version;
+                now.created_ms == before.created_ms && now.modifications == before.modifications + 1
+            });
+            if !is_in_doubt || is_next {
+                return Ok(KeyWrite::Changed(found));
+            }
+            // If there was nothing, that doesn't tell: it may be written and deleted since
+            if before.is_none() || found.map(|found| found.version.id) != before.map(|before| before.id) {
+                let failure = failure.unwrap_or_else(|| "no answer came at first".to_owned());
+                return Err(Error::Unknown(format!("others have changed the key since: {failure}")));
             }
         }
         Err(match failure {
