@@ -5,6 +5,8 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::pin::pin;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -14,7 +16,10 @@ use compio_sim::rand::chance;
 use futures_util::StreamExt;
 use futures_util::future::join;
 use futures_util::future::join_all;
+use futures_util::future::join4;
+use futures_util::future::select;
 use ouroblob::Error;
+use ouroblob::Event;
 use ouroblob::GetResult;
 use ouroblob::Ouroblob;
 use ouroblob::Version;
@@ -27,12 +32,16 @@ use ouroblob_integration::trust;
 use ouroblob_meta::KeyFault;
 use ouroblob_meta::KeyOrder;
 use ouroblob_meta::MemoryNamespace;
+use ouroblob_test_history::Heard;
 use ouroblob_test_history::KeyAnswer;
 use ouroblob_test_history::KeyCondition;
 use ouroblob_test_history::KeyEvent;
 use ouroblob_test_history::KeyRequest;
+use ouroblob_test_history::Last;
+use ouroblob_test_history::Watched;
 use ouroblob_test_history::Written;
 use ouroblob_test_history::check_keys;
+use ouroblob_test_history::check_watch;
 use ouroblob_types::Uuid;
 
 const KEYS: [&str; 3] = ["a", "a/b", "b"];
@@ -74,7 +83,13 @@ fn failed(error: Error) -> KeyAnswer {
     }
 }
 
+/// Whether a key is in a range. An empty end is none.
+fn is_in(order: KeyOrder, key: &str, start: &str, end: &str) -> bool {
+    order.compare(key, start).is_ge() && (end.is_empty() || order.compare(key, end).is_lt())
+}
+
 struct Clients {
+    order: KeyOrder,
     processes: Vec<Ouroblob>,
     start: Instant,
     now: Cell<Duration>,
@@ -176,12 +191,67 @@ impl Clients {
 
     async fn delete_range(&self, client: usize) {
         let start = self.now();
-        let deleted = self.processes[client].delete_range("a", "a~").await;
-        for key in &KEYS[..2] {
+        let (from, to) = ("a", if chance(0.5) { "a/b0" } else { "a0" });
+        let deleted = self.processes[client].delete_range(from, to).await;
+        for key in KEYS.iter().filter(|key| is_in(self.order, key, from, to)) {
             let answer = if deleted.is_ok() { KeyAnswer::Deleted } else { KeyAnswer::Unknown };
             self.note(client, key, start, KeyRequest::DeleteRange, answer);
             self.note_second(client, key, start);
         }
+    }
+
+    /// Tells what somebody hears who watches, from now on. It never ends.
+    async fn watch(&self, client: usize, watched: &RefCell<Vec<Watched>>) {
+        let (key, is_prefix) = [("a", true), ("", true), ("a/b", false)][below(3) as usize];
+        let with_current = chance(0.5);
+        let mut events = loop {
+            let mut watch = self.processes[client].watch(key);
+            if is_prefix {
+                watch = watch.prefix();
+            }
+            if with_current {
+                watch = watch.with_current();
+            }
+            if let Ok(events) = watch.await {
+                break events;
+            }
+            sleep(Duration::from_millis(100)).await;
+        };
+        let (key, since, heard) = (key.to_owned(), self.now(), Vec::new());
+        let index = watched.borrow().len();
+        watched.borrow_mut().push(Watched { key, is_prefix, with_current, since, heard });
+        while let Some(event) = events.next().await {
+            let heard = match event {
+                Event::Put { key, version, .. } => Heard::Put(key, version.id),
+                Event::Delete { key } => Heard::Delete(key),
+                Event::DeleteRange { start, end } => Heard::DeleteRange(start, end),
+                Event::Current => Heard::Current,
+                Event::Missed => Heard::Missed,
+                event => panic!("nobody knows what this is: {event:?}"),
+            };
+            watched.borrow_mut()[index].heard.push((self.now(), heard));
+        }
+        panic!("it ends only with its client");
+    }
+
+    /// Returns how each key is, by the last reads.
+    fn last(&self) -> HashMap<String, Last> {
+        let events = self.events.borrow();
+        let last = KEYS.map(|key| {
+            let of_key = || events.iter().rev().filter(|event| event.key == key);
+            let read = of_key().find_map(|event| match event.answer {
+                KeyAnswer::Found(found) => Some(found.map(|(_, written)| written.id)),
+                _ => None,
+            });
+            let version = read.expect("it was read");
+            // Only what has surely made it as it is
+            let changed = of_key().find(|event| match event.answer {
+                KeyAnswer::Put(written) => Some(written.id) == version,
+                _ => false,
+            });
+            (key.to_owned(), Last { version, changed: changed.map_or(Duration::ZERO, |event| event.start) })
+        });
+        last.into()
     }
 
     /// The client of Oxia sends a delete again if its answer is lost, so without a condition it can
@@ -218,16 +288,28 @@ async fn disturb_nodes(nodes: &[StorageNode], is_over: &Cell<bool>) {
     }
 }
 
-async fn run(fails: bool, fails_nodes: bool, repeats_new: bool) {
+/// What may go wrong.
+#[derive(Clone, Copy, Default)]
+struct Faults {
+    answers: bool,
+    nodes: bool,
+    repeats_new: bool,
+    /// Shards tell their changes late, or not at all.
+    changes: bool,
+}
+
+async fn run(faults: Faults) {
     let scene = ObjectScene::start(4, 3).await;
-    let namespace = MemoryNamespace::new(KeyOrder::Natural);
-    namespace.set_repeating_new(repeats_new);
+    let order = if chance(0.5) { KeyOrder::Natural } else { KeyOrder::Hierarchical };
+    let namespace = MemoryNamespace::new(order);
+    namespace.set_repeating_new(faults.repeats_new);
     let open = |process: usize| {
         let meta = scene.store.connect();
         let client = Client::new(MemoryCatalog::new(meta.clone()), meta.clone(), "a").with_trust(trust());
         Ouroblob::new(client, meta, namespace.connect(&format!("process {process}")), Uuid::from_u128(1))
     };
     let clients = Clients {
+        order,
         processes: (0..PROCESSES).map(open).collect(),
         start: Instant::now(),
         now: Cell::default(),
@@ -236,7 +318,7 @@ async fn run(fails: bool, fails_nodes: bool, repeats_new: bool) {
     };
     let is_over = Cell::new(false);
     let disturb_keys = async {
-        while fails && !is_over.get() {
+        while faults.answers && !is_over.get() {
             sleep(Duration::from_millis(below(300))).await;
             if chance(0.05) {
                 namespace.set_away(true);
@@ -265,43 +347,89 @@ async fn run(fails: bool, fails_nodes: bool, repeats_new: bool) {
         is_over.set(true);
     };
     let nodes = async {
-        if fails_nodes {
+        if faults.nodes {
             disturb_nodes(&scene.nodes, &is_over).await;
         }
     };
-    join(all, join(disturb_keys, nodes)).await;
-    namespace.clear_fault();
-    scene.until_ready().await;
-    sleep(Duration::from_millis(LATE)).await;
-    for client in 0..PROCESSES {
-        for key in KEYS {
-            while !clients.get(client, key).await {
-                sleep(Duration::from_millis(500)).await;
+    let changes = async {
+        while faults.changes && !is_over.get() {
+            sleep(Duration::from_millis(below(500))).await;
+            namespace.set_slow_shard(chance(0.8).then(|| below(MemoryNamespace::SHARDS)));
+            if chance(0.05) {
+                namespace.set_losing_changes(true);
+                sleep(Duration::from_millis(below(500))).await;
+                namespace.set_losing_changes(false);
             }
         }
-    }
+        namespace.set_slow_shard(None);
+    };
+    let watched = RefCell::default();
+    let watch = join_all((0..6).map(async |index| {
+        sleep(Duration::from_millis(below(3000))).await;
+        clients.watch(index % PROCESSES, &watched).await;
+    }));
+    let calls = async {
+        join4(all, disturb_keys, nodes, changes).await;
+        namespace.clear_fault();
+        scene.until_ready().await;
+        sleep(Duration::from_millis(LATE)).await;
+        for client in 0..PROCESSES {
+            for key in KEYS {
+                while !clients.get(client, key).await {
+                    sleep(Duration::from_millis(500)).await;
+                }
+            }
+        }
+    };
+    // Watchers never end
+    select(pin!(calls), pin!(watch)).await;
     check_keys(&clients.events.borrow(), Duration::ZERO).unwrap_or_else(|wrong| panic!("{wrong}"));
+    let last = clients.last();
+    for watched in &*watched.borrow() {
+        check_watch(watched, &last, |key, start, end| is_in(order, key, start, end)).unwrap_or_else(
+            |wrong| {
+                let heard: Vec<_> =
+                    watched.heard.iter().map(|(at, heard)| format!("  {at:?}: {heard:?}")).collect();
+                panic!(
+                    "{wrong}\n{:?}, {order:?}, since {:?}\n{}",
+                    (&watched.key, watched.is_prefix, watched.with_current),
+                    watched.since,
+                    heard.join("\n")
+                );
+            },
+        );
+    }
 }
 
 #[compio_sim::test]
 async fn test_all_answers_can_be_true() {
-    run(false, false, false).await;
+    run(Faults::default()).await;
 }
 
 #[compio_sim::test]
 async fn test_all_answers_can_be_true_while_the_store_loses_some() {
-    run(true, false, false).await;
+    run(Faults { answers: true, ..Faults::default() }).await;
 }
 
 #[compio_sim::test]
 async fn test_all_answers_can_be_true_while_nodes_fail() {
-    run(true, true, false).await;
+    run(Faults { answers: true, nodes: true, ..Faults::default() }).await;
+}
+
+#[compio_sim::test]
+async fn test_watchers_hear_the_last_change_although_shards_are_slow() {
+    run(Faults { changes: true, ..Faults::default() }).await;
+}
+
+#[compio_sim::test]
+async fn test_all_answers_can_be_true_while_all_fails() {
+    run(Faults { answers: true, nodes: true, changes: true, ..Faults::default() }).await;
 }
 
 #[compio_sim::test]
 #[ignore = "a new key may come back after it was deleted when the store repeats its write"]
 async fn test_all_answers_can_be_true_if_the_store_repeats_new_keys() {
-    run(true, false, true).await;
+    run(Faults { answers: true, repeats_new: true, ..Faults::default() }).await;
 }
 
 /// Returns a client that has put `one` under `a`, and another one.
