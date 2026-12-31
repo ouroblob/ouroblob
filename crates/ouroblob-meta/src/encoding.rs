@@ -23,6 +23,7 @@ use crate::StoredRecord;
 use crate::format::FORMAT;
 use crate::format::keep_unknown;
 use crate::format::read_record;
+use crate::format::with_format;
 use crate::key;
 
 #[derive(Clone, PartialEq, Message)]
@@ -206,7 +207,9 @@ pub(crate) fn encode_shelf(record: &ShelfRecord, old: &[u8]) -> Vec<u8> {
         device: shelf.device.clone(),
         serial: shelf.serial.clone(),
     };
-    keep_unknown::<Shelf>(value.encode_to_vec(), old)
+    let value = keep_unknown::<Shelf>(value.encode_to_vec(), old);
+    // 0.1.0 doesn't know that state
+    if record.state == ShelfState::Drained { with_format(value, 2) } else { value }
 }
 
 /// Reads a shelf. Its uuid is in the key only.

@@ -6,6 +6,7 @@ use std::path::Path;
 
 use compio::runtime::Runtime;
 use ouroblob_catalog::ARCHIVE_FILESYSTEM;
+use ouroblob_meta::CLUSTER_FORMAT;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Meta;
 use ouroblob_meta::OxiaMeta;
@@ -94,6 +95,13 @@ async fn work(meta: &(impl Meta + Cluster), task: Task) -> Result<String, Error>
             };
             if chosen.is_empty() {
                 let reason = "it has no shelves now. If it is gone, name each of its shelves";
+                return Err(Error::Shelf(reason.to_owned()));
+            }
+            // Older gateways could still write to a shelf that nobody has seen for long, and older
+            // nodes don't tell that they write nothing more to it
+            if matches!(task, Task::Drain(_)) && meta.config_get(CLUSTER_FORMAT).await? < 2 {
+                let reason = "all parts of the cluster must have version 0.2.0 or newer for that. Upgrade \
+                              them, and then run `ouroblob finish-upgrade <config file>`";
                 return Err(Error::Shelf(reason.to_owned()));
             }
             for (ShelfRecord { id, state, shelf, .. }, _) in chosen {
