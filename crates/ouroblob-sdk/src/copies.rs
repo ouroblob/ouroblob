@@ -44,6 +44,8 @@ const SIGNED: Duration = Duration::from_secs(4);
 const LATE: Duration = Duration::from_secs(1);
 /// How long to wait for a copy in another zone when there are enough in one.
 const ZONE_WAIT: Duration = Duration::from_millis(100);
+/// How long to ask a node with too much to do again whether it has room for a last copy.
+const PATIENCE: Duration = Duration::from_secs(10 * 60);
 /// With so many chunks to do, a node is too far behind the others.
 const MAX_BEHIND: usize = 16;
 
@@ -102,6 +104,8 @@ impl<K: Cluster> Copies<K> {
                 streams.retain(|(_, stream)| {
                     let health = match &*stream.state.failure.borrow() {
                         Some(failure) if failure.code() == Code::DeadlineExceeded => Health::Silent,
+                        // It has much to do, and nothing is wrong with it
+                        Some(failure) if failure.code() == Code::Aborted => return false,
                         Some(_) => Health::Failed,
                         None if stream.state.waiting.borrow().len() >= MAX_BEHIND => Health::Silent,
                         None => return true,
@@ -195,7 +199,14 @@ impl<K: Cluster> Copies<K> {
                     offsets.borrow_mut().push(offset);
                     stored_on.push(node);
                 }
-                Err(status) => reason = Some(status),
+                Err(status) => {
+                    // The last copies have time, and are more work later. Others hear of it
+                    if stored.is_none() && status.code() == Code::Aborted && started.elapsed() < PATIENCE {
+                        used.retain(|other| *other != node);
+                        has_spare = true;
+                    }
+                    reason = Some(status);
+                }
             }
             if confirmed() >= needed && enough_since.is_none() {
                 enough_since = Some(Instant::now());
@@ -211,7 +222,9 @@ impl<K: Cluster> Copies<K> {
             }
         }
         if let Some(stored) = stored {
-            _ = stored.send(Err(Error::NotStored { confirmed: confirmed(), needed, reason }));
+            let is_busy = reason.as_ref().is_some_and(|reason: &Status| reason.code() == Code::Aborted);
+            let error = Error::NotStored { confirmed: confirmed(), needed, reason };
+            _ = stored.send(Err(if is_busy { Error::Busy } else { error }));
         }
     }
 }

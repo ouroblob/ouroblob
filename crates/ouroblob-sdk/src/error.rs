@@ -44,6 +44,9 @@ pub enum Error {
         #[source]
         reason: Option<Status>,
     },
+    /// The nodes have too much to write already. It may work later.
+    #[error("the nodes have too much to write")]
+    Busy,
     /// No copy of a chunk can be read now. It may work later.
     #[error("no copy of a chunk can be read")]
     Unreadable {
