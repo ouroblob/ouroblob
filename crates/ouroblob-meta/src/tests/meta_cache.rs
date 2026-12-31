@@ -314,3 +314,25 @@ fn test_it_shows_how_often_it_was_of_use() {
     assert!(shown(&cache, MISS) >= before.1 + 1.0);
     assert_eq!(shown(&cache, "ouroblob_cache_bytes"), 202.0);
 }
+
+#[test]
+fn test_a_change_of_a_key_counts_for_all_its_partitions() {
+    let (cache, _listening) = cache(10_000);
+    let keys = ["a", "a\0p", "a\0q", "a0", "ab\0p", "b"];
+    let fill = || keys.iter().for_each(|key| _ = read(&cache, key, Some(1)));
+    let left = || keys.map(|key| cache.lock().get(key).is_some());
+    fill();
+    assert_eq!(left(), [true; 6]);
+    cache.note_changed("a", Some(1));
+    assert_eq!(left(), [true; 6], "they know that one");
+    cache.note_changed("a", Some(2));
+    assert_eq!(left(), [false, false, false, true, true, true]);
+
+    // A write with one partition can be one of the same record as that with another one
+    fill();
+    let read = cache.begin("a\0q", true);
+    cache.begin("a\0p", false).end(Outcome::Is(&record("a\0p", 3)));
+    read.end(Outcome::Is(&record("a\0q", 1)));
+    // Nobody knows which of the two is newer
+    assert_eq!(left(), [false, false, false, true, true, true]);
+}
