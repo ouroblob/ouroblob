@@ -76,7 +76,12 @@ aws-test:
 # Let clients write and read while processes are killed and the network fails, for so many
 # seconds. All that they are told must be true. Needs Docker.
 consistency seconds="600":
-    OUROBLOB_CONSISTENCY_SECONDS={{seconds}} cargo test -p ouroblob-cli --test consistency -- --ignored --nocapture
+    OUROBLOB_CONSISTENCY_SECONDS={{seconds}} cargo test -p ouroblob-cli --test consistency -- --ignored --nocapture test_all_answers_can_be_true
+
+# The same for programs that use the crate: processes with keys, values and journals of their own
+# read, write and watch them for so many seconds, while nodes, programs and Oxia are killed.
+values-consistency seconds="600":
+    OUROBLOB_CONSISTENCY_SECONDS={{seconds}} cargo test -p ouroblob-cli --test consistency -- --ignored --nocapture test_all_programs_can_be_right
 
 # Give random input to all that parses what others have written, each test for so many seconds.
 random seconds="60" seed="0":
