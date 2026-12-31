@@ -64,6 +64,9 @@ struct StoredNamespace {
     /// Whether somebody is about to give it up. Nobody begins to use it then.
     #[prost(bool, tag = "3")]
     is_closing: bool,
+    /// Whether its keys are being deleted. Then nobody uses it ever again, whatever is left of it.
+    #[prost(bool, tag = "4")]
+    is_deleting: bool,
 }
 
 /// Later versions can add a number that only goes up, which shows that Oxia has an older state.
@@ -194,8 +197,9 @@ pub async fn namespace_open(
             namespace_write(ours, &key, StoredNamespace::new(Uuid::new_v4(), false), None).await?;
             continue;
         };
-        let (id, StoredNamespace { is_marked, is_closing, .. }) = decode_namespace(&key, &stored.value)?;
-        if is_closing {
+        let (id, StoredNamespace { is_marked, is_closing, is_deleting, .. }) =
+            decode_namespace(&key, &stored.value)?;
+        if is_closing || is_deleting {
             return Err(taken("somebody is giving it up: see skills/key-value"));
         }
         if is_marked && !is_announced {
@@ -262,7 +266,7 @@ pub async fn namespace_adopt(
 
 impl StoredNamespace {
     fn new(id: Uuid, is_marked: bool) -> Self {
-        Self { id: id.to_string(), is_marked, is_closing: false }
+        Self { id: id.to_string(), is_marked, is_closing: false, is_deleting: false }
     }
 }
 
@@ -291,15 +295,18 @@ pub(crate) fn given_up_key(id: Uuid) -> String {
 }
 
 /// Has the cluster forget a namespace for good, and returns its id. From then on, nothing in it needs
-/// any data. `theirs` are its keys, or nothing if Oxia doesn't have it any more. Its name can be used
-/// again, for a new one.
+/// any data. `theirs` are its keys, or nothing if Oxia says that it doesn't have it: it may still have
+/// keys then, so that needs `may_delete_keys`, too. Its name can be used again, for a new one.
 ///
-/// If this stops halfway, nobody can begin to use the namespace, and doing it again goes on.
+/// If this stops halfway, nobody can begin to use the namespace, and doing it again goes on. Once it
+/// has begun to delete, that needs no `may_delete_keys` any more.
 ///
 /// # Errors
 ///
-/// - [`Error::NamespaceTaken`] if the cluster doesn't know the namespace, if a client uses it, or if
-///   it still has keys and they may not be deleted. Nothing has changed then.
+/// - [`Error::NamespaceTaken`] if the cluster doesn't know the namespace, if a client uses it, if it
+///   may still have keys and they may not be deleted, or if its marks have another id than the
+///   cluster knows. Nothing has changed then.
+/// - [`Error::NamespaceTaken`] also if somebody else does the same at this moment.
 /// - When a store fails.
 pub async fn namespace_give_up(
     ours: &impl Records,
@@ -318,41 +325,61 @@ pub async fn namespace_give_up(
             break (id, found, version);
         }
     };
-    if let Some(theirs) = theirs {
-        let has_any = async |start, end| {
-            let mut keys = theirs.list(start, end, &KeyPlace::default()).await?;
-            Ok::<_, Error>(keys.try_next().await?.is_some())
-        };
-        let reason = if has_any(CLIENTS, CLIENTS_END).await? {
-            Some(
-                "a program uses it. Stop all of them first. One that has crashed counts for some seconds more",
-            )
-        } else if !may_delete_keys && has_any("", "").await? {
-            Some("it still has keys")
-        } else {
-            None
-        };
-        if let Some(reason) = reason {
-            let open = StoredNamespace { is_closing: false, ..found };
-            namespace_write(ours, &key, open, Some(version)).await?;
-            return Err(refuse(reason));
-        }
-        // If somebody has made it anew, then what is in it isn't ours. The marks go last, as nobody
-        // could tell that any more without them
-        if marks_find(theirs).await?.values().any(|found| *found == id) {
-            theirs.delete_range("", "", None).await?;
-            let marks = partitions().iter().enumerate().map(async |(number, partition)| {
-                let mark = format!("{HIDDEN}mark-{number:04}");
-                theirs.delete(&mark, Expected::Any, Some(partition)).await
-            });
-            join_all(marks).await.into_iter().try_for_each(|deleted| deleted.map(drop))?;
-        }
+    let marks = match theirs {
+        Some(theirs) => marks_find(theirs).await?,
+        None => BTreeMap::new(),
+    };
+    let has_any = async |start, end| {
+        let Some(theirs) = theirs else { return Ok(false) };
+        let mut keys = theirs.list(start, end, &KeyPlace::default()).await?;
+        Ok::<_, Error>(keys.try_next().await?.is_some())
+    };
+    let reason = if found.is_deleting {
+        // It isn't whole any more, so all that can be done is to go on
+        None
+    } else if !found.is_marked && marks.values().any(|mark| *mark != id) {
+        Some(
+            "the cluster has lost what it knew of it, and has a new id for it that nothing uses. Run `ouroblob \
+             accept-loss` with its name first: see skills/backup",
+        )
+    } else if has_any(CLIENTS, CLIENTS_END).await? {
+        Some("a program uses it. Stop all of them first. One that has crashed counts for some seconds more")
+    } else if may_delete_keys {
+        None
+    } else if theirs.is_none() {
+        Some("Oxia says that it doesn't have it, so nobody can tell whether it still has keys")
+    } else if has_any("", "").await? {
+        Some("it still has keys")
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        let open = StoredNamespace { is_closing: false, ..found };
+        namespace_write(ours, &key, open, Some(version)).await?;
+        return Err(refuse(reason));
+    }
+    // From here on nobody opens it again. Whoever has refused in between has changed the version
+    let changed = "somebody else has just changed what is known of it";
+    let deleting = StoredNamespace { is_closing: true, is_deleting: true, ..found };
+    let version =
+        namespace_write(ours, &key, deleting, Some(version)).await?.ok_or_else(|| refuse(changed))?;
+    // If somebody has made it anew, then what is in it isn't ours. The marks go last, as nobody could
+    // tell that any more without them
+    if let Some(theirs) = theirs
+        && marks.values().any(|mark| *mark == id)
+    {
+        theirs.delete_range("", "", None).await?;
+        let marks = partitions().iter().enumerate().map(async |(number, partition)| {
+            let mark = format!("{HIDDEN}mark-{number:04}");
+            theirs.delete(&mark, Expected::Any, Some(partition)).await
+        });
+        join_all(marks).await.into_iter().try_for_each(|deleted| deleted.map(drop))?;
     }
     // Only now, as its data may be deleted from then on
     let given_up = with_format(StoredNamespace::new(id, false).encode_to_vec(), NAMESPACES_FORMAT);
     ours.record_put(&given_up_key(id), given_up, None).await?;
     if !namespace_given_up(ours, id).await? || !ours.record_delete(&key, version).await? {
-        return Err(refuse("somebody else has just changed what is known of it"));
+        return Err(refuse(changed));
     }
     Ok(id)
 }
