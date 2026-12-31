@@ -102,6 +102,8 @@ pub(crate) enum ChunkSource {
     },
     /// A part of an object.
     Part { upload: Uuid, part: PartRef },
+    /// A piece of a value, which was here at first, or in its own record if this is empty.
+    Piece { id: Uuid, first: Vec<Extent> },
 }
 
 /// Reads some bytes of a chunk, as a task of its own.
@@ -302,6 +304,10 @@ impl ChunkSource {
             Self::Part { upload, part } => {
                 catalog.part_get(*upload, part, read).await?.map(|record| record.part.chunks)
             }
+            Self::Piece { id, first } => {
+                let extents = catalog.piece_get(*id, read).await?.map(|record| record.extents);
+                return Ok(extents.or_else(|| (!first.is_empty()).then(|| first.clone())));
+            }
         };
         Ok(chunks.map(|chunks| chunks.into_iter().map(Into::into).collect()))
     }
@@ -421,7 +427,11 @@ async fn chunk_read<C: Catalog + 'static, K: Cluster + 'static>(
             return;
         }
         if is_gone {
-            // Waiting doesn't bring it back
+            // Waiting doesn't bring it back. The record of a piece doesn't say whether a key still
+            // has it
+            if let ChunkSource::Piece { .. } = &*source {
+                error = Error::Gone;
+            }
             break;
         }
     }

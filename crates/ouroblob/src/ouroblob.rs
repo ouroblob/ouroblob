@@ -13,6 +13,9 @@ use ouroblob_meta::OxiaMeta;
 use ouroblob_types::Uuid;
 
 use crate::Error;
+use crate::Find;
+use crate::Get;
+use crate::Head;
 use crate::IntoValue;
 use crate::Put;
 use crate::Result;
@@ -76,6 +79,28 @@ impl Ouroblob {
     /// value fails, and [`Error::Unknown`] when the answer to the last step was lost.
     pub fn put<How>(&self, key: impl Into<String>, value: impl IntoValue<How>) -> Put {
         Put::new(self.clone(), key.into(), value.into_value())
+    }
+
+    /// Finds a value, or nothing if there is no such key. Its data comes once it is read.
+    ///
+    /// ```no_run
+    /// # async fn example(ouroblob: ouroblob::Ouroblob) -> ouroblob::Result<()> {
+    /// if let Some(found) = ouroblob.get("cat").range(..4).await? {
+    ///     println!("{} bytes, starts with {:?}", found.record.size, found.value.bytes().await?);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// Whoever reads it slowly still gets this version, also if the key is written or deleted
+    /// meanwhile. After an hour or more, the data can be [gone](Error::Gone).
+    pub fn get(&self, key: impl Into<String>) -> Get {
+        Find::new(self.clone(), key.into())
+    }
+
+    /// Finds what is known about a value, without its data.
+    pub fn head(&self, key: impl Into<String>) -> Head {
+        Find::new(self.clone(), key.into())
     }
 }
 

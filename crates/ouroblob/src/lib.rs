@@ -14,6 +14,7 @@ mod error;
 #[allow(dead_code, reason = "the next patches use it")]
 mod exchange;
 mod failure;
+mod find;
 mod nodes;
 mod object;
 mod object_reader;
@@ -31,6 +32,9 @@ mod write;
 
 pub use failure::Error;
 pub use failure::Result;
+pub use find::Find;
+pub use find::Get;
+pub use find::Head;
 pub use ouroblob::Ouroblob;
 pub use put::Always;
 pub use put::If;

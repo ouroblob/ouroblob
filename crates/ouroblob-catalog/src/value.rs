@@ -25,7 +25,7 @@ use crate::encoding::to_chunks;
 pub struct ValueRecord {
     /// What the user says about it.
     pub attributes: Headers,
-    /// Its data, in order. An empty value has none.
+    /// Its data, in order. Also an empty value has one, which tells it from others.
     pub pieces: Vec<Piece>,
     /// The indexes that it is in, with its key in each. Oxia has them as well, but doesn't tell, and
     /// whoever writes the record again has to give all of them. That includes
