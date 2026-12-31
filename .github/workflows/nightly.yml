@@ -11,10 +11,10 @@ on:
         description: The first seed of the simulated tests. Empty for new ones
         default: ""
       seeds:
-        description: With how many seeds each job runs the simulated tests. All of them take up to 10 minutes for each
+        description: With how many seeds each job runs the simulated tests. All of them take up to 13 minutes for each
         default: "16"
       jobs:
-        description: How many of these jobs
+        description: How many of these jobs, each of which is two, the tests of the compactor and all others
         default: "8"
       seconds:
         description: How long each of the consistency tests runs, up to 6000 seconds
@@ -75,16 +75,18 @@ jobs:
           echo "${TESTS:-All simulated tests} with the seeds $first to $((first + JOBS * COUNT - 1))" >> "$GITHUB_STEP_SUMMARY"
 
   sim-test:
-    name: sim-test, ${{ needs.seeds.outputs.count }} seeds from ${{ matrix.first-seed }}
+    name: sim-test, ${{ needs.seeds.outputs.count }} seeds from ${{ matrix.first-seed }}, ${{ matrix.part }}
     needs: seeds
     runs-on: ubuntu-latest
     timeout-minutes: 330
     strategy:
       fail-fast: false
       # Others need machines, too
-      max-parallel: ${{ github.event_name == 'schedule' && 4 || 8 }}
+      max-parallel: 8
       matrix:
         first-seed: ${{ fromJSON(needs.seeds.outputs.jobs) }}
+        # As in ci.yml. With 16 seeds, one takes up to 3 hours and a half, and the other less
+        part: [compactor, others]
     env:
       # The names of all that fail are in the last lines
       RUST_TEST_NOCAPTURE: 0
@@ -118,6 +120,7 @@ jobs:
           MINUTES: 300
           TESTS: ${{ inputs.tests }}
           COUNT: ${{ needs.seeds.outputs.count }}
+          SIM_PART: ${{ matrix.part }}
           COMPIO_SIM_FIRST_SEED: ${{ matrix.first-seed }}
       - name: How to replay what has failed
         if: failure()

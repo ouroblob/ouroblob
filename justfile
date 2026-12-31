@@ -26,7 +26,8 @@ doc:
 
 # Run the simulated tests over many seeds, each twice to check that it replays. Two of them take
 # most of the time and check time limits, so they get a quarter of the seeds, if no test is named.
-# The first seed is a new one each time, unless COMPIO_SIM_FIRST_SEED says which.
+# The first seed is a new one each time, unless COMPIO_SIM_FIRST_SEED says which. With SIM_PART, only
+# those of the compactor run, which take more than half of the time, or only the others.
 [positional-arguments]
 sim-test seeds="32" *args: seeds-check
     #!/bin/sh
@@ -45,17 +46,26 @@ sim-test seeds="32" *args: seeds-check
         shift
         (set -x; cargo test --tests --profile sim "$@")
     }
-    all="-p ouroblob-catalog -p ouroblob-compactor -p ouroblob-integration -p ouroblob-meta -p ouroblob-node -p ouroblob-shelf"
+    compactor="-p ouroblob-compactor"
+    others="-p ouroblob-catalog -p ouroblob-integration -p ouroblob-meta -p ouroblob-node -p ouroblob-shelf"
+    case "${SIM_PART:-all}" in
+    all) packages="$compactor $others" ;;
+    compactor) packages=$compactor ;;
+    others) packages=$others ;;
+    *) echo "SIM_PART is all, compactor or others" >&2; exit 1 ;;
+    esac
     case "$*" in
     "" | --no-fail-fast)
         # Both, also if something fails in the first one
         failed=0
-        sim "$seeds" $all "$@" -- --exact $(printf " --skip %s" $slow) || failed=1
+        sim "$seeds" $packages "$@" -- --exact $(printf " --skip %s" $slow) || failed=1
         [ "$failed" = 0 ] || [ $# -gt 0 ] || exit 1
+        # The slow ones are none of the compactor
+        [ "$packages" != "$compactor" ] || exit "$failed"
         sim $(((seeds + 3) / 4)) -p ouroblob-integration --test groups -- --exact $slow || failed=1
         exit "$failed"
         ;;
-    *) sim "$seeds" $all "$@" ;;
+    *) sim "$seeds" $packages "$@" ;;
     esac
 
 # Check that no simulated test chooses its seed itself, which would make it ignore how many to try.
