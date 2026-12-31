@@ -24,6 +24,7 @@ use ouroblob_compactor::CompactorOptions;
 use ouroblob_compactor::VolumeKey;
 use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MemoryStore;
+use ouroblob_types::Disk;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 
@@ -70,27 +71,29 @@ impl Scene {
 
     /// Starts a node in each of these zones, of which some can be the same.
     pub async fn in_zones(zones: &[&str]) -> Rc<Self> {
-        Self::start(zones, 1 << 40, false).await
+        Self::start(zones, 1 << 40, None).await
     }
 
     /// Starts nodes whose disks have so many bytes, as far as anybody knows.
     pub async fn with_disks(nodes: u64, size: u64) -> Rc<Self> {
-        Self::start(&vec![""; nodes as usize], size, false).await
+        Self::start(&vec![""; nodes as usize], size, None).await
     }
 
-    /// Like [`Self::with_disks`], but the last one is a hard disk in the node before it.
-    pub async fn with_a_hard_disk(disks: u64, size: u64) -> Rc<Self> {
-        Self::start(&vec![""; disks as usize], size, true).await
+    /// Like [`Self::with_disks`], but the last one is a second disk of the node before it, which
+    /// that never writes to.
+    pub async fn with_a_second_disk(disks: u64, size: u64, disk: Disk) -> Rc<Self> {
+        Self::start(&vec![""; disks as usize], size, Some(disk)).await
     }
 
-    async fn start(zones: &[&str], size: u64, has_hdd: bool) -> Rc<Self> {
+    async fn start(zones: &[&str], size: u64, second: Option<Disk>) -> Rc<Self> {
         let store = MemoryStore::new();
         let nodes: Vec<_> = (1..=zones.len() as u64).map(|id| Node::new(id, &store)).collect();
         if let [.., owner, last] = &nodes[..]
-            && has_hdd
+            && let Some(disk) = second
         {
             last.owner.set(owner.id);
-            last.is_hdd.set(true);
+            last.is_hdd.set(disk == Disk::Hdd);
+            last.is_avoided.set(true);
         }
         for (node, zone) in nodes.iter().zip(zones) {
             node.zone.replace((*zone).to_owned());

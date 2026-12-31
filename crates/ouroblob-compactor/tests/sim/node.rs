@@ -24,6 +24,8 @@ use ouroblob_meta::NewShelf;
 use ouroblob_meta::NodeRecord;
 use ouroblob_meta::NodeStats;
 use ouroblob_meta::ShelfState;
+use ouroblob_meta::ShelfStats;
+use ouroblob_meta::ShelfStatus;
 use ouroblob_shelf::Shelf;
 use ouroblob_shelf::ShelfOptions;
 use ouroblob_shelf::Volume;
@@ -59,8 +61,12 @@ pub struct Node {
     pub free_bytes: Cell<u64>,
     /// Whether it tells the cluster that it is a hard disk.
     pub is_hdd: Cell<bool>,
+    /// Whether its node writes only to its other disks.
+    pub is_avoided: Cell<bool>,
     /// The size of the disk that it tells the cluster.
     pub size: Cell<u64>,
+    /// What else it tells about the disk, if that isn't full.
+    pub status: Cell<ShelfStatus>,
     /// How many bytes its volumes can take, if that is limited.
     pub capacity: Cell<Option<u64>>,
     /// How many of these users leave to what frees space.
@@ -115,7 +121,9 @@ impl Node {
             left_open,
             free_bytes,
             is_hdd: Cell::default(),
+            is_avoided: Cell::default(),
             size: Cell::default(),
+            status: Cell::new(ShelfStatus::Online),
             capacity,
             reserve: Cell::default(),
             sick,
@@ -186,10 +194,16 @@ impl Node {
         let writable = u32::from(is_open);
         let ssd = DiskStats { shelves: 1, writable, total_bytes: 1 << 40, free_bytes };
         let session = self.session.borrow().clone();
-        if let Some(session) = session
-            && self.owner.get() == self.id
-        {
-            session.node_report(self.id, NodeStats { ssd, ..NodeStats::default() }).await.expect("has it");
+        if let Some(session) = session {
+            let is_full = self.check_room(false).await.is_err();
+            let status = if is_full { ShelfStatus::Full } else { self.status.get() };
+            let stats = ShelfStats { status, total_bytes: self.size.get(), free_bytes, volumes: 0 };
+            // The claims may have been given up meanwhile
+            let _ = session.shelf_report(self.shelf_id(), stats).await;
+            if self.owner.get() == self.id {
+                let stats = NodeStats { ssd, ..NodeStats::default() };
+                let _ = session.node_report(self.id, stats).await;
+            }
         }
     }
 
