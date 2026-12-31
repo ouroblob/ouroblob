@@ -15,6 +15,7 @@ use ouroblob_meta::OxiaToken;
 use ouroblob_trust::Certificates;
 use ouroblob_trust::MIN_SECRET;
 use ouroblob_trust::Secrets;
+use ouroblob_trust::TlsStep;
 use ouroblob_trust::Trust;
 use serde::Deserialize;
 use serde::Deserializer;
@@ -216,6 +217,16 @@ struct ClusterTls {
     certificate: String,
     #[serde(deserialize_with = "pem")]
     key: String,
+    /// Left out once all parts use TLS.
+    step: Option<Step>,
+}
+
+/// How far a cluster is on its way to TLS. See [`TlsStep`].
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+enum Step {
+    AcceptBoth,
+    Use,
 }
 
 /// Without the secrets.
@@ -243,7 +254,9 @@ impl Cluster {
     pub(crate) fn trust(&self) -> Result<Trust, Error> {
         let trust = Trust::new(self.secrets());
         match self.certificates() {
-            Some(certificates) => trust.with_tls(certificates).map_err(Error::Certificates),
+            Some(certificates) => {
+                trust.with_tls_step(certificates, self.tls_step()).map_err(Error::Certificates)
+            }
             None => Ok(trust),
         }
     }
@@ -251,17 +264,23 @@ impl Cluster {
     /// Has `trust` show and trust the certificates of this from now on.
     pub(crate) fn apply(&self, trust: &Trust) -> Result<(), Error> {
         let certificates = self.certificates();
-        if certificates.is_some() != trust.server_tls().is_some() {
-            return Err(Error::Restart);
-        }
+        let step = certificates.is_some().then(|| self.tls_step());
         if let Some(certificates) = certificates {
             trust.set_certificates(certificates).map_err(Error::Certificates)?;
         }
-        Ok(())
+        if step == trust.tls_step() { Ok(()) } else { Err(Error::Restart) }
+    }
+
+    fn tls_step(&self) -> TlsStep {
+        match self.tls.as_ref().and_then(|tls| tls.step) {
+            Some(Step::AcceptBoth) => TlsStep::AcceptBoth,
+            Some(Step::Use) => TlsStep::Use,
+            None => TlsStep::Only,
+        }
     }
 
     fn certificates(&self) -> Option<Certificates> {
-        let ClusterTls { ca, certificate, key } = self.tls.as_ref()?;
+        let ClusterTls { ca, certificate, key, .. } = self.tls.as_ref()?;
         let [ca, certificate, key] = [ca, certificate, key].map(|pem| pem.clone().into_bytes());
         Some(Certificates { ca, certificate, key })
     }
