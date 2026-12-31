@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::pin::pin;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use compio::runtime::Runtime;
@@ -22,6 +23,7 @@ use crate::logs;
 use crate::metrics::Shown;
 use crate::metrics::certificate_for_oxia;
 use crate::metrics::certificates;
+use crate::own_clock::OwnClock;
 use crate::stop::Hangups;
 use crate::stop::stop_signal;
 use crate::wait::unless_stopped;
@@ -46,12 +48,13 @@ async fn run_gateway(path: &Path, config: GatewayConfig, shown: &Shown) -> Resul
     let (buffers, options, trusted) = (config.buffers(), config.server(), trust.clone());
     let mut stop = pin!(stop_signal());
     let hangups = Hangups::new();
-    let (shared, to_oxia) = (cache.clone(), oxia.clone());
+    let (shared, to_oxia, clock) = (cache.clone(), oxia.clone(), OwnClock::new());
+    let clock_of_threads = clock.clone();
     // All threads have the same key, also when it changes
     let archive = config.archive();
     let of_threads = archive.clone();
     let open = async move || {
-        let store = open_store(&to_oxia, &cache, &zone).await?;
+        let store = open_store(&to_oxia, &cache, &zone, &clock_of_threads).await?;
         let store = store.with_buffers(buffers.clone()).with_trust(trusted.clone());
         match &of_threads {
             Some((bucket, prefix)) => {
@@ -76,6 +79,7 @@ async fn run_gateway(path: &Path, config: GatewayConfig, shown: &Shown) -> Resul
     let write = move |page: &mut Page| {
         ouroblob_s3::metrics(page);
         shared.metrics(page);
+        clock.metrics(page);
         if let Some(server) = of_server.upgrade() {
             certificates(page, &own_of_page(&of_trust, &server));
         }
@@ -105,10 +109,12 @@ async fn open_store(
     oxia: &OxiaOptions,
     cache: &MetaCache,
     zone: &str,
+    clock: &Arc<OwnClock>,
 ) -> Result<Client<OxiaCatalog, OxiaMeta>, StoreError> {
     // It claims nothing, so it never has to wait for another process
     let connect = async || Ok(OxiaMeta::connect_with(oxia.clone(), cache.clone()).await?);
     let connect = until_possible(Duration::ZERO, connect);
     let meta = connect.await.map_err(|error| StoreError::Other(error.into()))?;
+    clock.watch(meta.clone());
     Ok(Client::new(OxiaCatalog::new(meta.clone()), meta, zone))
 }
