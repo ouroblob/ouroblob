@@ -145,8 +145,10 @@ impl Scene {
         for (kind, stats) in [(Disk::Ssd, node.ssd), (Disk::Hdd, node.hdd)] {
             let mut sum = DiskStats { shelves: stats.shelves, ..DiskStats::default() };
             let disks = || self.disks.iter().filter(|disk| disk.kind == kind);
-            // It may have seen one that is missing now, or not
-            let known = disks().filter(|disk| disk.known.get()).count();
+            // It may have seen one that is missing now, or not. It also forgets one that it knew if
+            // it looks for directories while that is gone: when a disk is unplugged here, its
+            // directory is renamed, and the empty one comes a moment later
+            let known = disks().filter(|disk| disk.known.get() && !disk.missing.get()).count();
             // One that has moved may have left a directory that still counts
             let most = disks().count() + self.empty.borrow().len();
             assert!((known..=most).contains(&(stats.shelves as usize)), "{kind}: {stats:?}");
