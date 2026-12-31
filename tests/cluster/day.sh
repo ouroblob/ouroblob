@@ -8,6 +8,8 @@
 # HOURS       how long there are faults (26). Data must be a day old before the compactor frees
 #             its space, so a shorter one doesn't see that. MINUTES is the same for a try
 # UPGRADE     the image to go to after half of the time. Without one, all pods start again
+# TLS         `true` encrypts all connections between the parts, and those of the clients. It needs
+#             openssl, but only here
 # NODES, GATEWAYS   how many there are (4 and 3, or 6 with ZONES). Later there is one more node
 # ZONES       in how many zones they seem to be, such as 3, although the machines may all be in
 #             one. Sometimes one of them is lost for a while. Without it, there are none
@@ -24,6 +26,7 @@ shift 3
 cd "$(dirname "$0")"
 release=ouroblob-day
 seconds=$((26 * 3600)) nodes= zones=0 gateways=3 arch=amd64 class= size= faults= clients=
+tls= 
 for variable in "$@"; do
     value=${variable#*=}
     case $variable in
@@ -32,6 +35,7 @@ for variable in "$@"; do
     NODES=*) nodes=$value ;;
     GATEWAYS=*) gateways=$value ;;
     ZONES=*) zones=$value ;;
+    TLS=*) [ "$value" != true ] || tls=true ;;
     STORAGE_CLASS=*) class=$value ;;
     DISK_SIZE=*) size=$value ;;
     ARCH=*) arch=$value ;;
@@ -76,9 +80,16 @@ render() {
     in_zones < "$work/rendered"
 }
 
+indented() { sed 's/^/    /' "$1"; }
+
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
-render ../../charts/ouroblob "$image" "$nodes"
+if [ -n "$tls" ]; then
+    render ../../charts/ouroblob "$image" "$nodes" \
+        --set cluster.tlsSecret="$release-tls" --set gateway.tlsSecret="$release-tls"
+else
+    render ../../charts/ouroblob "$image" "$nodes"
+fi
 
 labels='{app.kubernetes.io/part-of: ouroblob-day, sidecar.istio.io/inject: "false"}'
 
@@ -127,12 +138,17 @@ YAML
 }
 
 access="
-            - {name: OUROBLOB_ENDPOINTS, value: \"$release-each-gateway:9000\"}
+            - {name: OUROBLOB_ENDPOINTS, value: \"http${tls:+s}://$release-each-gateway:9000\"}
             - {name: OUROBLOB_GATEWAYS, value: \"$gateways\"}
             - name: AWS_ACCESS_KEY_ID
               valueFrom: {secretKeyRef: {name: $release-gateway, key: access-key}}
             - name: AWS_SECRET_ACCESS_KEY
               valueFrom: {secretKeyRef: {name: $release-gateway, key: secret-key}}"
+if [ -n "$tls" ]; then
+    access="$access
+            - name: OUROBLOB_CA
+              valueFrom: {secretKeyRef: {name: $release-tls, key: ca.crt}}"
+fi
 job "$release-load" day '"2"' 2Gi 'automountServiceAccountToken: false' "$access
             - {name: OUROBLOB_DAY_SECONDS, value: \"$seconds\"}$clients"
 # Few at a time, as nobody deletes for good what it writes before a day is over
@@ -203,3 +219,30 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: $release}
 subjects:
   - {kind: ServiceAccount, name: $release, namespace: $namespace}
 YAML
+
+if [ -n "$tls" ]; then
+    # One certificate for all: the names of the nodes, and the one that the clients use for each
+    # gateway
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj /CN=ouroblob-day-ca \
+        -keyout "$work/ca.key" -out "$work/ca.crt" 2> /dev/null
+    openssl req -x509 -CA "$work/ca.crt" -CAkey "$work/ca.key" -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+        -nodes -days 30 -subj /CN=ouroblob-day -addext basicConstraints=critical,CA:FALSE \
+        -addext extendedKeyUsage=serverAuth,clientAuth \
+        -addext "subjectAltName=DNS:*.$release-node.$namespace.svc,DNS:$release-each-gateway" \
+        -keyout "$work/tls.key" -out "$work/tls.crt" 2> /dev/null
+    cat << YAML
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: $release-tls
+  labels: $labels
+stringData:
+  ca.crt: |
+$(indented "$work/ca.crt")
+  tls.crt: |
+$(indented "$work/tls.crt")
+  tls.key: |
+$(indented "$work/tls.key")
+YAML
+fi
