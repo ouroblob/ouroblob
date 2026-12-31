@@ -54,11 +54,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: just test
 
-  # Each job runs all simulated tests with 4 of the 32 seeds, so a new test can't be forgotten. Only
-  # the two that `just sim-test` names get one of them. A pull request always has the seeds 0 to 31,
+  # Each two jobs run all simulated tests with 4 of the 32 seeds, one those of the compactor, which take
+  # up to 50 minutes, and one all others, so a new test can't be forgotten. Only the two that
+  # `just sim-test` names get one seed. A pull request always has the seeds 0 to 31,
   # so that nobody gets a failure of somebody else. A push has new ones, by the number of the run
   sim-test:
-    name: sim-test, 4 seeds, ${{ matrix.first-seed }}
+    name: sim-test, 4 seeds, ${{ matrix.first-seed }}, ${{ matrix.part }}
     runs-on: ubuntu-latest
     timeout-minutes: 100
     strategy:
@@ -66,6 +67,7 @@ jobs:
       fail-fast: false
       matrix:
         first-seed: [0, 4, 8, 12, 16, 20, 24, 28]
+        part: [compactor, others]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
@@ -76,9 +78,9 @@ jobs:
           tool: just@1.40.0
       - uses: Swatinem/rust-cache@v2
         with:
-          # They all build the same
+          # What all others build has nearly all that the compactor takes
           shared-key: sim-test
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.first-seed == 0 }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.first-seed == 0 && matrix.part == 'others' }}
       # Cut off before the limits of GitHub, so that it says so, and the next step which test hangs
       - run: |
           # Far from those of the nights
@@ -97,6 +99,7 @@ jobs:
         timeout-minutes: 85
         env:
           MINUTES: 80
+          SIM_PART: ${{ matrix.part }}
           FIRST: ${{ matrix.first-seed }}
           EVENT: ${{ github.event_name }}
           RUN: ${{ github.run_number }}
