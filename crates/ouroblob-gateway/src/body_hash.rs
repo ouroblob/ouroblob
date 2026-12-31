@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::Condvar;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
+use std::sync::OnceLock;
 use std::sync::PoisonError;
 use std::task::Poll;
 use std::task::Waker;
@@ -50,6 +51,14 @@ struct Stream {
 /// The threads that hash, up to one for each core. They begin when there is something to do.
 static WORKERS: Mutex<Workers> = Mutex::new(Workers { queue: VecDeque::new(), idle: 0, count: 0 });
 static HAS_WORK: Condvar = Condvar::new();
+/// How many there can be. To find out reads files of the system, so the server does it before it
+/// has clients.
+static MAX_WORKERS: OnceLock<usize> = OnceLock::new();
+
+/// Returns how many threads can hash at the same time.
+pub(crate) fn max_workers() -> usize {
+    *MAX_WORKERS.get_or_init(|| thread::available_parallelism().map_or(1, usize::from))
+}
 
 #[derive(Debug)]
 struct Workers {
@@ -114,9 +123,7 @@ impl BodyHash {
         drop(stream);
         let mut workers = lock(&WORKERS);
         workers.queue.push_back(shared.clone());
-        if workers.idle < workers.queue.len()
-            && workers.count < thread::available_parallelism().map_or(1, usize::from)
-        {
+        if workers.idle < workers.queue.len() && workers.count < max_workers() {
             let started = thread::Builder::new().name("md5".to_owned()).spawn(|| {
                 loop {
                     let mut workers = lock(&WORKERS);
