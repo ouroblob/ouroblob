@@ -9,7 +9,7 @@ pub const MAX_WRITE_TIME: Duration = Duration::from_secs(12 * 60 * 60);
 
 /// Measures how long something takes, also if the machine sleeps meanwhile or its clock
 /// is set.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stopwatch {
     /// It stands still while the machine sleeps.
     started: Instant,

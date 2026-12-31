@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use ouroblob_types::Offset;
+use ouroblob_types::Stopwatch;
 use ouroblob_types::Uuid;
 
 use crate::ChunkOwner;
@@ -50,6 +51,9 @@ pub struct NewObject {
     /// The owner that its chunks were written with. If it is given and the object has
     /// another key by now, then the bucket is not there any more that it was for.
     pub owner: Option<ChunkOwner>,
+    /// When its first chunk was written, if the catalog should look at that. It takes no object
+    /// whose chunks may be deleted already: see [`ouroblob_types::MAX_WRITE_TIME`].
+    pub started: Option<Stopwatch>,
 }
 
 /// An object.
@@ -147,6 +151,8 @@ pub struct NewPart {
     pub checksum: Option<String>,
     /// Its data, in order.
     pub chunks: Vec<Chunk>,
+    /// Like [`NewObject::started`]. The catalog doesn't keep it.
+    pub started: Option<Stopwatch>,
 }
 
 /// A part of an upload.

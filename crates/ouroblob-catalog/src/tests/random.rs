@@ -65,13 +65,15 @@ async fn test_no_record_stops_who_reads_it() {
         metadata: headers.clone(),
         chunks: chunks.clone(),
         owner: None,
+        started: None,
     };
     catalog.object_commit(BUCKET, "a.b/c", object, Condition::None).await.expect("writes it");
     let mut last = Uuid::nil();
     for name in ["parts", "going"] {
         let new = NewUpload { headers: headers.clone(), metadata: headers.clone() };
         last = catalog.upload_create(BUCKET, name, new).await.expect("starts it");
-        let part = NewPart { size: 5, etag: "part".into(), checksum: None, chunks: chunks.clone() };
+        let part =
+            NewPart { size: 5, etag: "part".into(), checksum: None, chunks: chunks.clone(), started: None };
         catalog.part_commit(BUCKET, name, last, 1, part).await.expect("writes it");
         if name == "parts" {
             let parts = [(1, "part".to_owned())];

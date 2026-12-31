@@ -12,6 +12,7 @@ use ouroblob_meta::Meta;
 use ouroblob_meta::Records;
 use ouroblob_meta::StoredRecord;
 use ouroblob_meta::now_ms;
+use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::Uuid;
 
 use crate::Contents;
@@ -66,9 +67,10 @@ impl<S: Meta + Records> RecordCatalog<S> {
         name: &str,
         upload: Uuid,
         number: u32,
-        part: NewPart,
+        mut part: NewPart,
     ) -> Result<(), Error> {
         let key = key::part(upload, number)?;
+        let started = part.started.take();
         let new = PartVersion { record: PartRecord { created_ms: now_ms(), part }, sealed: false };
         // Its chunks can move
         let identity = |version: &PartVersion| (version.record.created_ms, version.record.part.etag.clone());
@@ -91,6 +93,9 @@ impl<S: Meta + Records> RecordCatalog<S> {
             versions.retain(|version| version.sealed);
             versions.push(new.clone());
             let value = encode_part(&Part { object, versions }, &old);
+            if started.is_some_and(|started| started.elapsed() >= MAX_WRITE_TIME) {
+                return Err(Error::TooSlow);
+            }
             match self.store.record_put(&key, value, expected).await.map_err(Error::from) {
                 Ok(Some(_)) => return Ok(()),
                 Err(error) if !self.wait(&error, end).await => return Err(error),

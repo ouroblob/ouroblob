@@ -24,7 +24,9 @@ use ouroblob_sdk::Error;
 use ouroblob_sdk::ReaderOptions;
 use ouroblob_sdk::UploadOptions;
 use ouroblob_sdk::WriterOptions;
+use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::Offset;
+use ouroblob_types::Stopwatch;
 use ouroblob_types::VolumeId;
 
 #[compio_sim::test]
@@ -136,7 +138,12 @@ async fn test_a_reader_finds_chunks_that_have_moved() {
         let reader = open().await;
         let owner = owner.expect("the names are fine");
         for (old, new) in before.iter().zip(&chunks) {
-            assert!(catalog.chunk_replace(&owner, &old.offsets, &new.offsets).await.expect("works"));
+            assert!(
+                catalog
+                    .chunk_replace(&owner, &old.offsets, &new.offsets, Stopwatch::start(), MAX_WRITE_TIME)
+                    .await
+                    .expect("works")
+            );
         }
         content.check(reader, 0..content.size).await.expect("finds them");
     }

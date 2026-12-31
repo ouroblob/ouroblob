@@ -161,7 +161,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     chunk.offsets.iter().map(|offset| if *offset == from { to } else { *offset }).collect();
                 self.check_is_new(started)?;
                 // If it isn't so, the chunk was deleted or changed: the next look finds out
-                let replace = async || self.catalog.chunk_replace(&owner, &chunk.offsets, &moved).await;
+                let replace = async || {
+                    self.catalog
+                        .chunk_replace(&owner, &chunk.offsets, &moved, started, self.options.max_write_time)
+                        .await
+                };
                 if self.again.call(replace).await? {
                     self.count(|numbers| numbers.bytes_moved += chunk.length);
                 }

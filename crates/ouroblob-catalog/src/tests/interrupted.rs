@@ -180,8 +180,8 @@ fn test_an_object_is_not_written_once_its_upload_may_be_cleaned_up() {
         replaced: Vec::new(),
     };
     let place = |watch| {
-        let (first, end) = (FirstTry { over: None, watch }, Instant::now());
-        all(catalog.object_place(bucket, &key, &object, Condition::None, Some(&first), end))
+        let (first, time) = (FirstTry { over: None }, (Some(watch), Instant::now()));
+        all(catalog.object_place(bucket, &key, &object, Condition::None, Some(&first), time))
     };
     let result = place(Stopwatch::started_before(MAX_WRITE_TIME));
     assert!(matches!(result, Err(Error::TooSlow)), "{result:?}");

@@ -422,7 +422,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     return Err(Error::NoRoom);
                 }
                 // If it isn't so, the chunk was deleted or changed
-                let replace = async || self.catalog.chunk_replace(&owner, &chunk.offsets, &offsets).await;
+                let replace = async || {
+                    self.catalog
+                        .chunk_replace(&owner, &chunk.offsets, &offsets, started, self.options.max_write_time)
+                        .await
+                };
                 if self.again.call(replace).await? {
                     self.count(|numbers| numbers.copies_made += offsets.len() as u64);
                 }

@@ -163,7 +163,15 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         }
         self.check_is_new(started)?;
         // If it isn't so, the chunk was deleted or changed
-        if self.again.call(async || self.catalog.chunk_replace(owner, &chunk.offsets, &kept).await).await? {
+        if self
+            .again
+            .call(async || {
+                self.catalog
+                    .chunk_replace(owner, &chunk.offsets, &kept, started, self.options.max_write_time)
+                    .await
+            })
+            .await?
+        {
             self.count(|numbers| numbers.copies_made += added.len() as u64);
         }
         Ok(is_enough)

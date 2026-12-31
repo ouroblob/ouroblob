@@ -159,6 +159,11 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
         })
     }
 
+    /// When the first chunk was written, at the latest.
+    pub(crate) fn started(&self) -> Stopwatch {
+        self.started
+    }
+
     fn check_age(&self) -> Result<(), Error> {
         if self.started.elapsed() < MAX_WRITE_TIME { Ok(()) } else { Err(Error::TooSlow) }
     }
@@ -318,11 +323,10 @@ impl<C: Catalog + 'static, K> Client<C, K> {
                 chunk.until_done().await;
                 let all = chunk.chunk().offsets;
                 // What nobody refers to for so long may be deleted
-                let is_in_time = started.elapsed() < MAX_WRITE_TIME;
-                if all.len() > offsets.len() && is_in_time {
+                if all.len() > offsets.len() {
                     // It changes nothing unless the chunk still is as it was committed. After an
                     // error, the compactor makes another copy
-                    _ = catalog.chunk_replace(&owner, &offsets, &all).await;
+                    _ = catalog.chunk_replace(&owner, &offsets, &all, started, MAX_WRITE_TIME).await;
                 }
             }
             drop(running);

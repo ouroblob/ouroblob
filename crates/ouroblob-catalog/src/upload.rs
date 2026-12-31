@@ -216,8 +216,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
             contents: Contents::Parts { upload, parts },
             replaced: Vec::new(),
         };
-        let first = Some(&FirstTry { over: completing.over, watch });
-        let replaced = match self.object_place(bucket, key, &object, condition, first, end).await {
+        let (first, time) = (Some(&FirstTry { over: completing.over }), (Some(watch), end));
+        let replaced = match self.object_place(bucket, key, &object, condition, first, time).await {
             Ok(Placed::There(version, replaced)) => {
                 // Only after writing the object: if the upload is gone, then another
                 // object from it was there and may be deleted already, with its parts

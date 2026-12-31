@@ -3,6 +3,9 @@
 
 use std::time::Duration;
 
+use ouroblob_types::MAX_WRITE_TIME;
+use ouroblob_types::Stopwatch;
+
 use super::*;
 use crate::Catalog;
 use crate::Condition;
@@ -38,7 +41,10 @@ pub(crate) async fn test_a_chunk_is_used_while_its_owner_lists_it(store: &impl S
 
     let (old, new) = (chunk(2).offsets, chunk(3).offsets);
     let replace = async |old: &[Offset], new: &[Offset]| {
-        catalog.chunk_replace(&owner, old, new).await.expect("the store works")
+        catalog
+            .chunk_replace(&owner, old, new, Stopwatch::start(), MAX_WRITE_TIME)
+            .await
+            .expect("the store works")
     };
     assert!(!replace(&chunk(1).offsets, &new).await, "it doesn't have it");
     assert!(!replace(&old[..1], &new).await, "it has one more");
@@ -58,7 +64,16 @@ pub(crate) async fn test_the_copies_of_a_part_can_move(store: &impl Store) {
     let upload = start(&catalog, &bucket, "a", &[(1, 10)]).await;
     let owner = ChunkOwner::part(upload, 1).expect("a good number");
     let replace = async |old, new| {
-        catalog.chunk_replace(&owner, &chunk(old).offsets, &chunk(new).offsets).await.expect("works")
+        catalog
+            .chunk_replace(
+                &owner,
+                &chunk(old).offsets,
+                &chunk(new).offsets,
+                Stopwatch::start(),
+                MAX_WRITE_TIME,
+            )
+            .await
+            .expect("works")
     };
     assert!(replace(10, 11).await);
     complete(&catalog, &bucket, "a", upload, &[(1, 10)]).await.expect("completes it");

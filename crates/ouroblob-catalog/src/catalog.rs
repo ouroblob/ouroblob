@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use ouroblob_types::Offset;
+use ouroblob_types::Stopwatch;
 use ouroblob_types::Uuid;
 
 use crate::BucketRecord;
@@ -420,7 +421,16 @@ pub trait Catalog: Groups {
     /// # Errors
     ///
     /// When the store fails. It may be changed all the same.
-    async fn chunk_replace(&self, owner: &ChunkOwner, old: &[Offset], new: &[Offset]) -> Result<bool, Error>;
+    /// [`Error::TooSlow`] without a change once `started`, from before the new copies were
+    /// written, is `limit` ago: they may be deleted by then.
+    async fn chunk_replace(
+        &self,
+        owner: &ChunkOwner,
+        old: &[Offset],
+        new: &[Offset],
+        started: Stopwatch,
+        limit: Duration,
+    ) -> Result<bool, Error>;
 }
 
 #[cfg(test)]
