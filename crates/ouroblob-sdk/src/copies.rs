@@ -9,7 +9,6 @@ use std::time::Instant;
 use compio::runtime::JoinHandle;
 use compio::runtime::spawn;
 use compio::time::sleep;
-use compio::time::timeout;
 use futures_channel::mpsc;
 use futures_channel::oneshot;
 use futures_util::StreamExt;
@@ -152,9 +151,12 @@ impl<K: Cluster> Copies<K> {
             let next = if stored.is_some()
                 && let Some(since) = enough_since
             {
-                match timeout(ZONE_WAIT.saturating_sub(since.elapsed()), writes.next()).await {
-                    Ok(next) => next,
-                    Err(_) => {
+                // An answer that comes just in time counts. `timeout` would look at the two in a
+                // random order, which a simulation can't repeat.
+                let left = ZONE_WAIT.saturating_sub(since.elapsed());
+                match select(writes.next(), pin!(sleep(left))).await {
+                    Either::Left((next, _)) => next,
+                    Either::Right(_) => {
                         waiting.iter().for_each(|(_, node)| self.nodes.note_far(*node));
                         _ = stored.take().map(|stored| stored.send(Ok(())));
                         continue;
@@ -163,9 +165,9 @@ impl<K: Cluster> Copies<K> {
             } else if stored.is_some() || !has_spare {
                 writes.next().await
             } else {
-                match timeout(late_after, writes.next()).await {
-                    Ok(next) => next,
-                    Err(_) => {
+                match select(writes.next(), pin!(sleep(late_after))).await {
+                    Either::Left((next, _)) => next,
+                    Either::Right(_) => {
                         let mut streams = self.streams.borrow_mut();
                         // One that is busy with what came before isn't late, and a copy elsewhere
                         // would only be more work for all
