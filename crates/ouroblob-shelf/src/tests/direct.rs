@@ -300,3 +300,30 @@ async fn test_a_file_opens_also_if_its_file_system_has_only_the_cache() {
 fn bytes(len: usize) -> Vec<u8> {
     (0..len).map(|at| (at * 7 + at / 251) as u8).collect()
 }
+
+#[compio::test]
+async fn test_a_volume_without_a_file_has_the_same_bytes() {
+    let (shelf, uuid, id) = (ShelfId::new(3), Uuid::from_u128(7), VolumeId::new(5));
+    let (mut builder, header) = VolumeBuilder::new(shelf, uuid, id);
+    let (mut content, mut chunks) = (header.to_vec(), Vec::new());
+    for size in [0, 1, 100_000, 1 << 20, 3, 65_536] {
+        let (owner, data) = (Bytes::from(vec![b'o'; size % 10]), Bytes::from(bytes(size)));
+        let crc = crc32c::crc32c(&data);
+        assert!(builder.chunk(owner.clone(), data.clone(), crc ^ 1).is_err());
+        let (offset, bytes) = builder.chunk(owner.clone(), data.clone(), crc).expect("adds it");
+        bytes.iter().for_each(|bytes| content.extend_from_slice(bytes));
+        chunks.push((offset, owner, data));
+    }
+    let (end, length) = builder.finish();
+    end.iter().for_each(|bytes| content.extend_from_slice(bytes));
+    assert_eq!(length, content.len() as u64);
+
+    let mut parser = crate::VolumeParser::new(shelf, id, length);
+    parser.push(&content);
+    for (offset, owner, data) in chunks {
+        let chunk = parser.next_chunk().expect("it is right").expect("it is there");
+        assert_eq!((chunk.offset, chunk.owner, chunk.data), (offset, owner, Some(data)));
+    }
+    assert_eq!(parser.next_chunk().expect("it is right"), None);
+    assert!(parser.is_done());
+}
