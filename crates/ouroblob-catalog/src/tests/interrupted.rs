@@ -128,6 +128,28 @@ fn test_two_can_complete_an_upload_at_once() {
     }
 }
 
+/// Two complete an upload. One is done, the object is deleted, and then the other goes on for so
+/// many steps, and stops for good if that isn't all.
+#[test]
+fn test_a_deleted_object_is_not_completed_again() {
+    for (first, second) in (0..60).flat_map(|first| (0..60).map(move |second| (first, second))) {
+        let (catalog, upload) = upload();
+        let is_done = {
+            let mut slow = pin!(complete(&catalog, BUCKET, "a", upload, &PARTS));
+            let done = steps(slow.as_mut(), first);
+            all(complete(&catalog, BUCKET, "a", upload, &PARTS)).expect("completes it");
+            all(catalog.object_delete(BUCKET, "a", None)).expect("deletes it");
+            done.is_some() || steps(slow, second).is_some()
+        };
+        if !is_done {
+            // It may have written the object, and not have taken it back
+            all(catalog.object_drop_empty(BUCKET, "a", Duration::ZERO)).expect("cleans up");
+        }
+        let object = all(catalog.object_get(BUCKET, "a", Read::Fresh)).expect("asks for it");
+        assert_eq!(object, None, "{first} {second}");
+    }
+}
+
 #[test]
 fn test_an_object_is_whole_if_its_upload_is_aborted_at_the_same_time() {
     for (first, second) in (0..60).flat_map(|first| (0..60).map(move |second| (first, second))) {
