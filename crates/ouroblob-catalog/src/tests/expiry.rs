@@ -100,14 +100,14 @@ fn test_a_rule_counts_for_what_fits_all_of_it() {
         (ExpiryRule { smaller_than: Some(5), ..rule() }, false, false),
     ] {
         let bucket = bucket(vec![rule]);
-        let is_expired = bucket.object_is_expired("logs/a", &object, 2 * DAY);
+        let is_expired = bucket.object_expiry("logs/a", &object, 2 * DAY).is_some();
         assert_eq!(is_expired, object_expires, "{:?}", bucket.expiry);
-        let is_expired = bucket.upload_is_expired("logs/a", &upload, 2 * DAY);
+        let is_expired = bucket.upload_expiry("logs/a", &upload, 2 * DAY).is_some();
         assert_eq!(is_expired, upload_expires, "{:?}", bucket.expiry);
     }
     let off = ExpiryRule { is_enabled: false, ..rule() };
-    assert!(bucket(vec![off, rule()]).object_is_expired("a", &object, 2 * DAY), "any of them counts");
-    assert!(!bucket(Vec::new()).object_is_expired("a", &object, 2 * DAY));
+    assert!(bucket(vec![off, rule()]).object_expiry("a", &object, 2 * DAY).is_some(), "any of them counts");
+    assert!(bucket(Vec::new()).object_expiry("a", &object, 2 * DAY).is_none());
 }
 
 #[cfg_attr(compio_sim, compio_sim::test)]
@@ -152,6 +152,32 @@ async fn test_only_old_uploads_are_aborted() {
         let found = catalog.upload_get(BUCKET, "a", upload).await.expect("reads it");
         assert_eq!(found.is_none(), expires);
     }
+}
+
+/// The machine stands still for a while, at any moment, and the rule is gone meanwhile.
+#[cfg(compio_sim)]
+#[compio_sim::test]
+async fn test_a_rule_that_was_read_long_ago_deletes_nothing() {
+    let (mut deleted, mut late) = (0, 0);
+    for steps in 0..20 {
+        let catalog = catalog(vec![rule()]).await;
+        write_old(&catalog, "a", 9).await;
+        let is_there = async || catalog.object_get(BUCKET, "a", Read::Fresh).await.expect("works").is_some();
+        let mut expire = pin!(catalog.object_expire(BUCKET, "a", now_ms()));
+        let is_done =
+            (0..steps).any(|_| expire.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready());
+        let was_there = is_there().await;
+        catalog.bucket_configure(BUCKET, BucketChange::Expiry(Vec::new())).await.expect("configures it");
+        compio::time::sleep(std::time::Duration::from_secs(60)).await;
+        if !is_done {
+            expire.await.expect("works");
+        }
+        late += u32::from(is_there().await != was_there);
+        deleted += u32::from(!was_there);
+    }
+    assert!((1..20).contains(&deleted), "{deleted}");
+    // Only if the delete was on its way already
+    assert!(late <= 1, "{late}");
 }
 
 #[test]
