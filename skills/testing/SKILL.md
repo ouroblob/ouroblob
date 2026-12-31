@@ -85,6 +85,8 @@ tests/cluster/job.sh consistency IMAGE 1 RELEASE=ouroblob GATEWAYS=3 OUROBLOB_CO
 kubectl logs -l app=ouroblob-test-sim --tail 1 --prefix
 ```
 
+With `sim`, the slowest tests get only a part of the seeds, as [seeds.txt](../../tests/cluster/seeds.txt) says. Every other test gets all of them, a new one too. If you name tests, those get all.
+
 A seed that fails runs again as above, and random input with `OUROBLOB_RANDOM_SEED`.
 
 While `consistency` runs, this kills any one pod of the release every 40 seconds:

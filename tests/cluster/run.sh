@@ -3,7 +3,8 @@
 # output has the result, and so has the exit code.
 #
 #   run.sh sim [TEST...]      The simulated tests, or only those with such names. SEEDS says
-#                             how many seeds (1000), FIRST_SEED which is the first (0).
+#                             how many seeds (1000), FIRST_SEED which is the first (0). Without
+#                             names, the slow ones of seeds.txt get only a part of the seeds.
 #   run.sh random [TEST...]   Random input for all parsers. SECONDS_EACH says for how long each
 #                             test runs (600).
 #   run.sh consistency        Clients of a cluster that runs: see skills/testing/SKILL.md.
@@ -43,16 +44,44 @@ sim)
     # Few at a time, as a test ends with the first seed that fails
     step=${STEP:-20}
     at=$first
+    # Those that get only one of so many seeds: that number, the program and the test
+    slow=$(mktemp)
+    if [ $# = 0 ]; then
+        grep -v "^#" "$tests/seeds.txt" > "$slow"
+        while read -r share program name; do
+            if ! [ "$share" -gt 1 ] || ! "$tests/sim/$program" --list --exact "$name" | grep -xF "$name: test" > /dev/null; then
+                echo "result: FAILED. seeds.txt is wrong: $share $program $name"
+                exit 2
+            fi
+        done < "$slow"
+    fi
     while [ "$at" -lt "$end" ]; do
         count=$((end - at < step ? end - at : step))
-        export COMPIO_SIM_FIRST_SEED=$at COMPIO_SIM_SEEDS=$count
         for program in "$tests"/sim/*; do
-            run "$(basename "$program") from seed $at" "$program" "$@"
+            name=$(basename "$program")
+            export COMPIO_SIM_FIRST_SEED=$at COMPIO_SIM_SEEDS=$count
+            # The names have no spaces
+            # shellcheck disable=SC2046
+            if grep -q " $name " "$slow"; then
+                run "$name from seed $at" "$program" --exact $(awk -v p="$name" '$2 == p { print "--skip", $3 }' "$slow")
+            else
+                run "$name from seed $at" "$program" "$@"
+            fi
+            for share in $(awk -v p="$name" '$2 == p { print $1 }' "$slow" | sort -nu); do
+                # The first ones of this pod, and always at least one
+                from=$((first + (at - first + share - 1) / share))
+                to=$((first + (at + count - first + share - 1) / share))
+                [ "$from" -lt "$to" ] || continue
+                export COMPIO_SIM_FIRST_SEED=$from COMPIO_SIM_SEEDS=$((to - from))
+                # shellcheck disable=SC2046
+                run "$name, slow ones, from seed $from" "$program" --exact \
+                    $(awk -v p="$name" -v s="$share" '$2 == p && $1 == s { print $3 }' "$slow")
+            done
         done
         at=$((at + count))
         echo "seeds $first to $((at - 1)) are done, after $(($(date +%s) - start)) s"
     done
-    done="seeds $first to $((end - 1)) of all simulated tests"
+    done="seeds $first to $((end - 1)) of all simulated tests, and fewer of $(wc -l < "$slow") slow ones"
     ;;
 random)
     export OUROBLOB_RANDOM_SECONDS=${SECONDS_EACH:-600}

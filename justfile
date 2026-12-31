@@ -24,10 +24,34 @@ test *args:
 doc:
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
-# Run the simulated tests over many seeds, each twice to check that it replays.
+# Run the simulated tests over many seeds, each twice to check that it replays. Two of them take
+# most of the time and check time limits, so they get a quarter of the seeds, if no test is named.
+[positional-arguments]
 sim-test seeds="32" *args: seeds-check
-    RUSTFLAGS="--cfg compio_sim" CARGO_TARGET_DIR=target/sim COMPIO_SIM_SEEDS={{seeds}} COMPIO_SIM_CHECK_DETERMINISM=1 \
-        cargo test -p ouroblob-catalog -p ouroblob-compactor -p ouroblob-integration -p ouroblob-meta -p ouroblob-node -p ouroblob-shelf --tests --profile sim {{args}}
+    #!/bin/sh
+    set -eu
+    seeds=$1
+    shift
+    export RUSTFLAGS="--cfg compio_sim" CARGO_TARGET_DIR=target/sim COMPIO_SIM_CHECK_DETERMINISM=1
+    slow="test_a_slow_compactor_makes_groups test_a_read_ends_when_nodes_do_not_answer"
+    sim() {
+        COMPIO_SIM_SEEDS=$1
+        export COMPIO_SIM_SEEDS
+        shift
+        (set -x; cargo test --tests --profile sim "$@")
+    }
+    all="-p ouroblob-catalog -p ouroblob-compactor -p ouroblob-integration -p ouroblob-meta -p ouroblob-node -p ouroblob-shelf"
+    case "$*" in
+    "" | --no-fail-fast)
+        # Both, also if something fails in the first one
+        failed=0
+        sim "$seeds" $all "$@" -- --exact $(printf " --skip %s" $slow) || failed=1
+        [ "$failed" = 0 ] || [ $# -gt 0 ] || exit 1
+        sim $(((seeds + 3) / 4)) -p ouroblob-integration --test groups -- --exact $slow || failed=1
+        exit "$failed"
+        ;;
+    *) sim "$seeds" $all "$@" ;;
+    esac
 
 # Check that no simulated test chooses its seed itself, which would make it ignore how many to try.
 seeds-check:
@@ -36,6 +60,13 @@ seeds-check:
         echo "these run with one seed only: use compio_sim::runner::Config::from_env() and run()" >&2
         exit 1
     fi
+    # In the cluster, the slow ones get fewer. A test that got another name would get all again
+    grep -v "^#" tests/cluster/seeds.txt | while read -r share program name; do
+        if ! grep -rqE "fn ${name##*::}\\(" crates --include="*.rs"; then
+            echo "tests/cluster/seeds.txt: there is no test $name" >&2
+            exit 1
+        fi
+    done
 
 # Run everything that the AWS command line does in the tests, on a cluster with a gateway.
 # Needs Docker.

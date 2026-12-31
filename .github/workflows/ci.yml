@@ -53,7 +53,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: just test
 
-  # Each job runs all simulated tests with 4 of the 32 seeds, so a new test can't be forgotten
+  # Each job runs all simulated tests with 4 of the 32 seeds, so a new test can't be forgotten. Only
+  # the two that `just sim-test` names get one of them
   sim-test:
     name: sim-test, 4 seeds from ${{ matrix.first-seed }}
     runs-on: ubuntu-latest
