@@ -95,6 +95,34 @@ upgrade-test old:
         cargo test -p ouroblob-cli --test upgrade -- --ignored --exact --nocapture "$test"
     done
 
+# Let real disks fail, hang, fill up and be pulled out below a cluster. They are files, which it
+# makes disks of with loop devices and device mapper. Needs root, or sudo without a password, and
+# Docker. It takes one to two hours, and 20 GB of space.
+disk-test *args:
+    #!/bin/sh
+    set -eu
+    # An absolute path without links, as the kernel says it
+    OUROBLOB_DISK_TEST=$(mkdir -p target && cd target && pwd -P)
+    export OUROBLOB_DISK_TEST
+    clean_up() {
+        for folder in "$OUROBLOB_DISK_TEST"/ouroblob-test-disks-*; do
+            [ ! -e "$folder" ] || tests/disks/disk.sh "$folder" clean-up || echo "can't remove the disks in $folder"
+        done
+    }
+    trap clean_up EXIT
+    trap 'exit 1' INT TERM
+    tests/disks/disk.sh "$OUROBLOB_DISK_TEST/ouroblob-test-disks-0" check
+    cargo test -p ouroblob-cli --test disks --no-run
+    failed=
+    for test in read written; do tests="${tests:-} test_a_disk_that_cannot_be_$test"; done
+    for test in fails_for_good hangs is_pulled_out is_full; do tests="$tests test_a_disk_that_$test"; done
+    for test in $tests; do
+        case $test in *"{{args}}"*) ;; *) continue ;; esac
+        cargo test -p ouroblob-cli --test disks -- --ignored --exact --nocapture "$test" || failed="$failed $test"
+        clean_up
+    done
+    [ -z "$failed" ] || { echo "these have failed:$failed" >&2; exit 1; }
+
 # Run the S3 tests of Ceph against a cluster with a gateway. Needs Docker.
 [positional-arguments]
 s3-tests *args:
