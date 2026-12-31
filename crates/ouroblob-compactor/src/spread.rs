@@ -1,8 +1,12 @@
-//! How data gets to other zones that is placed badly: it was written while a zone was away,
-//! or before the nodes had zones.
+//! How data moves that is placed badly: to other zones, if it was written while a zone was away
+//! or before the nodes had zones, and to emptier disks, such as those of new nodes.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::VecDeque;
 use std::iter;
+use std::rc::Rc;
 use std::time::Instant;
 
 use bytes::Bytes;
@@ -11,17 +15,28 @@ use futures_util::stream;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Chunk;
 use ouroblob_catalog::ChunkOwner;
+use ouroblob_catalog::GroupRecord;
+use ouroblob_catalog::GroupVolume;
 use ouroblob_group::Scheme;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Meta;
+use ouroblob_meta::Node;
+use ouroblob_types::Disk;
+use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
+use ouroblob_types::ShelfId;
 use ouroblob_types::Stopwatch;
 
 use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
+use crate::VolumeInfo;
+use crate::VolumeKey;
+use crate::VolumeKind;
+use crate::survey::Known;
 use crate::view::Others;
 use crate::view::Presence;
+use crate::view::has_room;
 use crate::view::node_pick;
 
 /// How many chunks are remembered at most. The next look at all finds the others.
@@ -39,6 +54,11 @@ pub(crate) enum Layout {
     /// None, as no group would outlive what copies do.
     Copies,
 }
+
+/// How many moves are planned at once. The next round sees what they have done.
+const MAX_PLANNED: usize = 128;
+/// How many volumes or groups of a shelf are compared for the next move.
+const COMPARED: usize = 16;
 
 /// A chunk with too many copies in one zone.
 #[derive(Clone, Debug)]
@@ -141,4 +161,275 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         };
         stream::iter(moves).buffer_unordered(MOVES).for_each(log).await;
     }
+}
+
+/// How much of a shelf is used by what records list. What was moved off it comes back only days
+/// later, so that the free space says nothing.
+#[derive(Clone, Debug, PartialEq)]
+struct Level {
+    node: NodeId,
+    zone: String,
+    used: u64,
+    size: u64,
+}
+
+impl Level {
+    /// Returns which part of it is used, from 0 to 1.
+    fn part(&self) -> f64 {
+        self.used as f64 / self.size as f64
+    }
+}
+
+/// What can only move as a whole: a volume with copies, or a group.
+#[derive(Clone, Debug)]
+enum Unit {
+    Volume(VolumeInfo),
+    Group(Rc<GroupRecord>),
+}
+
+/// A unit that moves: which one, and the shelves that its volumes leave, each with the one that
+/// takes its place.
+type Move = (usize, Vec<(ShelfId, ShelfId)>);
+
+/// Plans which units move from the fullest shelves to the emptiest, as long as they differ by more
+/// than `most`, a part of their size. Each unit is given as its volumes: their shelves and what they
+/// take there.
+///
+/// Each move counts as done for the next one, and none makes a shelf fuller than the one that it
+/// comes from. So nothing ever moves back. No volume comes to a node with another one of the same
+/// unit, or to a zone with more of them.
+fn plan(mut levels: BTreeMap<ShelfId, Level>, units: &[Vec<(ShelfId, u64)>], most: f64) -> Vec<Move> {
+    let mut on_shelf = BTreeMap::<ShelfId, Vec<usize>>::new();
+    for (index, unit) in units.iter().enumerate() {
+        unit.iter().for_each(|(shelf, _)| on_shelf.entry(*shelf).or_default().push(index));
+    }
+    let (mut moves, mut is_planned) = (Vec::<Move>::new(), vec![false; units.len()]);
+    // The shelves that nothing more can leave
+    let mut stuck = BTreeSet::new();
+    while moves.len() < MAX_PLANNED {
+        let Some(least) = levels.values().map(Level::part).min_by(f64::total_cmp) else { break };
+        let fullest = levels.iter().filter(|(shelf, _)| !stuck.contains(*shelf));
+        let fullest = fullest.map(|(shelf, level)| (*shelf, level.part()));
+        let Some((from, part)) = fullest.max_by(|(_, a), (_, b)| a.total_cmp(b)) else { break };
+        if part - least <= most {
+            break;
+        }
+
+        // Of some, the one of which most volumes get to better places, as a group is written anew
+        // as a whole
+        let mut best = Vec::new();
+        let mut moved = 0;
+        let left = on_shelf.get(&from).into_iter().flatten().filter(|unit| !is_planned[**unit]);
+        for unit in left.take(COMPARED) {
+            let volumes = &units[*unit];
+            let mut places: Vec<_> = volumes.iter().map(|(shelf, _)| *shelf).collect();
+            let mut order: Vec<_> = (0..places.len()).collect();
+            order.sort_by(|a, b| levels[&places[*b]].part().total_cmp(&levels[&places[*a]].part()));
+            let mut replaced = Vec::new();
+            for index in order {
+                let (shelf, bytes) = volumes[index];
+                let level = &levels[&shelf];
+                let others: Vec<_> = (0..places.len())
+                    .filter(|other| *other != index)
+                    .map(|other| &levels[&places[other]])
+                    .collect();
+                let crowd = |zone: &str| others.iter().filter(|other| other.zone == zone).count();
+                let is_better = |new: &Level| {
+                    let left = level.used.saturating_sub(bytes) as f64 / level.size as f64;
+                    let filled = (new.used + bytes) as f64 / new.size as f64;
+                    level.part() - new.part() > most
+                        && left >= filled
+                        && others.iter().all(|other| other.node != new.node)
+                        && crowd(&new.zone) <= crowd(&level.zone)
+                };
+                let better = levels.iter().filter(|(_, new)| is_better(new));
+                if let Some((to, _)) = better.min_by(|(_, a), (_, b)| a.part().total_cmp(&b.part())) {
+                    places[index] = *to;
+                    replaced.push((shelf, *to));
+                }
+            }
+            if replaced.iter().any(|(old, _)| *old == from) && replaced.len() > best.len() {
+                (best, moved) = (replaced, *unit);
+            }
+        }
+        if best.is_empty() {
+            stuck.insert(from);
+            continue;
+        }
+        for (old, new) in &best {
+            let bytes = units[moved].iter().find(|(shelf, _)| shelf == old).map_or(0, |(_, bytes)| *bytes);
+            levels.entry(*old).and_modify(|level| level.used = level.used.saturating_sub(bytes));
+            levels.entry(*new).and_modify(|level| level.used += bytes);
+        }
+        is_planned[moved] = true;
+        moves.push((moved, best));
+    }
+    moves
+}
+
+impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
+    /// Moves whole volumes and groups from the fullest disks to the emptiest. It stops after a
+    /// while, as other work waits, and goes on in the next round.
+    pub(crate) async fn disks_level(&self, scheme: Option<Scheme>) {
+        let (start, most) = (Instant::now(), self.options.max_difference);
+        let view = self.view();
+        let disks: BTreeMap<_, _> = match self.cluster.shelf_records().await {
+            Ok(records) => records.found.into_iter().map(|(record, _)| (record.id, record.shelf)).collect(),
+            Err(error) => {
+                self.note_problem();
+                tracing::warn!(%error, "can't find out how large the disks are");
+                return;
+            }
+        };
+        let is_unused = |volume: VolumeKey| {
+            matches!(
+                self.known.get(volume),
+                Some(Known::Unused { .. } | Known::Damaged { is_unused: true, .. })
+            )
+        };
+        // A node with solid state disks writes to others only once those are full, so what is sent
+        // there never gets to them
+        let has_ssd = |node: NodeId| {
+            let mut shelves = view.shelves.iter().filter(|(_, owner)| **owner == node);
+            shelves.any(|(shelf, _)| disks.get(shelf).is_some_and(|disk| disk.disk == Disk::Ssd))
+        };
+        // One that should become empty counts neither as full nor as empty
+        let mut levels = BTreeMap::new();
+        {
+            let (survey, good) = (self.survey.borrow(), self.good_nodes());
+            let over: BTreeSet<_> = survey
+                .groups
+                .values()
+                .filter(|group| group.data.iter().all(|volume| is_unused(key(volume))))
+                .map(|group| group.id)
+                .collect();
+            for (shelf, volumes) in &survey.volumes {
+                let Some(node) = view.shelves.get(shelf).filter(|id| good.iter().any(|node| node.id == **id))
+                else {
+                    continue;
+                };
+                let Some(disk) = disks.get(shelf).filter(|disk| disk.capacity_bytes > 0) else { continue };
+                if view.leaving.contains_key(shelf) || (disk.disk == Disk::Hdd && has_ssd(*node)) {
+                    continue;
+                }
+                let used = volumes.values().map(|volume| match survey.grouped.get(&volume.key) {
+                    Some(group) if over.contains(group) => 0,
+                    Some(_) => volume.length,
+                    None => match self.known.get(volume.key) {
+                        Some(Known::Unused { .. }) => 0,
+                        Some(Known::Used { usage, .. }) => usage.bytes,
+                        _ => volume.length,
+                    },
+                });
+                let zone = view.zones.get(*shelf).unwrap_or_default().to_owned();
+                levels
+                    .insert(*shelf, Level { node: *node, zone, used: used.sum(), size: disk.capacity_bytes });
+            }
+        }
+
+        // What can move: groups that are whole, and old volumes that are in none
+        let mut units = Vec::new();
+        let mut volumes = Vec::new();
+        let groups = if scheme.is_some() { self.survey.borrow().all_groups() } else { Vec::new() };
+        for group in groups {
+            let has_shape = scheme.is_some_and(|scheme| {
+                (group.data.len(), group.data.len() + group.parity.len()) == (scheme.data(), scheme.volumes())
+            });
+            if has_shape
+                && self.is_old(group.created_ms)
+                && self.group_lost(&group) == 0
+                && !self.has_damaged(&group)
+                && self.troubles.may_try(group.id, 0)
+                && group.volumes().all(|volume| levels.contains_key(&volume.shelf))
+                && !group.data.iter().all(|volume| is_unused(key(volume)))
+            {
+                volumes.push(group.volumes().map(|volume| (volume.shelf, volume.length)).collect());
+                units.push(Unit::Group(group));
+            }
+        }
+        self.leveled.borrow_mut().retain(|_, at| at.elapsed() < self.options.look_again);
+        for volume in self.old_volumes().into_iter().filter(|volume| volume.kind == VolumeKind::Data) {
+            if let Some(Known::Used { usage, .. }) = self.known.get(volume.key)
+                && levels.contains_key(&volume.key.shelf)
+                && !self.leveled.borrow().contains_key(&volume.key)
+            {
+                volumes.push(vec![(volume.key.shelf, usage.bytes)]);
+                units.push(Unit::Volume(volume));
+            }
+        }
+
+        for (unit, places) in plan(levels.clone(), &volumes, most) {
+            self.step().await;
+            if start.elapsed() >= self.options.interval {
+                return;
+            }
+            match &units[unit] {
+                Unit::Volume(volume) => {
+                    let Some((from, to)) = places.first() else { continue };
+                    if !self.can_ask(*from) || !self.survey.borrow().is_free(volume.key) {
+                        continue;
+                    }
+                    // Each chunk to the first of these that has none of its copies
+                    let full = levels[from].part();
+                    let mut emptier = vec![levels[to].node];
+                    emptier
+                        .extend(levels.values().filter(|new| full - new.part() > most).map(|new| new.node));
+                    self.leveled.borrow_mut().insert(volume.key, Instant::now());
+                    self.volume_empty(volume, Some(&emptier)).await;
+                }
+                Unit::Group(group) => {
+                    let _slot = self.group_slots.take().await;
+                    let (view, good) = (self.view(), self.good_nodes());
+                    let Some(scheme) = scheme.filter(|_| self.survey.borrow().groups.contains_key(&group.id))
+                    else {
+                        continue;
+                    };
+                    let mut sources: VecDeque<_> = self.group_sources(group, true).into();
+                    let limit = self.limit_for(scheme, &sources);
+                    let mut nodes = Vec::new();
+                    for volume in group.volumes() {
+                        let new = places.iter().find(|(old, _)| *old == volume.shelf).map(|(_, new)| *new);
+                        let node = view.shelves.get(&new.unwrap_or(volume.shelf));
+                        let is_fit = |node: &&Node| {
+                            !node.record.replica_address.is_empty()
+                                && has_room(node, limit)
+                                && !self.distrusted.borrow().contains_key(&node.id)
+                                && !nodes.contains(&node.id)
+                        };
+                        let node = good
+                            .iter()
+                            .filter(is_fit)
+                            .find(|good| Some(&good.id) == node)
+                            .map(|node| node.id);
+                        nodes.extend(node);
+                    }
+                    if nodes.len() < scheme.volumes() {
+                        continue;
+                    }
+                    let mut is_whole = true;
+                    while !sources.is_empty() {
+                        let writer = self.group_begin_at(scheme, limit, nodes.clone());
+                        match self.group_make(writer, &mut sources, &RefCell::default()).await {
+                            Ok(is_done) => is_whole &= is_done,
+                            Err(error) => {
+                                is_whole = false;
+                                self.note_problem();
+                                tracing::warn!(group = %group.id, %error, "can't move a group to emptier disks");
+                                break;
+                            }
+                        }
+                    }
+                    // Later and later, or it would be written anew in each round
+                    if !is_whole {
+                        self.troubles.note(group.id, 0, self.options.repair_interval);
+                    }
+                    self.group_tend(group).await;
+                }
+            }
+        }
+    }
+}
+
+fn key(volume: &GroupVolume) -> VolumeKey {
+    VolumeKey { shelf: volume.shelf, volume: volume.volume }
 }
