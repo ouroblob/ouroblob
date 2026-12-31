@@ -20,7 +20,7 @@ Both versions work together, for as long as you need, and you can go back until 
    ```
 
 2. Replace the program and the config, and restart **the nodes first, then the compactors, then the gateways**. Take one at a time, and have each node back within an hour: after that, the compactor copies what is on it. Wait until the logs of a node say `opened the shelf` for each disk and `the node runs`, and until a gateway answers `/-/healthy`, before you go on.
-3. Once all parts run 0.2.0, remove `insecure_internal` from all configs. No restart is needed. Until then, everybody who reaches port 7001 can delete data.
+3. Once all parts run 0.2.0, remove `insecure_internal` from all configs. The programs need no restart for that, but the chart makes one. Until then, everybody who reaches port 7001 can delete data.
 4. Look at the logs and use the cluster for some days.
 5. Stop everything that still runs 0.1.0: also spare compactors, gateways elsewhere, and your own programs that use the SDK. Then, once for the cluster:
 
@@ -49,13 +49,15 @@ Before step 5, replace the programs and configs by the old ones, one at a time a
 The chart makes the secret, and Kubernetes replaces the pods. Use the values that you have, in a file:
 
 ```sh
-# 0.2.0 is not published yet
 helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob --version 0.2.0 -f my-values.yaml --set cluster.insecureInternal=true
 kubectl rollout status statefulset/ouroblob-node
 kubectl rollout status deployment/ouroblob-compactor
 kubectl rollout status deployment/ouroblob-gateway
-# When all of them are done
+# When all of them are done. This replaces the pods once more
 helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob --version 0.2.0 -f my-values.yaml
+kubectl rollout status statefulset/ouroblob-node
+kubectl rollout status deployment/ouroblob-compactor
+kubectl rollout status deployment/ouroblob-gateway
 # Some days later. There is no way back
 kubectl exec deployment/ouroblob-compactor -- ouroblob finish-upgrade /etc/ouroblob/compactor.toml
 ```
@@ -63,4 +65,9 @@ kubectl exec deployment/ouroblob-compactor -- ouroblob finish-upgrade /etc/ourob
 - It replaces nodes, compactors and gateways at the same time, one pod of each after the other. That works, too.
 - The chart now refuses values with a wrong name or type. `helm template` with your values shows them before the upgrade.
 - Only pods of the release reach port 7000 now. For programs with the SDK, set `node.openDataPort`. The same is true for the Oxia of the chart, which can't be opened: such programs need [an Oxia of yours](../kubernetes/SKILL.md#rules).
-- To go back before the last step, use `helm rollback`, with `cluster.insecureInternal=true` set first if it isn't.
+- To go back before the last step, first set `cluster.insecureInternal=true` again if it isn't. Then look for the last revision with 0.1.0, and name it: without a number, Helm only goes back by one, which can be 0.2.0 as well.
+
+  ```sh
+  helm history ouroblob
+  helm rollback ouroblob REVISION
+  ```
