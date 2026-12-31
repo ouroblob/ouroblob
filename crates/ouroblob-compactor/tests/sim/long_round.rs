@@ -96,6 +96,52 @@ fn test_copies_are_repaired_while_groups_are_made() {
     long("copies_are_repaired_while_groups_are_made", copies_are_repaired_while_groups_are_made);
 }
 
+/// A node that is lost is what makes a new group fail, and its data goes before the next attempt.
+#[compio_sim::test]
+async fn test_what_is_lost_is_repaired_before_a_failed_group_is_tried_again() {
+    let scene = old_objects(150).await;
+    // How many chunks had a copy on the lost shelf when the second attempt began
+    let left = Rc::new(Cell::new(None));
+    let after = {
+        let (scene, left, lost) = (scene.clone(), left.clone(), Cell::new(None));
+        // Only what goes into a group is written like this
+        Hook::new(move |call, shelf| match lost.get() {
+            _ if call != "chunk" => Duration::ZERO,
+            None => {
+                let node = scene.nodes().iter().find(|node| node.shelf_id() == shelf).expect("there is one");
+                node.kill();
+                node.end_session();
+                lost.set(Some(shelf));
+                // So long that the next step looks which nodes there are
+                10 * SECOND
+            }
+            Some(lost) if left.get().is_none() => {
+                let (scene, left) = (scene.clone(), left.clone());
+                let look = async move {
+                    let mut count = 0;
+                    for index in 0..150 {
+                        for (_, chunk) in scene.chunks(&index.to_string()).await {
+                            count += usize::from(chunk.offsets.iter().any(|offset| offset.shelf == lost));
+                        }
+                    }
+                    left.set(Some(count));
+                };
+                spawn(look).detach();
+                SECOND
+            }
+            Some(_) => Duration::ZERO,
+        })
+    };
+    let nodes = RemoteNodes { after, ..scene.client.nodes.clone() };
+    // One group after the other, and what is away counts as lost at once
+    let options = CompactorOptions { max_memory: 0, repair_after: Duration::ZERO, ..options() };
+    let (_, compactor) = scene.compactor_with(options, nodes);
+    let numbers = compactor.round().await.expect("works");
+    assert!(numbers.groups_made > 0 && numbers.copies_made > 0, "{numbers}");
+    assert_eq!(left.get(), Some(0), "a group was begun before all was repaired");
+    scene.check(3).await;
+}
+
 /// Two nodes are lost at once, and a third one before all can be repaired.
 #[compio_sim::test]
 async fn test_what_has_only_one_copy_left_is_repaired_first() {
