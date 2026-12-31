@@ -97,12 +97,12 @@ impl Clients {
     /// Returns the id of a version that somebody has heard of, mostly the last one.
     fn known(&self, key: &str) -> Option<i64> {
         let events = self.events.borrow();
-        let ids =
+        let mut ids =
             events.iter().rev().filter(|event| event.key == key).filter_map(|event| match event.answer {
                 KeyAnswer::Put(written) | KeyAnswer::Found(Some((_, written))) => Some(written.id),
                 _ => None,
             });
-        ids.skip(if chance(0.2) { below(5) as usize } else { 0 }).next()
+        ids.nth(if chance(0.2) { below(5) as usize } else { 0 })
     }
 
     async fn put(&self, client: usize, key: &str) {
@@ -144,13 +144,16 @@ impl Clients {
     /// Returns whether it was answered.
     async fn get(&self, client: usize, key: &str) -> bool {
         let start = self.now();
-        let answer = match self.processes[client].get(key).await {
+        let get = self.processes[client].get(key);
+        let (request, get) =
+            if chance(0.5) { (KeyRequest::Get, get) } else { (KeyRequest::GetFresh, get.fresh()) };
+        let answer = match get.await {
             Ok(Some(found)) => read(found).await,
             Ok(None) => KeyAnswer::Found(None),
             Err(error) => failed(error),
         };
         let is_answered = !matches!(answer, KeyAnswer::NothingDone | KeyAnswer::Unknown);
-        self.note(client, key, start, KeyRequest::GetFresh, answer);
+        self.note(client, key, start, request, answer);
         is_answered
     }
 
