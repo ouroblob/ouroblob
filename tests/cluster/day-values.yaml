@@ -1,0 +1,32 @@
+# The cluster that day.sh disturbs for a day. Its labels find everything that has to be deleted
+# later.
+
+# Some clusters add a proxy to each pod otherwise
+commonLabels: {app.kubernetes.io/part-of: ouroblob-day, sidecar.istio.io/inject: "false"}
+# Karpenter would move pods to other machines. Enough goes wrong already
+podAnnotations: {karpenter.sh/do-not-disrupt: "true"}
+
+node:
+  # What is deleted gives its space back after a day, and three copies have to fit
+  diskSize: 150Gi
+  resources:
+    requests: {cpu: "1", memory: 2Gi}
+    limits: {memory: 4Gi}
+gateway:
+  resources:
+    requests: {cpu: "1", memory: 2Gi}
+    limits: {memory: 4Gi}
+compactor:
+  # The second one takes over
+  replicas: 2
+  interval: 5m
+  # Not at each fault, but at some of them
+  repairAfter: 10m
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {memory: 4Gi}
+oxia:
+  size: 20Gi
+  resources:
+    requests: {cpu: "1", memory: 1Gi}
+    limits: {memory: 4Gi}
