@@ -324,8 +324,10 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         if self.guards_check(began).await.is_err() {
             return false;
         }
-        // Nobody knows yet whether it has data of users
-        _ = self.keys_check(began, None).await;
+        // Nobody knows yet whether it has data of users. A moment ago will do, for many volumes
+        if self.keys_checked.get().is_none_or(|at| at.elapsed() >= PAUSE_EVERY) {
+            _ = self.keys_check(began, None).await;
+        }
         self.count(|numbers| numbers.volumes_read += 1);
         let (mut usage, mut namespaces, mut is_left) = (Usage::default(), BTreeSet::new(), false);
         let mut chunks = pin!(self.all_chunks(volume.key));

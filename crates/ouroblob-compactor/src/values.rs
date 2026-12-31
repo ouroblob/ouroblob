@@ -31,20 +31,22 @@ impl<C: Catalog, M, N> Compactor<C, M, N> {
         began: Instant,
         namespaces: Option<&BTreeSet<Uuid>>,
     ) -> Result<(), Error> {
-        let all = self.namespaces.borrow().clone();
+        let (now, all) = (Instant::now(), self.namespaces.borrow().clone());
         let mut result = Ok(());
         for namespace in namespaces.unwrap_or(&all) {
             let one = BTreeSet::from([*namespace]);
             let is_whole = self.again.call(async || self.catalog.values_are_whole(&one).await).await;
             if !matches!(is_whole, Ok(true)) {
                 self.keys_failed.borrow_mut().insert(*namespace, Instant::now());
-
+                self.keys_checked.take();
             }
             if self.keys_failed.borrow().get(namespace).is_some_and(|at| *at >= began) {
                 result = Err(Error::KeysLost);
             }
         }
-
+        if namespaces.is_none() && result.is_ok() {
+            self.keys_checked.set(Some(now));
+        }
         result
     }
 }
