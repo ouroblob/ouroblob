@@ -4,6 +4,8 @@ use std::sync::atomic::Ordering::Relaxed;
 
 /// The least that a default budget has.
 const MIN_DEFAULT: u64 = 64 << 20;
+/// What part of a budget last copies may keep that nobody waits for any more.
+const LATE_SHARE: u64 = 4;
 
 /// How much data all readers and writers together may keep in memory: what is read
 /// ahead, and what is not stored yet.
@@ -18,12 +20,22 @@ pub struct BufferBudget(Arc<Budget>);
 struct Budget {
     limit: u64,
     used: AtomicU64,
+    /// How much of it belongs to objects that are stored and answered, and only wait for their
+    /// last copies.
+    late: Option<BufferBudget>,
 }
 
 impl BufferBudget {
     /// Makes a budget of so many bytes.
     pub fn new(limit: u64) -> Self {
-        Self(Arc::new(Budget { limit, used: AtomicU64::new(0) }))
+        let new = |limit, late| Self(Arc::new(Budget { limit, used: AtomicU64::new(0), late }));
+        new(limit, Some(new(limit / LATE_SHARE, None)))
+    }
+
+    /// Takes so many bytes of the part for the last copies of what is answered already, unless
+    /// that is more than what is left. They still count in the whole budget, too.
+    pub(crate) fn try_take_late(&self, bytes: u64) -> Option<Buffers> {
+        self.0.late.as_ref()?.try_take(bytes)
     }
 
     /// Returns how many bytes it has.
@@ -67,7 +79,7 @@ impl Buffers {
     /// Takes so many bytes more, unless that is more than what is left. Returns whether
     /// it has.
     pub(crate) fn try_grow(&mut self, bytes: u64) -> bool {
-        let Budget { limit, used } = &*self.budget.0;
+        let Budget { limit, used, .. } = &*self.budget.0;
         let grown = |used: u64| used.checked_add(bytes).filter(|used| used <= limit);
         let is_done = used.try_update(Relaxed, Relaxed, grown).is_ok();
         self.bytes += if is_done { bytes } else { 0 };

@@ -65,7 +65,8 @@ impl Door {
             let Some((bytes, turn)) = next else { return };
             if !turn.is_canceled() {
                 self.inside.update(|inside| inside + bytes);
-                _ = turn.send(Pass { door: self.clone(), bytes, since: Instant::now() });
+                let since = Instant::now();
+                _ = turn.send(Pass { door: self.clone(), bytes, since, is_stored: false });
             }
         }
     }
@@ -78,6 +79,14 @@ pub(crate) struct Pass {
     door: Rc<Door>,
     bytes: u64,
     since: Instant,
+    is_stored: bool,
+}
+
+impl Pass {
+    /// Ends it when enough nodes have the bytes, which says how fast they are.
+    pub(crate) fn stored(mut self) {
+        self.is_stored = true;
+    }
 }
 
 impl Drop for Pass {
@@ -87,8 +96,8 @@ impl Drop for Pass {
         // One of the largest chunks, or as much of the small ones
         let step = max_window / 8;
         if self.since.elapsed() < SLOW {
-            // By one step for each window that was fast
-            let more = self.bytes * step / window.get();
+            // By one step for each window that was fast. One that failed soon says nothing
+            let more = if self.is_stored { self.bytes * step / window.get() } else { 0 };
             window.update(|window| (window + more).min(*max_window));
         } else if shrunk.get().is_none_or(|shrunk| shrunk <= self.since) {
             // Those that came in before say nothing about the smaller window

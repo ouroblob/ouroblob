@@ -46,6 +46,11 @@ const PIECE: usize = 1 << 20;
 const PATIENCE: Duration = Duration::from_micros(300);
 /// How many objects and parts may wait for their last copies in the background at once.
 const MAX_LATE: usize = 10_000;
+/// How long an object or part that is stored waits for its last copies when there are too many,
+/// or no memory. A client that hears nothing for long sends it again.
+const MAX_ANSWER_WAIT: Duration = Duration::from_secs(5);
+/// How long a writer without memory waits for the last copy of one of its chunks.
+const MAX_COPY_WAIT: Duration = Duration::from_secs(20);
 /// How often to look whether all are done.
 const LOOK_EVERY: Duration = Duration::from_millis(10);
 
@@ -114,7 +119,21 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
                         break self.budget.take(PIECE as u64);
                     };
                     late.wanted.set(true);
-                    late.until_done().await;
+                    let is_done = {
+                        let (done, too_long) = (pin!(late.until_done()), pin!(sleep(MAX_COPY_WAIT)));
+                        matches!(select(done, too_long).await, Either::Left(_))
+                    };
+                    if !is_done {
+                        // The client would soon give up. The writer may have a little more than
+                        // the budget, if there is some left for this
+                        if let Some(extra) = self.budget.try_take_late(PIECE as u64) {
+                            late.extra.push(extra);
+                            break self.budget.take(PIECE as u64);
+                        }
+                        // The compactor makes it
+                        let (index, late) = self.copying.remove(0);
+                        self.written[index] = late.chunk();
+                    }
                     self.note_copies();
                 };
                 self.buffer.reserve(if self.buffers.len() == MAX_CHUNK { MAX_CHUNK } else { 0 });
@@ -209,13 +228,18 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
         let task = spawn(async move {
             let tell = |result| {
                 // A node that is behind the others must not keep out what these have room for
-                drop(pass);
+                if Result::is_ok(&result) {
+                    pass.stored();
+                } else {
+                    drop(pass);
+                }
                 // It is fine if nobody waits for it any more
                 _ = sender.send(result);
             };
             copies.write(request, &shared, tell, || is_wanted.get() || is_used_up(&budget)).await;
         });
-        self.writing.push_back(ChunkWrite { length, crc32c, offsets, stored, wanted, task });
+        let extra = Vec::new();
+        self.writing.push_back(ChunkWrite { length, crc32c, offsets, stored, wanted, extra, task });
         Ok(())
     }
 
@@ -293,6 +317,8 @@ struct ChunkWrite {
     stored: oneshot::Receiver<Result<(), Error>>,
     /// Whether somebody waits until no more copies will come.
     wanted: Rc<Cell<bool>>,
+    /// For what its writer has taken beyond the budget, as this one takes long.
+    extra: Vec<Buffers>,
     task: JoinHandle<()>,
 }
 
@@ -335,20 +361,26 @@ impl<C, K> Client<C, K> {
 
 impl<C: Catalog + 'static, K> Client<C, K> {
     /// Adds the copies to the record of the owner that come after it was written, in the
-    /// background. If there are too many, or their data takes too much memory, it waits for
-    /// them, and so does the client. The compactor makes those that don't come.
+    /// background. If there are too many, or their data takes too much memory, it waits a few
+    /// seconds for them, and so does the client. The compactor makes those that don't come, or
+    /// that others need the memory of.
     pub(crate) async fn add_late(&self, owner: ChunkOwner, late: LateChunks) {
         let LateChunks { chunks, started } = late;
         if chunks.is_empty() {
             return;
         }
-        let is_full = self.late.0.get() >= MAX_LATE || is_used_up(&self.buffers);
-        chunks.iter().for_each(|late| late.chunk.wanted.set(is_full));
+        let must_wait = self.late.0.get() >= MAX_LATE || is_used_up(&self.buffers);
+        let wanted: Vec<_> = chunks.iter().map(|late| late.chunk.wanted.clone()).collect();
+        wanted.iter().for_each(|wanted| wanted.set(must_wait));
+        // The bytes of those that aren't done
+        let left = Rc::new(Cell::new(chunks.iter().map(|late| late.chunk.length).sum::<u64>()));
+        let bytes = left.clone();
         let (catalog, running) = (self.catalog.clone(), LateCopy(self.late.clone()));
         self.late.0.update(|count| count + 1);
         let add = async move {
             for LateChunk { offsets, mut chunk } in chunks {
                 chunk.until_done().await;
+                left.update(|left| left - chunk.length);
                 let all = chunk.chunk().offsets;
                 // What nobody refers to for so long may be deleted
                 if all.len() > offsets.len() {
@@ -359,10 +391,23 @@ impl<C: Catalog + 'static, K> Client<C, K> {
             }
             drop(running);
         };
-        if is_full {
-            add.await;
-        } else {
-            spawn(add).detach();
+        if !must_wait {
+            return spawn(add).detach();
+        }
+        if let Either::Right((_, add)) = select(Box::pin(add), pin!(sleep(MAX_ANSWER_WAIT))).await {
+            // What has a place in the memory keeps it, and others wait. More than that needs some
+            // of what is for this
+            let is_too_much = self.buffers.used() > self.buffers.limit();
+            let buffers = if is_too_much { self.buffers.try_take_late(bytes.get()) } else { None };
+            if is_too_much && buffers.is_none() {
+                return;
+            }
+            wanted.iter().for_each(|wanted| wanted.set(false));
+            let go_on = async move {
+                add.await;
+                drop(buffers);
+            };
+            spawn(go_on).detach();
         }
     }
 }
