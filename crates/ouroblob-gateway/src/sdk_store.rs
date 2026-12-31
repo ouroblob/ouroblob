@@ -314,6 +314,7 @@ impl From<Error> for StoreError {
                 _ => Self::Other(error.into()),
             },
             Error::Busy => Self::Overloaded,
+            Error::Full => Self::Full,
             Error::Cluster(_)
             | Error::NotStored { .. }
             | Error::Unreadable { .. }

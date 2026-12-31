@@ -47,6 +47,10 @@ pub enum Error {
     /// The nodes have too much to write already. It may work later.
     #[error("the nodes have too much to write")]
     Busy,
+    /// Too few nodes have room for a chunk. It works again once space is freed, or there are more
+    /// disks.
+    #[error("the disks are full: too few nodes have room for a chunk")]
+    Full,
     /// No copy of a chunk can be read now. It may work later.
     #[error("no copy of a chunk can be read")]
     Unreadable {

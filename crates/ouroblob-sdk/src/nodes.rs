@@ -282,6 +282,22 @@ impl<K: Cluster> Nodes<K> {
         others.iter().all(|other| zone(*other) != zone(node))
     }
 
+    /// Whether fewer nodes than that have room for a chunk, but there would be enough if some
+    /// weren't full.
+    pub(crate) fn are_full(&self, needed: usize) -> bool {
+        let list = self.list.borrow();
+        let disks = list.iter().filter_map(|node| node.stats).map(|stats| [stats.ssd, stats.hdd]);
+        let (mut writable, mut full) = (0, 0);
+        for disks in disks {
+            if disks.iter().any(|disks| disks.writable > 0) {
+                writable += 1;
+            } else if disks.iter().any(|disks| disks.total_bytes > 0) {
+                full += 1;
+            }
+        }
+        writable < needed && writable + full >= needed
+    }
+
     /// Finds the nodes that have copies at these offsets now. Those that are likely to
     /// answer come first, then those in the zone of this client, and the others in a
     /// random order.
