@@ -11,6 +11,7 @@ use ouroblob_meta::MemoryMeta;
 use ouroblob_meta::MemoryStore;
 use ouroblob_node::Ctl;
 use ouroblob_node::NodeOptions;
+use ouroblob_node::Reserve;
 use ouroblob_proto::MAX_MESSAGE;
 use ouroblob_proto::ouroblob_client::OuroblobClient;
 use ouroblob_proto::replica::replica_client::ReplicaClient;
@@ -44,6 +45,7 @@ impl Node {
             replica_address: String::new(),
             dir: dir.path().into(),
             allow_unmounted: true,
+            reserve: Reserve::default(),
         };
         let ctl = Rc::new(Ctl::start(MemoryStore::new().connect(), options).await.expect("starts"));
         if ctl.shelves().is_empty() {

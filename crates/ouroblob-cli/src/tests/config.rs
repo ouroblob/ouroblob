@@ -51,6 +51,7 @@ fn test_a_config_with_everything() {
         replica_address: String::new(),
         dir: "/data".into(),
         allow_unmounted: true,
+        reserve: Reserve::default(),
     };
     assert_eq!(config.node(), node);
 }

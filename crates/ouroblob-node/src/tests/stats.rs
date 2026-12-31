@@ -9,14 +9,29 @@ fn shelf(status: ShelfStatus, free_bytes: u64) -> ShelfStats {
 #[test]
 fn test_a_shelf_needs_room_for_all_volumes_that_are_written() {
     for (free_bytes, most) in [(0, 0), (GIB - 1, 0), (GIB, 1), (GIB + GIB / 4 - 1, 1), (2 * GIB, 5)] {
-        let fits = (0..10).take_while(|writing| has_room(free_bytes, *writing)).count();
+        let fits = (0..10).take_while(|writing| has_room(free_bytes, *writing, 0)).count();
         assert_eq!(fits, most, "{free_bytes} bytes");
     }
-    assert!(!has_room(u64::MAX - 1, usize::MAX));
+    assert!(!has_room(u64::MAX - 1, usize::MAX, 0));
+    assert!(has_room(5 * GIB, 0, 5 * GIB) && !has_room(5 * GIB, 1, 5 * GIB));
 }
 
 #[test]
-fn test_a_node_has_the_room_of_the_shelves_that_take_new_data() {
+fn test_users_leave_a_part_of_each_disk_free_but_not_too_much() {
+    for (total, reserve, expected) in [
+        (100 * GIB, Reserve::Default, 5 * GIB),
+        (16_000 * GIB, Reserve::Default, 20 * GIB),
+        (10 * GIB, Reserve::Default, GIB),
+        (1000 * GIB, Reserve::Percent(50), 500 * GIB),
+        (1000 * GIB, Reserve::Bytes(7 * GIB), 7 * GIB),
+        (1000 * GIB, Reserve::Bytes(0), GIB),
+    ] {
+        assert_eq!(reserve.of(total), expected, "{reserve:?} of {total}");
+    }
+}
+
+#[test]
+fn test_a_node_has_the_room_of_the_shelves_that_work() {
     let shelves = [
         (Disk::Ssd, Some(shelf(ShelfStatus::Online, 100))),
         (Disk::Hdd, Some(shelf(ShelfStatus::Online, 7))),
@@ -26,7 +41,7 @@ fn test_a_node_has_the_room_of_the_shelves_that_take_new_data() {
         (Disk::Ssd, Some(shelf(ShelfStatus::Online, 200))),
     ];
     let node = add_up(shelves.into_iter());
-    assert_eq!(node.ssd, DiskStats { shelves: 5, writable: 2, total_bytes: 2000, free_bytes: 300 });
+    assert_eq!(node.ssd, DiskStats { shelves: 5, writable: 2, total_bytes: 3000, free_bytes: 301 });
     assert_eq!(node.hdd, DiskStats { shelves: 1, writable: 1, total_bytes: 1000, free_bytes: 7 });
 }
 

@@ -51,6 +51,7 @@ use crate::probe::Found;
 use crate::probe::disk_kind;
 use crate::probe::list;
 use crate::probe::probe;
+use crate::stats::Reserve;
 use crate::stats::VOLUME;
 use crate::stats::add_up;
 use crate::stats::has_room;
@@ -68,6 +69,8 @@ const RETRY_EVERY: Duration = Duration::from_secs(10);
 const MEASURE_EVERY: Duration = Duration::from_secs(30);
 /// How long deleted volumes stay in the trash.
 const TRASH_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+/// The same for a shelf that is full, as somebody waits for the space.
+const TRASH_AGE_FULL: Duration = Duration::from_secs(30 * 60);
 /// How long to wait for a disk that is opened at the start or measured, and for
 /// the cluster state when the node stops.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -90,6 +93,8 @@ pub struct NodeOptions {
     /// by a UUID in their directory, and not by that of their file system, so that
     /// several can share one.
     pub allow_unmounted: bool,
+    /// How much of each disk is left free for whoever frees space.
+    pub reserve: Reserve,
 }
 
 /// Controls the shelves of a node: opens them, decides where new volumes go, and
@@ -421,7 +426,8 @@ impl<M: Meta> Ctl<M> {
             Ok(stats) => {
                 self.note_stats(dir, Ok(stats));
                 // If this fails, the next time will do
-                match compio::time::timeout(PATIENCE, shelf.trash_clean(TRASH_AGE)).await {
+                let age = if stats.status == ShelfStatus::Full { TRASH_AGE_FULL } else { TRASH_AGE };
+                match compio::time::timeout(PATIENCE, shelf.trash_clean(age)).await {
                     Ok(Ok(0)) => {}
                     Ok(Ok(volumes)) => tracing::info!(shelf = %id, volumes, "emptied the trash"),
                     Ok(Err(error)) => tracing::debug!(shelf = %id, %error, "can't empty the trash"),
@@ -455,7 +461,7 @@ impl<M: Meta> Ctl<M> {
             }
             Err(error) => return Err(error),
         }
-        let measured = measure(shelf).await;
+        let measured = measure(shelf, self.options.reserve).await;
         self.remember_failure(shelf);
         let mut stats = measured?;
         if self.failed.borrow().contains(&shelf.info().uuid) {
@@ -755,23 +761,33 @@ impl<M: Meta> Ctl<M> {
         self.slots.borrow().iter().filter(|(_, slot)| slot.listed).filter_map(problem).collect()
     }
 
-    /// Reserves a volume on that kind of disk. Of the shelves that work and have
-    /// room, each gets as many of those being written as it has of the free space.
+    /// Reserves a volume on that kind of disk for what users write. Of the shelves that work and
+    /// have room, each gets as many of those being written as it has of the free space.
     ///
     /// # Errors
     ///
     /// When there is no such shelf.
     pub fn reserve(&self, disk: Disk) -> Result<Reservation, Error> {
-        self.reserve_elsewhere(disk, 0, &[])
+        self.reserve_with(disk, 0, &[], self.options.reserve)
     }
 
     /// Like [`reserve`](Self::reserve), for a volume of about `len` bytes that must not be
-    /// on some shelves.
+    /// on some shelves, and for whoever frees space: also where users can't write any more.
     ///
     /// # Errors
     ///
     /// When there is no such shelf.
     pub fn reserve_elsewhere(&self, disk: Disk, len: u64, avoid: &[ShelfId]) -> Result<Reservation, Error> {
+        self.reserve_with(disk, len, avoid, Reserve::Bytes(0))
+    }
+
+    fn reserve_with(
+        &self,
+        disk: Disk,
+        len: u64,
+        avoid: &[ShelfId],
+        reserve: Reserve,
+    ) -> Result<Reservation, Error> {
         // Those with more free space get more, in proportion
         let share = |load: &Load| (load.writing + 1) as f64 / load.free_bytes as f64;
         // What it needs more than others
@@ -782,14 +798,16 @@ impl<M: Meta> Ctl<M> {
             .filter_map(|slot| slot.shelf.as_ref().ok())
             .filter(|open| open.shelf.info().disk == disk && !avoid.contains(&open.shelf.info().id))
             .filter(|open| open.active && open.stats.status != ShelfStatus::Failing)
-            .map(|open| &open.shelf)
-            .filter(|shelf| !self.failed.borrow().contains(&shelf.info().uuid))
+            .filter(|open| !self.failed.borrow().contains(&open.shelf.info().uuid))
             // It may be different from when it was measured
-            .map(|shelf| (shelf, shelf.load()))
+            .map(|open| (open, open.shelf.load()))
             .filter(|(_, load)| !load.failing && !load.full)
-            .filter(|(_, load)| has_room(load.free_bytes.saturating_sub(extra), load.writing))
+            .filter(|(open, load)| {
+                let reserve = reserve.of(open.stats.total_bytes);
+                has_room(load.free_bytes.saturating_sub(extra), load.writing, reserve)
+            })
             .min_by(|(_, a), (_, b)| share(a).total_cmp(&share(b)))
-            .map(|(shelf, _)| shelf.volume_reserve())
+            .map(|(open, _)| open.shelf.volume_reserve())
             .ok_or(Error::NoShelf { disk })
     }
 

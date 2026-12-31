@@ -7,6 +7,7 @@ use std::thread;
 
 use ouroblob_meta::OxiaOptions;
 use ouroblob_node::NodeOptions;
+use ouroblob_node::Reserve;
 use ouroblob_sdk::memory;
 use ouroblob_server::ServerOptions;
 use ouroblob_trust::Trust;
@@ -159,6 +160,7 @@ impl Config {
             replica_address: self.server.as_ref().map(Listener::internal_address).unwrap_or_default(),
             dir: self.dir.clone(),
             allow_unmounted: self.allow_unmounted,
+            reserve: Reserve::default(),
         }
     }
 
