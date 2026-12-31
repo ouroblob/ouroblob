@@ -20,6 +20,8 @@
 25       object_copies      test_a_gateway_with_slow_nodes_sends_new_clients_away_soon
 25       object_copies      test_all_wait_for_their_turn_when_the_disks_are_slow
 25       object_copies      test_many_writers_never_wait_for_each_other
+25       restore            test_an_older_state_finds_all_its_data_within_the_delay
+25       restore            test_an_older_state_misses_data_after_the_delay
 10       node_start         test_any_operation_on_the_cluster_state_fails
 10       object_copies      test_the_compactor_makes_the_copies_that_never_come
 10       server_faults      test_a_disk_that_is_unplugged_is_used_again_when_it_is_back
