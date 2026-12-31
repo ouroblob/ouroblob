@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
@@ -38,6 +39,9 @@ pub(crate) type Meta = OxiaMeta;
 pub(crate) type Meta = MemoryMeta;
 pub(crate) type Catalog = ouroblob_catalog::RecordCatalog<Meta>;
 
+/// The most chunks that the record of a key lists.
+const MAX_LISTED: usize = 16;
+
 /// The keys of users.
 #[cfg(not(any(test, compio_sim)))]
 pub(crate) type UserKeys = OxiaKeys;
@@ -58,6 +62,9 @@ pub(crate) struct Inner {
     /// The id of the namespace of the keys.
     pub(crate) namespace: Uuid,
     pub(crate) journals: Journals,
+    /// With more chunks, a piece has a record of its own from the start, so that of the key stays
+    /// small.
+    pub(crate) max_listed: Cell<usize>,
 }
 
 impl fmt::Debug for Ouroblob {
@@ -70,7 +77,16 @@ impl Ouroblob {
     /// Makes a client of its parts. The namespace of the keys has this id.
     #[doc(hidden)]
     pub fn new(client: Client<Catalog, Meta>, meta: Meta, keys: UserKeys, namespace: Uuid) -> Self {
-        Self(Rc::new(Inner { client, meta, keys, namespace, journals: Journals::default() }))
+        let (journals, max_listed) = (Journals::default(), Cell::new(MAX_LISTED));
+        Self(Rc::new(Inner { client, meta, keys, namespace, journals, max_listed }))
+    }
+
+    /// Lets the record of a key list only so many chunks, so that tests need no large values for
+    /// what happens to those that have more.
+    #[cfg(compio_sim)]
+    #[doc(hidden)]
+    pub fn set_max_listed(&self, chunks: usize) {
+        self.0.max_listed.set(chunks);
     }
 
     /// Stores a value under a key, and replaces the one that is there. Nobody sees it before all
