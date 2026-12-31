@@ -7,6 +7,7 @@ use ouroblob_meta::KeyPut;
 use ouroblob_meta::Keys;
 use ouroblob_meta::Nearest;
 use ouroblob_types::Stopwatch;
+use ouroblob_types::Uuid;
 
 use crate::Error;
 use crate::Ouroblob;
@@ -74,6 +75,10 @@ impl Update {
                     None => value.attributes.remove(name),
                 };
             }
+            let write = Uuid::new_v4();
+            let replaced = value.clone();
+            value.replace(&replaced);
+            value.write = write;
             let put = KeyPut {
                 key: key.clone(),
                 value: value.encode(&found.value).into(),
@@ -84,10 +89,8 @@ impl Update {
                 indexes: value.indexes,
                 is_ephemeral: before.session.is_some(),
             };
-            let is_ours =
-                |now: &ouroblob_meta::KeyRecord| now.version.id != before.id && now.value == put.value;
             // The key has the data all the time, so nobody deletes that meanwhile
-            match ouroblob.0.key_write(&put, Some(before), is_ours, Stopwatch::start()).await? {
+            match ouroblob.0.key_write(&put, Some(&found), write, Stopwatch::start()).await? {
                 KeyWrite::Done(result) => return Ok(result),
                 KeyWrite::Changed(_) if expected.is_none() => {}
                 KeyWrite::Changed(found) => {

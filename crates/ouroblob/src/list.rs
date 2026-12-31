@@ -95,7 +95,7 @@ impl Found for GetResult {
         let found = async move { keys.scan(&start, &end, &place).await }.try_flatten_stream();
         let read = move |found| {
             let (record, value) = Record::read(found?)?;
-            let value = ouroblob.0.value_read(value, 0..record.size);
+            let value = ouroblob.record_read(&record, value, 0..record.size);
             Ok(GetResult { record, value })
         };
         found.map(read).boxed_local()

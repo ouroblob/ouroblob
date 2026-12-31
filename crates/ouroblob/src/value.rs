@@ -35,7 +35,7 @@ pub struct Value(pub(crate) Data);
 /// The data of a value to be put.
 pub(crate) enum Data {
     Whole(Bytes),
-    Stream(LocalBoxStream<'static, Result<Bytes, Box<dyn StdError>>>),
+    Stream(LocalBoxStream<'static, Result<Bytes, Box<dyn StdError + Send + Sync>>>),
 }
 
 impl fmt::Debug for Value {
@@ -90,7 +90,7 @@ impl<S: Stream<Item = Bytes> + 'static> IntoValue<Pieces> for S {
 impl<S, E> IntoValue<Results> for S
 where
     S: Stream<Item = Result<Bytes, E>> + 'static,
-    E: Into<Box<dyn StdError>> + 'static,
+    E: Into<Box<dyn StdError + Send + Sync>> + 'static,
 {
     fn into_value(self) -> Value {
         Value(Data::Stream(self.map_err(Into::into).boxed_local()))
@@ -153,10 +153,21 @@ impl Stream for ValueStream {
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let piece = ready!(self.pieces.poll_next_unpin(cx));
-        if let Some(Ok(piece)) = &piece {
-            self.left = self.left.saturating_sub(piece.len() as u64);
-        }
-        Poll::Ready(piece)
+        Poll::Ready(match piece {
+            Some(Ok(piece)) => {
+                self.left = self.left.saturating_sub(piece.len() as u64);
+                Some(Ok(piece))
+            }
+            // Whoever comes to the end without an error has all of it, whatever goes wrong below
+            None if self.left > 0 => {
+                self.left = 0;
+                Some(Err(Error::Unavailable("the value has ended too early".to_owned())))
+            }
+            end => {
+                self.left = 0;
+                end
+            }
+        })
     }
 }
 

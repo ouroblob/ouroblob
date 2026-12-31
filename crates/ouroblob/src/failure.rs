@@ -26,7 +26,7 @@ pub enum Error {
     NotFound,
     /// The stream with the value has failed. Nothing has changed.
     #[error("the value can't be read: {0}")]
-    Input(#[source] Box<dyn StdError>),
+    Input(#[source] Box<dyn StdError + Send + Sync>),
     /// It doesn't work now, but may later. Nothing has changed.
     #[error("it doesn't work now: {0}")]
     Unavailable(String),
@@ -64,22 +64,41 @@ pub enum Error {
     /// This cluster or namespace can't do it.
     #[error("{0}")]
     NotSupported(&'static str),
-    /// Somebody else has written the record, or a newer version of ouroblob, or it is damaged.
-    #[error("{0}")]
-    Unreadable(String),
+    /// Somebody else has written the record, or a newer version of ouroblob, or it is damaged. A
+    /// [scan](crate::Ouroblob::scan) ends there, and another one can go on behind the key.
+    #[error("{reason}")]
+    Unreadable {
+        /// The key of the record, if it is that of a single one.
+        key: Option<String>,
+        /// What is wrong.
+        reason: String,
+    },
 }
 
 impl From<MetaError> for Error {
     /// For calls that change nothing. After others, nobody knows.
     fn from(error: MetaError) -> Self {
+        let reason = error.to_string();
         match error {
-            MetaError::Invalid { .. } | MetaError::TooOld { .. } => Self::Unreadable(error.to_string()),
-            MetaError::NamespaceLost { .. } => Self::Unreadable(error.to_string()),
+            MetaError::Invalid { key, .. } => Self::Unreadable { key: Some(key), reason },
+            MetaError::TooOld { .. } | MetaError::NamespaceLost { .. } => {
+                Self::Unreadable { key: None, reason }
+            }
             MetaError::NamespaceTaken { .. } => Self::Invalid(error.to_string()),
             MetaError::NotUpgraded { .. } => Self::NotSupported(
                 "it needs `ouroblob finish-upgrade`, once nothing older than 0.3.0 runs any more",
             ),
             _ => Self::Unavailable(error.to_string()),
+        }
+    }
+}
+
+impl Error {
+    /// Says what a failure means of a write that can have changed something.
+    pub(crate) fn of_write(error: MetaError) -> Self {
+        match error {
+            MetaError::NotDone(_) | MetaError::Closed => Self::Unavailable(error.to_string()),
+            _ => Self::Unknown(error.to_string()),
         }
     }
 }

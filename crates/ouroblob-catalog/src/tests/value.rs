@@ -12,6 +12,8 @@ fn extents() -> Vec<Extent> {
 
 fn value() -> ValueRecord {
     ValueRecord {
+        write: Uuid::from_u128(4),
+        replaced: vec![Uuid::from_u128(5), Uuid::from_u128(6)],
         attributes: [("kind".to_owned(), "cat".to_owned())].into(),
         pieces: vec![
             Piece { id: Uuid::from_u128(1), size: 8, extents: extents() },
@@ -57,6 +59,17 @@ fn test_a_piece_with_another_size_than_its_data_is_an_error() {
     let mut value = value();
     value.pieces[0].size += 1;
     assert!(ValueRecord::decode("key", &value.encode(&[])).is_err());
+}
+
+#[test]
+fn test_a_record_remembers_the_last_writes() {
+    let mut value = ValueRecord::default();
+    for write in 1..=12 {
+        let mut next = ValueRecord { write: Uuid::from_u128(write), ..ValueRecord::default() };
+        next.replace(&value);
+        value = next;
+    }
+    assert_eq!(value.replaced, (4..12).rev().map(Uuid::from_u128).collect::<Vec<_>>());
 }
 
 #[test]

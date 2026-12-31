@@ -1,6 +1,7 @@
 use std::convert::Infallible;
 use std::marker::PhantomData;
 
+use bytes::Bytes;
 use futures_util::FutureExt;
 use futures_util::future::LocalBoxFuture;
 use futures_util::future::try_join;
@@ -11,7 +12,6 @@ use ouroblob_catalog::piece_index;
 use ouroblob_meta::Expected;
 use ouroblob_meta::KeyPlace;
 use ouroblob_meta::KeyPut;
-use ouroblob_meta::KeyRecord;
 use ouroblob_meta::Keys;
 use ouroblob_meta::Nearest;
 use ouroblob_types::Uuid;
@@ -26,6 +26,7 @@ use crate::ouroblob::check_index;
 use crate::ouroblob::check_key;
 use crate::write::KeyWrite;
 use crate::write::NewPiece;
+use crate::write::value_of;
 
 /// Stores a value: see [`Ouroblob::put`]. Nothing happens before it is awaited.
 ///
@@ -100,8 +101,10 @@ impl Put {
     /// takes the next number from whatever comes last there. The numbers would be wrong then, and a
     /// key could come again and replace an older value.
     ///
-    /// If the answer is lost, and the key can't be found, it may still be written later. Whoever
-    /// puts the value again after [`Error::Unknown`] can have it twice.
+    /// Oxia takes no condition together with numbers. So if a connection breaks, the value can be there
+    /// under two keys, also if this returns the first of them, and whoever puts it again after
+    /// [`Error::Unknown`] can have it once more. For a log without doubles, take a
+    /// [journal](Ouroblob::journal).
     pub fn sequence(
         mut self,
         partition: impl Into<String>,
@@ -189,28 +192,32 @@ impl Request {
             (inner.piece_write(&owner, id, value).await?, before)
         };
         let NewPiece { piece, started, late_owner, late } = piece;
-        let record = ValueRecord {
+        // Its piece is as new as itself
+        let mut record = ValueRecord {
+            write: id,
+            replaced: Vec::new(),
             attributes,
             pieces: vec![piece],
             indexes: indexes.clone(),
             partition: partition.clone(),
         };
-        let value = record.encode(&[]).into();
         let steps = steps.unwrap_or_default();
+        let value = Bytes::new();
         let mut put = KeyPut { key: key.clone(), value, expected, partition, steps, indexes, is_ephemeral };
-        let has_piece = |found: &KeyRecord| {
-            ValueRecord::decode(&found.key, &found.value).is_ok_and(|found| found.has(id))
-        };
         let result = loop {
             if is_numbered {
+                put.value = record.encode(&[]).into();
                 break inner.numbered_write(&put, id, started).await?;
             }
-            let version = before.as_ref().map(|before| &before.version);
-            put.expected = match version {
-                Some(version) => Expected::Version(version.id),
+            put.expected = match &before {
+                Some(before) => Expected::Version(before.version.id),
                 None => Expected::Absent,
             };
-            match inner.key_write(&put, version, has_piece, started).await? {
+            let replaced = before.as_ref().and_then(value_of);
+            record.replaced.clear();
+            replaced.iter().for_each(|replaced| record.replace(replaced));
+            put.value = record.encode(&[]).into();
+            match inner.key_write(&put, before.as_ref(), id, started).await? {
                 KeyWrite::Done(result) => break result,
                 // It replaces what others have written since
                 KeyWrite::Changed(found) if expected == Expected::Any => before = found,

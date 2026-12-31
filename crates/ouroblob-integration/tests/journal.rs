@@ -60,8 +60,10 @@ fn place() -> KeyPlace {
     KeyPlace { partition: Some("a".to_owned()), index: None }
 }
 
+/// Writes a value that isn't from a journal.
 fn put(key: &str) -> KeyPut {
-    KeyPut { key: key.to_owned(), partition: Some("a".to_owned()), ..KeyPut::default() }
+    let value = ValueRecord::default().encode(&[]).into();
+    KeyPut { key: key.to_owned(), value, partition: Some("a".to_owned()), ..KeyPut::default() }
 }
 
 /// Runs a test that takes longer than an hour of the simulated clock.

@@ -419,6 +419,8 @@ impl Journal {
                 .into();
             let partition = Some(self.name.to_string());
             let record = ValueRecord {
+                write: id,
+                replaced: Vec::new(),
                 attributes,
                 pieces: vec![piece],
                 indexes: indexes.clone(),
@@ -557,7 +559,7 @@ impl Journal {
         let first = self.nearest(before.0, Nearest::AtOrAfter).await?.unwrap_or(last);
         let end = self.key(self.ten_minutes_before(first).await?);
         let trimmed = self.inner.keys.delete_range(&self.key(0), &end, Some(&self.name)).await;
-        trimmed.map_err(|error| Error::Unknown(error.to_string()))
+        trimmed.map_err(Error::of_write)
     }
 
     /// Whether a journal can have this name.
@@ -728,7 +730,8 @@ impl Reader {
                     first.zip(records).filter(|(first, records)| first + records.len() as u64 == number + 1);
                 let Some((first, records)) = first else {
                     let key = journal.key(number);
-                    return Err(Error::Unreadable(format!("{key:?} is no entry of a journal")));
+                    let reason = format!("{key:?} is no entry of a journal");
+                    return Err(Error::Unreadable { key: Some(key), reason });
                 };
                 let entries = (first..).zip(records).filter(|(number, _)| *number >= self.next);
                 let time = time(ms);

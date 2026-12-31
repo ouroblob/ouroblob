@@ -1,5 +1,6 @@
 //! What is stored under a key of a user, and where its data is.
 
+use std::iter;
 use std::slice;
 
 use ouroblob_meta::keep_unknown;
@@ -34,6 +35,11 @@ pub struct ValueRecord {
     /// The partition that the key was written with. Oxia doesn't tell that either, and whoever goes
     /// over all keys has to find each of them again.
     pub partition: Option<String>,
+    /// Tells the write that has made this record from all others.
+    pub write: Uuid,
+    /// The writes whose records this one has replaced since the key was created, the last one first,
+    /// but no more than eight. So a writer whose answer was lost can see whether it was there.
+    pub replaced: Vec<Uuid>,
 }
 
 /// Some data of a value that was written at once. It never changes, but it can move.
@@ -146,7 +152,16 @@ fn to_extents(key: &str, extents: Vec<StoredExtent>) -> Result<Vec<Extent>, Erro
     extents.into_iter().map(extent).collect()
 }
 
+/// How many writes a record remembers.
+const MAX_REPLACED: usize = 8;
+
 impl ValueRecord {
+    /// Notes that this one replaces the record `before`.
+    pub fn replace(&mut self, before: &Self) {
+        self.replaced =
+            iter::once(&before.write).chain(&before.replaced).copied().take(MAX_REPLACED).collect();
+    }
+
     /// Returns the number of bytes in it.
     pub fn size(&self) -> u64 {
         self.pieces.iter().map(|piece| piece.size).sum()
@@ -171,6 +186,8 @@ impl ValueRecord {
             pieces: self.pieces.iter().map(piece).collect(),
             indexes: self.indexes.iter().map(index).collect(),
             partition: self.partition.clone(),
+            write: self.write.as_bytes().to_vec(),
+            replaced: self.replaced.iter().map(|write| write.as_bytes().to_vec()).collect(),
         };
         with_format(keep_unknown::<StoredValue>(value.encode_to_vec(), old), VALUE_FORMAT)
     }
@@ -181,7 +198,8 @@ impl ValueRecord {
     ///
     /// When it is damaged, is no value of ours, or was written by a newer version.
     pub fn decode(key: &str, stored: &[u8]) -> Result<Self, Error> {
-        let StoredValue { attributes, pieces, indexes, partition } = read_record(key, stored)?;
+        let StoredValue { attributes, pieces, indexes, partition, write, replaced } =
+            read_record(key, stored)?;
         let piece = |piece: StoredPiece| {
             let (id, extents) = (id(key, &piece.id)?, to_extents(key, piece.extents)?);
             let found = extents.iter().try_fold(0_u64, |sum, extent| sum.checked_add(extent.size));
@@ -192,7 +210,9 @@ impl ValueRecord {
         };
         let pieces = pieces.into_iter().map(piece).collect::<Result<_, Error>>()?;
         let indexes = indexes.into_iter().map(|index| (index.name, index.key)).collect();
-        Ok(Self { attributes, pieces, indexes, partition })
+        let write = id(key, &write)?;
+        let replaced = replaced.iter().map(|write| id(key, write)).collect::<Result<_, _>>()?;
+        Ok(Self { attributes, pieces, indexes, partition, write, replaced })
     }
 }
 
@@ -211,6 +231,10 @@ struct StoredValue {
     indexes: Vec<StoredIndex>,
     #[prost(string, optional, tag = "34")]
     partition: Option<String>,
+    #[prost(bytes = "vec", tag = "35")]
+    write: Vec<u8>,
+    #[prost(bytes = "vec", repeated, tag = "36")]
+    replaced: Vec<Vec<u8>>,
 }
 
 #[derive(Clone, PartialEq, Message)]

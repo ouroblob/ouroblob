@@ -23,7 +23,7 @@ async fn test_a_value_is_collected_if_it_is_not_too_long() {
 
 #[compio::test]
 async fn test_everything_that_is_a_value_is_taken_as_one() {
-    async fn read<How>(value: impl IntoValue<How>) -> Result<Vec<u8>, Box<dyn StdError>> {
+    async fn read<How>(value: impl IntoValue<How>) -> Result<Vec<u8>, Box<dyn StdError + Send + Sync>> {
         match value.into_value().0 {
             Data::Whole(bytes) => Ok(bytes.to_vec()),
             Data::Stream(pieces) => {
@@ -42,4 +42,18 @@ async fn test_everything_that_is_a_value_is_taken_as_one() {
     assert_eq!(read(stream::iter(results)).await.expect("it can't fail"), b"abc");
     let cut_off = stream::iter([Err::<Bytes, _>(std::io::Error::other("cut off"))]);
     assert_eq!(read(cut_off).await.expect_err("it fails").to_string(), "cut off");
+}
+
+#[compio::test]
+async fn test_a_value_that_ends_too_early_is_an_error() {
+    let mut value = ValueStream::new(3, stream::iter([Ok(Bytes::from_static(b"ab"))]));
+    assert_eq!(value.try_next().await.expect("it is there").expect("it is there"), "ab");
+    assert!(matches!(value.try_next().await, Err(Error::Unavailable(_))));
+    assert_eq!(value.try_next().await.expect("it was told once"), None);
+}
+
+#[test]
+fn test_an_error_can_go_to_another_thread() {
+    // What collects any errors, such as `anyhow`, asks for this
+    let _: Box<dyn StdError + Send + Sync> = Box::new(Error::NotFound);
 }

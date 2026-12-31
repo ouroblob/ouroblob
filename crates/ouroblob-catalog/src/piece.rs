@@ -207,7 +207,7 @@ impl ValueRecord {
         let Contents::Chunks(chunks) = &object.contents else { return None };
         let extents = chunks.iter().cloned().map(Into::into).collect();
         let pieces = vec![Piece { id: object.id, size: object.size, extents }];
-        Some(Self { attributes: object.metadata.clone(), pieces, indexes: Vec::new(), partition: None })
+        Some(Self { attributes: object.metadata.clone(), pieces, write: object.id, ..Self::default() })
     }
 }
 

@@ -46,20 +46,22 @@ impl Delete {
         let deleted = keys.delete(&key, expected, partition.as_deref()).await;
         // The first try may have done it, and only its answer was lost
         let was_repeated = asked.elapsed() >= REPEATED_AFTER;
+        // Without a condition, it doesn't matter who has deleted it
+        let is_any = expected == Expected::Any;
         match deleted {
             Ok(Deleted::Done) => Ok(()),
-            Ok(Deleted::Nothing) if was_repeated => Ok(()),
-            Ok(Deleted::Nothing) => Err(Error::NotFound),
+            Ok(Deleted::Nothing) if is_any && was_repeated => Ok(()),
+            Ok(Deleted::Nothing) if is_any => Err(Error::NotFound),
             // What is there now can be from after our delete, however often it was written
-            Ok(Deleted::Unexpected) if was_repeated => {
+            Ok(Deleted::Nothing | Deleted::Unexpected) if was_repeated => {
                 Err(Error::Unknown("no answer came at first, and this version is gone now".to_owned()))
             }
-            Ok(Deleted::Unexpected) => {
+            Ok(Deleted::Nothing | Deleted::Unexpected) => {
                 let place = KeyPlace { partition, index: None };
                 let found = keys.get(&key, Nearest::Equal, &place).await?;
                 Err(Error::Conflict { found: found.map(|found| found.version.into()) })
             }
-            Err(error) => Err(Error::Unknown(error.to_string())),
+            Err(error) => Err(Error::of_write(error)),
         }
     }
 }
@@ -103,7 +105,7 @@ impl IntoFuture for DeleteRange {
         let run = async move {
             let deleted = ouroblob.0.keys.delete_range(&start, &end, partition.as_deref()).await;
             // Some shards may have done it
-            deleted.map_err(|error| Error::Unknown(error.to_string()))
+            deleted.map_err(Error::of_write)
         };
         run.boxed_local()
     }

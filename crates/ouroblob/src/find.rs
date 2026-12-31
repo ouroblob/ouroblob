@@ -7,6 +7,7 @@ use std::ops::RangeBounds;
 
 use futures_util::FutureExt;
 use futures_util::TryFutureExt;
+use futures_util::TryStreamExt;
 use futures_util::future::LocalBoxFuture;
 use futures_util::stream;
 use ouroblob_catalog::Pieces;
@@ -148,10 +149,33 @@ impl IntoFuture for Find<GetResult> {
                 Bound::Unbounded => u64::MAX,
             };
             let end = end.min(record.size);
-            let value = self.ouroblob.0.value_read(value, start.min(end)..end);
+            let value = self.ouroblob.record_read(&record, value, start.min(end)..end);
             Ok(Some(GetResult { record, value }))
         };
         find.boxed_local()
+    }
+}
+
+impl Ouroblob {
+    /// Reads these bytes of a value that was found. If its data is gone although the key still has
+    /// this version, it isn't [`Error::Gone`]: reading the key again wouldn't help.
+    pub(crate) fn record_read(&self, record: &Record, value: ValueRecord, range: Range<u64>) -> ValueStream {
+        let (keys, key, version) = (self.0.keys.clone(), record.key.clone(), record.version.id);
+        let place = KeyPlace { partition: value.partition.clone(), index: None };
+        let size = range.end - range.start;
+        let pieces = self.0.value_read(value, range).or_else(move |error| {
+            let (keys, key, place) = (keys.clone(), key.clone(), place.clone());
+            async move {
+                if let Error::Gone = error
+                    && let Ok(Some(found)) = keys.get(&key, Nearest::Equal, &place).await
+                    && found.version.id == version
+                {
+                    return Err(Error::Unavailable(format!("no copy of the data of {key:?} can be found")));
+                }
+                Err(error)
+            }
+        });
+        ValueStream::new(size, pieces)
     }
 }
 
@@ -179,7 +203,7 @@ impl Inner {
                 };
                 if extents.iter().map(|extent| extent.size).sum::<u64>() != piece.size {
                     let reason = format!("the record of piece {} has another size than the piece", piece.id);
-                    return Err(Error::Unreadable(reason));
+                    return Err(Error::Unreadable { key: None, reason });
                 }
                 let source = ChunkSource::Piece { id: piece.id, first: piece.extents };
                 parts.push_back((source, extents, first - start..last - start));

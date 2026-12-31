@@ -521,3 +521,56 @@ async fn test_a_new_key_that_is_late_does_not_come_back() {
         assert!(matches!(put, Err(Error::Unknown(_))), "{put:?}");
     }
 }
+
+#[compio_sim::test]
+async fn test_only_one_of_two_equal_updates_is_done() {
+    let (scene, namespace) = (ObjectScene::start(3, 3).await, MemoryNamespace::new(KeyOrder::Natural));
+    let (one, other, version) = two(&scene, &namespace).await;
+    // Also if the store is slow, so that both are in doubt
+    for fault in [None, Some(KeyFault::Slow(ms(500)))] {
+        if let Some(fault) = fault {
+            namespace.fail_write(0, fault);
+        }
+        let version = if fault.is_none() {
+            version
+        } else {
+            one.head("a").await.expect("works").expect("it is there").version.id
+        };
+        let update = |client: &Ouroblob| client.update("a").attribute("state", "taken").if_version(version);
+        let (first, second) = join(update(&one).into_future(), update(&other).into_future()).await;
+        let done = [&first, &second].into_iter().filter(|result| result.is_ok()).count();
+        let refused =
+            [&first, &second].into_iter().filter(|result| matches!(result, Err(Error::Conflict { .. })));
+        assert_eq!((done, refused.count()), (1, 1), "{first:?}, {second:?}");
+    }
+}
+
+#[compio_sim::test]
+async fn test_a_put_never_returns_the_version_of_others() {
+    let (scene, namespace) = (ObjectScene::start(3, 3).await, MemoryNamespace::new(KeyOrder::Natural));
+    let (one, other, _) = two(&scene, &namespace).await;
+    namespace.fail_write(0, KeyFault::Lost(ms(3000)));
+    let others = async {
+        wait(1000).await;
+        other.update("a").attribute("by", "other").await.expect("nothing fails here");
+    };
+    let (put, ()) = join(one.put("a", "two").into_future(), others).await;
+    assert!(matches!(put, Err(Error::Unknown(_))), "{put:?}");
+    assert_eq!(text(&other).await.as_deref(), Some("two"));
+}
+
+#[compio_sim::test]
+async fn test_a_conflict_is_sure_if_the_writes_since_are_known() {
+    let (scene, namespace) = (ObjectScene::start(3, 3).await, MemoryNamespace::new(KeyOrder::Natural));
+    let (one, other, version) = two(&scene, &namespace).await;
+    namespace.fail_write(0, KeyFault::Slow(ms(3000)));
+    let others = async {
+        wait(1000).await;
+        for value in ["two", "three", "four"] {
+            other.put("a", value).await.expect("nothing fails here");
+        }
+    };
+    let (put, ()) = join(one.put("a", "mine").if_version(version).into_future(), others).await;
+    assert!(matches!(put, Err(Error::Conflict { .. })), "{put:?}");
+    assert_eq!(text(&other).await.as_deref(), Some("four"));
+}
