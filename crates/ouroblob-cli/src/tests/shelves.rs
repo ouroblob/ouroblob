@@ -87,7 +87,7 @@ async fn test_only_a_drained_shelf_is_forgotten() {
     meta.shelf_set_state(Uuid::from_u128(1), Draining, Drained).await.expect("it is draining");
     add_shelf(&meta, 3).await;
     let told = work(&meta, forget(1)).await.expect("it is empty");
-    assert!(told.contains("Node 7 lets go of its disk") && told.contains("in use: 3."), "{told}");
+    assert!(told.contains("Node 7 lets go of its disk") && told.contains("may have data: 3."), "{told}");
     work(&meta, forget(1)).await.expect("it is done already");
     assert_eq!(states(&meta).await, [Removed, Draining, Active]);
     work(&meta, Task::Undrain(Which::Shelf(ShelfId::new(1)))).await.expect_err("it is gone for good");

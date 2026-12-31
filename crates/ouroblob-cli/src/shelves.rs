@@ -178,13 +178,14 @@ async fn work(meta: &(impl Meta + Cluster + Records + Clone), task: Task) -> Res
                 None => format!("shelf {id} is forgotten, and no node uses its disk any more"),
             });
             let is_away = |(record, _): &&(ShelfRecord, RecordVersion)| {
-                record.state == ShelfState::Active && !owners.contains_key(&record.id)
+                let has_data = matches!(record.state, ShelfState::Active | ShelfState::Draining);
+                has_data && !owners.contains_key(&record.id)
             };
             let away: Vec<_> =
                 shelves.iter().filter(is_away).map(|(record, _)| record.id.to_string()).collect();
             if !away.is_empty() {
                 let away = away.join(", ");
-                tell(format!("no node has these, which are in use: {away}. Was a wrong disk taken out?"));
+                tell(format!("no node has these, which may have data: {away}. Was a wrong disk taken out?"));
             }
         }
     }
