@@ -222,20 +222,34 @@ async fn log(ouroblob: &Ouroblob) -> Result<()> {
 
 ## Give up a namespace
 
-**Never take a namespace out of the config of Oxia first.** Then its keys are gone, which looks like a loss: the compactor doesn't delete its data any more, nor what lies in the same files, and no disk that you take out of service counts as empty. Have the cluster forget it instead, after you have stopped all programs that use it:
+**Never take a namespace out of the config of Oxia first.** Then its keys are gone, which looks like a loss: the compactor doesn't delete its data any more, nor what lies in the same files, and no disk that you take out of service counts as empty. Have the cluster forget it instead. That takes the same command twice, with a day in between:
 
-```sh
-ouroblob forget-namespace /etc/ouroblob/compactor.toml NAMESPACE --delete-data                 # any config with [oxia]
-ouroblob forget-namespace /etc/ouroblob/compactor.toml NAMESPACE --delete-data --delete-keys   # also if it still has keys, or may have some
-```
+1. Stop all programs that use the namespace.
+2. Close it. This takes about a minute, as it looks twice for programs that use it:
 
-**There is no way back.** The keys go at once, and the data after some days, like all that is deleted. After that, you can take the namespace out of the config of Oxia, or use its name for a new one.
+   ```sh
+   ouroblob forget-namespace /etc/ouroblob/compactor.toml NAMESPACE --delete-data                 # any config with [oxia]
+   ouroblob forget-namespace /etc/ouroblob/compactor.toml NAMESPACE --delete-data --delete-keys   # if it still has keys
+   ```
 
-- It refuses while a program uses the namespace, as far as it can see. One that has crashed counts for some seconds more.
-- **Make sure yourself that all programs have stopped.** One that has lost Oxia for a while isn't seen. If it comes back later, it goes on writing under the old id: its puts succeed, but **their data is deleted some days later**, also if the name is in use again by then.
-- If somebody has taken it out of the config already, the command puts that right. It needs `--delete-keys` then, as Oxia can't say whether there are keys, nor whether a program uses them.
-- If it says that the cluster has lost what it knew of the namespace, run [`ouroblob accept-loss` with its name](../backup/SKILL.md#oxia-has-lost-records) first.
-- If it stops halfway, run it again. Until then, no program can begin to use the namespace. Once it has begun to delete keys, it only goes on, also without `--delete-keys`.
+   Nobody can use the namespace from then on, but **nothing is deleted yet**. `ouroblob status` shows it as given up. If that was wrong, open it again, with all that it had:
+
+   ```sh
+   ouroblob forget-namespace /etc/ouroblob/compactor.toml NAMESPACE --take-back
+   ```
+
+3. A day later, run the command of step 2 again. **After that there is no way back:** the keys go at once, and the data after some days, like all that is deleted. Nothing is deleted if you never run it.
+4. Take the namespace out of the config of Oxia, or use its name for a new one.
+
+What it refuses, and what to do then:
+
+- **A program uses the namespace.** Stop it. One that has crashed counts for some seconds more. A program that has lost Oxia for longer than a minute isn't seen, but closes its client within about 10 seconds once it is back, and says so in its log. What it writes in these seconds goes with the namespace.
+- **It still has keys.** Look whether somebody needs them, or add `--delete-keys`.
+- **Oxia has lost some of it,** so an empty namespace may not be empty. Bring that [back](../backup/SKILL.md#oxia-has-lost-records), or add `--delete-keys`.
+- **Oxia doesn't have it,** as somebody has taken it out of the config already. Better put it back. Otherwise add `--delete-keys`: then Oxia is asked for three minutes, and if it always says so, the namespace is given up without a look for keys and programs.
+- **The cluster has lost what it knew of it.** Run [`ouroblob accept-loss` with its name](../backup/SKILL.md#oxia-has-lost-records) first.
+
+If the command stops halfway, run it again or take it back. Once it has begun to delete keys, it only goes on.
 
 ## Limits
 
