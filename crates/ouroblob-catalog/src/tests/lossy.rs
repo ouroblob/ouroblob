@@ -19,6 +19,7 @@ use ouroblob_meta::NodeStats;
 use ouroblob_meta::RecordVersion;
 use ouroblob_meta::Records;
 use ouroblob_meta::ShelfRecord;
+use ouroblob_meta::ShelfRecords;
 use ouroblob_meta::ShelfState;
 use ouroblob_meta::ShelfStats;
 use ouroblob_meta::StoredRecord;
@@ -167,7 +168,7 @@ impl<S: Meta> Meta for Lossy<S> {
         shelf_register(shelf: NewShelf) -> ShelfRecord;
         shelf_find(uuid: Uuid) -> Option<ShelfRecord>;
         shelf_find_fresh(uuid: Uuid) -> Option<ShelfRecord>;
-        shelf_records() -> Vec<(ShelfRecord, RecordVersion)>;
+        shelf_records() -> ShelfRecords;
         shelf_replace_state(uuid: Uuid, version: RecordVersion, to: ShelfState) -> bool;
         shelf_set_state(uuid: Uuid, from: ShelfState, to: ShelfState) -> ();
         shelf_claim(shelf: ShelfId, node: NodeId) -> Claim;

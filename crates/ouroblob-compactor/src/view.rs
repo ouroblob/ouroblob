@@ -15,6 +15,8 @@ use ouroblob_meta::Error;
 use ouroblob_meta::Meta;
 use ouroblob_meta::Node;
 use ouroblob_meta::RecordVersion;
+use ouroblob_meta::ShelfRecord;
+use ouroblob_meta::ShelfRecords;
 use ouroblob_meta::ShelfState;
 use ouroblob_meta::Zones;
 use ouroblob_types::NodeId;
@@ -34,6 +36,8 @@ pub(crate) struct ClusterView {
     pub(crate) leaving: BTreeMap<ShelfId, Leaving>,
     /// Also those of the shelves that no node has now.
     pub(crate) zones: Zones,
+    /// How many records of shelves can't be read.
+    unread: usize,
 }
 
 /// A shelf that should become empty, so that its disk can be taken away.
@@ -73,11 +77,23 @@ impl<C, M: Cluster + Meta, N> Compactor<C, M, N> {
         let shelves: BTreeMap<_, _> = owned.iter().copied().collect();
         let view = self.view();
         let last = view.leaving.clone();
-        let (leaving, zones) = match self.cluster.shelf_records().await {
-            Ok(mut records) => {
+        let zones = |records: &[(ShelfRecord, RecordVersion)]| {
+            Zones::new(records.iter().map(|(record, _)| record), &nodes, &owned, &view.zones)
+        };
+        let (leaving, zones, unread) = match self.cluster.shelf_records().await {
+            Ok(ShelfRecords { found: mut records, damaged }) => {
                 // An archive is no disk, and in no zone
                 records.retain(|(record, _)| record.shelf.filesystem != ARCHIVE_FILESYSTEM);
-                let zones = Zones::new(records.iter().map(|(record, _)| record), &nodes, &owned, &view.zones);
+                damaged.iter().for_each(|_| self.note_problem());
+                for error in damaged.iter().filter(|_| damaged.len() != view.unread) {
+                    tracing::error!(%error, "can't read the record of a shelf: nobody knows its zone while it is away, or whether it should become empty");
+                }
+                let zones = zones(&records);
+                // What was known about the others stays
+                let is_unread =
+                    |leaving: &Leaving| records.iter().all(|(record, _)| record.shelf.uuid != leaving.uuid);
+                let kept: Vec<_> =
+                    last.iter().filter(|(_, last)| is_unread(last)).map(|(id, last)| (*id, *last)).collect();
                 let leaving = records.into_iter().filter_map(|(record, version)| {
                     let is_drained = match record.state {
                         ShelfState::Draining => false,
@@ -89,13 +105,14 @@ impl<C, M: Cluster + Meta, N> Compactor<C, M, N> {
                     let since = last.map_or_else(Instant::now, |last| last.since);
                     Some((record.id, Leaving { uuid: record.shelf.uuid, version, is_drained, since }))
                 });
-                (leaving.collect(), zones)
+                (leaving.chain(kept).collect(), zones, damaged.len())
             }
             // Everything else can go on
             Err(error) => {
                 self.note_problem();
                 tracing::warn!(%error, "can't find out which shelves should become empty");
-                (last, view.zones.clone())
+                // The nodes have told their zones all the same
+                (last.clone(), zones(&[]), view.unread)
             }
         };
 
@@ -111,7 +128,7 @@ impl<C, M: Cluster + Meta, N> Compactor<C, M, N> {
                 self.shelves.are_back.set(true);
             }
         }
-        self.view.replace(Rc::new(ClusterView { nodes, shelves, leaving, zones }));
+        self.view.replace(Rc::new(ClusterView { nodes, shelves, leaving, zones, unread }));
         Ok(())
     }
 }

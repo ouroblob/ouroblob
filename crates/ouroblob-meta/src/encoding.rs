@@ -208,6 +208,12 @@ pub(crate) fn encode_shelf(record: &ShelfRecord, old: &[u8]) -> Vec<u8> {
 }
 
 /// Reads a shelf. Its uuid is in the key only.
+/// Reads a shelf together with its UUID, which only the key has.
+pub(crate) fn decode_shelf_record(key: &str, value: &[u8]) -> Result<ShelfRecord, Error> {
+    let uuid = key::registered_shelf(key).ok_or_else(|| invalid(key, "it is not the key of a shelf"))?;
+    decode_shelf(key, uuid, value)
+}
+
 pub(crate) fn decode_shelf(key: &str, uuid: Uuid, value: &[u8]) -> Result<ShelfRecord, Error> {
     let shelf: Shelf = read_record(key, value)?;
     Ok(ShelfRecord {

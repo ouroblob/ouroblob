@@ -473,7 +473,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 let crowded =
                     chunk.offsets.iter().filter_map(|offset| view.zones.get(offset.shelf)).map(in_zone);
                 let most = crowded.max().unwrap_or_default();
-                if walk.aim == Aim::All && walk.zones.iter().any(|zone| in_zone(zone) + 2 <= most) {
+                let is_known = chunk.offsets.iter().all(|offset| view.zones.get(offset.shelf).is_some());
+                if walk.aim == Aim::All && is_known && walk.zones.iter().any(|zone| in_zone(zone) + 2 <= most)
+                {
                     walk.misplaced.set(walk.misplaced.get() + 1);
                     let mut misplaced = self.misplaced.borrow_mut();
                     if misplaced.len() < MAX_MISPLACED {

@@ -50,6 +50,7 @@ pub use record::NewShelf;
 pub use record::NodeRecord;
 pub use record::NodeStats;
 pub use record::ShelfRecord;
+pub use record::ShelfRecords;
 pub use record::ShelfState;
 pub use record::ShelfStats;
 pub use record::ShelfStatus;

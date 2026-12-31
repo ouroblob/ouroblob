@@ -198,7 +198,7 @@ pub(crate) async fn test_all_shelves_are_listed_with_their_states(cluster: &impl
     }
     // Neither claims nor stats are among them
     meta.shelf_claim(shelves[0].id, new_node(cluster)).await.expect("claims it");
-    let listed = meta.shelf_records().await.expect("lists them");
+    let listed = meta.shelf_records().await.expect("lists them").found;
     let mut listed: Vec<_> = listed.into_iter().map(|(shelf, _)| shelf).collect();
     assert!(listed.is_sorted_by_key(|shelf| shelf.id));
     listed.retain(|shelf| shelves.iter().any(|known| known.id == shelf.id));
@@ -210,7 +210,7 @@ pub(crate) async fn test_a_state_changes_only_over_the_expected_write(cluster: &
     let shelf = meta.shelf_register(new_shelf(cluster)).await.expect("registers it");
     let uuid = shelf.shelf.uuid;
     let version = async || {
-        let listed = meta.shelf_records().await.expect("lists them");
+        let listed = meta.shelf_records().await.expect("lists them").found;
         listed.into_iter().find(|(found, _)| found.id == shelf.id).expect("it is there").1
     };
     let first = version().await;

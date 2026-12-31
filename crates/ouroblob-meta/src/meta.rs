@@ -11,6 +11,7 @@ use crate::NodeRecord;
 use crate::NodeStats;
 use crate::RecordVersion;
 use crate::ShelfRecord;
+use crate::ShelfRecords;
 use crate::ShelfState;
 use crate::ShelfStats;
 
@@ -55,13 +56,13 @@ pub trait Meta {
     /// When the store fails or has a damaged record.
     async fn shelf_find_fresh(&self, uuid: Uuid) -> Result<Option<ShelfRecord>, Error>;
 
-    /// Returns all shelves that were ever registered, in the order of their ids, and which
-    /// write each record is from. It always asks the store.
+    /// Returns all shelves that were ever registered. A record that can't be read keeps nobody
+    /// from the others. It always asks the store.
     ///
     /// # Errors
     ///
-    /// When the store fails or has a damaged record.
-    async fn shelf_records(&self) -> Result<Vec<(ShelfRecord, RecordVersion)>, Error>;
+    /// When the store fails.
+    async fn shelf_records(&self) -> Result<ShelfRecords, Error>;
 
     /// Changes the state of a registered shelf from `from` to `to`, and nothing
     /// else of it. If it is `to` already, that is fine, so trying again after an

@@ -2,6 +2,9 @@ use ouroblob_types::Disk;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 
+use crate::Error;
+use crate::RecordVersion;
+
 /// What a node knows about a shelf when it registers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewShelf {
@@ -32,6 +35,16 @@ pub struct ShelfRecord {
     pub created_ms: u64,
     /// What the node said about it.
     pub shelf: NewShelf,
+}
+
+/// All registered shelves, as far as their records can be read.
+#[derive(Debug, Default)]
+pub struct ShelfRecords {
+    /// In the order of their ids, and which write each record is from.
+    pub found: Vec<(ShelfRecord, RecordVersion)>,
+    /// Why each of the others can't be read. Nobody knows where these shelves are, or whether
+    /// they should become empty.
+    pub damaged: Vec<Error>,
 }
 
 /// Where a shelf is in its life.

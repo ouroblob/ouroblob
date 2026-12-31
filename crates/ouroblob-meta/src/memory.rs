@@ -28,6 +28,7 @@ use crate::NodeStats;
 use crate::RecordVersion;
 use crate::Records;
 use crate::ShelfRecord;
+use crate::ShelfRecords;
 use crate::ShelfState;
 use crate::ShelfStats;
 use crate::StoredRecord;
@@ -323,16 +324,18 @@ impl Meta for MemoryMeta {
         self.shelf_find(uuid).await
     }
 
-    async fn shelf_records(&self) -> Result<Vec<(ShelfRecord, RecordVersion)>, Error> {
+    async fn shelf_records(&self) -> Result<ShelfRecords, Error> {
         self.check()?;
         let state = self.store.lock();
         let found = state.records.range(key::SHELVES.to_owned()..key::SHELVES_END.to_owned());
-        let shelves = found.map(|(key, record)| {
-            let uuid = key::registered_shelf(key).ok_or_else(|| encoding::invalid(key, "it has no UUID"))?;
-            Ok::<_, Error>((encoding::decode_shelf(key, uuid, &record.value)?, record.version))
-        });
-        let mut shelves = shelves.collect::<Result<Vec<_>, _>>()?;
-        shelves.sort_by_key(|(shelf, _)| shelf.id);
+        let mut shelves = ShelfRecords::default();
+        for (key, record) in found {
+            match encoding::decode_shelf_record(key, &record.value) {
+                Ok(shelf) => shelves.found.push((shelf, record.version)),
+                Err(error) => shelves.damaged.push(error),
+            }
+        }
+        shelves.found.sort_by_key(|(shelf, _)| shelf.id);
         Ok(shelves)
     }
 

@@ -95,7 +95,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 let _slot = self.chunk_slots.take().await;
                 let view = self.view();
                 if chunk.offsets.iter().any(|offset| {
-                    !self.is_good(offset, written_ms) || self.survey.borrow().is_grouped((*offset).into())
+                    view.zones.get(offset.shelf).is_none()
+                        || !self.is_good(offset, written_ms)
+                        || self.survey.borrow().is_grouped((*offset).into())
                 }) {
                     return Ok(());
                 }
