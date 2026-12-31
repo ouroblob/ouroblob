@@ -120,7 +120,7 @@ impl Scene {
 
     /// Looks a while after the last change.
     async fn look(&self, owner: &ChunkOwner, shelf: u64) -> Place {
-        self.catalog.place_find(owner, at(shelf), self.store.time_ms() + 1).await.expect("works")
+        self.catalog.place_find(owner, at(shelf), self.store.time_ms() + 1).await.expect("works").0
     }
 
     async fn shift(&self, owner: &ChunkOwner, old: u64, new: u64) -> bool {
@@ -189,7 +189,7 @@ async fn test_a_move_changes_only_the_record_of_the_piece() {
     assert_eq!(get().await, before, "the key was never written");
     assert_eq!(scene.look(&owner, 15).await, Place::Used(chunk(14)));
     assert_eq!(scene.look(&owner, 1).await, Place::Unused);
-    let just = scene.catalog.place_find(&owner, at(1), 0).await.expect("works");
+    let just = scene.catalog.place_find(&owner, at(1), 0).await.expect("works").0;
     assert_eq!(just, Place::Left, "it has moved just now");
 }
 
