@@ -461,8 +461,8 @@ impl ChunkRange {
     }
 
     /// Returns the range that was wanted, from the bytes at [`head`](Self::head) and
-    /// [`data`](Self::data) of the chunk at `offset`, whose data has this CRC32C. Its shelf has
-    /// this UUID.
+    /// [`data`](Self::data) of the chunk at `offset`, whose data has this CRC32C. If the UUID of
+    /// its shelf is known, that must be right as well.
     ///
     /// # Errors
     ///
@@ -471,7 +471,7 @@ impl ChunkRange {
     /// - [`Error::OtherChunk`] when they are of another chunk.
     pub fn check(
         &self,
-        (offset, shelf): (Offset, Uuid),
+        (offset, shelf): (Offset, Option<Uuid>),
         crc: u32,
         head: &[u8],
         data: &Bytes,
@@ -481,7 +481,8 @@ impl ChunkRange {
             return Err(damaged("no chunk starts there"));
         }
         let header = ChunkHeader::decode(head).map_err(damaged)?;
-        if (header.shelf, header.volume, header.position) != (shelf, offset.volume, offset.position) {
+        let is_other_shelf = shelf.is_some_and(|shelf| shelf != header.shelf);
+        if is_other_shelf || (header.volume, header.position) != (offset.volume, offset.position) {
             return Err(damaged("it was written to another place"));
         }
         if (header.data_len as usize, header.data_crc) != (self.len, crc) {

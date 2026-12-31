@@ -148,7 +148,7 @@ impl Archive {
                 }
                 _ => try_join(read(head.clone()), read(data.clone())).await?,
             };
-            match part.check((offset, self.uuid), crc32c, &head, &data) {
+            match part.check((offset, Some(self.uuid)), crc32c, &head, &data) {
                 Ok(data) => {
                     let mut heads = self.heads.borrow_mut();
                     heads.retain(|(of, _)| *of != offset);

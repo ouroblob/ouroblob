@@ -167,7 +167,7 @@ fn test_a_chunk_of_a_newer_version_is_refused() {
 fn read(bytes: &Bytes, len: usize, crc: u32, range: Range<u64>) -> Result<Bytes, Error> {
     let part = ChunkRange::new(len as u64, range).expect("the chunk has it");
     let get = |range: Range<u64>| bytes.slice(range.start as usize..range.end as usize);
-    part.check((offset(), Uuid::from_u128(7)), crc, &get(part.head()), &get(part.data()))
+    part.check((offset(), Some(Uuid::from_u128(7))), crc, &get(part.head()), &get(part.data()))
 }
 
 #[test]
@@ -223,18 +223,18 @@ fn test_damage_and_other_chunks_are_noticed() {
         (head, &data.slice(1..)),
         (head, &Bytes::new()),
     ] {
-        assert!(part.check((offset(), Uuid::from_u128(7)), crc, head, data).is_err());
+        assert!(part.check((offset(), Some(Uuid::from_u128(7))), crc, head, data).is_err());
     }
     // The first of two blocks is right, but the other one is missing
     let both = ChunkRange::new(LEN as u64, 60_000..70_000).expect("the chunk has it");
     let first = bytes.slice(both.data().start as usize..both.data().end as usize - BLOCK);
-    assert!(both.check((offset(), Uuid::from_u128(7)), crc, head, &first).is_err());
+    assert!(both.check((offset(), Some(Uuid::from_u128(7))), crc, head, &first).is_err());
     let elsewhere = Offset { position: 4096, ..offset() };
-    assert!(part.check((elsewhere, Uuid::from_u128(7)), crc, head, &data).is_err());
-    assert!(part.check((offset(), Uuid::from_u128(8)), crc, head, &data).is_err());
+    assert!(part.check((elsewhere, Some(Uuid::from_u128(7))), crc, head, &data).is_err());
+    assert!(part.check((offset(), Some(Uuid::from_u128(8))), crc, head, &data).is_err());
     // A block and its CRC that both are of something else
     let (mut forged, mut head) = (data.to_vec(), head.to_vec());
     forged[0] ^= 1;
     head[HEADER + CRC..HEADER + 2 * CRC].copy_from_slice(&crc32c(&forged[..BLOCK]).to_le_bytes());
-    assert!(part.check((offset(), Uuid::from_u128(7)), crc, &head, &forged.into()).is_err());
+    assert!(part.check((offset(), Some(Uuid::from_u128(7))), crc, &head, &forged.into()).is_err());
 }
