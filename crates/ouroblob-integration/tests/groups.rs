@@ -8,6 +8,7 @@ use std::time::Duration;
 use compio::time::sleep;
 use compio_sim::fs::Disk;
 use compio_sim::fs::DiskOp;
+use futures_util::StreamExt;
 use futures_util::future::Either;
 use futures_util::future::join_all;
 use futures_util::future::select;
@@ -22,6 +23,8 @@ use ouroblob_compactor::CompactorOptions;
 use ouroblob_compactor::GrpcNodes;
 use ouroblob_compactor::Nodes;
 use ouroblob_compactor::VolumeKey;
+use ouroblob_compactor::VolumeKind;
+use ouroblob_compactor::VolumeWriter;
 use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
@@ -341,4 +344,44 @@ async fn room() {
 #[test]
 fn test_restored_data_makes_room_for_writers() {
     long("room", room);
+}
+
+/// Nodes end connections after about an hour, but not what is still going on there.
+async fn longer_than_a_connection() {
+    let scene = ObjectScene::start(1, 1).await;
+    let nodes = GrpcNodes::new(scene.store.connect()).with_trust(trust());
+    let id = scene.nodes[0].id();
+    // Written by somebody who comes back after each minute or so
+    let mut writer = nodes.volume_create(id, VolumeKind::Data, 1 << 20).await.expect("there is room");
+    let mut half = nodes.volume_create(id, VolumeKind::Parity, 1 << 20).await.expect("there is room");
+    let (volume, gone) = (writer.volume(), half.volume());
+    let mut written = Vec::new();
+    for _ in 0..200 {
+        let owner = vec![b'a'; 4000];
+        written
+            .push(writer.chunk_write(owner.into(), b"a chunk"[..].into()).await.expect("goes on").position);
+        half.bytes_write(vec![0; 4096].into()).await.expect("goes on");
+        sleep(50 * SECOND).await;
+    }
+    writer.close().await.expect("closes it");
+    // The one who writes the other one goes away
+    drop(half);
+    sleep(SECOND).await;
+    let list = nodes.volume_list(volume.shelf).await.expect("lists them").volumes;
+    assert!(list.iter().any(|found| found.key == volume && !found.is_abandoned));
+    let list = nodes.volume_list(gone.shelf).await.expect("lists them").volumes;
+    assert!(list.iter().all(|found| found.key != gone), "{list:?}");
+
+    let mut chunks = nodes.chunk_list(volume);
+    let mut listed = Vec::new();
+    while let Some(chunk) = chunks.next().await {
+        listed.push(chunk.expect("goes on").offset.position);
+        sleep(30 * SECOND).await;
+    }
+    assert_eq!(listed, written);
+}
+
+#[test]
+fn test_a_volume_may_take_longer_than_a_connection() {
+    long("longer_than_a_connection", longer_than_a_connection);
 }
