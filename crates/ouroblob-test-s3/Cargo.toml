@@ -12,6 +12,10 @@ repository.workspace = true
 name = "ouroblob-consistency"
 path = "src/consistency.rs"
 
+[[bin]]
+name = "ouroblob-day"
+path = "src/day_main.rs"
+
 [lints]
 workspace = true
 

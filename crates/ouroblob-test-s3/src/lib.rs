@@ -3,6 +3,7 @@
 
 mod aws;
 mod clients;
+mod day;
 mod more_scenarios;
 mod scenarios;
 
@@ -12,6 +13,9 @@ pub use aws::SECRET_KEY;
 pub use clients::Response;
 pub use clients::S3Clients;
 pub use clients::variable;
+pub use day::Day;
+pub use day::DayNumbers;
+pub use day::DayOptions;
 pub use more_scenarios::checksums;
 pub use more_scenarios::many_files;
 pub use more_scenarios::uploads;
