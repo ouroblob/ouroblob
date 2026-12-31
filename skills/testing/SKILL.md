@@ -38,6 +38,7 @@ RUSTFLAGS="--cfg compio_sim" COMPIO_SIM_SEED=7 cargo test -p ouroblob-integratio
 - **First compare the program with itself:** give a copy of `measure` as `PERF_BASE`. Both must be about the same. On a busy machine, one was 56 % faster than the other in a short run, and then no other number of it means anything either.
 - **Three rounds or more** of 20 seconds (`PERF_ROUNDS`, `PERF_SECONDS`). A difference counts only if the ranges of the two don't overlap, and if it is clearly larger than that of the program with itself.
 - **To compare two versions,** build `measure` from the other one, and give its path as `PERF_BASE`. The two take turns then, and change places. Never compare numbers of two days or two machines.
+- **To see what `Exchange` brings,** the stream that small values share, use `PERF_STREAMS=1`: every second run does without it, as before 0.3.0. Values of 1 MiB take the same way in both, so any difference there is chance, and that of small values must be clearly larger.
 - **On one machine,** clients, nodes and Oxia share the cores, and there is no network. So it shows the CPU for each request and what is slower than before, but not how fast a cluster is.
 - **Small puts wait for the disk of Oxia,** which syncs each of them. A slow disk there hides everything that the nodes do. Gets don't have that limit.
 
