@@ -183,6 +183,17 @@ pub trait Keys: Clone + 'static {
     /// When the store fails.
     async fn get(&self, key: &str, nearest: Nearest, place: &KeyPlace) -> Result<Option<KeyRecord>, Error>;
 
+    /// Like [`get`](Self::get) for exactly this key, but it may return what this process remembers.
+    /// What others have written is seen a moment later.
+    ///
+    /// # Errors
+    ///
+    /// When it isn't remembered and the store fails.
+    async fn get_cached(&self, key: &str, partition: Option<&str>) -> Result<Option<KeyRecord>, Error> {
+        let place = KeyPlace { partition: partition.map(str::to_owned), index: None };
+        self.get(key, Nearest::Equal, &place).await
+    }
+
     /// Deletes a key. Returns whether it was there, or an error if it isn't as expected.
     ///
     /// # Errors
