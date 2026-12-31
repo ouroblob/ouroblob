@@ -166,6 +166,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             let most = view.zones.get(from.shelf).map(|zone| places.count_in(zone));
             let mut places = Others { preferred: view.shelves.get(&from.shelf).copied(), most, ..places };
             let nodes = self.good_nodes();
+            // One that holds little is freed for that. Others move only to be somewhere else
+            places.frees_space = only.is_none();
             if let Some(only) = only {
                 places.preferred = only.first().copied();
                 places.nodes.extend(nodes.iter().map(|node| node.id).filter(|id| !only.contains(id)));

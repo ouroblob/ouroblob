@@ -245,7 +245,7 @@ async fn test_a_shelf_with_a_chunk_that_nobody_here_knows_is_not_drained() {
     let scene = Scene::new(4).await;
     let node = &scene.nodes()[0];
     let data = Bytes::from_static(b"a chunk");
-    node.write(Bytes::from_static(b"something:new"), data, true).await.expect("works");
+    node.write(Bytes::from_static(b"something:new"), data, true, false).await.expect("works");
     let (_, compactor) = scene.compactor(options(), 0.0);
     node.change_state(ShelfState::Draining).await;
     let numbers = rounds(&compactor, 300).await;

@@ -228,7 +228,7 @@ async fn test_an_old_answer_changes_nothing() {
                         .iter()
                         .find(|node| chunk.offsets.iter().all(|offset| offset.shelf != node.shelf_id()));
                     let text = owner.as_str().to_owned();
-                    let new = free.expect("there are four").write(text.into(), data, true).await;
+                    let new = free.expect("there are four").write(text.into(), data, true, false).await;
                     let mut offsets = chunk.offsets.clone();
                     offsets[0] = new.expect("the disk works");
                     assert!(

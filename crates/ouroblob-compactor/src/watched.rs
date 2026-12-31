@@ -236,12 +236,18 @@ impl<N: Nodes> Nodes for Watched<N> {
         self.call(self.owner(offset.shelf), Purpose::Read, CHUNK, read).await
     }
 
-    async fn chunk_write(&self, node: NodeId, owner: Bytes, data: Bytes) -> Result<Offset, Error> {
+    async fn chunk_write(
+        &self,
+        node: NodeId,
+        owner: Bytes,
+        data: Bytes,
+        frees_space: bool,
+    ) -> Result<Offset, Error> {
         let wait = self.rates.take(node, data.len() as u64);
         if !wait.is_zero() {
             sleep(wait).await;
         }
-        let write = Box::pin(self.nodes.chunk_write(node, owner, data));
+        let write = Box::pin(self.nodes.chunk_write(node, owner, data, frees_space));
         let offset = self.call(Some(node), Purpose::Write, CHUNK, write).await?;
         self.check_stays(offset.shelf)?;
         Ok(offset)
@@ -252,8 +258,9 @@ impl<N: Nodes> Nodes for Watched<N> {
         node: NodeId,
         kind: VolumeKind,
         length: u64,
+        frees_space: bool,
     ) -> Result<Self::Writer, Error> {
-        let create = Box::pin(self.nodes.volume_create(node, kind, length));
+        let create = Box::pin(self.nodes.volume_create(node, kind, length, frees_space));
         let writer = self.call(Some(node), Purpose::Write, QUICK, create).await;
         if writer.is_err() {
             // All that was written for the group is lost

@@ -122,10 +122,14 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 _ => continue,
             };
             let Usage { unique: bytes, largest, .. } = usage;
-            let (restored, must_move) = (None, false);
-            sources.push_back(Source { volume: volume.key, bytes, largest, restored, must_move });
+            // Two copies or more take more than a group does
+            let (restored, must_move, frees_space) = (None, false, usage.bytes >= bytes * 2);
+            let volume = volume.key;
+            sources.push_back(Source { volume, bytes, largest, restored, must_move, frees_space });
         }
 
+        // What frees space goes first, as it may go where the others can't
+        sources.make_contiguous().sort_by_key(|source| !source.frees_space);
         let must_outlive = layout == Layout::Safe;
         // Several at the same time, each from sources of its own
         let full = self.options.group_volume * scheme.data() as u64;
@@ -148,10 +152,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     }
                 }
                 let mut attempt = 1;
+                let frees_space = sources.iter().all(|source| source.frees_space);
                 let result = loop {
                     let limit = self.options.group_volume;
-                    let Some(writer) = self.group_begin(scheme, limit, must_outlive) else {
-                        if must_outlive && self.group_begin(scheme, limit, false).is_some() {
+                    let Some(writer) = self.group_begin(scheme, limit, must_outlive, frees_space) else {
+                        if must_outlive && self.group_begin(scheme, limit, false, frees_space).is_some() {
                             self.note_problem();
                             tracing::warn!("a zone is away or has no room, so new groups wait for it");
                         }
@@ -163,7 +168,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     }
                 };
                 result?;
-                sources.into_iter().rev().for_each(|source| left.borrow_mut().push_front(source));
+                let mut left = left.borrow_mut();
+                sources.into_iter().rev().for_each(|source| left.push_front(source));
             }
         };
         let all = join_all((0..self.group_slots.count).map(|_| make())).await;
@@ -176,7 +182,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             self.step().await;
             let _slot = self.group_slots.take().await;
             let limit = self.limit_for(scheme, &sources);
-            let Some(writer) = self.group_begin(scheme, limit, must_outlive) else { break };
+            let Some(writer) = self.group_begin(scheme, limit, must_outlive, false) else { break };
             self.group_make(writer, &mut sources, &taken).await?;
         }
         Ok(())
@@ -195,12 +201,14 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
 
     /// Finds another node for each volume of a new group, which get about so many bytes, if
     /// there are enough with room, and if no zone gets more of them than can be lost, or that
-    /// doesn't matter. One whose disk has damaged a new volume isn't used for a while.
+    /// doesn't matter. One whose disk has damaged a new volume isn't used for a while. If it
+    /// `frees_space` in the end, nodes that are full for users will do, too.
     pub(crate) fn group_begin(
         &self,
         scheme: Scheme,
         limit: u64,
         must_outlive: bool,
+        frees_space: bool,
     ) -> Option<GroupWriter<'_, N>> {
         let mut distrusted = self.distrusted.borrow_mut();
         distrusted.retain(|_, at| at.elapsed() < DISTRUST);
@@ -209,11 +217,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             |node: &&Node| !node.record.replica_address.is_empty() && !distrusted.contains_key(&node.id);
         let nodes: Vec<_> = self.good_nodes().iter().filter(is_fit).cloned().collect();
         let most = must_outlive.then_some(scheme.volumes() - scheme.data() - 1);
-        let mut places = Others { most, ..Others::default() };
+        let mut places = Others { most, frees_space, ..Others::default() };
         while places.nodes.len() < scheme.volumes() {
             places.add(&nodes, node_pick(&nodes, &places, limit, &self.nodes.rates)?);
         }
-        Some(self.group_begin_at(scheme, limit, places.nodes))
+        Some(self.group_begin_at(scheme, limit, places.nodes, frees_space))
     }
 
     /// Begins a group with a volume on each of these nodes, which must be as many as it has.
@@ -222,9 +230,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         scheme: Scheme,
         limit: u64,
         places: Vec<NodeId>,
+        frees_space: bool,
     ) -> GroupWriter<'_, N> {
         let (data, written) = (Vec::new(), Vec::new());
-        GroupWriter { nodes: &self.nodes, scheme, places, limit, open: None, data, written }
+        GroupWriter { nodes: &self.nodes, scheme, places, limit, frees_space, open: None, data, written }
     }
 
     /// Makes one group of what the first sources have, and removes those that are done.
@@ -398,6 +407,8 @@ pub(crate) struct Source {
     pub(crate) restored: Option<Restored>,
     /// Whether it can't stay until there is enough for a full group.
     pub(crate) must_move: bool,
+    /// Whether it takes much more space than what is used of it does in a group.
+    pub(crate) frees_space: bool,
 }
 
 /// A volume of a group that nobody can go through as usual.
@@ -484,6 +495,8 @@ pub(crate) struct GroupWriter<'a, N: Nodes> {
     places: Vec<NodeId>,
     /// About how many bytes a volume with data gets.
     limit: u64,
+    /// Whether it takes the place of more than it needs.
+    frees_space: bool,
     open: Option<OpenVolume<<Watched<N> as Nodes>::Writer>>,
     /// The volumes with data that are closed.
     data: Vec<GroupVolume>,
@@ -542,7 +555,8 @@ impl<N: Nodes> GroupWriter<'_, N> {
         }
         let length = self.data.iter().map(|volume| volume.length).max().unwrap_or_default();
         let places = &self.places[self.scheme.data()..];
-        let create = |node: &NodeId| self.nodes.volume_create(*node, VolumeKind::Parity, length);
+        let create =
+            |node: &NodeId| self.nodes.volume_create(*node, VolumeKind::Parity, length, self.frees_space);
         let mut parity = try_join_all(places.iter().map(create)).await?;
         let encoder = Encoder::new(self.scheme);
         // Reads the volumes for that, and checks that they have what was written to them, as
@@ -586,7 +600,7 @@ impl<N: Nodes> GroupWriter<'_, N> {
 
     async fn volume_open(&mut self) -> Result<(), Error> {
         let node = self.places[self.data.len()];
-        let writer = self.nodes.volume_create(node, VolumeKind::Data, self.limit).await?;
+        let writer = self.nodes.volume_create(node, VolumeKind::Data, self.limit, self.frees_space).await?;
         self.open =
             Some(OpenVolume { writer, bytes: 0, chunks: Vec::new(), memory: 0, last: Instant::now() });
         Ok(())

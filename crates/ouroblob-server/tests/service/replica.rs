@@ -47,7 +47,12 @@ fn data(seed: usize, len: usize) -> Bytes {
 }
 
 fn start(kind: VolumeKind) -> Part {
-    Part::Start(VolumeWriteStart { kind: kind.into(), length: 1000, avoid_shelves: Vec::new() })
+    Part::Start(VolumeWriteStart {
+        kind: kind.into(),
+        length: 1000,
+        avoid_shelves: Vec::new(),
+        frees_space: false,
+    })
 }
 
 fn chunk(seed: usize, len: usize) -> Part {

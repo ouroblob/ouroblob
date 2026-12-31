@@ -104,6 +104,8 @@ pub(crate) struct PlaceRequest {
     pub(crate) len: u64,
     /// The shelves that must not have it.
     pub(crate) avoid: Vec<ShelfId>,
+    /// Whether it may be one that takes from what users leave free.
+    pub(crate) frees_space: bool,
     /// Where the answer goes.
     pub(crate) answer: oneshot::Sender<Result<Reservation, ouroblob_node::Error>>,
 }
@@ -353,7 +355,8 @@ impl Replica for ReplicaService {
                             let place = {
                                 let avoid = start.avoid_shelves.into_iter().map(ShelfId::new).collect();
                                 let (answer, answered) = oneshot::channel();
-                                let place = PlaceRequest { len: start.length, avoid, answer };
+                                let (len, frees_space) = (start.length, start.frees_space);
+                                let place = PlaceRequest { len, avoid, frees_space, answer };
                                 slot.node.unbounded_send(place).map_err(|_| stopping())?;
                                 let place = answered.await.map_err(|_| stopping())?;
                                 place.map_err(|error| Status::resource_exhausted(error.to_string()))?

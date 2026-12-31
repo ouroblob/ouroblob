@@ -258,9 +258,12 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             };
             let restored = way.map(|way| Restored { group: group.clone(), number, way });
             let Usage { unique: bytes, largest, .. } = usage;
-            sources.push(Source { volume: key, bytes, largest, restored, must_move: false });
+            let (must_move, frees_space) = (false, false);
+            sources.push(Source { volume: key, bytes, largest, restored, must_move, frees_space });
         }
-        if is_wanted || all.is_little(self.options.max_used) { sources } else { Vec::new() }
+        let is_little = all.is_little(self.options.max_used);
+        sources.iter_mut().for_each(|source| source.frees_space = is_little);
+        if is_wanted || is_little { sources } else { Vec::new() }
     }
 
     /// Whether all that is used in a volume that can't be read as a whole was moved a while
@@ -318,7 +321,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                         let mut is_whole = true;
                         while !left.is_empty() {
                             let writer = scheme.and_then(|scheme| {
-                                self.group_begin(scheme, self.limit_for(scheme, &left), false)
+                                self.group_begin(scheme, self.limit_for(scheme, &left), false, false)
                             });
                             is_whole &= match writer {
                                 Some(writer) => {

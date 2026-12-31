@@ -63,6 +63,8 @@ pub struct Node {
     pub size: Cell<u64>,
     /// How many bytes its volumes can take, if that is limited.
     pub capacity: Cell<Option<u64>>,
+    /// How many of these users leave to what frees space.
+    pub reserve: Cell<u64>,
     /// How it treats a compactor.
     pub sick: Cell<Sick>,
     /// What was written to the open volume and nobody has put on disk: when, and up to where.
@@ -115,6 +117,7 @@ impl Node {
             is_hdd: Cell::default(),
             size: Cell::default(),
             capacity,
+            reserve: Cell::default(),
             sick,
             unsynced,
             synced,
@@ -197,9 +200,9 @@ impl Node {
         capacity.saturating_sub(volumes.iter().map(|volume| volume.length).sum())
     }
 
-    /// Fails if the disk is full. Users leave a third of it to a compactor.
-    pub async fn check_room(&self, is_compactor: bool) -> Result<(), Error> {
-        let reserve = if is_compactor { 0 } else { self.capacity.get().unwrap_or_default() / 3 };
+    /// Fails if the disk is full. Users leave a part of it to what frees space.
+    pub async fn check_room(&self, frees_space: bool) -> Result<(), Error> {
+        let reserve = if frees_space { 0 } else { self.reserve.get() };
         if self.room().await > reserve + FULL {
             return Ok(());
         }
@@ -375,9 +378,15 @@ impl Node {
     }
 
     /// Writes a chunk. It is on disk already only if it `is_synced`.
-    pub async fn write(&self, owner: Bytes, data: Bytes, is_synced: bool) -> Result<Offset, Error> {
+    pub async fn write(
+        &self,
+        owner: Bytes,
+        data: Bytes,
+        is_synced: bool,
+        frees_space: bool,
+    ) -> Result<Offset, Error> {
         let running = self.open_shelf()?;
-        self.check_room(is_synced).await?;
+        self.check_room(frees_space).await?;
         let mut open = running.open.lock().await;
         if let Some(full) = open.take_if(|volume| volume.len() >= FULL) {
             full.close().await.map_err(failed)?;

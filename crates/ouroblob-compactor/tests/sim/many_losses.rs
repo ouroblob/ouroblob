@@ -51,7 +51,7 @@ async fn test_groups_with_small_chunks_do_not_break_into_smaller_ones() {
         let mut offsets = Vec::new();
         for step in 0..3 {
             let node = scene.nodes()[(index + step) % 12].id;
-            let written = scene.client.nodes.chunk_write(node, owner.clone(), data.clone()).await;
+            let written = scene.client.nodes.chunk_write(node, owner.clone(), data.clone(), false).await;
             offsets.push(written.expect("the node works"));
         }
         let chunks = vec![Chunk { length: 900, crc32c: crc32c::crc32c(&data), offsets }];

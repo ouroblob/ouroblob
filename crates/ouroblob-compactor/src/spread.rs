@@ -422,7 +422,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                         let node = view.shelves.get(&new.unwrap_or(volume.shelf));
                         let is_fit = |node: &&Node| {
                             !node.record.replica_address.is_empty()
-                                && has_room(node, limit)
+                                && has_room(node, limit, false)
                                 && !self.distrusted.borrow().contains_key(&node.id)
                                 && !nodes.contains(&node.id)
                         };
@@ -438,7 +438,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     }
                     let mut is_whole = true;
                     while !sources.is_empty() {
-                        let writer = self.group_begin_at(scheme, limit, nodes.clone());
+                        let writer = self.group_begin_at(scheme, limit, nodes.clone(), false);
                         match self.group_make(writer, &mut sources, &RefCell::default()).await {
                             Ok(is_done) => is_whole &= is_done,
                             Err(error) => {
