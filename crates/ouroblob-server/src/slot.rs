@@ -43,6 +43,8 @@ use ouroblob_metrics::Verdict;
 use ouroblob_proto::MAX_CHUNK;
 use ouroblob_proto::ReadRequest;
 use ouroblob_proto::ReadResponse;
+use ouroblob_proto::Requests;
+use ouroblob_proto::Responses;
 use ouroblob_proto::WriteAck;
 use ouroblob_proto::WriteRequest;
 use ouroblob_proto::ouroblob_server::Ouroblob;
@@ -395,6 +397,15 @@ impl Ouroblob for Service {
             (!piece.is_empty()).then(|| Ok(ReadResponse { crc32c: crc32c(&piece), data: piece }))
         });
         Ok(Response::new(stream::iter(pieces).boxed_local()))
+    }
+
+    type ExchangeStream = LocalBoxStream<'static, Result<Responses, Status>>;
+
+    async fn exchange(
+        &self,
+        _request: Request<Streaming<Requests>>,
+    ) -> Result<Response<Self::ExchangeStream>, Status> {
+        Err(Status::unimplemented("not yet"))
     }
 }
 
