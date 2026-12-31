@@ -21,9 +21,10 @@ workspace = true
 
 [dependencies]
 bytes.workspace = true
-compio = { workspace = true, features = ["net", "time"] }
+compio = { workspace = true, features = ["io-compat", "net", "time"] }
 fastrand.workspace = true
-futures-util.workspace = true
+futures-rustls.workspace = true
+futures-util = { workspace = true, features = ["io", "std"] }
 hmac.workspace = true
 md-5.workspace = true
 ouroblob-test-history.workspace = true

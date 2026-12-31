@@ -186,6 +186,7 @@ impl Cluster {
             bucket: format!("upgrade-{seed}"),
             access_key: ACCESS_KEY.to_owned(),
             secret_key: SECRET_KEY.to_owned(),
+            tls: None,
             random: RefCell::new(fastrand::Rng::with_seed(seed)),
             versions: RefCell::default(),
             answers: RefCell::default(),
