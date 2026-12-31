@@ -83,6 +83,14 @@ chart:
         helm lint --strict --quiet charts/ouroblob --set "$values"
         helm template ouroblob charts/ouroblob --set "$values" > /dev/null
     done
+    # A name or a type that is wrong isn't passed over
+    for values in cluster.tlsSecrets=a node.openDataPorts=true gateway.tls=a compactor.minage=1 \
+        'gateway.moreKeys[0].existingSecret=a,gateway.moreKeys[0].readonly=true' 'gateway.moreKeys[0].readOnly=true' \
+        'gateway.moreKeys[0].existingSecret=a,gateway.moreKeys[0].buckets=logs'; do
+        if helm template ouroblob charts/ouroblob --set "$values" > /dev/null 2>&1; then
+            echo "the chart takes $values, which is wrong"; exit 1
+        fi
+    done
 
 # Check that a tag such as v0.1.0 is the version of the program and of the chart.
 [positional-arguments]
