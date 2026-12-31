@@ -37,6 +37,7 @@ pub use config::GROUP_DATA;
 pub use config::GROUP_PARITY;
 pub use config::VALUE_REPLICAS;
 pub use error::Error;
+pub use format::DRAINED_FORMAT;
 pub use format::FORMAT;
 pub use format::keep_unknown;
 pub use format::read_record;

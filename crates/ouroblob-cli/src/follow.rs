@@ -64,11 +64,11 @@ pub(crate) async fn follow<C: PartialEq>(
                 };
                 told = Some(Instant::now());
                 let hours = left.as_secs() / 3600;
-                tracing::warn!(
-                    certificate = of,
-                    hours,
-                    "a certificate ends soon, and nobody trusts this program then"
-                );
+                let what = match of {
+                    "oxia" => "the certificate for Oxia ends soon. A new one only counts after a restart",
+                    _ => "a certificate ends soon, and nobody trusts this program then",
+                };
+                tracing::warn!(certificate = of, hours, "{what}");
             }
         }
         let trusted = async {

@@ -11,6 +11,7 @@ use ouroblob_catalog::Groups;
 use ouroblob_catalog::RecordCatalog;
 use ouroblob_meta::CLUSTER_FORMAT;
 use ouroblob_meta::Cluster;
+use ouroblob_meta::DRAINED_FORMAT;
 use ouroblob_meta::GROUP_DATA;
 use ouroblob_meta::GROUP_PARITY;
 use ouroblob_meta::Meta;
@@ -107,7 +108,7 @@ async fn work(meta: &(impl Meta + Cluster + Records + Clone), task: Task) -> Res
             }
             // Older gateways could still write to a shelf that nobody has seen for long, and older
             // nodes don't tell that they write nothing more to it
-            if matches!(task, Task::Drain(_)) && meta.config_get(CLUSTER_FORMAT).await? < 2 {
+            if matches!(task, Task::Drain(_)) && meta.config_get(CLUSTER_FORMAT).await? < DRAINED_FORMAT {
                 let reason = "all parts of the cluster must have version 0.2.0 or newer for that. Upgrade \
                               them, and then run `ouroblob finish-upgrade <config file>`";
                 return Err(Error::Shelf(reason.to_owned()));

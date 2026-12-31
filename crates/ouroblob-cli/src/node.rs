@@ -20,6 +20,7 @@ use crate::error::Error;
 use crate::follow::follow;
 use crate::logs;
 use crate::metrics::Shown;
+use crate::metrics::certificate_for_oxia;
 use crate::metrics::certificates;
 use crate::stop::Hangups;
 use crate::stop::stop_signal;
@@ -45,6 +46,7 @@ async fn run_node(path: &Path, config: Config, shown: &Shown) -> Result<(), Erro
     let (oxia, options, trust, listener) = (config.oxia(), config.node(), config.trust()?, config.server());
     let mut stop = pin!(stop_signal());
     let hangups = Hangups::new();
+    let for_oxia = certificate_for_oxia(&oxia);
     let claimed_for = oxia.session_timeout + SESSION_GRACE;
     let connect = until_possible(claimed_for, async || Ok(OxiaMeta::connect_or_create(oxia.clone()).await?));
     let Some(meta) = unless_stopped(stop.as_mut(), connect).await? else { return Ok(()) };
@@ -76,10 +78,11 @@ async fn run_node(path: &Path, config: Config, shown: &Shown) -> Result<(), Erro
             tracing::info!(address = options.data_address, slots = listener.slots, "serves its users");
         }
         let (of_page, of_ready, of_trust) = (ctl.clone(), ctl.clone(), trust.clone());
+        let of_oxia = for_oxia.clone();
         let write = move |page: &mut Page| {
             of_page.metrics(page);
             ouroblob_server::metrics(page);
-            certificates(page, &[("cluster", of_trust.validity())]);
+            certificates(page, &[("cluster", of_trust.validity()), of_oxia.clone()]);
         };
         shown.set(write, move || of_ready.ready());
         tracing::info!(node = %options.id, "the node runs");
@@ -104,7 +107,7 @@ async fn run_node(path: &Path, config: Config, shown: &Shown) -> Result<(), Erro
         trust_only,
         async || Config::read(path).await,
         |config| config.apply(&trust, &oxia),
-        || vec![("cluster", trust.validity())],
+        || vec![("cluster", trust.validity()), for_oxia.clone()],
     );
     let run = async {
         match select(pin!(run), pin!(follow)).await {
