@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use bytes::Bytes;
+use futures_channel::mpsc;
 use futures_util::StreamExt;
 use futures_util::future::join_all;
 use futures_util::stream;
@@ -132,5 +133,45 @@ async fn test_a_chunk_that_was_announced_can_come() {
     assert_eq!(acks.message().await.expect("works"), Some(WriteAck { offset: None, go: true }));
     let ack = acks.message().await.expect("works").expect("an ack");
     assert_eq!(read(&client, ack.offset.expect("it is there"), &chunk(1, 1000)).await, chunk(1, 1000).data);
+    node.stop().await;
+}
+
+#[compio::test]
+async fn test_chunks_that_are_announced_wait_for_room() {
+    // One slot, so it has all the room: for 8 chunks
+    let Some(node) = Node::start(1).await else { return };
+    let client = node.client().await;
+    let announce = async || {
+        let (sender, requests) = mpsc::unbounded();
+        let announced = WriteRequest { announced: MAX_CHUNK as u64, ..WriteRequest::default() };
+        sender.unbounded_send(announced).expect("it listens");
+        (sender, client.write(requests).await.expect("starts it").into_inner())
+    };
+    let mut others = Vec::new();
+    for _ in 0..8 {
+        let (sender, mut acks) = announce().await;
+        assert!(acks.message().await.expect("it works").expect("an answer").go);
+        others.push((sender, acks));
+    }
+    // Small chunks have room, and show that the disk works
+    write(&client, vec![chunk(1, 1000)]).await.1.expect("writes it");
+    // It only hears that the node is there
+    let (sender, mut acks) = announce().await;
+    assert_eq!(acks.message().await.expect("it works").expect("an answer"), WriteAck::default());
+    // The place of one that goes away is free
+    others.pop();
+    let mut signs = 0;
+    while !acks.message().await.expect("it works").expect("an answer").go {
+        signs += 1;
+    }
+    assert!(signs <= 1, "{signs}");
+    sender.unbounded_send(chunk(2, MAX_CHUNK)).expect("it listens");
+    drop(sender);
+    let ack = acks.message().await.expect("writes it").expect("an answer");
+    assert_eq!(
+        read(&client, ack.offset.expect("it is written"), &chunk(2, MAX_CHUNK)).await.len(),
+        MAX_CHUNK
+    );
+    drop(others);
     node.stop().await;
 }
