@@ -294,7 +294,7 @@ impl MemoryKeys {
         if !put.steps.is_empty() {
             let is_allowed = put.partition.is_some() && put.expected == Expected::Any && put.steps[0] > 0;
             if !is_allowed {
-                return Err(Error::NotDone("steps need a partition, no condition, and more than 0".into()));
+                return Err(Error::Refused("steps need a partition, no condition, and more than 0".into()));
             }
             // Whatever comes last before the highest number counts, also what was written without
             // steps, and a number without a step stays

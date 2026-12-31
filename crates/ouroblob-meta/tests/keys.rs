@@ -256,7 +256,7 @@ async fn answers<N: Namespace>(namespace: &N, calls: &[(usize, Call)]) -> Vec<An
             call => answer(&programs[*program], call, &mut versions).await,
         };
         answers.push(answer.unwrap_or_else(|error| match error {
-            Error::Store(_) | Error::NotDone(_) => Answer::Refused,
+            Error::Store(_) | Error::Refused(_) => Answer::Refused,
             error => Answer::Failed(format!("{error:?}")),
         }));
     }

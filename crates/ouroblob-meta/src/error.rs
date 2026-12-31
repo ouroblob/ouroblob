@@ -126,9 +126,12 @@ pub enum Error {
     /// This process has closed the client of the store, so nothing was asked.
     #[error("the client is closed")]
     Closed,
-    /// The write was refused before it could change anything.
+    /// The write could not be done, and nothing has changed.
     #[error("nothing was written: {0}")]
     NotDone(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The store never takes such a write.
+    #[error("it can't be written: {0}")]
+    Refused(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The store of the cluster state can't be reached, or doesn't answer. It may
     /// work later.
     #[error("the meta store can't be reached: {0}")]
@@ -136,4 +139,11 @@ pub enum Error {
     /// The store of the cluster state failed.
     #[error("the meta store failed: {0}")]
     Store(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl Error {
+    /// Whether a write that has failed with this has surely changed nothing.
+    pub fn has_changed_nothing(&self) -> bool {
+        matches!(self, Self::Closed | Self::NotDone(_) | Self::Refused(_))
+    }
 }

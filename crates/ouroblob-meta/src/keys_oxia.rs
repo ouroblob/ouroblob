@@ -253,12 +253,14 @@ impl Keys for OxiaKeys {
                 Ok(Some((put.key, version)))
             }
             Err(OxiaError::UnexpectedVersionId) => Ok(None),
-            // If an earlier try was done, it has gone away with that session
-            Err(
-                error @ (OxiaError::SessionExpired
-                | OxiaError::RequestTooLarge
-                | OxiaError::InvalidArgument(_)),
-            ) => Err(Error::NotDone(Box::new(error))),
+            // If an earlier try was done, it has gone away with that session. But then the value is gone,
+            // too, that it has replaced
+            Err(error @ OxiaError::SessionExpired) if expected == Expected::Absent || !steps.is_empty() => {
+                Err(Error::NotDone(Box::new(error)))
+            }
+            Err(error @ (OxiaError::RequestTooLarge | OxiaError::InvalidArgument(_))) => {
+                Err(Error::Refused(Box::new(error)))
+            }
             Err(error) => Err(store(error)),
         }
     }
