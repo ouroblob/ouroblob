@@ -27,7 +27,8 @@ use crate::upgrade;
 const HELP: &str = "\
 Usage:
   ouroblob node <config file>         Run a node
-  ouroblob gateway <config file>      Run a gateway, which speaks S3
+  ouroblob s3 <config file>           Run a gateway, which speaks S3. `ouroblob gateway`
+                                      is the same
   ouroblob compactor <config file>    Free the space of deleted objects, and repair
                                       copies. One works at a time, however many run
   ouroblob status <config file> [--json]
@@ -75,7 +76,7 @@ impl Command {
             [flag] if flag == "--help" => Ok(Self::Help),
             [flag] if flag == "--version" => Ok(Self::Version),
             [node, config] if node == "node" => Ok(Self::Node { config: config.into() }),
-            [gateway, config] if gateway == "gateway" => Ok(Self::Gateway { config: config.into() }),
+            [s3, config] if s3 == "s3" || s3 == "gateway" => Ok(Self::Gateway { config: config.into() }),
             [compactor, config] if compactor == "compactor" => Ok(Self::Compactor { config: config.into() }),
             [finish, config] if finish == "finish-upgrade" => {
                 Ok(Self::FinishUpgrade { config: config.into() })
