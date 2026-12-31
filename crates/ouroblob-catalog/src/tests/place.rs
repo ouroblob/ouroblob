@@ -147,7 +147,8 @@ fn owner(namespace: Uuid, key: &str, partition: Option<&str>, is_numbered: bool)
         .expect("it is short")
 }
 
-#[compio::test]
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
 async fn test_a_place_is_found_by_the_owner_of_its_chunk() {
     let scene = Scene::new();
     // Never if nobody knows the namespace
@@ -165,7 +166,8 @@ async fn test_a_place_is_found_by_the_owner_of_its_chunk() {
     assert_eq!(scene.look(&numbered, 1).await, Place::Used(chunk(1)));
 }
 
-#[compio::test]
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
 async fn test_a_move_changes_only_the_record_of_the_piece() {
     let scene = Scene::new();
     assert!(!scene.shift(&owner(HOME, "a", None, false), 1, 11).await, "nobody has it");
@@ -193,7 +195,8 @@ async fn test_a_move_changes_only_the_record_of_the_piece() {
     assert_eq!(just, Place::Left, "it has moved just now");
 }
 
-#[compio::test]
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
 async fn test_all_pieces_are_found_where_they_are_now() {
     let scene = Scene::new();
     let mut owners = Vec::new();
@@ -222,7 +225,8 @@ async fn test_all_pieces_are_found_where_they_are_now() {
     }
 }
 
-#[compio::test]
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
 async fn test_a_record_of_a_piece_is_unneeded_once_no_key_has_it() {
     let scene = Scene::new();
     let owner = scene.put("log/", Some("p"), vec![chunk(1).into()]).await;

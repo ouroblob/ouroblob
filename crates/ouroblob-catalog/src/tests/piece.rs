@@ -27,7 +27,8 @@ fn piece(shelf: u64) -> PieceRecord {
     PieceRecord { extents: vec![chunk(shelf).into()], holders: vec![holder] }
 }
 
-#[compio::test]
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
 async fn test_a_record_of_a_piece_changes_only_as_it_was_read() {
     let catalog = MemoryCatalog::new(MemoryStore::new().connect());
     let id = Uuid::from_u128(1);
@@ -52,7 +53,8 @@ async fn test_a_record_of_a_piece_changes_only_as_it_was_read() {
     assert_eq!(find().await, None);
 }
 
-#[compio::test]
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
 async fn test_a_record_of_a_piece_is_written_in_time_and_only_after_the_upgrade() {
     let store = MemoryStore::new();
     let (meta, id) = (store.connect(), Uuid::from_u128(1));
@@ -69,7 +71,8 @@ async fn test_a_record_of_a_piece_is_written_in_time_and_only_after_the_upgrade(
     assert!(put(LIMIT).await.expect("works"));
 }
 
-#[compio::test]
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
 async fn test_all_records_of_pieces_are_found_page_by_page() {
     let meta = MemoryStore::new().connect();
     let catalog = MemoryCatalog::new(meta.clone());
@@ -92,7 +95,8 @@ async fn test_all_records_of_pieces_are_found_page_by_page() {
     assert_eq!((found, damaged), ((1..=5).collect(), 1));
 }
 
-#[compio::test]
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
 async fn test_keys_with_numbers_are_found_by_their_pieces() {
     let keys = MemoryNamespace::new(KeyOrder::Hierarchical).connect("test");
     let value = |id| {
@@ -140,7 +144,8 @@ fn test_an_object_is_a_value_with_one_piece() {
     assert_eq!(ValueRecord::of_object(&object), None);
 }
 
-#[compio::test]
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
 async fn test_a_process_knows_a_piece_once_it_has_read_it() {
     let catalog = MemoryCatalog::new(MemoryStore::new().connect_with(MetaCache::new(1 << 20)));
     let id = Uuid::from_u128(1);
