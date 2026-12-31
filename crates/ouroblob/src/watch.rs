@@ -1,5 +1,7 @@
 use std::fmt;
+use std::future::pending;
 use std::pin::Pin;
+use std::pin::pin;
 use std::task::Context;
 use std::task::Poll;
 use std::time::Duration;
@@ -9,13 +11,15 @@ use futures_util::FutureExt;
 use futures_util::Stream;
 use futures_util::StreamExt;
 use futures_util::TryFutureExt;
-use futures_util::TryStreamExt;
+use futures_util::future::Either;
 use futures_util::future::LocalBoxFuture;
-use futures_util::future::Shared;
 use futures_util::future::ready;
+use futures_util::future::select;
 use futures_util::stream;
+use futures_util::stream::FuturesOrdered;
 use futures_util::stream::LocalBoxStream;
 use ouroblob_catalog::after;
+use ouroblob_meta::Error as MetaError;
 use ouroblob_meta::HIDDEN;
 use ouroblob_meta::KeyChange;
 use ouroblob_meta::KeyOrder;
@@ -125,29 +129,24 @@ impl Watch {
         let keys = ouroblob.0.keys.clone();
         let scope = Scope { key, is_prefix, order: keys.order() };
         // Before it looks what is there. It returns once all shards listen
-        let changes = keys.changes().await?;
-        let current = with_current.then(|| current(keys.clone(), scope.clone()));
-        let wanted = scope.clone();
-        let is_wanted = move |change: &KeyChange| ready(wanted.has(change));
-        let mut range = None::<Shared<LocalBoxFuture<'static, Vec<Event>>>>;
-        let events = changes.filter(is_wanted).map(move |change| {
-            let is_range = matches!(change, KeyChange::DeleteRange { .. });
-            let (before, event) = (range.clone(), event(keys.clone(), scope.clone(), change));
-            // What follows a range is only looked up after what is told with it, or it could be older
-            let event = async move {
-                if let Some(before) = before {
-                    before.await;
-                }
-                event.await
-            };
-            let event = event.boxed_local().shared();
-            if is_range {
-                range = Some(event.clone());
-            }
-            event
+        let changes = keys.changes().await?.fuse().boxed_local();
+        let current = with_current.then(|| {
+            let (start, end) = scope.range();
+            let there = there(keys.clone(), scope.clone(), start, end);
+            there.chain(stream::iter([Ok(Event::Current)]))
         });
-        let events = events.buffered(LOOKUPS).map(stream::iter).flatten();
-        Ok(Events(stream::iter(current).flatten().chain(events).boxed_local()))
+        let (lookups, range, there) = Default::default();
+        let watcher = Watcher { keys, scope, changes, lookups, range, there };
+        let events = stream::try_unfold(watcher, async |mut watcher| {
+            Ok(watcher.next().await?.map(|event| (event, watcher)))
+        });
+        // Once the client is closed, it only ends
+        let events = stream::iter(current)
+            .flatten()
+            .chain(events)
+            .map(Result::ok)
+            .take_while(|event| ready(event.is_some()));
+        Ok(Events(events.filter_map(ready).boxed_local()))
     }
 }
 
@@ -191,28 +190,121 @@ impl Scope {
     }
 }
 
-/// Reads what is there now, and begins again if that fails.
-fn current(keys: UserKeys, scope: Scope) -> impl Stream<Item = Event> {
-    let range = scope.range();
+/// Turns what Oxia tells into events.
+struct Watcher {
+    keys: UserKeys,
+    scope: Scope,
+    changes: LocalBoxStream<'static, KeyChange>,
+    /// The changes that are being looked up, in order.
+    lookups: FuturesOrdered<LocalBoxFuture<'static, Result<Option<Event>, Closed>>>,
+    /// A range that was deleted, which waits for those before it.
+    range: Option<(String, String)>,
+    /// What is still there in the range that was told last. What comes after that is only looked up
+    /// once all of this is told, or it could be older.
+    there: Option<LocalBoxStream<'static, Result<Event, Closed>>>,
+}
+
+/// The client is closed, so nothing more will come.
+struct Closed;
+
+impl Watcher {
+    /// Returns the next event, or nothing once no more can come.
+    async fn next(&mut self) -> Result<Option<Event>, Closed> {
+        loop {
+            if let Some(there) = &mut self.there {
+                if let Some(event) = there.next().await {
+                    return event.map(Some);
+                }
+                self.there = None;
+            }
+            if self.lookups.is_empty()
+                && let Some((start, end)) = self.range.take()
+            {
+                // Each shard tells it for itself, and others may have told already what was written
+                // since. So what is there follows it
+                let is_before = |a: &str, b: &str| self.scope.order.compare(a, b).is_lt();
+                let (first, last) = self.scope.range();
+                let from = if is_before(&start, &first) { first } else { start.clone() };
+                let is_last = end.is_empty() || !last.is_empty() && is_before(&last, &end);
+                let to = if is_last { last } else { end.clone() };
+                self.there = Some(there(self.keys.clone(), self.scope.clone(), from, to).boxed_local());
+                return Ok(Some(Event::DeleteRange { start, end }));
+            }
+            let has_room = self.range.is_none() && self.lookups.len() < LOOKUPS;
+            let change = if self.lookups.is_empty() {
+                self.changes.next().await
+            } else {
+                let more = async { if has_room { self.changes.next().await } else { pending().await } };
+                match select(self.lookups.next(), pin!(more)).await {
+                    Either::Left((event, _)) => match event.expect("there is one")? {
+                        Some(event) => return Ok(Some(event)),
+                        None => continue,
+                    },
+                    Either::Right((change, _)) => change,
+                }
+            };
+            let Some(change) = change else {
+                // What is left is still told
+                while let Some(event) = self.lookups.next().await {
+                    if let Some(event) = event? {
+                        return Ok(Some(event));
+                    }
+                }
+                return Ok(None);
+            };
+            if !self.scope.has(&change) {
+                continue;
+            }
+            let event = match change {
+                KeyChange::Put { key, version } => look_up(self.keys.clone(), key, version).boxed_local(),
+                KeyChange::Delete { key } => ready(Ok(Some(Event::Delete { key }))).boxed_local(),
+                KeyChange::Missed => ready(Ok(Some(Event::Missed))).boxed_local(),
+                KeyChange::DeleteRange { start, end } => {
+                    self.range = Some((start, end.unwrap_or_default()));
+                    continue;
+                }
+            };
+            self.lookups.push_back(event);
+        }
+    }
+}
+
+/// Waits before Oxia is asked again, unless that is of no use.
+async fn pause(error: MetaError) -> Result<(), Closed> {
+    if let MetaError::Closed = error {
+        return Err(Closed);
+    }
+    tracing::warn!(%error, "a watcher can't read what has changed, and tries again");
+    sleep(PAUSE).await;
+    Ok(())
+}
+
+/// Tells the watched keys that are there from `start` to before `end`, and begins again if that
+/// fails.
+fn there(
+    keys: UserKeys,
+    scope: Scope,
+    start: String,
+    end: String,
+) -> impl Stream<Item = Result<Event, Closed>> {
     let scan = move || {
-        let (keys, (start, end)) = (keys.clone(), range.clone());
+        let (keys, start, end) = (keys.clone(), start.clone(), end.clone());
         async move { keys.scan(&start, &end, &KeyPlace::default()).await }.try_flatten_stream().boxed_local()
     };
-    stream::unfold(Some(scan()), move |found| {
+    stream::try_unfold(scan(), move |mut found| {
         let (scan, scope) = (scan.clone(), scope.clone());
         async move {
-            let mut found = found?;
             loop {
                 match found.next().await {
-                    None => return Some((Event::Current, None)),
+                    None => return Ok(None),
                     Some(Ok(record)) if !scope.has_key(&record.key) => {}
                     Some(Ok(record)) => {
                         if let Some(event) = put_event(record) {
-                            return Some((event, Some(found)));
+                            return Ok(Some((event, found)));
                         }
                     }
-                    Some(Err(_)) => {
-                        sleep(PAUSE).await;
+                    Some(Err(error)) => {
+                        pause(error).await?;
                         found = scan();
                     }
                 }
@@ -221,41 +313,14 @@ fn current(keys: UserKeys, scope: Scope) -> impl Stream<Item = Event> {
     })
 }
 
-/// Oxia only tells the id of a new version. If there is a newer one, that is told next.
-async fn event(keys: UserKeys, scope: Scope, change: KeyChange) -> Vec<Event> {
-    let (key, id) = match change {
-        KeyChange::Put { key, version } => (key, version),
-        KeyChange::Delete { key } => return vec![Event::Delete { key }],
-        KeyChange::DeleteRange { start, end } => {
-            let end = end.unwrap_or_default();
-            // Each shard tells it for itself. Others may have told already what was written since
-            let there = async || {
-                let is_before = |a: &str, b: &str| scope.order.compare(a, b).is_lt();
-                let (first, last) = scope.range();
-                let from = if is_before(&start, &first) { &first } else { &start };
-                let is_last = end.is_empty() || !last.is_empty() && is_before(&last, &end);
-                let to = if is_last { &last } else { &end };
-                keys.scan(from, to, &KeyPlace::default()).await?.try_collect::<Vec<_>>().await
-            };
-            let there = loop {
-                match there().await {
-                    Ok(there) => break there,
-                    Err(_) => sleep(PAUSE).await,
-                }
-            };
-            let puts = there.into_iter().filter(|found| scope.has_key(&found.key)).filter_map(put_event);
-            return [Event::DeleteRange { start: start.clone(), end: end.clone() }]
-                .into_iter()
-                .chain(puts)
-                .collect();
-        }
-        KeyChange::Missed => return vec![Event::Missed],
-    };
+/// Looks up what has this version of a key, as Oxia only tells its id. If there is a newer one,
+/// that is told next.
+async fn look_up(keys: UserKeys, key: String, id: i64) -> Result<Option<Event>, Closed> {
     let look = async || {
         let place = KeyPlace::default();
         let found = keys.get(&key, Nearest::Equal, &place).await?;
         if found.as_ref().is_some_and(|found| found.version.id == id) {
-            return Ok::<_, ouroblob_meta::Error>(found);
+            return Ok::<_, MetaError>(found);
         }
         // It may have a partition, which Oxia doesn't tell either
         let mut found = keys.scan(&key, &format!("{key}\0"), &place).await?;
@@ -268,8 +333,8 @@ async fn event(keys: UserKeys, scope: Scope, change: KeyChange) -> Vec<Event> {
     };
     loop {
         match look().await {
-            Ok(found) => return found.and_then(put_event).into_iter().collect(),
-            Err(_) => sleep(PAUSE).await,
+            Ok(found) => return Ok(found.and_then(put_event)),
+            Err(error) => pause(error).await?,
         }
     }
 }
