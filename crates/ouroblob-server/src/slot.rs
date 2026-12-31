@@ -228,11 +228,20 @@ impl DataSlot {
             }
         });
 
+        // The space of a deleted volume is free only once nobody has it open any more
+        let reader = Rc::new(SlotReader::new());
+        let read = reader.clone();
+        slot.spawn::<_, Infallible>(async move {
+            loop {
+                sleep(LOOK_EVERY).await;
+                read.close_deleted();
+            }
+        });
+
         let (stop, stopped) = oneshot::channel();
         let small = max_waiting / SMALL_SHARE;
         let rooms = [small, max_waiting - small].map(|limit| Room::new(limit, Rc::clone(&confirmed)));
         let (stop, stopped) = (RefCell::new(Some(stop)), stopped.shared());
-        let reader = Rc::new(SlotReader::new());
         let exchanges = Exchanges::new(writer.clone(), reader.clone(), max_waiting / EXCHANGE_SHARE);
         Self { reader, writer, rooms, exchanges: Rc::new(exchanges), stop, stopped }
     }
@@ -688,6 +697,21 @@ impl SlotReader {
             volumes.pop(&key);
         }
         self.shelves.replace(shelves);
+    }
+
+    /// Lets go of the volumes that their shelves don't have any more.
+    fn close_deleted(&self) {
+        let shelves = self.shelves.borrow();
+        let ids = shelves
+            .values()
+            .map(|shelf| (shelf.info().uuid, shelf.volume_ids().into_iter().collect::<HashSet<_>>()));
+        let ids: HashMap<_, _> = ids.collect();
+        let mut volumes = self.volumes.borrow_mut();
+        let is_gone = |(uuid, id): &(Uuid, VolumeId)| ids.get(uuid).is_none_or(|ids| !ids.contains(id));
+        let gone: Vec<_> = volumes.iter().map(|(key, _)| *key).filter(is_gone).collect();
+        for key in gone {
+            volumes.pop(&key);
+        }
     }
 
     /// Reads what a client asks for, and counts it.
