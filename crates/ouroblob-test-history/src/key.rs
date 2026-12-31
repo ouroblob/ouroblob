@@ -296,7 +296,7 @@ fn check_key(events: &[&KeyEvent], staleness: Duration) -> (Vec<Event>, Result<(
             }),
         }
     };
-    let checked = check_object(&calls, staleness, may_follow);
+    let checked = check_object(&calls, staleness, None, may_follow);
     (calls, checked)
 }
 
