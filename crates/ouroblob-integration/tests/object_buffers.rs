@@ -165,6 +165,42 @@ async fn test_slow_disks_make_writers_slower_and_cost_no_copies() {
     assert!(peak <= 64 + WRITERS, "{peak} MiB");
 }
 
+#[compio_sim::test]
+async fn test_small_objects_are_fast_while_large_ones_wait() {
+    let scene = ObjectScene::start(3, 3).await;
+    write(&scene, Content { seed: 1, size: 1000 }).await;
+    scene.nodes.iter().for_each(|node| slow_down(node, Duration::from_secs(1)));
+    let write = async |name: String, content: Content| {
+        let start = Instant::now();
+        let writer = scene.client.object_writer(BUCKET, &name, WriterOptions::default()).await;
+        let mut writer = writer.expect("the bucket is there");
+        writer.write(content.bytes(0..content.size)).await?;
+        writer.close("etag", None).await?;
+        Ok::<_, Error>(start.elapsed())
+    };
+    // They take the disks many seconds
+    let mut large = pin!(join_all((0..16).map(async |number| {
+        // It may hear that it should come back later
+        _ = write(format!("large{number}"), Content { seed: 2, size: 8 * MIB }).await;
+    })));
+    let small = async {
+        sleep(Duration::from_secs(2)).await;
+        let mut times = Vec::new();
+        // Some are announced, and some not
+        for (number, size) in [10_000, 300_000, 10_000, 300_000].into_iter().enumerate() {
+            times.push(write(format!("small{number}"), Content { seed: 3, size }).await.expect("has room"));
+        }
+        times
+    };
+    match select(pin!(small), &mut large).await {
+        Either::Left((times, _)) => {
+            println!("{times:?} for small objects");
+            assert!(times.iter().all(|time| *time < Duration::from_secs(4)), "{times:?}");
+        }
+        Either::Right(_) => panic!("the large ones were done first"),
+    }
+}
+
 /// Data that counts as long as somebody has it.
 struct Counted {
     data: Vec<u8>,
