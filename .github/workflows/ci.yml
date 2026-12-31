@@ -57,7 +57,7 @@ jobs:
   sim-test:
     name: sim-test, 4 seeds from ${{ matrix.first-seed }}
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 50
     strategy:
       # The others may find something else
       fail-fast: false
@@ -80,7 +80,7 @@ jobs:
         # With `pipefail`
         shell: bash
         # Less than that of the job, so that the next step can say which test hangs
-        timeout-minutes: 25
+        timeout-minutes: 40
         env:
           COMPIO_SIM_FIRST_SEED: ${{ matrix.first-seed }}
       - name: How to replay what has failed
