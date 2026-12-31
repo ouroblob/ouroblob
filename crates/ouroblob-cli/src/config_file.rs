@@ -105,7 +105,9 @@ impl Access {
 
     /// Returns the keys of a gateway.
     pub(crate) fn keys<T: DeserializeOwned>(&self) -> Result<T, Error> {
-        let keys = self.config.get("gateway").and_then(|gateway| gateway.get("keys")).cloned();
+        // `gateway` was its name before 0.3.0
+        let s3 = self.config.get("s3").or_else(|| self.config.get("gateway"));
+        let keys = s3.and_then(|s3| s3.get("keys")).cloned();
         let missing = || Error::Config { path: self.path.clone(), reason: "missing field `keys`".to_owned() };
         self.parse("keys", keys.ok_or_else(missing)?)
     }
