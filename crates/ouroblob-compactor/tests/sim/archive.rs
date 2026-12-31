@@ -573,6 +573,11 @@ async fn pauses_before_deletes() {
     for index in (0..60).filter(|index| index % 5 != 0) {
         rig.delete(&format!("{index}")).await;
     }
+    // These are old when the other one begins. So it always has something to write, although this one
+    // may have deleted all else that it knows of the archive by then
+    for index in 60..80 {
+        rig.put(&format!("{index}"), Duration::ZERO).await;
+    }
     let store = copy(&rig.store).await;
     let polls = Rc::new(Cell::new(None));
     let (stop, was_mark) = (polls.clone(), Cell::new(false));
