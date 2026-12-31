@@ -1,5 +1,7 @@
 # ouroblob skills
 
+> **This is for 0.2.0, which isn't published yet.** For 0.1.0, see [the guides at the tag v0.1.0](https://github.com/ouroblob/ouroblob/tree/v0.1.0/skills).
+
 Each skill is a folder with a `SKILL.md`: a short guide for one task, readable here on GitHub and loadable by coding agents.
 
 ## Run it
