@@ -1,9 +1,11 @@
 //! An Oxia server for tests, in a container. Only tests may depend on it.
 
+mod cluster;
 mod disk_server;
 mod secured;
 mod server;
 
+pub use cluster::OxiaCluster;
 pub use disk_server::DiskServer;
 pub use secured::Secured;
 pub use secured::secured;
