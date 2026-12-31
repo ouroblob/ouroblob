@@ -38,8 +38,8 @@ use crate::value::Data;
 const MAX_RECORD: usize = 1 << 20;
 /// How often to write a key if no answer comes. Each time takes up to 30 seconds.
 const TRIES: usize = 3;
-/// The client of Oxia repeats a write by itself when a connection breaks, but not sooner than this.
-/// So what is answered earlier was only sent once.
+/// The client of Oxia repeats a write by itself when a connection breaks. It waits this long, but less
+/// if shards get new leaders meanwhile. So what is answered earlier was nearly always sent once.
 pub(crate) const REPEATED_AFTER: Duration = Duration::from_millis(100);
 
 /// A piece that is stored, but that no key has yet.
