@@ -27,11 +27,13 @@ use ouroblob_catalog::PartRef;
 use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
 use ouroblob_proto::MAX_CHUNK;
+use ouroblob_proto::MAX_SMALL;
 use ouroblob_proto::ReadRequest;
 use ouroblob_types::Uuid;
 use ouroblob_types::crc32c;
 
 use crate::buffer_budget::Buffers;
+use crate::exchange::Failed;
 use crate::nodes::Health;
 use crate::objects::Client;
 use crate::objects::Error;
@@ -338,11 +340,41 @@ async fn chunk_read<C: Catalog + 'static, K: Cluster + 'static>(
         let (mut missing, mut has_archive_failed) = (0, false);
         let on_nodes: Vec<_> = copies.iter().map(|(_, offset)| offset.shelf).collect();
         for (node, offset) in copies {
+            let mut is_noted = false;
             let read = async {
                 let (shelf, volume) = (offset.shelf.get(), offset.volume.get());
                 let offset = ouroblob_proto::Offset { shelf, volume, position: offset.position };
                 let (start, length) = (range.start, range.end - range.start);
                 let request = ReadRequest { offset: Some(offset), start, length, crc32c: chunk.crc32c };
+                if length <= MAX_SMALL as u64 && !node.exchange.is_unknown() {
+                    let read = pin!(node.exchange.read(request));
+                    is_noted = true;
+                    match timeout(READ_TIMEOUT, read).await {
+                        Ok(Ok(data)) => {
+                            range.start += length;
+                            // It is fine if nobody wants it any more
+                            _ = pieces.unbounded_send(Ok(data));
+                            return Ok(());
+                        }
+                        // It is an older one
+                        Ok(Err(Failed::Unknown)) => is_noted = false,
+                        // It has too many small requests, but this call waits for its turn
+                        Ok(Err(Failed::Refused(status))) if status.code() == Code::Aborted => {
+                            is_noted = false;
+                        }
+                        Ok(Err(Failed::Broken(status))) => return Err(status),
+                        Ok(Err(Failed::Refused(status))) => {
+                            if status.code() == Code::Unavailable {
+                                nodes.note_small(node.id, Health::Failed);
+                            }
+                            return Err(status);
+                        }
+                        Err(_) => {
+                            nodes.note_small(node.id, Health::Silent);
+                            return Err(Status::deadline_exceeded("the node doesn't answer"));
+                        }
+                    }
+                }
                 let mut stream = in_time(pin!(node.client.read(request))).await?.into_inner();
                 while !range.is_empty() {
                     let piece = in_time(pin!(stream.message())).await?;
@@ -365,6 +397,7 @@ async fn chunk_read<C: Catalog + 'static, K: Cluster + 'static>(
             let Err(status) = read.await else { return };
             match status.code() {
                 Code::NotFound => missing += 1,
+                _ if is_noted => {}
                 Code::DeadlineExceeded => nodes.note(node.id, Health::Silent),
                 Code::Unavailable => nodes.note(node.id, Health::Failed),
                 _ => {}

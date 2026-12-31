@@ -20,6 +20,7 @@ use futures_util::stream::FuturesUnordered;
 use grpc_compio::Code;
 use grpc_compio::Status;
 use ouroblob_meta::Cluster;
+use ouroblob_proto::MAX_SMALL;
 use ouroblob_proto::WriteAck;
 use ouroblob_proto::WriteRequest;
 use ouroblob_types::NodeId;
@@ -27,6 +28,8 @@ use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use ouroblob_types::VolumeId;
 
+use crate::exchange::Failed;
+use crate::exchange::Turn;
 use crate::nodes::ACK_TIMEOUT;
 use crate::nodes::Health;
 use crate::nodes::NodeClient;
@@ -46,6 +49,11 @@ const LATE: Duration = Duration::from_secs(1);
 const ZONE_WAIT: Duration = Duration::from_millis(100);
 /// How long to ask a node with too much to do again whether it has room for a last copy.
 const PATIENCE: Duration = Duration::from_secs(10 * 60);
+/// A node says at once that it has too much to do for a small chunk. How long to wait before it is
+/// asked again, at first and at most.
+const BUSY: [Duration; 2] = [Duration::from_millis(50), Duration::from_millis(500)];
+/// How long to ask it before a majority has the chunk.
+const WAIT_FOR_ROOM: Duration = Duration::from_secs(20);
 /// With so many chunks to do, a node is too far behind the others, unless it goes on.
 const MAX_BEHIND: usize = 16;
 /// If a node doesn't go on for so long, its last copies give way when others need the memory.
@@ -94,6 +102,10 @@ impl<K: Cluster> Copies<K> {
     /// fails, or that takes much longer than the majority. It ends without them when
     /// their memory `is_wanted`, and the nodes that still have to store it don't
     /// go on.
+    ///
+    /// A small one is sent with others, over the [`Exchange`](crate::exchange::Exchange) of each
+    /// node, and any other one over a stream of its own. So is a small one for a node that only
+    /// knows those.
     pub(crate) async fn write(
         &self,
         request: WriteRequest,
@@ -114,6 +126,9 @@ impl<K: Cluster> Copies<K> {
         let mut reason = None;
         let mut stored = Some(stored);
         let mut has_spare = true;
+        // Those over an exchange, and the nodes that had too much to do for it
+        let is_small = request.data.len() <= MAX_SMALL;
+        let (mut small, mut busy, mut pause) = (Vec::<Small>::new(), Vec::new(), BUSY[0]);
         // When there was a majority
         let mut enough_since = None::<Instant>;
         let started = Instant::now();
@@ -146,22 +161,80 @@ impl<K: Cluster> Copies<K> {
                     self.nodes.note(stream.node, health);
                     false
                 });
-                let open = streams.iter().position(|(_, stream)| {
-                    !used.contains(&stream.node) && stream.state.opened.elapsed() < STREAM_AGE
-                });
+                let is_young = |stream: &NodeStream| stream.state.opened.elapsed() < STREAM_AGE;
+                let open = streams
+                    .iter()
+                    .position(|(_, stream)| !is_small && !used.contains(&stream.node) && is_young(stream));
                 let index = match open {
                     Some(index) => index,
                     None => {
                         let copies = stored_on.iter().copied().chain(waiting.iter().map(|(_, node)| *node));
-                        let Some(node) = self.nodes.pick(&copies.collect::<Vec<_>>(), &used) else { break };
+                        let copies: Vec<_> = copies.collect();
+                        let mut node = self.nodes.pick(&copies, &used);
+                        // Only once no other one is left
+                        let patience = if stored.is_some() { WAIT_FOR_ROOM } else { PATIENCE };
+                        let asks_again = node.is_none() && !busy.is_empty() && started.elapsed() < patience;
+                        if asks_again {
+                            used.retain(|node| !busy.contains(node));
+                            busy.clear();
+                            node = self.nodes.pick(&copies, &used);
+                        }
+                        let Some(node) = node else { break };
+
                         // Unless it is needed, one that is expected not to answer is no help
                         let is_needed = confirmed() + waiting.len() < needed;
                         if !is_needed && self.nodes.health(node.id) == Health::Silent {
                             break;
                         }
-                        self.last_number.set(self.last_number.get() + 1);
-                        streams.push((self.last_number.get(), NodeStream::open(node)));
-                        streams.len() - 1
+                        let is_there =
+                            |(_, stream): &(u64, NodeStream)| stream.node == node.id && is_young(stream);
+                        let is_known = !node.exchange.is_unknown();
+                        if let Some(index) =
+                            streams.iter().position(is_there).filter(|_| !is_small || !is_known)
+                        {
+                            index
+                        } else {
+                            self.last_number.set(self.last_number.get() + 1);
+                            let number = self.last_number.get();
+                            if is_small && is_known {
+                                used.push(node.id);
+                                waiting.push((number, node.id));
+                                let (cancel, cancelled) = oneshot::channel::<()>();
+                                let turn = (!asks_again).then(|| node.exchange.turn());
+                                small.push(Small { number, turn, _cancel: cancel });
+                                let request = request.clone();
+                                let wait = asks_again.then_some(pause);
+                                if asks_again {
+                                    pause = (2 * pause).min(BUSY[1]);
+                                }
+                                writes.push(Either::Left(async move {
+                                    if let Some(wait) = wait {
+                                        sleep(wait).await;
+                                    }
+                                    let turn = node.exchange.turn();
+                                    let write = pin!(node.exchange.write(request));
+                                    let too_late = pin!(async {
+                                        sleep(ACK_TIMEOUT).await;
+                                        while turn.is_waiting(ACK_TIMEOUT) {
+                                            sleep(LOOK_EVERY).await;
+                                        }
+                                    });
+                                    let written = match select(write, select(cancelled, too_late)).await {
+                                        Either::Left((written, _)) => written,
+                                        Either::Right((Either::Left(_), _)) => {
+                                            Err(Failed::Broken(Status::cancelled("it was dropped")))
+                                        }
+                                        Either::Right((Either::Right(_), _)) => Err(Failed::Refused(
+                                            Status::deadline_exceeded("the node doesn't answer"),
+                                        )),
+                                    };
+                                    (number, written)
+                                }));
+                                continue;
+                            }
+                            streams.push((number, NodeStream::open(node)));
+                            streams.len() - 1
+                        }
                     }
                 };
                 let (number, stream) = &streams[index];
@@ -179,11 +252,12 @@ impl<K: Cluster> Copies<K> {
                 });
                 // If nobody takes it any more, the stream fails, which tells the one who waits
                 let _ = stream.requests.unbounded_send(());
-                writes.push(async move {
+                writes.push(Either::Right(async move {
                     let failure = || state.failure.borrow().clone();
                     let dropped = || Status::cancelled("it was dropped");
-                    (number, receiver.await.map_err(|_| failure().unwrap_or_else(dropped)))
-                });
+                    let failed = |_| Failed::Broken(failure().unwrap_or_else(dropped));
+                    (number, receiver.await.map_err(failed))
+                }));
             }
             let is_open = |number: &u64| waiting.iter().any(|(other, _)| other == number);
             // An answer that comes just in time counts. `timeout` would look at the two in a
@@ -205,12 +279,19 @@ impl<K: Cluster> Copies<K> {
             } else {
                 let late =
                     pin!(async move { if has_spare { sleep(late_after).await } else { pending().await } });
+                // They take little, and are asked for again and again
+                let has_small = !small.is_empty();
+                let waits_for_small =
+                    || has_small && enough_since.is_none_or(|since| since.elapsed() < STUCK);
                 let give_way = pin!(async {
                     loop {
                         sleep(LOOK_FOR_STUCK).await;
                         let streams = self.streams.borrow();
                         let mut last = streams.iter().filter(|(number, _)| is_open(number));
-                        if is_wanted() && last.all(|(_, stream)| stream.state.turns.is_idle(STUCK)) {
+                        if is_wanted()
+                            && !waits_for_small()
+                            && last.all(|(_, stream)| stream.state.turns.is_idle(STUCK))
+                        {
                             break;
                         }
                     }
@@ -231,7 +312,13 @@ impl<K: Cluster> Copies<K> {
                         let late = streams
                             .iter()
                             .filter(|(number, stream)| is_open(number) && !stream.state.goes_on(late_after));
-                        let late: Vec<_> = late.map(|(number, _)| *number).collect();
+                        let late = late.map(|(number, _)| number);
+                        // One that was too busy a moment ago isn't late
+                        let is_late = |small: &&Small| {
+                            small.turn.as_ref().is_some_and(|turn| !turn.is_waiting(late_after))
+                        };
+                        let late_small = small.iter().filter(is_late).map(|small| &small.number);
+                        let late: Vec<_> = late.chain(late_small).copied().collect();
                         if late.is_empty() {
                             continue;
                         }
@@ -240,13 +327,11 @@ impl<K: Cluster> Copies<K> {
                         has_spare = other.is_some_and(|node| self.nodes.health(node.id) == Health::Good);
                         if has_spare {
                             // Its write fails now
-                            streams.retain(|(number, stream)| {
-                                let is_late = late.contains(number);
-                                if is_late {
-                                    self.nodes.note_late(stream.node);
-                                }
-                                !is_late
-                            });
+                            for (_, node) in waiting.iter().filter(|(number, _)| late.contains(number)) {
+                                self.nodes.note_late(*node);
+                            }
+                            streams.retain(|(number, _)| !late.contains(number));
+                            small.retain(|small| !late.contains(&small.number));
                         }
                         continue;
                     }
@@ -255,14 +340,32 @@ impl<K: Cluster> Copies<K> {
             let Some((number, result)) = next else { break };
             let index = waiting.iter().position(|(other, _)| *other == number);
             let (_, node) = waiting.remove(index.expect("each answers once"));
+            small.retain(|small| small.number != number);
+            // The other failures are noted already
+            let is_refused = matches!(result, Err(Failed::Refused(_)));
             match result {
                 Ok(offset) => {
                     offsets.borrow_mut().push(offset);
                     stored_on.push(node);
                 }
-                Err(status) => {
+                Err(Failed::Unknown) => {
+                    // Now it is known to be an older one, and gets it over a stream
+                    used.retain(|other| *other != node);
+                    has_spare = true;
+                }
+                Err(Failed::Refused(status) | Failed::Broken(status)) => {
+                    match status.code() {
+                        _ if !is_refused => {}
+                        Code::Aborted => {
+                            busy.push(node);
+                            has_spare = true;
+                        }
+                        Code::DeadlineExceeded => self.nodes.note_small(node, Health::Silent),
+                        _ => self.nodes.note_small(node, Health::Failed),
+                    }
                     // The last copies have time, and are more work later. Others hear of it
-                    if stored.is_none() && status.code() == Code::Aborted && started.elapsed() < PATIENCE {
+                    let is_busy = status.code() == Code::Aborted && !is_refused;
+                    if stored.is_none() && is_busy && started.elapsed() < PATIENCE {
                         used.retain(|other| *other != node);
                         has_spare = true;
                     }
@@ -292,6 +395,15 @@ impl<K: Cluster> Copies<K> {
             stored(Err(error));
         }
     }
+}
+
+/// A write over the exchange of a node.
+struct Small {
+    number: u64,
+    /// None if the node had too much to do a moment ago, and is asked again.
+    turn: Option<Turn>,
+    /// Cancels it if this is dropped.
+    _cancel: oneshot::Sender<()>,
 }
 
 /// Lets go of the chunks that nobody waits for any more, once it is dropped.
