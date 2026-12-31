@@ -7,6 +7,7 @@ use compio::runtime::Runtime;
 use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
 
+use crate::accept_loss;
 use crate::banner;
 use crate::check;
 use crate::compactor;
@@ -41,6 +42,9 @@ Usage:
   ouroblob check <config file>        Tell what the last daily check has found on each
                                       shelf. It fails if copies are bad and not replaced
                                       yet. It reads only `[oxia]` of any config file
+  ouroblob accept-loss <config file>  Delete unused data again after Oxia has lost records.
+                                      What only they knew of is deleted then. Read
+                                      skills/backup first
   ouroblob --help                     Print this help
   ouroblob --version                  Print the version
 
@@ -65,6 +69,7 @@ pub(crate) enum Command {
     Shelves { config: PathBuf, task: Task },
     Status { config: PathBuf, is_json: bool },
     FinishUpgrade { config: PathBuf },
+    AcceptLoss { config: PathBuf },
     Check { config: PathBuf },
 }
 
@@ -80,6 +85,7 @@ impl Command {
             [finish, config] if finish == "finish-upgrade" => {
                 Ok(Self::FinishUpgrade { config: config.into() })
             }
+            [accept, config] if accept == "accept-loss" => Ok(Self::AcceptLoss { config: config.into() }),
             [status, config] if status == "status" => {
                 Ok(Self::Status { config: config.into(), is_json: false })
             }
@@ -147,6 +153,10 @@ impl Command {
             Self::FinishUpgrade { config } => {
                 logs::init()?;
                 print(&upgrade::finish(&runtime()?, &config)?)
+            }
+            Self::AcceptLoss { config } => {
+                logs::init()?;
+                print(&accept_loss::run(&runtime()?, &config)?)
             }
             Self::Check { config } => {
                 logs::init()?;
