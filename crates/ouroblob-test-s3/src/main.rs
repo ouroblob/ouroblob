@@ -96,6 +96,7 @@ async fn run(done: &Cell<(u64, usize, usize)>) -> Result<(), String> {
         secret_key: variable("AWS_SECRET_ACCESS_KEY", None),
         random: RefCell::new(fastrand::Rng::with_seed(seed)),
         versions: RefCell::default(),
+        answers: RefCell::default(),
     };
     let workload = Workload::new(clients, &format!("{seed:016x}/"));
     let clients = workload.target();

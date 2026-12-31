@@ -146,6 +146,7 @@ async fn test_all_answers_can_be_true() {
         secret_key: SECRET_KEY.to_owned(),
         random: RefCell::new(fastrand::Rng::with_seed(seed)),
         versions: RefCell::default(),
+        answers: RefCell::default(),
     };
     let workload = Workload::new(clients, "");
     let clients = workload.target();
