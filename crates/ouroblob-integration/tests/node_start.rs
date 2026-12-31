@@ -42,9 +42,10 @@ const DISKS: [(&str, u128); 3] = [("/ouroblob/disk1", 11), ("/ouroblob/disk2", 7
 const SOON: Duration = Duration::from_secs(25);
 /// Enough for a node to do everything that it does from time to time.
 const ROUND: Duration = Duration::from_secs(39);
-/// What a node does in a round: it claims itself and three shelves, and lists its claims,
-/// three times. It reports all four, measures the shelves once, and reads their states.
-const META_OPS: u64 = 22;
+/// What a node does in a round: it reads the states of three shelves, claims itself and them, and
+/// lists its claims, three times. It reports all four, measures the shelves once, and reads their
+/// states.
+const META_OPS: u64 = 31;
 /// Those of [`lists`]: it looks for disks three times.
 const LISTS: u64 = 3;
 const EIO: i32 = 5;
