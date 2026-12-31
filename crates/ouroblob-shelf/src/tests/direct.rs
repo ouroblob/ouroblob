@@ -6,6 +6,7 @@ use std::task::Context;
 use std::task::Waker;
 use std::time::Duration;
 
+use ::bytes::Bytes;
 use ouroblob_types::Disk;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
@@ -237,6 +238,43 @@ async fn test_parity_without_its_footer_is_not_opened() {
     file[0] ^= 1;
     fs::write(&path, &file).expect("writes it");
     assert!(shelf.volume_open_raw(id).await.is_err());
+}
+
+#[compio::test]
+async fn test_chunks_are_checked_by_their_headers() {
+    let (dir, shelf) = shelf().await;
+    let volume = shelf.volume_create().await.expect("creates it");
+    let mut chunks = Vec::new();
+    for len in [0, 100, 70_000, 5] {
+        let data = Bytes::from(bytes(len));
+        let crc = crc32c::crc32c(&data);
+        chunks.push((volume.write("owner".into(), data, crc).await.expect("writes it").position, crc));
+    }
+    let id = volume.id();
+    volume.close().await.expect("closes it");
+    let path = dir.path().join(format!("volumes/{id}.vol"));
+    let mut file = fs::read(&path).expect("reads it");
+    // The data of one, and the header of another one
+    file[chunks[2].0 as usize + 1000] ^= 1;
+    file[chunks[3].0 as usize + 20] ^= 1;
+    fs::write(&path, &file).expect("writes it");
+
+    let raw = shelf.volume_open_raw(id).await.expect("opens it");
+    for (position, crc) in &chunks[..3] {
+        raw.check_header(*position, *crc).await.expect("it is as it was");
+    }
+    let error = raw.check_header(chunks[1].0, 7).await.expect_err("it is another one");
+    assert!(matches!(error, Error::OtherChunk { .. }), "{error}");
+    let error = raw.check_header(chunks[3].0, chunks[3].1).await.expect_err("it is damaged");
+    assert!(matches!(error, Error::Damaged { .. }), "{error}");
+    for position in [0, 1, chunks[1].0 + 8, file.len() as u64, u64::MAX] {
+        let error = raw.check_header(position, 7).await.expect_err("nothing starts there");
+        assert!(matches!(error, Error::NoChunk { .. }), "{position}: {error}");
+    }
+
+    let id = parity(&shelf, &bytes(100_000), 4096).await;
+    let error = shelf.volume_open_raw(id).await.expect("opens it").check_header(4096, 7).await;
+    assert!(matches!(error, Err(Error::Damaged { .. })), "{error:?}");
 }
 
 #[test]

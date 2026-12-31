@@ -2,6 +2,7 @@
 //! comes later.
 #![cfg(compio_sim)]
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -19,7 +20,10 @@ use ouroblob_catalog::MemoryCatalog;
 use ouroblob_catalog::Read;
 use ouroblob_compactor::Compactor;
 use ouroblob_compactor::CompactorOptions;
+use ouroblob_compactor::CopyState;
+use ouroblob_compactor::ExpectedCopy;
 use ouroblob_compactor::GrpcNodes;
+use ouroblob_compactor::Nodes;
 use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
@@ -271,4 +275,41 @@ async fn test_a_large_write_fails_soon_when_two_disks_hang() {
     let error = written.await.expect_err("one node is not enough");
     assert!(matches!(error, Error::NotStored { .. }), "{error}");
     assert!(start.elapsed() < Duration::from_secs(13), "it took {:?}", start.elapsed());
+}
+
+/// The others of a node need its disks more than the check.
+#[compio_sim::test]
+async fn test_a_check_leaves_most_of_the_disk_to_others() {
+    let scene = ObjectScene::start(3, 3).await;
+    for number in 0..300 {
+        write(&scene.client, &format!("a{number}"), 10).await;
+    }
+    scene.client.until_copied().await;
+    let meta = scene.store.connect();
+    let catalog = MemoryCatalog::new(meta.clone());
+    let mut copies: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for (_, chunks) in catalog.chunk_walk(None, 1000).await.expect("works").found {
+        for chunk in chunks {
+            for offset in chunk.offsets {
+                copies.entry(offset.shelf).or_default().push(ExpectedCopy { offset, crc32c: chunk.crc32c });
+            }
+        }
+    }
+    let (shelf, copies) = copies.into_iter().max_by_key(|(_, copies)| copies.len()).expect("there are some");
+    // Each read takes 20 ms, about
+    let slow = DiskFaults::new().slow(1.0, Duration::from_millis(40));
+    for node in &scene.nodes {
+        Disk::from_machine(node.machine()).set_faults(slow.clone());
+    }
+    let nodes = GrpcNodes::new(meta).with_trust(trust());
+    let start = Instant::now();
+    let states = nodes.chunk_check(shelf, &copies).await.expect("it works");
+    let (time, all) = (start.elapsed(), states.len() as u32);
+    let count = states.iter().filter(|state| **state == CopyState::Same).count() as u32;
+    // It stops, and says so
+    assert!(Duration::from_secs(5) < time && time < Duration::from_secs(8), "{time:?}");
+    assert!(states.iter().all(|state| [CopyState::Same, CopyState::NotChecked].contains(state)));
+    assert!(all > 100 && 0 < count, "{count} of {all}");
+    // Without a rest after each, it would be four times as many
+    assert!(count < 100, "{count} of {all} in {time:?}");
 }
