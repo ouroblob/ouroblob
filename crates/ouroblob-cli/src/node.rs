@@ -20,6 +20,7 @@ use crate::error::Error;
 use crate::follow::follow;
 use crate::logs;
 use crate::metrics::Shown;
+use crate::metrics::certificates;
 use crate::stop::Hangups;
 use crate::stop::stop_signal;
 use crate::wait::unless_stopped;
@@ -74,10 +75,11 @@ async fn run_node(path: &Path, config: Config, shown: &Shown) -> Result<(), Erro
             server = Some(Server::start(listener, options.id, trust.clone()).await?);
             tracing::info!(address = options.data_address, slots = listener.slots, "serves its users");
         }
-        let (of_page, of_ready) = (ctl.clone(), ctl.clone());
+        let (of_page, of_ready, of_trust) = (ctl.clone(), ctl.clone(), trust.clone());
         let write = move |page: &mut Page| {
             of_page.metrics(page);
             ouroblob_server::metrics(page);
+            certificates(page, &[("cluster", of_trust.validity())]);
         };
         shown.set(write, move || of_ready.ready());
         tracing::info!(node = %options.id, "the node runs");
@@ -102,6 +104,7 @@ async fn run_node(path: &Path, config: Config, shown: &Shown) -> Result<(), Erro
         trust_only,
         async || Config::read(path).await,
         |config| config.apply(&trust, &oxia),
+        || vec![("cluster", trust.validity())],
     );
     let run = async {
         match select(pin!(run), pin!(follow)).await {

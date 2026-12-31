@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::pin::pin;
+use std::rc::Rc;
 use std::time::Duration;
 
 use compio::runtime::Runtime;
@@ -12,12 +13,14 @@ use ouroblob_meta::OxiaOptions;
 use ouroblob_metrics::Page;
 use ouroblob_sdk::Client;
 use ouroblob_sdk::memory;
+use ouroblob_trust::Trust;
 
 use crate::error::Error;
 use crate::follow::follow;
 use crate::gateway_config::GatewayConfig;
 use crate::logs;
 use crate::metrics::Shown;
+use crate::metrics::certificates;
 use crate::stop::Hangups;
 use crate::stop::stop_signal;
 use crate::wait::unless_stopped;
@@ -62,9 +65,15 @@ async fn run_gateway(path: &Path, config: GatewayConfig, shown: &Shown) -> Resul
         Ok(Server::start(options, open).await?)
     };
     let Some(server) = unless_stopped(stop.as_mut(), start).await? else { return Ok(()) };
+    let server = Rc::new(server);
+    let own = |trust: &Trust, server: &Server| [("cluster", trust.validity()), ("s3", server.validity())];
+    let (of_trust, of_server) = (trust.clone(), Rc::downgrade(&server));
     let write = move |page: &mut Page| {
         ouroblob_gateway::metrics(page);
         shared.metrics(page);
+        if let Some(server) = of_server.upgrade() {
+            certificates(page, &own(&of_trust, &server));
+        }
     };
     shown.set(write, || Ok(()));
     tracing::info!(address = %server.address(), "the gateway runs");
@@ -76,10 +85,13 @@ async fn run_gateway(path: &Path, config: GatewayConfig, shown: &Shown) -> Resul
         |access| GatewayConfig::trust_only(access, &trust, &server),
         read,
         |config| config.apply(&trust, &server, &oxia, archive.as_ref()),
+        || own(&trust, &server).to_vec(),
     );
     let result = unless_stopped(stop, async { match follow.await {} }).await;
     shown.stop();
-    server.stop().await;
+    if let Some(server) = Rc::into_inner(server) {
+        server.stop().await;
+    }
     result.map(|_: Option<()>| ())
 }
 
