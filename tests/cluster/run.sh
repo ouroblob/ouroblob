@@ -7,6 +7,8 @@
 #   run.sh random [TEST...]   Random input for all parsers. SECONDS_EACH says for how long each
 #                             test runs (600).
 #   run.sh consistency        Clients of a cluster that runs: see skills/testing/SKILL.md.
+#   run.sh day                Clients that store objects for a day, and know what is in each.
+#   run.sh day-faults         What disturbs the cluster meanwhile. day.sh starts them all.
 #
 # The pods of an indexed job share the work: each takes the seeds after those of the one
 # before it. TESTS is the folder of the programs.
@@ -67,6 +69,46 @@ random)
 consistency)
     # It says the result itself
     exec "$tests/ouroblob-consistency"
+    ;;
+day)
+    exec "$tests/ouroblob-day"
+    ;;
+day-faults)
+    exec "$tests/day-faults.sh"
+    ;;
+day-disk)
+    # Makes the disk at /disk slow or full for so many seconds, and cleans up. With `clean`, it
+    # does only that
+    how=$1 seconds=$2 disk=${DISK:-/disk}
+    file=$disk/of-the-day-test
+    trap 'rm -f "$file"; exit 1' TERM INT
+    rm -f "$file"
+    end=$((start + seconds))
+    case $how in
+    full)
+        # All that is free, and again what is given back meanwhile
+        while [ "$(date +%s)" -lt "$end" ]; do
+            touch "$file"
+            free=$(df --output=avail -B1 "$disk" | tail -n 1)
+            [ "$free" -le 4096 ] || fallocate -o "$(stat -c %s "$file")" -l "$free" "$file" 2> /dev/null ||
+                dd if=/dev/zero of="$file" bs=1M count=64 oflag=append conv=notrunc 2> /dev/null
+            sleep 1
+        done
+        ;;
+    slow)
+        # As much as it can do, past the cache
+        while [ "$(date +%s)" -lt "$end" ]; do
+            for part in 0 1 2 3; do
+                dd if=/dev/zero of="$file" bs=4M count=64 seek=$((part * 64)) oflag=direct conv=notrunc 2> /dev/null &
+            done
+            wait
+        done
+        ;;
+    esac
+    df -h "$disk" | tail -n 1
+    rm -f "$file"
+    echo "result: ok. The disk was $how for $seconds s"
+    exit
     ;;
 *)
     echo "$0: unknown: $what" >&2
