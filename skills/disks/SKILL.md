@@ -106,6 +106,8 @@ Once too few nodes have room, a client gets the status 507 with the code `Insuff
 
 If all disks are full down to the last GiB, only volumes that nothing uses are freed. Add a disk then.
 
+**The disk of Oxia must never get full.** Its version 0.18.0 crashes then, and doesn't start again until the disk is larger: no object can be read, and no delete makes room, as Oxia has to write that down. Give each of its servers 1 GiB for each million objects, and room for all that it writes in an hour besides: at least 5 GiB. Objects with long names, much metadata or many MiB need more. Watch it: the Helm chart has an [alert](../metrics/SKILL.md#alerts) for its own Oxia.
+
 ## Move a disk
 
 A disk is known by the UUID of its file system, so it may be mounted in another folder. To move it to another node, stop the node that has it first. A running node keeps its disks busy, so `umount` works only once it has stopped.
@@ -127,6 +129,8 @@ A drained shelf gets nothing new after about half a minute. What is on it can st
 
 1. `ouroblob forget node.toml 5`: the shelf is gone for good, and no node uses its disk again until it has a new file system. Its node lets go of it after some seconds, also while it runs. If a whole node goes, stop it first, and then forget each of its shelves.
 2. `umount` the disk, remove its empty folder, which the node would report as a disk that is missing, and take the disk away. Then look at `ouroblob status`: if it says that no node has another shelf, it was the wrong disk. Put that one back.
+
+Tell the disks apart by the UUID of the file system, which `ouroblob shelves` and `lsblk -o NAME,SERIAL,UUID` show. A name such as `sdb` in that list is the one that the disk had when it was new here, and can be that of another disk after a restart.
 
 **A cluster with only six nodes can't lose one for good:** each group of old data has a volume on every one of them. So `drain` refuses to empty a node if fewer than six would be left and there are groups. Add a node first.
 

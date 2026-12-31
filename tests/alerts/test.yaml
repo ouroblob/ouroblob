@@ -70,6 +70,28 @@ tests:
       - {eval_time: 300m, alertname: OuroblobCompactorStuck, exp_alerts: []}
       - {eval_time: 1300m, alertname: OuroblobZoneNotSafe, exp_alerts: []}
 
+  - name: the volume of Oxia gets full
+    interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_available_bytes{namespace="cold",persistentvolumeclaim="data-ouroblob-oxia-0"}'
+        values: "40x60 20x60"
+      - series: 'kubelet_volume_stats_capacity_bytes{namespace="cold",persistentvolumeclaim="data-ouroblob-oxia-0"}'
+        values: "100x120"
+      # That of a node
+      - series: 'kubelet_volume_stats_available_bytes{namespace="cold",persistentvolumeclaim="disk1-ouroblob-node-0"}'
+        values: "1x120"
+      - series: 'kubelet_volume_stats_capacity_bytes{namespace="cold",persistentvolumeclaim="disk1-ouroblob-node-0"}'
+        values: "100x120"
+    alert_rule_test:
+      - {eval_time: 60m, alertname: OuroblobOxiaDiskNearlyFull, exp_alerts: []}
+      - eval_time: 80m
+        alertname: OuroblobOxiaDiskNearlyFull
+        exp_alerts:
+          - exp_labels: {severity: critical, persistentvolumeclaim: data-ouroblob-oxia-0}
+            exp_annotations:
+              summary: "Only 20% of the volume data-ouroblob-oxia-0 of Oxia is free: make it larger at once, as no object can be read or deleted once it is full."
+              runbook_url: https://github.com/ouroblob/ouroblob/blob/main/skills/metrics/SKILL.md#alerts
+
   - name: everything that can go wrong
     interval: 1m
     input_series:
