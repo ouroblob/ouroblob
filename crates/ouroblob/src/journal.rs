@@ -306,6 +306,23 @@ impl Journal {
         )
     }
 
+    /// Frees the records before this one. Some of them can stay: the last record is always kept, and
+    /// so are those of the ten minutes before the first one that is wanted, and those that were
+    /// stored together with others.
+    ///
+    /// # Errors
+    ///
+    /// When Oxia fails. Doing it again does no harm.
+    pub async fn trim(&self, before: Sequence) -> Result<()> {
+        self.check_name()?;
+        // Without the last one, the numbers would begin anew
+        let Some(last) = self.nearest(u64::MAX, Nearest::AtOrBefore).await? else { return Ok(()) };
+        let first = self.nearest(before.0, Nearest::AtOrAfter).await?.unwrap_or(last);
+        let end = self.key(self.ten_minutes_before(first).await?);
+        let trimmed = self.inner.keys.delete_range(&self.key(0), &end, Some(&self.name)).await;
+        trimmed.map_err(|error| Error::Unknown(error.to_string()))
+    }
+
     /// Whether a journal can have this name.
     fn check_name(&self) -> Result<()> {
         // Its entries would be among those of another one
