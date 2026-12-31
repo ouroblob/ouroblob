@@ -25,6 +25,8 @@ A snapshot is a day old at most then, so **you have a day to notice the loss and
 
 This takes space: what users write in two days stays three times on the disks after it was packed into groups, and what they delete stays as well.
 
+If old objects are in an [archive](../archive/SKILL.md), its `keep` must be longer than the age of the snapshot, too.
+
 These steps are for one Oxia server. Snapshots of several servers aren't from the same moment, and nobody has tried to go back to them.
 
 ## Go back
