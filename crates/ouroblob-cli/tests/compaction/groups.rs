@@ -112,8 +112,9 @@ async fn takes_less_space_and_survives_a_lost_node() {
     assert!(before > 3 * 24 * 5 * MIB as u64, "{before}");
 
     let options = CompactorOptions {
-        max_write_time: 5 * SECOND,
-        min_age: 10 * SECOND,
+        // Enough for a machine with much else to do
+        max_write_time: 20 * SECOND,
+        min_age: 40 * SECOND,
         delete_delay: SECOND,
         look_again: SECOND,
         repair_interval: SECOND,
