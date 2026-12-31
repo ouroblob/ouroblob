@@ -19,6 +19,7 @@ mod record;
 mod record_catalog;
 mod record_groups;
 mod upload;
+mod value;
 mod walk;
 
 pub use archive::ARCHIVE_FILESYSTEM;
@@ -61,6 +62,11 @@ pub use record::PartRef;
 pub use record::Upload;
 pub use record::UploadRecord;
 pub use record_catalog::RecordCatalog;
+pub use value::Extent;
+pub use value::Holder;
+pub use value::Piece;
+pub use value::PieceRecord;
+pub use value::ValueRecord;
 
 #[cfg(all(test, not(compio_sim)))]
 #[path = "tests/random.rs"]

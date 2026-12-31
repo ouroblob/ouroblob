@@ -87,7 +87,7 @@ struct StoredCorsRule {
 }
 
 #[derive(Clone, PartialEq, Message)]
-struct StoredChunk {
+pub(crate) struct StoredChunk {
     #[prost(uint64, tag = "1")]
     length: u64,
     #[prost(message, repeated, tag = "2")]
@@ -251,7 +251,7 @@ pub(crate) fn invalid(key: &str, reason: impl Into<String>) -> Error {
     ouroblob_meta::Error::Invalid { key: key.to_owned(), reason: reason.into() }.into()
 }
 
-fn id(key: &str, bytes: &[u8]) -> Result<Uuid, Error> {
+pub(crate) fn id(key: &str, bytes: &[u8]) -> Result<Uuid, Error> {
     Uuid::from_slice(bytes).map_err(|_| invalid(key, "it has an id without 16 bytes"))
 }
 
@@ -260,7 +260,7 @@ fn optional_id(key: &str, bytes: &[u8]) -> Result<Option<Uuid>, Error> {
     if bytes.is_empty() { Ok(None) } else { id(key, bytes).map(Some) }
 }
 
-fn from_chunks(chunks: &[Chunk]) -> Vec<StoredChunk> {
+pub(crate) fn from_chunks(chunks: &[Chunk]) -> Vec<StoredChunk> {
     let offset = |offset: &Offset| StoredOffset {
         shelf: offset.shelf.get(),
         volume: offset.volume.get(),
@@ -274,7 +274,7 @@ fn from_chunks(chunks: &[Chunk]) -> Vec<StoredChunk> {
     chunks.iter().map(chunk).collect()
 }
 
-fn to_chunks(chunks: Vec<StoredChunk>) -> Vec<Chunk> {
+pub(crate) fn to_chunks(chunks: Vec<StoredChunk>) -> Vec<Chunk> {
     let offset = |offset: StoredOffset| Offset {
         shelf: ShelfId::new(offset.shelf),
         volume: VolumeId::new(offset.volume),
