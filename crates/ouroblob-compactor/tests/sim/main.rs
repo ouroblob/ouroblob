@@ -8,6 +8,7 @@ mod bad_node;
 mod bad_store;
 mod check;
 mod client;
+mod clocks;
 mod compare;
 mod drain;
 mod free;
