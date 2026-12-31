@@ -1,12 +1,14 @@
 //! The data of values, which users keep under keys of their own. Only they change those, so all that
 //! the compactor does goes into the records of the pieces.
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::Duration;
 
+use compio::runtime::spawn;
 use compio::time::sleep;
 use compio_sim::rand::below;
 use futures_util::future::join;
@@ -39,6 +41,8 @@ use ouroblob_types::Stopwatch;
 use ouroblob_types::Uuid;
 
 use crate::group::rounds;
+use crate::nodes::Hook;
+use crate::nodes::RemoteNodes;
 use crate::scene::SECOND;
 use crate::scene::Scene;
 use crate::scene::SimCompactor;
@@ -531,6 +535,71 @@ async fn test_a_look_does_not_count_during_which_a_key_was_away() {
         join(back, async { compactor.round().await.expect("works") }).await;
         assert_eq!(node.state().await, ShelfState::Draining, "{round}");
         sleep(3 * SECOND).await;
+    }
+}
+
+/// The look that decides must notice a key that is away when it begins and comes back within it, also
+/// if all namespaces were asked a moment before. Nobody can notice what begins and ends within a look.
+#[compio_sim::test]
+async fn test_the_last_look_at_a_volume_notices_a_short_loss() {
+    let (users, _) = old_values(3, 4).await;
+    // It takes a while to look at these, which come after the other one
+    for index in 1..4 {
+        users.delete(&format!("key{index}")).await;
+    }
+    let partition = owner_of("key0", HOME).partition;
+    let value = users.get("key0").await.expect("it is there").value;
+    let (store, keys) = (users.scene.store.clone(), users.keys.clone());
+    let back = Rc::new(async move || {
+        let (key, value) = ("key0".to_owned(), value.clone());
+        let put = KeyPut { key, value, partition: partition.map(str::to_owned), ..KeyPut::default() };
+        store.set_namespace_whole(HOME, true);
+        keys.put(put).await.expect("the store works").expect("without a condition");
+    });
+    // The key goes once the round has asked all namespaces, and comes back in the first look
+    let next = Rc::new(Cell::new(""));
+    let after = {
+        let (next, back, store, keys) =
+            (next.clone(), back.clone(), users.scene.store.clone(), users.keys.clone());
+        Hook::new(move |call, _| {
+            if call == next.get() {
+                let is_first = call == "volume_list";
+                next.set(if is_first { "chunk_list" } else { "" });
+                let (back, store, keys) = (back.clone(), store.clone(), keys.clone());
+                let change = async move {
+                    if is_first {
+                        store.set_namespace_whole(HOME, false);
+                        let deleted = keys.delete("key0", Expected::Any, partition).await;
+                        deleted.expect("the store works");
+                    } else {
+                        // While it goes on to the chunks that come after those of the key
+                        sleep(Duration::from_micros(below(1000))).await;
+                        back().await;
+                    }
+                };
+                spawn(change).detach();
+            }
+            Duration::ZERO
+        })
+    };
+    let nodes = RemoteNodes { after, ..users.scene.client.nodes.clone() };
+    // Nothing moves, or the record of the piece could go in two losses that nobody notices
+    let options = CompactorOptions { max_used: 0.0, max_difference: 1.0, ..quick() };
+    let (_, compactor) = users.scene.compactor_with(options, nodes);
+    for _ in 0..40 {
+        // Nobody notices it in the first look
+        users.keys.delete("key0", Expected::Any, partition).await.expect("the store works");
+        compactor.round().await.expect("works");
+        back().await;
+        sleep(21 * SECOND).await;
+        next.set("volume_list");
+        compactor.round().await.expect("works");
+        assert_eq!(next.get(), "", "nothing was looked at");
+        back().await;
+        users.check(3).await;
+        assert_eq!(users.records().await, 0, "something has moved");
+        // Whatever it has found now is forgotten until it looks again
+        sleep(31 * SECOND).await;
     }
 }
 

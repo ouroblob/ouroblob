@@ -1,6 +1,7 @@
 //! What belongs to the values of users: their data is looked after like that of objects, but by the
 //! records of its pieces, as only users change those of their keys.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::time::Duration;
 use std::time::Instant;
@@ -29,11 +30,14 @@ const MAX_UNNEEDED: usize = if cfg!(compio_sim) { 20 } else { 1_000_000 };
 const CHECKS: usize = 8;
 /// For how many times as long as it took all of them aren't asked again. Each has thousands of marks.
 const REST: u32 = 10;
+/// But for no longer than this, as whoever goes over the keys meanwhile doesn't notice a short loss.
+const MAX_REST: Duration = Duration::from_secs(60);
 
 /// What was found when all namespaces were asked whether they have lost keys.
 #[derive(Clone, Debug)]
 pub(crate) struct KeysChecked {
     began: Instant,
+    /// How long it took those that have answered.
     took: Duration,
     /// Those that have, or that nobody could ask.
     failed: Vec<Uuid>,
@@ -47,7 +51,7 @@ impl<C: Catalog, M, N> Compactor<C, M, N> {
         let _slot = self.keys_slot.take().await;
         let last = self.keys_checked.borrow().clone();
         match last {
-            Some(last) if last.began.elapsed() < PAUSE_EVERY.max(last.took * REST) => {
+            Some(last) if last.began.elapsed() < (last.took * REST).clamp(PAUSE_EVERY, MAX_REST) => {
                 let now = Instant::now();
                 self.keys_failed.borrow_mut().extend(last.failed.into_iter().map(|failed| (failed, now)));
             }
@@ -65,10 +69,14 @@ impl<C: Catalog, M, N> Compactor<C, M, N> {
     ) -> Result<(), Error> {
         let (start, all) = (Instant::now(), self.namespaces.borrow().clone());
         let asked = namespaces.unwrap_or(&all);
+        let took = Cell::new(Duration::ZERO);
         let checks = asked.iter().map(async |namespace| {
             let one = BTreeSet::from([*namespace]);
             let ask = async || self.catalog.values_are_whole(&one).await;
             let is_whole = if namespaces.is_none() { ask().await } else { self.again.call(ask).await };
+            if is_whole.is_ok() {
+                took.set(start.elapsed());
+            }
             (!matches!(is_whole, Ok(true))).then(|| {
                 self.keys_failed.borrow_mut().insert(*namespace, Instant::now());
                 *namespace
@@ -77,7 +85,7 @@ impl<C: Catalog, M, N> Compactor<C, M, N> {
         let failed = stream::iter(checks).buffer_unordered(CHECKS).filter_map(async |failed| failed);
         let failed = failed.collect::<Vec<_>>().await;
         if namespaces.is_none() {
-            self.keys_checked.replace(Some(KeysChecked { began: start, took: start.elapsed(), failed }));
+            self.keys_checked.replace(Some(KeysChecked { began: start, took: took.get(), failed }));
         }
         let all_failed = self.keys_failed.borrow();
         let has_failed = |namespace| all_failed.get(namespace).is_some_and(|at| *at >= began);
