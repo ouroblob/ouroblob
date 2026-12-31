@@ -74,6 +74,7 @@
         "minAge": {},
         "deleteDelay": {},
         "maxUsed": {},
+        "zoneSafeGroups": {},
         "maxRate": {},
         "repairRate": {},
         "maxMemory": {},
