@@ -11,6 +11,7 @@ mod workload;
 
 pub use check::Wrong;
 pub use check::check;
+pub use check::check_but_repeats;
 pub use content::Content;
 pub use event::Answer;
 pub use event::Condition;

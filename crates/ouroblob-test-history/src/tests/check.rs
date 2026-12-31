@@ -33,6 +33,62 @@ fn assert_wrong(events: &[Event], reason: &str) {
 
 const NO_ORDER: &str = "no order";
 
+/// An object that comes back while it is still being written, as Oxia's client has sent the write
+/// again. In milliseconds.
+#[test]
+fn test_a_write_to_nothing_can_count_twice_before_its_answer() {
+    let event = |start, end, request, answer| {
+        let (start, end) = (Duration::from_millis(start), Duration::from_millis(end));
+        Event { start, end, ..event(0, 0, request, answer) }
+    };
+    let found = |start, version| event(start, start + 10, Request::List, Answer::Found(version));
+    let write =
+        |start, end, version| event(start, end, Request::Write(version, Condition::None), Answer::Done);
+    let delete = |start| event(start, start + 10, Request::Delete(Condition::None), Answer::Done);
+    let repeated = write(10, 1800, 1);
+    let others =
+        [found(600, Some(1)), write(900, 1000, 2), found(1010, Some(2)), delete(1100), found(1200, None)];
+    let with = |repeated: &Event, others: &[Event]| [std::slice::from_ref(repeated), others].concat();
+    let back = [&others[..], &[found(1900, Some(1))]].concat();
+    let check_all = |events: &[Event]| check_but_repeats(events, ZERO);
+    assert_wrong(&with(&repeated, &back), NO_ORDER);
+    assert_eq!(check_all(&with(&repeated, &back)), Ok(vec![repeated.clone()]));
+    // Nothing is said of what is right anyway
+    assert_eq!(check_all(&with(&repeated, &others)), Ok(vec![]));
+    // Also seen before its answer, and with the condition that there is nothing
+    let early = [&others[..], &[found(1500, Some(1))]].concat();
+    let absent = Event { request: Request::Write(1, Condition::Absent), ..repeated.clone() };
+    assert_eq!(check_all(&with(&absent, &early)), Ok(vec![absent]));
+
+    let is_wrong = |events: &[Event]| {
+        let wrong = check_all(events).expect_err("that isn't known");
+        assert!(wrong.reason.contains(NO_ORDER), "{wrong}");
+    };
+    // It comes back only after its answer, as somebody has seen that there was nothing since
+    is_wrong(&with(&repeated, &[&others[..], &[found(1850, None), found(1900, Some(1))]].concat()));
+    // It comes back over another version
+    let over = [found(600, Some(1)), write(900, 1000, 2), found(1010, Some(2)), found(1900, Some(1))];
+    is_wrong(&with(&repeated, &over));
+    // Something was there before it
+    is_wrong(&[&[write(1, 5, 3), found(6, Some(3))], &with(&repeated, &back)[..]].concat());
+    // It comes back twice
+    let again = [&back[..], &[delete(2000), found(2100, None), found(2200, Some(1))]].concat();
+    is_wrong(&with(&repeated, &again));
+    // Its answer came at once
+    let soon = [found(120, Some(1)), delete(130), found(150, None), found(160, Some(1))];
+    is_wrong(&with(&write(10, 110, 1), &soon));
+    let soon = [found(25, Some(1)), delete(40), found(60, None), found(200, Some(1))];
+    is_wrong(&with(&write(10, 110, 1), &soon));
+    assert_eq!(check_all(&with(&write(10, 111, 1), &soon)), Ok(vec![write(10, 111, 1)]));
+    // It needs another version, or was refused, or has no answer
+    let other = Event { request: Request::Write(1, Condition::Is(9)), ..repeated.clone() };
+    is_wrong(&with(&other, &back));
+    is_wrong(&with(&Event { answer: Answer::Refused, ..repeated.clone() }, &back));
+    is_wrong(&with(&Event { answer: Answer::Unknown, ..repeated.clone() }, &back));
+    // Another one that is lost is still an error
+    is_wrong(&[&with(&repeated, &back)[..], &[write(2000, 2010, 4), found(2100, None)]].concat());
+}
+
 #[test]
 fn test_requests_at_the_same_time_can_have_any_order() {
     let writes = [write(1, 10, 1, Answer::Done), write(2, 9, 2, Answer::Done)];

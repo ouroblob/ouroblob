@@ -10,6 +10,8 @@ use crate::Request;
 
 /// How many states of one object to look at before giving up.
 const MAX_STATES: usize = 300_000;
+/// The client of Oxia sends nothing again before that.
+const REPEATED_AFTER: Duration = Duration::from_millis(100);
 
 /// Why a history can't be true.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,11 +53,50 @@ pub fn check(events: &[Event], staleness: Duration) -> Result<(), Wrong> {
     }
     for (name, mut events) in objects {
         events.sort_by_key(|event| event.start);
-        if let Err(reason) = check_object(&events, staleness, |_, _| true) {
+        if let Err(reason) = check_object(&events, staleness, None, |_, _| true) {
             return Err(Wrong { name: name.clone(), reason, events });
         }
     }
     Ok(())
+}
+
+/// Like [`check`], but takes one thing that is known: the client of Oxia sends a write again if its
+/// answer is lost. If the object wasn't there, and others have replaced and deleted it since, the
+/// second one makes it again. Returns the writes that must have counted twice, at most one for each
+/// object.
+///
+/// Such a write has no condition, or needs that there is nothing, and it is confirmed after more than
+/// 100 ms. Both times, there was nothing before it, and both were before its answer.
+///
+/// # Errors
+///
+/// When that doesn't explain it either, with what [`check`] says.
+pub fn check_but_repeats(events: &[Event], staleness: Duration) -> Result<Vec<Event>, Wrong> {
+    let mut objects = BTreeMap::<_, Vec<_>>::new();
+    for event in events {
+        objects.entry(&event.name).or_default().push(event.clone());
+    }
+    let mut repeats = Vec::new();
+    for mut events in objects.into_values() {
+        let Err(wrong) = check(&events, staleness) else { continue };
+        events.retain(|event| (&event.request, &event.answer) != (&Request::Read, &Answer::Unknown));
+        events.sort_by_key(|event| event.start);
+        let is_explained = |index: &usize| {
+            let Event { start, end, request, answer, .. } = &events[*index];
+            let Request::Write(version, Condition::None | Condition::Absent) = *request else { return false };
+            if *answer != Answer::Done || *end - *start <= REPEATED_AFTER {
+                return false;
+            }
+            let mut events = events.clone();
+            events[*index].request = Request::Write(version, Condition::Absent);
+            // Nobody has to have seen this one
+            events.insert(index + 1, Event { answer: Answer::Unknown, ..events[*index].clone() });
+            check_object(&events, staleness, Some(version), |_, _| true).is_ok()
+        };
+        let index = (0..events.len()).find(is_explained).ok_or(wrong)?;
+        repeats.push(events[index].clone());
+    }
+    Ok(repeats)
 }
 
 /// Requests in some order, up to some point.
@@ -68,9 +109,12 @@ struct State {
 
 /// Looks for the order. It goes through all that are possible, but doesn't come to the
 /// same state twice. A write can only replace a version, or nothing, if `may_follow` says so of them.
+/// If a write of the `repeated` version has no answer, that is a second one, and can't count after its
+/// end.
 pub(crate) fn check_object(
     events: &[Event],
     staleness: Duration,
+    repeated: Option<u64>,
     may_follow: impl Fn(Option<u64>, u64) -> bool,
 ) -> Result<(), String> {
     let next = |event: &Event, version: Option<u64>| {
@@ -79,10 +123,15 @@ pub(crate) fn check_object(
             _ => true,
         })
     };
+    let is_second = |event: &Event| {
+        event.answer == Answer::Unknown
+            && matches!(event.request, Request::Write(version, _) if Some(version) == repeated)
+    };
     let mut written = HashSet::new();
     for event in events {
         if let Request::Write(version, _) = event.request
             && !written.insert(version)
+            && !is_second(event)
         {
             return Err(format!("the test has written version {version} twice"));
         }
@@ -119,7 +168,14 @@ pub(crate) fn check_object(
                 .take_while(|(_, event)| event.start <= first.saturating_add(staleness))
                 .filter(|(index, event)| {
                     let late = if may_be_late(event) { staleness } else { Duration::ZERO };
+                    // What was done after its end can only come after it
+                    let is_over = || {
+                        let done = events.iter().zip(&state.done).filter(|(_, is_done)| **is_done);
+                        let late = |event| if may_be_late(event) { staleness } else { Duration::ZERO };
+                        done.map(|(other, _)| other).any(|other| other.start > event.end + late(other))
+                    };
                     !state.done[*index]
+                        && !(is_second(event) && is_over())
                         && event.start <= first.saturating_add(late)
                         && event.start <= ends[event.gateway]
                 })
