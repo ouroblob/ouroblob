@@ -42,6 +42,8 @@ const SIGNED: Duration = Duration::from_secs(4);
 /// How long after a majority the other nodes count as late, if the majority was faster than
 /// that. Otherwise they have as long as it took.
 const LATE: Duration = Duration::from_secs(1);
+/// How long to ask a node with too much to do again whether it has room for a last copy.
+const PATIENCE: Duration = Duration::from_secs(10 * 60);
 /// With so many chunks to do, a node is too far behind the others.
 const MAX_BEHIND: usize = 16;
 
@@ -97,6 +99,8 @@ impl<K: Cluster> Copies<K> {
                 streams.retain(|(_, stream)| {
                     let health = match &*stream.state.failure.borrow() {
                         Some(failure) if failure.code() == Code::DeadlineExceeded => Health::Silent,
+                        // It has much to do, and nothing is wrong with it
+                        Some(failure) if failure.code() == Code::Aborted => return false,
                         Some(_) => Health::Failed,
                         None if stream.state.waiting.borrow().len() >= MAX_BEHIND => Health::Silent,
                         None => return true,
@@ -122,7 +126,7 @@ impl<K: Cluster> Copies<K> {
                 let (number, stream) = &streams[index];
                 used.push(stream.node);
                 waiting.push(*number);
-                let (number, state) = (*number, stream.state.clone());
+                let (number, node, state) = (*number, stream.node, stream.state.clone());
                 let (confirmed, receiver) = oneshot::channel();
                 let turn_end = state.turns.take();
                 state.waiting.borrow_mut().push_back(Waiting {
@@ -136,7 +140,7 @@ impl<K: Cluster> Copies<K> {
                 writes.push(async move {
                     let failure = || state.failure.borrow().clone();
                     let dropped = || Status::cancelled("it was dropped");
-                    (number, receiver.await.map_err(|_| failure().unwrap_or_else(dropped)))
+                    (number, node, receiver.await.map_err(|_| failure().unwrap_or_else(dropped)))
                 });
             }
             let next = if stored.is_some() || !has_spare {
@@ -170,11 +174,18 @@ impl<K: Cluster> Copies<K> {
                     }
                 }
             };
-            let Some((number, result)) = next else { break };
+            let Some((number, node, result)) = next else { break };
             waiting.retain(|other| *other != number);
             match result {
                 Ok(offset) => offsets.borrow_mut().push(offset),
-                Err(status) => reason = Some(status),
+                Err(status) => {
+                    // The last copies have time, and are more work later. Others hear of it
+                    if stored.is_none() && status.code() == Code::Aborted && started.elapsed() < PATIENCE {
+                        used.retain(|other| *other != node);
+                        has_spare = true;
+                    }
+                    reason = Some(status);
+                }
             }
             if confirmed() >= needed
                 && let Some(stored) = stored.take()
@@ -185,7 +196,9 @@ impl<K: Cluster> Copies<K> {
             }
         }
         if let Some(stored) = stored {
-            _ = stored.send(Err(Error::NotStored { confirmed: confirmed(), needed, reason }));
+            let is_busy = reason.as_ref().is_some_and(|reason: &Status| reason.code() == Code::Aborted);
+            let error = Error::NotStored { confirmed: confirmed(), needed, reason };
+            _ = stored.send(Err(if is_busy { Error::Busy } else { error }));
         }
     }
 }
