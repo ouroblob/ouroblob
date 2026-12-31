@@ -141,7 +141,10 @@ async fn test_the_compactor_makes_the_copies_that_never_come() {
 async fn test_all_wait_for_their_turn_when_the_disks_are_slow() {
     const SIZE: u64 = 8 * MIB;
     let scene = ObjectScene::start(4, 3).await;
-    write(&scene.client, "first", 1000).await;
+    // So that all have a volume already: a new one takes many steps
+    for number in 0..10 {
+        write(&scene.client, &format!("first{number}"), 1000).await;
+    }
     for node in &scene.nodes {
         // Two of these objects take 6 seconds, as they are written and then synced
         Disk::from_machine(node.machine()).set_faults(DiskFaults::new().slow(1.0, Duration::from_secs(3)));
@@ -178,4 +181,94 @@ async fn test_a_write_fails_soon_when_two_nodes_hang() {
     let error = writer.close("etag", None).await.expect_err("one node is not enough");
     assert!(matches!(error, Error::NotStored { .. }), "{error}");
     assert!(start.elapsed() < Duration::from_secs(12), "it took {:?}", start.elapsed());
+}
+
+#[compio_sim::test]
+async fn test_a_node_with_too_much_to_do_says_so_and_is_not_broken() {
+    let scene = ObjectScene::start(3, 3).await;
+    write(&scene.client, "first", 1000).await;
+    let slow = |delay| {
+        for node in &scene.nodes {
+            let faults =
+                DiskFaults::new().slow(if delay > 0 { 1.0 } else { 0.0 }, Duration::from_secs(delay));
+            Disk::from_machine(node.machine()).set_faults(faults);
+        }
+    };
+    // Each sync puts up to 16 MiB on disk, and a slot has room for 32
+    slow(2);
+    let data = Bytes::from(vec![7; 8 << 20]);
+    // The last ones would have to wait for longer than 30 seconds
+    let writes = (0..26).map(async |number| {
+        let name = format!("a{number}");
+        let writer = scene.client.object_writer(BUCKET, &name, WriterOptions::default()).await;
+        let mut writer = writer.expect("the store works");
+        writer.write(data.clone()).await.expect("it is not stored yet");
+        writer.close("etag", None).await.map(drop)
+    });
+    let results = join_all(writes).await;
+    let refused = results.iter().filter(|result| matches!(result, Err(Error::Busy))).count();
+    assert!(refused > 0, "{results:?}");
+    assert!(results.iter().all(|result| matches!(result, Ok(()) | Err(Error::Busy))), "{results:?}");
+    // At once, as no node counts as broken
+    slow(0);
+    compio::time::sleep(Duration::from_secs(30)).await;
+    write(&scene.client, "last", 1000).await;
+    scene.client.until_copied().await;
+    assert_eq!(copies(&scene, "last").await, [3]);
+}
+
+#[compio_sim::test]
+async fn test_many_writers_never_wait_for_each_other() {
+    let scene = ObjectScene::start(3, 3).await;
+    // As many gateways, each with connections of its own
+    let clients: Vec<_> = (0..6)
+        .map(|_| {
+            let meta = scene.store.connect();
+            Client::new(MemoryCatalog::new(meta.clone()), meta, "a")
+        })
+        .collect();
+    for client in &clients {
+        write(client, "first", 1000).await;
+    }
+    for node in &scene.nodes {
+        Disk::from_machine(node.machine())
+            .set_faults(DiskFaults::new().slow(1.0, Duration::from_millis(100)));
+    }
+    let data = Bytes::from(vec![7; 8 << 20]);
+    let start = Instant::now();
+    // Each node has room for a quarter of them
+    join_all((0..30).map(async |number| {
+        let client = &clients[number % clients.len()];
+        let writer = client.object_writer(BUCKET, &format!("a{number}"), WriterOptions::default()).await;
+        let mut writer = writer.expect("the store works");
+        writer.write(data.clone()).await.expect("it is not stored yet");
+        writer.close("etag", None).await.expect("there is room in time");
+    }))
+    .await;
+    // 30 batches of a write and a sync in the worst case
+    assert!(start.elapsed() < Duration::from_secs(8), "it took {:?}", start.elapsed());
+}
+
+#[compio_sim::test]
+async fn test_a_large_write_fails_soon_when_two_disks_hang() {
+    let scene = ObjectScene::start(3, 3).await;
+    for number in 0..5 {
+        write(&scene.client, &format!("first{number}"), 1000).await;
+    }
+    for node in &scene.nodes[..2] {
+        let hour = Duration::from_secs(60 * 60);
+        Disk::from_machine(node.machine()).set_faults(DiskFaults::new().slow(1.0, hour));
+    }
+    let start = Instant::now();
+    // Several chunks, for which some have room and the others only are announced
+    let data = Bytes::from(vec![7; 80 << 20]);
+    let writer = scene.client.object_writer(BUCKET, "a", WriterOptions::default()).await;
+    let mut writer = writer.expect("the store works");
+    let written = async {
+        writer.write(data).await?;
+        writer.close("etag", None).await
+    };
+    let error = written.await.expect_err("one node is not enough");
+    assert!(matches!(error, Error::NotStored { .. }), "{error}");
+    assert!(start.elapsed() < Duration::from_secs(13), "it took {:?}", start.elapsed());
 }

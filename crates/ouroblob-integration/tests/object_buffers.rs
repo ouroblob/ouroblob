@@ -94,10 +94,11 @@ async fn peak(budget: &BufferBudget) -> u64 {
 
 #[compio_sim::test]
 async fn test_a_budget_that_is_used_up_makes_nobody_fail() {
-    // 4 readers and 3 writers always have a little, and the budget holds for the rest
+    // 4 readers and 3 writers always have a little, a writer also while the last copy of the
+    // chunk before is on its way. The budget holds for the rest
     let limit = 4 * MIB;
     let used = peak(&BufferBudget::new(limit)).await;
-    assert!(used <= limit + 7 * MIB, "{used} of {limit}");
+    assert!(used <= limit + 10 * MIB, "{used} of {limit}");
     let used = peak(&BufferBudget::new(1 << 40)).await;
     assert!(used > 16 * MIB, "only {used}");
 }
