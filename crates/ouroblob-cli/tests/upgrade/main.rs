@@ -1,7 +1,7 @@
 //! A cluster that goes from an older version to this one while clients use it: real processes,
 //! and a real Oxia. All that the clients were told must be true, and nothing may be lost.
 //!
-//! `just upgrade-test` runs each test by itself: they raise the format of their Oxia, and nothing
+//! `just upgrade-test` runs each test with an older version by itself: they raise the format of their Oxia, and nothing
 //! old can start with it after that.
 #![allow(clippy::disallowed_methods, reason = "a test may block its thread")]
 
@@ -15,9 +15,13 @@ mod process;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::fs;
+use std::io::Read;
+use std::io::Write;
 use std::net::TcpListener;
+use std::net::TcpStream;
 use std::path::Path;
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -38,6 +42,11 @@ use ouroblob_test_history::check;
 use ouroblob_test_s3::ACCESS_KEY;
 use ouroblob_test_s3::S3Clients;
 use ouroblob_test_s3::SECRET_KEY;
+use rcgen::BasicConstraints;
+use rcgen::CertificateParams;
+use rcgen::CertifiedIssuer;
+use rcgen::IsCa;
+use rcgen::KeyPair;
 use rustix::process::Signal;
 use tempfile::TempDir;
 
@@ -66,6 +75,12 @@ enum Stage {
     Mixed,
     /// It trusts only those with the secret.
     New,
+    /// Like that, on its way to TLS: it lets in those with it, too.
+    AcceptBoth,
+    /// It also uses TLS to connect.
+    Use,
+    /// Nobody gets in without TLS.
+    Only,
 }
 
 /// A process of the cluster.
@@ -80,9 +95,9 @@ struct Part {
 }
 
 impl Part {
-    fn new(what: &'static str, address: String, config: String) -> Self {
-        let process = RefCell::new(Self::start(what, &config, Stage::Old));
-        Self { what, address, config, stage: Cell::new(Stage::Old), process }
+    fn new(what: &'static str, address: String, config: String, stage: Stage) -> Self {
+        let process = RefCell::new(Self::start(what, &config, stage));
+        Self { what, address, config, stage: Cell::new(stage), process }
     }
 
     fn start(what: &str, config: &str, stage: Stage) -> Process {
@@ -97,6 +112,14 @@ impl Part {
                 format!("{config}[cluster]\nsecret = \"{SECRET}\"\ninsecure_internal = true\n")
             }
             Stage::New => format!("{config}[cluster]\nsecret = \"{SECRET}\"\n"),
+            _ => {
+                let step = match stage {
+                    Stage::AcceptBoth => "step = \"accept-both\"\n",
+                    Stage::Use => "step = \"use\"\n",
+                    _ => "",
+                };
+                format!("{}{}{step}", Self::config(config, Stage::New), certificates())
+            }
         }
     }
 
@@ -112,6 +135,24 @@ impl Part {
         self.stage.set(stage);
         *self.process.borrow_mut() = Self::start(self.what, &self.config, stage);
     }
+}
+
+/// Returns a `[cluster.tls]` with a certificate for all parts.
+fn certificates() -> &'static str {
+    static SECTION: OnceLock<String> = OnceLock::new();
+    SECTION.get_or_init(|| {
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let key = || KeyPair::generate().expect("a key");
+        let ca = CertifiedIssuer::self_signed(params, key()).expect("signs it");
+        let (key, params) = (key(), CertificateParams::new(["127.0.0.2".to_owned()]).expect("an address"));
+        let certificate = params.signed_by(&key, &ca).expect("signs it").pem();
+        format!(
+            "[cluster.tls]\nca = '''{}'''\ncertificate = '''{certificate}'''\nkey = '''{}'''\n",
+            ca.pem(),
+            key.serialize_pem()
+        )
+    })
 }
 
 fn old_program() -> Command {
@@ -140,9 +181,9 @@ struct Cluster {
 }
 
 impl Cluster {
-    /// Starts one of the old version, with some objects in it. Nothing if the file system can't
+    /// Starts one whose parts all are at that stage, with some objects in it. Nothing if the file system can't
     /// stand for disks, as in some containers.
-    async fn start() -> Option<Self> {
+    async fn start(stage: Stage) -> Option<Self> {
         let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temporary directory");
         if let Err(error) = FileSystem::disk(&Directory::open(dir.path()).await.expect("opens it")).await {
             eprintln!("skipped: {error}");
@@ -161,7 +202,7 @@ impl Cluster {
                  internal_listen = \"{internal}\"\nslots = 2\n",
                 oxia_section()
             );
-            Part::new("node", address, config)
+            Part::new("node", address, config, stage)
         };
         let gateway = |_| {
             let address = free_address();
@@ -170,11 +211,11 @@ impl Cluster {
                  [[gateway.keys]]\naccess_key = \"{ACCESS_KEY}\"\nsecret_key = \"{SECRET_KEY}\"\n",
                 oxia_section()
             );
-            Part::new("gateway", address, config)
+            Part::new("gateway", address, config, stage)
         };
         let nodes: Vec<_> = (1..=NODES).map(node).collect();
         let compactor = format!("interval = \"2s\"\n{}", oxia_section());
-        let compactor = Part::new("compactor", "without an address".to_owned(), compactor);
+        let compactor = Part::new("compactor", "without an address".to_owned(), compactor, stage);
         let gateways: Vec<_> = (0..GATEWAYS).map(gateway).collect();
 
         let seed = std::env::var("OUROBLOB_UPGRADE_SEED")
@@ -439,7 +480,7 @@ async fn test_an_upgrade_without_a_stop() {
     if !has_old_program() {
         return;
     }
-    let Some(cluster) = Cluster::start().await else { return };
+    let Some(cluster) = Cluster::start(Stage::Old).await else { return };
     cluster.check_kept().await;
     cluster.write_old("ancient-by-old", &[]).await;
     cluster
@@ -507,7 +548,7 @@ async fn test_an_upgrade_that_stops_halfway() {
     if !has_old_program() {
         return;
     }
-    let Some(cluster) = Cluster::start().await else { return };
+    let Some(cluster) = Cluster::start(Stage::Old).await else { return };
     let half = || cluster.nodes[..2].iter().chain(&cluster.gateways[..1]);
     cluster
         .under_load(async {
@@ -537,4 +578,31 @@ async fn test_an_upgrade_that_stops_halfway() {
         .await;
     cluster.check_kept().await;
     cluster.finish_upgrade().await;
+}
+
+/// Whether a node talks to those without TLS.
+fn is_open(node: &Part) -> bool {
+    let mut stream = TcpStream::connect(&node.address).expect("connects");
+    stream.set_read_timeout(Some(PATIENCE)).expect("sets it");
+    // How each client of HTTP/2 begins, with empty settings
+    stream.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0").expect("sends it");
+    let mut answer = [0; 4];
+    // The settings of the node, and not an alert of TLS
+    stream.read_exact(&mut answer).is_ok() && answer[3] == 4
+}
+
+/// All parts have this version. Clients never notice that it happens.
+#[compio::test]
+async fn test_a_cluster_gets_tls_without_a_stop() {
+    let Some(cluster) = Cluster::start(Stage::New).await else { return };
+    cluster
+        .under_load(async {
+            for stage in [Stage::AcceptBoth, Stage::Use, Stage::Only] {
+                cluster.replace(cluster.all(), stage).await;
+                let is_open = cluster.nodes.iter().all(is_open);
+                assert_eq!(is_open, stage != Stage::Only, "{stage:?}");
+            }
+        })
+        .await;
+    cluster.check_kept().await;
 }
