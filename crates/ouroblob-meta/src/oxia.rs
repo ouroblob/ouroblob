@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::rc::Rc;
@@ -49,6 +50,9 @@ use crate::config;
 use crate::encoding;
 use crate::format::FORMAT;
 use crate::key;
+use crate::keys::Keys;
+use crate::marks::marks_lost;
+use crate::marks::namespaces;
 use crate::meta_cache::MetaCache;
 use crate::meta_cache::Outcome;
 
@@ -161,7 +165,9 @@ pub struct OxiaMeta {
     /// Oxia keeps it with every record that goes away with a session. It is
     /// new for each connection, so it tells our own claims from others.
     identity: String,
-    session_timeout: Duration,
+    options: OxiaOptions,
+    /// The namespaces of users that it has connected to.
+    users: Rc<RefCell<BTreeMap<Uuid, OxiaKeys>>>,
     /// The keys that this process may have claimed. Some can be lost since.
     claims: Rc<RefCell<BTreeSet<String>>>,
     cache: MetaCache,
@@ -190,8 +196,8 @@ impl OxiaMeta {
     /// When Oxia can't be reached or doesn't have the namespace, or the cluster needs a newer
     /// version.
     pub async fn connect_with(options: OxiaOptions, cache: MetaCache) -> Result<Self, Error> {
-        let (identity, session_timeout) = (Uuid::new_v4().to_string(), options.session_timeout);
-        let client = connect(options, identity.clone()).await?;
+        let identity = Uuid::new_v4().to_string();
+        let client = connect(options.clone(), identity.clone()).await?;
         for (key, value) in config::defaults() {
             match client.put(key, value).expected_record_not_exists().await {
                 // Somebody has set it already
@@ -210,7 +216,8 @@ impl OxiaMeta {
         Ok(Self {
             client,
             identity,
-            session_timeout,
+            options,
+            users: Rc::default(),
             claims: Rc::default(),
             cache,
             listener: Rc::new(RefCell::new(Some(listener))),
@@ -325,8 +332,8 @@ impl OxiaMeta {
                 Err(OxiaError::UnexpectedVersionId) => {}
                 // The client starts a new session once its next heartbeat has
                 // found out as well.
-                Err(OxiaError::SessionExpired) if started.elapsed() < self.session_timeout => {
-                    compio::time::sleep(self.session_timeout / 20).await;
+                Err(OxiaError::SessionExpired) if started.elapsed() < self.options.session_timeout => {
+                    compio::time::sleep(self.options.session_timeout / 20).await;
                 }
                 Err(error) => return Err(store(error)),
             }
@@ -552,7 +559,8 @@ impl Meta for OxiaMeta {
         let released = self.release_all().await;
         // Even then, since it would keep them alive
         let closed = self.client.close().await.map_err(store);
-        released.and(closed)
+        let users: Vec<_> = self.users.take().into_values().collect();
+        join_all(users.iter().map(Keys::close)).await.into_iter().fold(released.and(closed), Result::and)
     }
 }
 
@@ -597,20 +605,36 @@ impl Cluster for OxiaMeta {
     }
 }
 
-/// It doesn't know any namespace of users yet. So nothing that has data for them is ever freed.
 impl Namespaces for OxiaMeta {
     type Keys = OxiaKeys;
 
     async fn namespace_list(&self) -> Result<Vec<Uuid>, Error> {
-        Ok(Vec::new())
+        Ok(namespaces(self).await?.into_iter().map(|namespace| namespace.id).collect())
     }
 
-    async fn namespace_keys(&self, _: Uuid) -> Result<Option<OxiaKeys>, Error> {
-        Ok(None)
+    async fn namespace_keys(&self, namespace: Uuid) -> Result<Option<OxiaKeys>, Error> {
+        // Their names stay the same for good
+        if let Some(keys) = self.users.borrow().get(&namespace) {
+            return Ok(Some(keys.clone()));
+        }
+        let mut all = namespaces(self).await?.into_iter();
+        let Some(found) = all.find(|found| found.id == namespace) else { return Ok(None) };
+        let options = OxiaOptions { namespace: found.name, ..self.options.clone() };
+        let keys = OxiaKeys::connect(options, Some(self.identity.clone())).await?;
+        // Somebody else may have connected meanwhile
+        let mut users = self.users.borrow_mut();
+        Ok(Some(users.entry(namespace).or_insert(keys).clone()))
     }
 
-    async fn namespaces_are_whole(&self, _: &BTreeSet<Uuid>) -> Result<bool, Error> {
-        Ok(false)
+    async fn namespaces_are_whole(&self, namespaces: &BTreeSet<Uuid>) -> Result<bool, Error> {
+        for namespace in namespaces {
+            let Some(keys) = self.namespace_keys(*namespace).await? else { return Ok(false) };
+            if marks_lost(&keys, *namespace).await? > 0 {
+                return Ok(false);
+            }
+        }
+        let guards = self.scan(key::GUARDS, key::GUARDS_END, usize::MAX).await?;
+        Ok(guards.iter().filter(|guard| !value(guard).is_empty()).count() >= key::GUARD_COUNT)
     }
 }
 

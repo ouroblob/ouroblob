@@ -64,6 +64,35 @@ pub enum Error {
         /// The highest one that this version knows.
         known: u32,
     },
+    /// Older versions of the program may still run, which don't know this.
+    #[error(
+        "the cluster has format {found}, and this needs {needed}. Once nothing older runs any more, run \
+         `ouroblob finish-upgrade`"
+    )]
+    NotUpgraded {
+        /// The format of the cluster.
+        found: u32,
+        /// The one that it takes.
+        needed: u32,
+    },
+    /// The namespace can't be used for keys of users.
+    #[error("the namespace {name} of Oxia can't be used: {reason}")]
+    NamespaceTaken {
+        /// The name of the namespace.
+        name: String,
+        /// Why that is so.
+        reason: &'static str,
+    },
+    /// The store has lost some keys of a namespace, or somebody has made it anew.
+    #[error("Oxia has lost keys of the namespace {name} ({lost} of {of} marks are gone): see skills/backup")]
+    NamespaceLost {
+        /// The name of the namespace.
+        name: String,
+        /// How many marks are gone.
+        lost: usize,
+        /// How many there should be.
+        of: usize,
+    },
     /// The store has lost the last number that a shelf got. Another disk may have the next one.
     #[error("Oxia has lost records, so no new disk can get a number: see skills/backup")]
     SequenceLost,

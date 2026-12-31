@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use futures_util::future::join_all;
+use ouroblob_meta::GUARD_COUNT as COUNT;
 use ouroblob_meta::GUARDS;
 use ouroblob_meta::Meta;
 use ouroblob_meta::RecordVersion;
@@ -17,9 +18,6 @@ use crate::Error;
 use crate::RecordCatalog;
 use crate::key;
 
-/// How many there are. With 64 shards of the same size, the chance that one has none is less than
-/// 1 in 100,000.
-const COUNT: usize = 1024;
 /// How often to list them until all are there and confirmed. Three times is enough, unless somebody
 /// else writes them as well.
 const LISTS: usize = 5;
