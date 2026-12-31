@@ -2534,6 +2534,7 @@ dependencies = [
  "ouroblob-sdk",
  "ouroblob-signature",
  "ouroblob-test-random",
+ "ouroblob-trust",
  "quick-xml",
  "rcgen",
  "rustix",
@@ -2614,6 +2615,7 @@ name = "ouroblob-metrics"
 version = "0.1.0"
 dependencies = [
  "compio",
+ "futures-channel",
  "futures-util",
  "tracing",
 ]
@@ -2793,7 +2795,9 @@ dependencies = [
  "rcgen",
  "sha2",
  "tokio-rustls",
+ "tracing",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]
