@@ -160,7 +160,7 @@ async fn folder(ouroblob: &Ouroblob) -> Result<()> {
 
 - **`partition(p)`** keeps keys together on one shard of Oxia. Every later call for the key has to name the partition, or it finds nothing. For `list`, `scan` and `delete_range` it only chooses the shard: they also take in other keys there.
 - **`index(name, key)`** lets a value be found by a second key: `get(key).by_index(name)`, `list(start, end).by_index(name)`.
-- **`ephemeral()`** lets the key go away when the client is closed, or isn't heard of for 15 seconds (`session_timeout`).
+- **`ephemeral()`** lets the key go away when the client is closed, or isn't heard of for 15 seconds (`session_timeout`). Whoever updates such a key gets it: it goes away with that client then.
 - **`sequence(partition, steps)`** adds numbers to the key. No other key may start with this key, `-` and a digit, or the numbers are wrong and values can be replaced: `log-1` next to `log` is such a one. If a connection breaks, a value can be there under two numbers. For a log, take a journal, which has neither problem.
 
 ## Watch
