@@ -47,7 +47,7 @@ helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob -f my-values.yaml \
   --set oxia.usersNamespace=true --set oxia.openPort=true --set node.openDataPort=true
 ```
 
-- **There is no way back from `oxia.usersNamespace`.** The state of the cluster stays as it is, but Oxia can't open it any more without this value, nor with an older chart. So on a release that is there already, set it only after [`ouroblob finish-upgrade`](../upgrading/SKILL.md), and take a [snapshot](../backup/SKILL.md) first. S3 stands still for some seconds.
+- **There is no way back from `oxia.usersNamespace`.** The state of the cluster stays as it is, but Oxia can't open it any more without this value, nor with an older chart. **For a new installation, set it at once** if you may want such programs. On a release that is there already, set it only after [`ouroblob finish-upgrade`](../upgrading/SKILL.md), and take a [snapshot](../backup/SKILL.md) first. S3 stands still for some seconds.
 - **`openPort` and `openDataPort`** let everybody in who reaches the network of the cluster. This Oxia has no login: whoever connects can also delete the state of the whole cluster. Leave them out if the pods of your programs have the labels of the release.
 
 The state of the cluster is in `default` there, and the keys are in `users`:
