@@ -1,8 +1,6 @@
 use std::time::Duration;
 
 use ouroblob_catalog::OxiaCatalog;
-use ouroblob_meta::Keys;
-use ouroblob_meta::Meta;
 use ouroblob_meta::MetaCache;
 use ouroblob_meta::OxiaKeys;
 use ouroblob_meta::OxiaMeta;
@@ -118,17 +116,5 @@ impl Ouroblob {
             keys_cache: MetaCache::new(CACHE_LIMIT),
             buffers: BufferBudget::default(),
         }
-    }
-
-    /// Ends the session of this client, and with it all ephemeral keys that it has written. After
-    /// that, neither this nor a clone of it can do anything. Oxia also ends the session some seconds
-    /// after a client was dropped without this.
-    ///
-    /// # Errors
-    ///
-    /// When Oxia can't be reached.
-    pub async fn close(&self) -> Result<()> {
-        let keys = self.0.keys.close().await;
-        Ok(self.0.meta.close().await.and(keys)?)
     }
 }

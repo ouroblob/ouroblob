@@ -12,6 +12,8 @@ use ouroblob::Ouroblob;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
 use ouroblob_meta::KeyOrder;
+use ouroblob_meta::KeyPut;
+use ouroblob_meta::Keys;
 use ouroblob_meta::MemoryNamespace;
 use ouroblob_types::Uuid;
 
@@ -154,4 +156,43 @@ async fn test_a_list_jumps_over_groups() {
     assert_eq!(list("b/", "b0", 9).await, ["b/1", "<b/2/>", "b/3", "<b/4/>"]);
     assert_eq!(list("b/", "b0", 2).await, ["b/1", "<b/2/>"]);
     assert_eq!(list("b/20", "b0", 9).await, ["b/3", "<b/4/>"]);
+}
+
+#[compio_sim::test]
+async fn test_a_watcher_ends_once_its_client_is_closed() {
+    let scene = ObjectScene::start(3, 3).await;
+    let namespace = MemoryNamespace::new(KeyOrder::Natural);
+    let open = |name| {
+        let keys = namespace.connect(name);
+        Ouroblob::new(scene.client.clone(), scene.store.connect(), keys, Uuid::from_u128(1))
+    };
+    let (one, other) = (open("one"), open("other"));
+    let mut events = one.watch("").prefix().await.expect("works");
+    let mut current = one.watch("").prefix().with_current().await.expect("works");
+    one.close().await.expect("works");
+    other.put("a", "1").await.expect("works");
+    assert_eq!(events.next().await, None, "nobody can look it up any more");
+    assert_eq!(current.next().await, None);
+    assert!(matches!(one.put("b", "").await, Err(Error::Unavailable(_))));
+    assert!(matches!(one.get("a").await, Err(Error::Unavailable(_))));
+}
+
+#[compio_sim::test]
+async fn test_a_scan_can_go_on_behind_what_it_cannot_read() {
+    let scene = ObjectScene::start(3, 3).await;
+    let keys = MemoryNamespace::new(KeyOrder::Natural).connect("client");
+    let ouroblob =
+        Ouroblob::new(scene.client.clone(), scene.store.connect(), keys.clone(), Uuid::from_u128(1));
+    for key in ["a", "c"] {
+        ouroblob.put(key, "").await.expect("works");
+    }
+    let foreign = KeyPut { key: "b".to_owned(), value: "not ours".into(), ..KeyPut::default() };
+    keys.put(foreign).await.expect("works");
+    let mut scan = ouroblob.scan("", "");
+    assert_eq!(scan.try_next().await.expect("works").expect("it is there").record.key, "a");
+    let Err(Error::Unreadable { key: Some(key), .. }) = scan.try_next().await else {
+        panic!("it is foreign")
+    };
+    let mut rest = ouroblob.scan(format!("{key}\0"), "");
+    assert_eq!(rest.try_next().await.expect("works").expect("it is there").record.key, "c");
 }

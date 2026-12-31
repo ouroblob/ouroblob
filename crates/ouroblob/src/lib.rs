@@ -1,4 +1,20 @@
-//! Stores objects in ouroblob, and reads them.
+//! Stores values of any size under keys, with conditions, lists, watchers and journals.
+//!
+//! ```no_run
+//! use ouroblob::Ouroblob;
+//!
+//! # async fn example() -> ouroblob::Result<()> {
+//! let ouroblob = Ouroblob::connect("oxia:6648").await?;
+//! ouroblob.put("greetings/en", "hello").attribute("language", "English").await?;
+//! if let Some(found) = ouroblob.get("greetings/en").await? {
+//!     println!("{:?}", found.value.bytes().await?);
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! It runs on [compio](https://docs.rs/compio). [The guide](https://github.com/ouroblob/ouroblob/blob/main/skills/key-value/SKILL.md)
+//! says how to set it up, what each error means, and what the order of the keys is.
 
 #![cfg_attr(test, allow(clippy::disallowed_methods, reason = "a test may block its thread"))]
 
@@ -20,6 +36,7 @@ mod failure;
 mod find;
 mod groups;
 mod journal;
+pub mod kinds;
 mod list;
 mod nodes;
 mod object;
@@ -56,9 +73,6 @@ pub use list::List;
 pub use list::Scan;
 pub use list::Walk;
 pub use ouroblob::Ouroblob;
-pub use put::Always;
-pub use put::If;
-pub use put::Numbered;
 pub use put::Put;
 pub use record::Attributes;
 pub use record::GetResult;
@@ -67,11 +81,8 @@ pub use record::Record;
 pub use record::Version;
 pub use update::Update;
 pub use value::IntoValue;
-pub use value::Pieces;
-pub use value::Results;
 pub use value::Value;
 pub use value::ValueStream;
-pub use value::Whole;
 pub use watch::Event;
 pub use watch::Events;
 pub use watch::Watch;

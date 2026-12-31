@@ -2,10 +2,12 @@ use std::fmt;
 use std::rc::Rc;
 
 use ouroblob_meta::HIDDEN;
+use ouroblob_meta::Keys;
 #[cfg(any(test, compio_sim))]
 use ouroblob_meta::MemoryKeys;
 #[cfg(any(test, compio_sim))]
 use ouroblob_meta::MemoryMeta;
+use ouroblob_meta::Meta as _;
 #[cfg(not(any(test, compio_sim)))]
 use ouroblob_meta::OxiaKeys;
 #[cfg(not(any(test, compio_sim)))]
@@ -72,7 +74,8 @@ impl Ouroblob {
     }
 
     /// Stores a value under a key, and replaces the one that is there. Nobody sees it before all
-    /// of it is stored. If it fails, or isn't awaited to its end, the old value stays.
+    /// of it is stored, and if it fails, the old value stays. If this is dropped before its end,
+    /// nobody knows, as after [`Error::Unknown`]: the key may just be about to be written.
     ///
     /// ```no_run
     /// # async fn example(ouroblob: ouroblob::Ouroblob) -> ouroblob::Result<()> {
@@ -84,13 +87,18 @@ impl Ouroblob {
     ///
     /// # Errors
     ///
-    /// [`Error::Conflict`] when the condition isn't met, [`Error::Input`] when the stream with the
-    /// value fails, and [`Error::Unknown`] when the answer to the last step was lost.
+    /// - [`Error::Conflict`] when the condition isn't met.
+    /// - [`Error::Input`] when the stream with the value fails.
+    /// - [`Error::Invalid`] for a key or an index that can't be one, or if the attributes and
+    ///   indexes take more than 1 MiB.
+    /// - [`Error::Unavailable`] when too few nodes or Oxia can't be reached. Nothing has changed.
+    /// - [`Error::Unknown`] when the answer to the last step was lost. That can take 90 seconds.
     pub fn put<How>(&self, key: impl Into<String>, value: impl IntoValue<How>) -> Put {
         Put::new(self.clone(), key.into(), value.into_value())
     }
 
-    /// Finds a value, or nothing if there is no such key. Its data comes once it is read.
+    /// Finds a value, or nothing if there is no such key. Its data comes once it is read. What
+    /// others have written is seen some milliseconds later: see [`Find::fresh`].
     ///
     /// ```no_run
     /// # async fn example(ouroblob: ouroblob::Ouroblob) -> ouroblob::Result<()> {
@@ -113,8 +121,10 @@ impl Ouroblob {
     }
 
     /// Changes what is said about a value, without writing its data again. That makes a new version,
-    /// also if nothing is different. A key that goes away with the session of a client then goes
-    /// away with that of this one.
+    /// also if nothing is different.
+    ///
+    /// **An ephemeral key then belongs to this client:** it goes away with this one, and no longer
+    /// with the client that has put it.
     ///
     /// # Errors
     ///
@@ -180,6 +190,19 @@ impl Ouroblob {
     /// read.
     pub fn scan(&self, start: impl Into<String>, end: impl Into<String>) -> Scan {
         Walk::new(self.clone(), start.into(), end.into())
+    }
+
+    /// Ends the session of this client, and with it all ephemeral keys that it has written. After
+    /// that, neither this nor a clone of it can do anything. Oxia also ends the session some seconds
+    /// after a client was dropped without this.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unknown`] when Oxia can't be reached. Then the session ends by itself after its
+    /// timeout, and the client is closed all the same.
+    pub async fn close(&self) -> Result<()> {
+        let keys = self.0.keys.close().await;
+        self.0.meta.close().await.and(keys).map_err(|error| Error::Unknown(error.to_string()))
     }
 }
 
