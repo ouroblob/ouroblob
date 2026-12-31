@@ -237,6 +237,7 @@ impl Cluster {
             tls: None,
             random: RefCell::new(fastrand::Rng::with_seed(seed)),
             versions: RefCell::default(),
+            answers: RefCell::default(),
             has_tags: false,
         };
         let cluster = Self { nodes, compactor, gateways, meta, workload: Workload::new(clients, ""), dir };

@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::fmt;
 use std::fmt::Debug;
@@ -53,6 +54,8 @@ pub const ORIGIN: &str = "https://a.example";
 const NOTE: (&str, &str) = ("note", "new");
 /// How often the addresses of the gateways are looked up.
 const LOOK_UP: Duration = Duration::from_secs(1);
+/// How many answers are remembered.
+const ANSWERS: usize = 300;
 
 /// Clients that speak S3 with some gateways, over a new connection for each request.
 pub struct S3Clients {
@@ -73,6 +76,8 @@ pub struct S3Clients {
     /// Whether objects get tags, and the bucket gets rules for them. Without that, they can use
     /// gateways of 0.1.0 too, and a cluster whose upgrade isn't finished.
     pub has_tags: bool,
+    /// The last answers of the gateways, for whoever looks for what went wrong.
+    pub answers: RefCell<VecDeque<String>>,
 }
 
 impl Debug for S3Clients {
@@ -189,6 +194,7 @@ impl S3Clients {
             tls: is_encrypted.then(|| Self::trust(&variable::<String>("OUROBLOB_CA", None), name)),
             random: RefCell::new(fastrand::Rng::with_seed(seed)),
             versions: RefCell::default(),
+            answers: RefCell::default(),
             has_tags: variable("OUROBLOB_TAGS", Some(1_u8)) > 0,
         };
         (clients, endpoints)
@@ -314,7 +320,38 @@ impl S3Clients {
         headers: &[(&str, String)],
         body: Vec<u8>,
     ) -> Option<Response> {
-        let address = self.gateways.borrow().get(gateway).copied().flatten()?;
+        let start = Instant::now();
+        let response = self.send_once(gateway, method, name, query, headers, body).await;
+        let answer = response.as_ref().map_or_else(
+            |reason| format!("no whole answer: {reason}"),
+            |response| {
+                let says = |element| {
+                    if response.status < 300 { String::new() } else { response.texts(element).concat() }
+                };
+                format!("{} {} {}", response.status, says("Code"), says("Message"))
+            },
+        );
+        let (at, took) = (OffsetDateTime::now_utc().time(), start.elapsed());
+        let mut answers = self.answers.borrow_mut();
+        answers.push_back(format!(
+            "{at} gateway {gateway}: {method} {name:?} {query:?}: {answer}, after {took:?}"
+        ));
+        if answers.len() > ANSWERS {
+            answers.pop_front();
+        }
+        response.ok()
+    }
+
+    async fn send_once(
+        &self,
+        gateway: usize,
+        method: &str,
+        name: &str,
+        query: &[(&str, &str)],
+        headers: &[(&str, String)],
+        body: Vec<u8>,
+    ) -> Result<Response, String> {
+        let address = self.gateways.borrow().get(gateway).copied().flatten().ok_or("it isn't there")?;
         let host = address.to_string();
         let path = encode(&format!("/{}/{name}", self.bucket), "-_.~/");
         let mut query: Vec<_> =
@@ -358,45 +395,50 @@ impl S3Clients {
         let request = [format!("{request}\r\n").into_bytes(), body].concat();
 
         let exchange = async {
-            let mut stream = TcpStream::connect(address).await.ok()?;
+            let mut stream =
+                TcpStream::connect(address).await.map_err(|error| format!("can't connect: {error}"))?;
             if let Some((tls, name)) = &self.tls {
                 let stream = Box::pin(AsyncStream::new(stream));
-                let mut stream = tls.connect(name.clone(), stream).await.ok()?;
-                stream.write_all(&request).await.ok()?;
-                stream.flush().await.ok()?;
+                let stream = tls.connect(name.clone(), stream).await;
+                let mut stream = stream.map_err(|error| format!("no TLS: {error}"))?;
+                stream.write_all(&request).await.map_err(|error| format!("can't send: {error}"))?;
+                stream.flush().await.map_err(|error| format!("can't send: {error}"))?;
                 // `read_to_end` would clear all of its buffer again and again, which takes seconds
                 let (mut answer, mut buffer) = (Vec::new(), vec![0; 256 << 10]);
                 loop {
                     // It fails if the server doesn't say that this is the end
-                    match stream.read(&mut buffer).await.ok()? {
-                        0 => return Some(answer),
+                    let read = stream.read(&mut buffer).await;
+                    match read.map_err(|error| format!("can't read after {} bytes: {error}", answer.len()))? {
+                        0 => return Ok(answer),
                         read => answer.extend_from_slice(&buffer[..read]),
                     }
                 }
             }
-            stream.write_all(Bytes::from(request)).await.0.ok()?;
+            stream.write_all(Bytes::from(request)).await.0.map_err(|error| format!("can't send: {error}"))?;
             let (mut answer, mut buffer) = (Vec::new(), Vec::with_capacity(256 << 10));
             loop {
                 buffer.clear();
                 let (read, data) = stream.read(buffer).await.into();
                 buffer = data;
-                match read.ok()? {
-                    0 => return Some(answer),
+                match read.map_err(|error| format!("can't read after {} bytes: {error}", answer.len()))? {
+                    0 => return Ok::<_, String>(answer),
                     _ => answer.extend_from_slice(&buffer),
                 }
             }
         };
         // Some clients go away before the answer, or while they still send
         let patience = if self.below(50) == 0 { Duration::from_micros(self.below(50_000)) } else { PATIENCE };
-        let answer = timeout(patience, exchange).await.ok()??;
-        let end = answer.windows(4).position(|end| end == b"\r\n\r\n")?;
+        let answer =
+            timeout(patience, exchange).await.map_err(|_| format!("it took more than {patience:?}"))??;
+        let cut = || format!("it ends after {} bytes", answer.len());
+        let end = answer.windows(4).position(|end| end == b"\r\n\r\n").ok_or_else(cut)?;
         let head = String::from_utf8_lossy(&answer[..end]).to_ascii_lowercase();
-        let status = head.split(' ').nth(1)?.parse().ok()?;
+        let status = head.split(' ').nth(1).and_then(|status| status.parse().ok()).ok_or_else(cut)?;
         let response = Response { status, head, body: answer[end + 4..].to_vec() };
         // It was cut off if there is less than it says
         let length = response.header("content-length").and_then(|length| length.parse().ok());
         let is_whole = method == "HEAD" || status == 204 || length == Some(response.body.len());
-        is_whole.then_some(response)
+        if is_whole { Ok(response) } else { Err(cut()) }
     }
 
     /// Returns the etag of a version, and remembers it.

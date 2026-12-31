@@ -167,6 +167,7 @@ impl Cluster {
             tls: is_encrypted.then(|| S3Clients::trust(&certificate.cert.pem(), "s3.test")),
             random: RefCell::new(fastrand::Rng::with_seed(seed)),
             versions: RefCell::default(),
+            answers: RefCell::default(),
             has_tags: true,
         };
         Some((Self { nodes, gateways, compactor, _dir: dir }, clients))
