@@ -4,12 +4,14 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::time::Duration;
 
+use compio::runtime::spawn;
 use ouroblob_catalog::OxiaCatalog;
 use ouroblob_meta::MetaCache;
 use ouroblob_meta::OxiaKeys;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
 use ouroblob_meta::namespace_open;
+use ouroblob_meta::namespace_stay;
 
 use crate::Ouroblob;
 use crate::Result;
@@ -74,7 +76,10 @@ impl Builder {
     /// # Errors
     ///
     /// When Oxia can't be reached or doesn't have the namespaces, the namespace of the keys belongs
-    /// to a cluster, or Oxia has lost some of it.
+    /// to a cluster or was given up, or Oxia has lost some of it.
+    ///
+    /// If somebody gives up the namespace later, with `ouroblob forget-namespace`, the client closes
+    /// itself within seconds, and all that it is asked for fails.
     pub async fn connect(self, address: impl Into<String>) -> Result<Ouroblob> {
         let Self { cluster, namespace, identity, session_timeout, zone, caches, buffers } = self;
         let address = address.into();
@@ -91,7 +96,13 @@ impl Builder {
         let keys = OxiaKeys::connect_with(options, identity, keys_cache).await?;
         let id = namespace_open(&meta, &keys, &namespace).await?;
         let client = Client::new(OxiaCatalog::new(meta.clone()), meta.clone(), &zone).with_buffers(buffers);
-        Ok(Ouroblob::new(client, meta, keys, id))
+        let (ours, theirs) = (meta.clone(), keys.clone());
+        let presence = spawn(async move {
+            if namespace_stay(&ours, &theirs, &namespace, id).await {
+                tracing::error!(namespace, "the namespace was given up, so this client is closed");
+            }
+        });
+        Ok(Ouroblob::new(client, meta, keys, id).with_presence(presence))
     }
 }
 

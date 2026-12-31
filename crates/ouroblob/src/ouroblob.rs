@@ -1,6 +1,8 @@
+use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
+use compio::runtime::JoinHandle;
 use ouroblob_meta::HIDDEN;
 use ouroblob_meta::Keys;
 #[cfg(any(test, compio_sim))]
@@ -58,6 +60,8 @@ pub(crate) struct Inner {
     /// The id of the namespace of the keys.
     pub(crate) namespace: Uuid,
     pub(crate) journals: Journals,
+    /// The task that shows that this client uses the namespace. It ends when this is dropped.
+    presence: RefCell<Option<JoinHandle<()>>>,
 }
 
 impl fmt::Debug for Ouroblob {
@@ -70,7 +74,15 @@ impl Ouroblob {
     /// Makes a client of its parts. The namespace of the keys has this id.
     #[doc(hidden)]
     pub fn new(client: Client<Catalog, Meta>, meta: Meta, keys: UserKeys, namespace: Uuid) -> Self {
-        Self(Rc::new(Inner { client, meta, keys, namespace, journals: Journals::default() }))
+        let (journals, presence) = (Journals::default(), RefCell::default());
+        Self(Rc::new(Inner { client, meta, keys, namespace, journals, presence }))
+    }
+
+    /// Keeps the task that shows that this client uses the namespace.
+    #[cfg(not(any(test, compio_sim)))]
+    pub(crate) fn with_presence(self, presence: JoinHandle<()>) -> Self {
+        self.0.presence.replace(Some(presence));
+        self
     }
 
     /// Stores a value under a key, and replaces the one that is there. Nobody sees it before all
@@ -201,6 +213,7 @@ impl Ouroblob {
     /// [`Error::Unknown`] when Oxia can't be reached. Then the session ends by itself after its
     /// timeout, and the client is closed all the same.
     pub async fn close(&self) -> Result<()> {
+        self.0.presence.take();
         let keys = self.0.keys.close().await;
         self.0.meta.close().await.and(keys).map_err(|error| Error::Unknown(error.to_string()))
     }
