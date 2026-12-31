@@ -52,6 +52,7 @@ use ouroblob_proto::replica::volume_write_response::Part as Answer;
 use ouroblob_shelf::DataWriter;
 use ouroblob_shelf::Error;
 use ouroblob_shelf::ParityWriter;
+use ouroblob_shelf::RawVolume;
 use ouroblob_shelf::Reservation;
 use ouroblob_shelf::Shelf;
 use ouroblob_shelf::Volume;
@@ -149,6 +150,15 @@ impl Mailbox for ReplicaSlot {
     async fn on_shutdown(&self, _slot: &SlotContext<Self>) {
         self.stop.take();
     }
+}
+
+/// A volume whose chunks are checked.
+#[allow(clippy::large_enum_variant, reason = "there is only one for each call")]
+enum Opened {
+    /// It is read past the cache of the system.
+    Closed(RawVolume),
+    /// Somebody still writes to it.
+    Written(Volume),
 }
 
 /// What a node does for the others.
@@ -462,7 +472,7 @@ impl Replica for ReplicaService {
             Error::Newer { .. } => ChunkState::NotChecked,
             _ => ChunkState::Unreadable,
         };
-        let mut open: Option<(u64, Result<Volume, ChunkState>)> = None;
+        let mut open: Option<(u64, Result<Opened, ChunkState>)> = None;
         for index in order {
             if started.elapsed() >= CHECK_FOR {
                 break;
@@ -471,14 +481,31 @@ impl Replica for ReplicaService {
             let began = Instant::now();
             let volume = match open.take() {
                 Some((id, last)) if id == volume => last,
-                _ => shelf.volume_open(VolumeId::new(volume)).await.map_err(|error| state(&error)),
+                _ => {
+                    let id = VolumeId::new(volume);
+                    let opened = async {
+                        // This also checks the start of the volume, without which nobody can read it
+                        let volume = shelf.volume_open(id).await?;
+                        match shelf.volume_open_raw(id).await {
+                            // What was just written may not be on the disk yet
+                            Err(Error::NotClosed { .. }) => Ok(Opened::Written(volume)),
+                            opened => opened.map(Opened::Closed),
+                        }
+                    };
+                    opened.await.map_err(|error| state(&error))
+                }
             };
             states[index] = match &volume {
-                Ok(volume) => {
-                    let offset = Offset { shelf: id, volume: volume.id(), position };
-                    // None of its data, so it reads only what comes before
-                    let read = volume.read_expected(offset, crc32c, Some(0..0)).await;
-                    read.map_or_else(|error| state(&error), |_| ChunkState::Same)
+                Ok(open) => {
+                    let checked = match open {
+                        Opened::Closed(volume) => volume.check_header(position, crc32c).await,
+                        Opened::Written(volume) => {
+                            let offset = Offset { shelf: id, volume: volume.id(), position };
+                            // None of its data, so it reads only what comes before
+                            volume.read_expected(offset, crc32c, Some(0..0)).await.map(|_| ())
+                        }
+                    };
+                    checked.map_or_else(|error| state(&error), |()| ChunkState::Same)
                 }
                 Err(state) => *state,
             };

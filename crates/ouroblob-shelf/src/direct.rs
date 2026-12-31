@@ -26,7 +26,9 @@ use ouroblob_types::VolumeId;
 use crate::chunk::ALIGN;
 use crate::chunk::BLOCK;
 use crate::chunk::CRC;
+use crate::chunk::ChunkHeader;
 use crate::chunk::ChunkPlace;
+use crate::chunk::HEADER;
 use crate::chunk::NewChunk;
 use crate::chunk::check_blocks;
 use crate::directory::Directory;
@@ -97,8 +99,10 @@ fn start_of(buf: &[u8]) -> usize {
 pub struct RawVolume {
     file: File,
     path: PathBuf,
-    /// The start of the volume, for errors.
+    /// The start of the volume.
     offset: Offset,
+    /// The UUID of its shelf.
+    shelf: Uuid,
     /// Where the bytes start in the file.
     start: u64,
     len: u64,
@@ -112,7 +116,7 @@ impl RawVolume {
         file: File,
         cached: &File,
         path: PathBuf,
-        offset: Offset,
+        (offset, shelf): (Offset, Uuid),
         len: u64,
         footer: Option<VolumeFooter>,
     ) -> Result<Self, Error> {
@@ -122,14 +126,14 @@ impl RawVolume {
             VolumeHeader::decode(&page).map_err(|reason| Error::unreadable(offset, reason))?;
         }
         let Some(parity) = footer.and_then(|footer| footer.parity) else {
-            return Ok(Self { file, path, offset, start: 0, len, crcs: None });
+            return Ok(Self { file, path, offset, shelf, start: 0, len, crcs: None });
         };
         let start = PAGE as u64;
         // The file has all of it, as it has a footer
         let size = (parity.min(len).div_ceil(BLOCK as u64)) as usize * CRC;
         let crcs = read_at(cached, Vec::new(), start + parity.next_multiple_of(start), size).await;
         let crcs = Some(crcs.map_err(Error::io(&path))?);
-        Ok(Self { file, path, offset, start, len: parity, crcs })
+        Ok(Self { file, path, offset, shelf, start, len: parity, crcs })
     }
 
     /// Returns how many bytes there are.
@@ -174,6 +178,27 @@ impl RawVolume {
         buf.resize(start + len, 0);
         // By its full name, as compio adds a method that hides it
         Ok(Bytes::slice(&buf.into(), start..))
+    }
+
+    /// Checks that the chunk at `position` is the one whose data has this CRC32C. It reads only
+    /// its header, from the disk itself: what the system has in memory may still be fine if the
+    /// disk isn't.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::NoChunk`] when no chunk starts there.
+    /// - [`Error::OtherChunk`] when it is another one.
+    /// - [`Error::Damaged`] when the header is not as it was written, or this has parity, and
+    ///   [`Error::Newer`] when a newer version has written it.
+    /// - [`Error::Io`] when reading failed.
+    pub async fn check_header(&self, position: u64, crc: u32) -> Result<(), Error> {
+        let offset = Offset { position, ..self.offset };
+        if self.crcs.is_some() {
+            return Err(Error::Damaged { offset, reason: "it has parity, and no chunks" });
+        }
+        let head = self.read(position..position.saturating_add(HEADER as u64)).await?;
+        let header = ChunkHeader::find(&head, offset, self.shelf)?;
+        if header.data_crc == crc { Ok(()) } else { Err(Error::OtherChunk { offset }) }
     }
 
     /// Reads all pages that have a part of the range. There are fewer if the file ends

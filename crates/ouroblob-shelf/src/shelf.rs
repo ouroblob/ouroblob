@@ -436,7 +436,7 @@ impl Shelf {
         }
         let file = direct::open(&self.0.volumes, &volume_name(id), OpenOptions::new().read(true)).await?;
         let start = Offset { shelf: self.0.info.id, volume: id, position: 0 };
-        RawVolume::open(file, &cached, path, start, len, footer).await
+        RawVolume::open(file, &cached, path, (start, self.0.info.uuid), len, footer).await
     }
 
     /// Returns the ids of all volumes, sorted, without those in the trash. This never

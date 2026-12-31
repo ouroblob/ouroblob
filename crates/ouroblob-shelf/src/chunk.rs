@@ -83,6 +83,20 @@ impl ChunkHeader {
         buf.starts_with(MAGIC)
     }
 
+    /// Decodes the header at the start of `buf`, and checks that it was written at this offset,
+    /// on the shelf with this UUID.
+    pub(crate) fn find(buf: &[u8], offset: Offset, shelf: Uuid) -> Result<Self, Error> {
+        if !Self::is_at_start_of(buf) {
+            return Err(Error::NoChunk { offset });
+        }
+        let damaged = |reason| Error::unreadable(offset, reason);
+        let header = Self::decode(buf).map_err(damaged)?;
+        if (header.shelf, header.volume, header.position) != (shelf, offset.volume, offset.position) {
+            return Err(damaged("it was written to another place"));
+        }
+        Ok(header)
+    }
+
     /// Decodes the header at the start of `buf`, which has the magic.
     pub(crate) fn decode(buf: &[u8]) -> Result<Self, &'static str> {
         let Some(buf) = buf.get(..HEADER) else {
