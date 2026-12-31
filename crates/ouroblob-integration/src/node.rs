@@ -19,7 +19,7 @@ pub async fn plug(dir: &str, uuid: u128, disk: Disk) -> io::Result<()> {
     compio::fs::create_dir_all("/unplugged").await?;
     compio::fs::create_dir_all(dir).await?;
     if compio::fs::metadata(&away).await.is_ok() {
-        compio::fs::remove_dir(dir).await?;
+        remove_empty(dir).await?;
         compio::fs::rename(away, dir).await?;
     }
     tell(dir, uuid, if disk == Disk::Hdd { "hdd" } else { "ssd" }).await
@@ -53,6 +53,28 @@ pub async fn unplug(dir: &str, uuid: u128) -> io::Result<()> {
     compio::fs::rename(dir, format!("/unplugged/{uuid}")).await?;
     compio::fs::create_dir(dir).await?;
     sync_names().await
+}
+
+/// Removes a directory without a disk. It fails if somebody has written there.
+///
+/// A real shelf writes to the directory that it has opened, wherever that is now. The simulator
+/// only remembers its path. So a node that measures a disk while it is unplugged leaves the file
+/// for that in the directory that is there next. A test of the shelf checks with real files that
+/// nothing comes there.
+///
+/// # Errors
+///
+/// When there is anything else in it, or the simulated disk fails.
+pub(crate) async fn remove_empty(dir: &str) -> io::Result<()> {
+    loop {
+        match compio::fs::remove_dir(dir).await {
+            Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {
+                // Without one, it is something else
+                compio::fs::remove_file(format!("{dir}/probe")).await.map_err(|_| error)?;
+            }
+            done => return done,
+        }
+    }
 }
 
 /// Makes it durable which disks are there.

@@ -17,6 +17,7 @@ use crate::NodeProcess;
 use crate::RemoteMeta;
 use crate::SceneDisk;
 use crate::Synced;
+use crate::node::remove_empty;
 use crate::node_options;
 use crate::plug;
 use crate::scene_disk::SETTLE;
@@ -169,7 +170,7 @@ impl Scene {
         self.disturb();
         let done = if self.empty.borrow_mut().remove(dir) {
             // It fails if somebody has written there
-            compio::fs::remove_dir(dir).await
+            remove_empty(dir).await
         } else {
             self.empty.borrow_mut().insert(dir);
             compio::fs::create_dir(dir).await
