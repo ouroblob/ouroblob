@@ -1,9 +1,12 @@
 //! Whether a place on a disk still has data of a value that somebody needs.
 
+use std::time::Duration;
+
 use ouroblob_meta::KeyPlace;
 use ouroblob_meta::Keys;
 use ouroblob_meta::Nearest;
 use ouroblob_types::Offset;
+use ouroblob_types::Stopwatch;
 use ouroblob_types::Uuid;
 
 use crate::Chunk;
@@ -136,6 +139,57 @@ pub async fn place_find<K: Keys>(
         place = place.or(Place::of_piece(offset, *piece, found, &values, old_ms));
     }
     Ok(place)
+}
+
+/// Replaces the places of a chunk by new ones, in the record of its piece and never in that of a
+/// key. The new copies are there since `started`, and nothing is written later than `limit` after
+/// that. Returns whether they count now. If not, the chunk isn't where it was, or nobody needs it.
+///
+/// # Errors
+///
+/// [`Error::TooSlow`] after that, or when a store fails or a record is damaged. The new places may
+/// count all the same then, so the old copies have to stay as well.
+pub async fn place_move<K: Keys>(
+    pieces: &impl Pieces,
+    keys: impl AsyncFn(Uuid) -> Result<Option<K>, Error>,
+    owner: &ValueOwner<'_>,
+    (old, new): (&[Offset], &[Offset]),
+    started: Stopwatch,
+    limit: Duration,
+) -> Result<bool, Error> {
+    // Nobody writes a chunk yet with data of several pieces, so it stays where it is
+    let [piece] = owner.pieces[..] else { return Ok(false) };
+    loop {
+        let found = pieces.piece_find(piece).await?;
+        let mut record = match &found {
+            Some(found) => found.record.clone(),
+            None => {
+                // Without a record it has only the key that the chunk names, or one with numbers
+                let Some(keys) = keys(owner.namespace).await? else { return Ok(false) };
+                let values = if owner.is_numbered {
+                    numbered_values(&keys, piece, owner.partition).await?
+                } else {
+                    let place = KeyPlace { partition: owner.partition.map(str::to_owned), index: None };
+                    let found = keys.get(owner.key, Nearest::Equal, &place).await?;
+                    let value = found.map(|found| ValueRecord::decode(&found.key, &found.value));
+                    value.transpose()?.into_iter().collect()
+                };
+                let mut listed = values.into_iter().flat_map(|value| value.pieces);
+                let Some(listed) = listed.find(|other| other.id == piece) else { return Ok(false) };
+                PieceRecord { extents: listed.extents, holders: Vec::new() }
+            }
+        };
+        let is_whole = |extent: &Extent| (extent.start, extent.size) == (0, extent.chunk.length);
+        let mut chunks = record.extents.iter_mut().filter(|extent| is_whole(extent));
+        let Some(extent) = chunks.find(|extent| extent.chunk.offsets == old) else {
+            return Ok(record.extents.iter().any(|extent| extent.chunk.offsets == new));
+        };
+        extent.chunk.offsets = new.to_vec();
+        // Otherwise another chunk of the piece has moved, or got a late copy
+        if pieces.piece_put(piece, &record, found.as_ref(), started, limit).await? {
+            return Ok(true);
+        }
+    }
 }
 
 #[cfg(test)]

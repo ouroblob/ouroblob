@@ -1,12 +1,9 @@
-use std::time::Duration;
-
 use ouroblob_meta::Expected;
 use ouroblob_meta::KeyOrder;
 use ouroblob_meta::KeyPut;
 use ouroblob_meta::MemoryNamespace;
 use ouroblob_meta::MemoryStore;
 use ouroblob_types::ShelfId;
-use ouroblob_types::Stopwatch;
 use ouroblob_types::VolumeId;
 
 use super::*;
@@ -142,4 +139,40 @@ async fn test_a_place_is_found_by_the_owner_of_its_chunk() {
     assert_eq!(look(mine.clone(), 1).await, Place::Unused, "it has moved");
     let just = place_find(&catalog, keys, &mine, at(1), 0).await.expect("works");
     assert_eq!(just, Place::Unclear, "it has moved just now");
+}
+
+#[compio::test]
+async fn test_a_move_changes_only_the_record_of_the_piece() {
+    let store = MemoryStore::new();
+    let catalog = MemoryCatalog::new(store.connect());
+    let space = MemoryNamespace::new(KeyOrder::Natural).connect("test");
+    let keys = async |_| Ok(Some(space.clone()));
+    let owner = ValueOwner {
+        namespace: Uuid::nil(),
+        pieces: vec![PIECE],
+        partition: None,
+        key: "a",
+        is_numbered: false,
+    };
+    let limit = Duration::from_secs(9);
+    let shift = async |old: u64, new: u64, limit| {
+        let (old, new) = (chunk(old).offsets, chunk(new).offsets);
+        place_move(&catalog, keys, &owner, (&old, &new), Stopwatch::start(), limit).await
+    };
+    assert!(!shift(1, 11, limit).await.expect("works"), "nobody has it");
+
+    let extents = vec![chunk(1).into(), chunk(4).into()];
+    let first = value(PIECE, extents).expect("it is one").encode(&[]);
+    let put = KeyPut { key: "a".to_owned(), value: first.into(), ..KeyPut::default() };
+    let (_, version) = space.put(put).await.expect("works").expect("without a condition");
+    assert!(matches!(shift(1, 11, Duration::ZERO).await, Err(Error::TooSlow)));
+    assert!(shift(1, 11, limit).await.expect("works"));
+    assert!(shift(1, 11, limit).await.expect("works"), "it is done already");
+    assert!(shift(4, 14, limit).await.expect("works"));
+    assert!(!shift(4, 24, limit).await.expect("works"), "it isn't there any more");
+
+    let found = catalog.piece_find(PIECE).await.expect("works").expect("it is there");
+    assert_eq!(found.record.extents, [chunk(11).into(), chunk(14).into()]);
+    let key = space.get("a", Nearest::Equal, &KeyPlace::default()).await.expect("works").expect("is there");
+    assert_eq!(key.version.id, version.id, "the key was never written");
 }
