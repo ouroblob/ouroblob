@@ -12,6 +12,7 @@ use compio_sim::fs::DiskFaults;
 use compio_sim::net;
 use compio_sim::net::Group;
 use compio_sim::rand::below;
+use futures_util::future::join;
 use futures_util::future::join_all;
 use ouroblob::objects::BufferBudget;
 use ouroblob::objects::Client;
@@ -33,6 +34,7 @@ use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
 use ouroblob_integration::trust;
+use ouroblob_metrics::Page;
 
 const MIB: u64 = 1 << 20;
 /// Longer than small objects take, and less than it takes until a node counts as late.
@@ -73,6 +75,7 @@ async fn start(nodes: u64) -> ObjectScene {
     let scene = ObjectScene::start(nodes, 3).await;
     for number in 0..5 {
         write(&scene.client, &format!("first{number}"), 1000).await;
+        write(&scene.client, &format!("larger{number}"), 100_000).await;
     }
     scene.client.until_copied().await;
     assert_eq!(copies(&scene, "first0").await, [3]);
@@ -149,9 +152,11 @@ async fn test_the_compactor_makes_the_copies_that_never_come() {
 async fn test_all_wait_for_their_turn_when_the_disks_are_slow() {
     const SIZE: u64 = 8 * MIB;
     let scene = ObjectScene::start(4, 3).await;
-    // So that all have a volume already: a new one takes many steps
+    // So that all have a volume already: a new one takes many steps. Small ones
+    // have a connection of their own, and with it other slots
     for number in 0..10 {
         write(&scene.client, &format!("first{number}"), 1000).await;
+        write(&scene.client, &format!("larger{number}"), 100_000).await;
     }
     for node in &scene.nodes {
         // Two of these objects take 6 seconds, as they are written and then synced
@@ -182,6 +187,7 @@ async fn test_one_slow_disk_costs_no_copies() {
         let scene = ObjectScene::start(nodes, 3).await;
         for number in 0..10 {
             write(&scene.client, &format!("first{number}"), 1000).await;
+            write(&scene.client, &format!("larger{number}"), 100_000).await;
         }
         scene.client.until_copied().await;
         let slow = DiskFaults::new().slow(1.0, Duration::from_secs(3));
@@ -203,6 +209,7 @@ async fn test_one_slow_disk_costs_no_copies() {
 async fn test_a_write_fails_soon_when_two_nodes_hang() {
     let scene = ObjectScene::start(3, 3).await;
     write(&scene.client, "first", 1000).await;
+    write(&scene.client, "larger", 100_000).await;
     for node in &scene.nodes[..2] {
         net::partition(Group::outside(), node.machine());
     }
@@ -228,6 +235,7 @@ async fn test_a_node_with_too_much_to_do_says_so_and_is_not_broken() {
         .collect();
     for client in &clients {
         write(client, "first", 1000).await;
+        write(client, "larger", 100_000).await;
     }
     let slow = |delay| {
         for node in &scene.nodes {
@@ -263,6 +271,7 @@ async fn test_a_node_with_too_much_to_do_says_so_and_is_not_broken() {
 async fn test_a_gateway_with_slow_nodes_sends_new_clients_away_soon() {
     let scene = ObjectScene::start(3, 3).await;
     write(&scene.client, "first", 1000).await;
+    write(&scene.client, "larger", 100_000).await;
     for node in &scene.nodes {
         let faults = DiskFaults::new().slow(1.0, Duration::from_secs(4));
         Disk::from_machine(node.machine()).set_faults(faults);
@@ -301,6 +310,7 @@ async fn test_many_writers_never_wait_for_each_other() {
         .collect();
     for client in &clients {
         write(client, "first", 1000).await;
+        write(client, "larger", 100_000).await;
     }
     for node in &scene.nodes {
         Disk::from_machine(node.machine())
@@ -326,6 +336,7 @@ async fn test_a_large_write_fails_soon_when_two_disks_hang() {
     let scene = ObjectScene::start(3, 3).await;
     for number in 0..5 {
         write(&scene.client, &format!("first{number}"), 1000).await;
+        write(&scene.client, &format!("larger{number}"), 100_000).await;
     }
     for node in &scene.nodes[..2] {
         let hour = Duration::from_secs(60 * 60);
@@ -380,4 +391,56 @@ async fn test_a_check_leaves_most_of_the_disk_to_others() {
     assert!(all > 100 && 0 < count, "{count} of {all}");
     // Without a rest after each, it would be four times as many
     assert!(count < 100, "{count} of {all} in {time:?}");
+}
+
+/// Returns how many small requests were refused as their slot had no memory left.
+fn refused(kind: &str) -> f64 {
+    let mut page = Page::default();
+    ouroblob_server::metrics(&mut page);
+    let line = format!("ouroblob_exchange_refused_total{{kind=\"{kind}\"}} ");
+    let text = page.into_text();
+    text.lines().find_map(|found| found.strip_prefix(&line)).expect("it is there").parse().expect("a number")
+}
+
+#[compio_sim::test]
+async fn test_small_objects_are_only_slower_when_the_nodes_are_full() {
+    let scene = ObjectScene::start(3, 3).await;
+    // Each has a stream to each node, with as much open as a slot has memory for
+    let clients: Vec<_> = (0..10)
+        .map(|_| {
+            let meta = scene.store.connect();
+            Client::new(MemoryCatalog::new(meta.clone()), meta, "a").with_trust(trust())
+        })
+        .collect();
+    for client in &clients {
+        write(client, "first", 60_000).await;
+    }
+    for node in &scene.nodes {
+        let faults = DiskFaults::new().slow(1.0, Duration::from_millis(100));
+        Disk::from_machine(node.machine()).set_faults(faults);
+    }
+    let before = refused("write");
+    let data = Bytes::from(vec![7; 64 << 10]);
+    let writes = (0..300).map(async |number| {
+        let client = &clients[number % clients.len()];
+        let writer = client.object_writer(BUCKET, &format!("a{number}"), WriterOptions::default()).await;
+        let mut writer = writer.expect("the store works");
+        writer.write(data.clone()).await.expect("it is not stored yet");
+        writer.close("etag", None).await.expect("there is room in time");
+    });
+    let content = Content { seed: 60_000, size: 60_000 };
+    let reads = (0..300).map(async |number| {
+        compio::time::sleep(Duration::from_millis(number * 10)).await;
+        let client = &clients[number as usize % clients.len()];
+        let reader = client.object_reader(BUCKET, "first", ReaderOptions::default()).await;
+        content.check(reader.expect("it is there"), 0..60_000).await.expect("it can be read all the same");
+    });
+    join(join_all(writes), join_all(reads)).await;
+    assert!(refused("write") > before, "the nodes weren't full");
+    for client in &clients {
+        client.until_copied().await;
+    }
+    for number in 0..300 {
+        assert_eq!(copies(&scene, &format!("a{number}")).await, [3], "a{number}");
+    }
 }
