@@ -1,7 +1,10 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::net::SocketAddr;
+use std::ops::Range;
 use std::pin::pin;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 use compio::runtime::Runtime;
 use futures_util::future::Either;
@@ -89,6 +92,24 @@ impl Shown {
             Either::Right(((), work)) => work.await,
         }
     }
+}
+
+/// A certificate of the program: whom it is for, and when it counts.
+pub(crate) type OwnCertificate = (&'static str, Option<Range<SystemTime>>);
+
+/// Writes when the certificates of the program count.
+pub(crate) fn certificates(page: &mut Page, certificates: &[OwnCertificate]) {
+    let mut write = |name: &str, help: &str, time: fn(&Range<SystemTime>) -> SystemTime| {
+        let times = certificates.iter().filter_map(|(of, validity)| {
+            let since = time(validity.as_ref()?).duration_since(UNIX_EPOCH).unwrap_or_default();
+            Some((Page::label("certificate", of), since.as_secs_f64()))
+        });
+        page.gauge(name, help, times.collect::<Vec<_>>());
+    };
+    let help = "Since when a certificate of this program counts, in seconds since 1970.";
+    write("ouroblob_certificate_begins_timestamp_seconds", help, |validity| validity.start);
+    let help = "When it ends. Nobody trusts the program from then on.";
+    write("ouroblob_certificate_ends_timestamp_seconds", help, |validity| validity.end);
 }
 
 /// Writes what the process takes, with the names that all programs have for that.
