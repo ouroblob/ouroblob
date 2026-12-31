@@ -210,7 +210,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         for record in self.again.call(async || self.catalog.archive_list().await).await? {
             self.shelves.add_archive(record.shelf);
         }
+        let began = Instant::now();
+        self.guards_check(began).await?;
         let seen = self.archive_look(work, &owned).await?;
+        self.guards_check(began).await?;
         if seen.is_complete {
             self.archive_free(work, &mut owned, &seen).await?;
         }
@@ -557,7 +560,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let mut checked = None::<Stopwatch>;
         let mut may_delete = async || {
             // What refers to it may be lost
-            self.again.call(async || self.catalog.guards_check().await).await?;
+            self.guards_check(seen.began).await?;
             if checked.is_none_or(|checked| checked.elapsed() >= work.options.watch) {
                 let now = Stopwatch::start();
                 self.archive_check(work, owned).await?;

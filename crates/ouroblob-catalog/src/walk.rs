@@ -110,12 +110,14 @@ impl<S: Meta + Records> RecordCatalog<S> {
             }
             // Only after reading them: a bucket is there before anything in it, and no id
             // comes back
-            if !page.is_empty() && self.bucket_ids().await?.contains(&bucket) {
-                break;
-            }
-            // Only after that: its record may just be lost
             if !page.is_empty() {
+                // Before and after: its record may just be lost
                 self.guards_check().await?;
+                let is_there = self.bucket_ids().await?.contains(&bucket);
+                self.guards_check().await?;
+                if is_there {
+                    break;
+                }
             }
             for stored in page {
                 let is_deleted = unread.skip(self.leftover_delete(all, bucket, stored).await)?;
@@ -156,13 +158,14 @@ impl<S: Meta + Records> RecordCatalog<S> {
         if age < min_age || self.upload_find(&key, *upload).await?.is_some() {
             return Ok(false);
         }
+        // Before and after: they may just be lost
+        self.guards_check().await?;
         for part in parts {
             let stored = self.part_find(&key::part(*upload, part.number)?).await?;
             if stored.is_some_and(|(stored, _)| stored.sealed(&part.etag).is_some()) {
                 return Ok(false);
             }
         }
-        // They may be lost
         self.guards_check().await?;
         // Only the one that was read
         Ok(self.store.record_delete(&key, found.stored.version).await?)

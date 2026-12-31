@@ -39,7 +39,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             return Some(passed(agreed));
         }
         self.agreed.take();
-        if let Err(error) = self.again.call(async || self.catalog.guards_check().await).await {
+        if let Err(error) = self.guards_check(Instant::now()).await {
             self.note_problem();
             tracing::error!(%error, "no lifecycle rule deletes anything for now");
             return None;

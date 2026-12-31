@@ -172,7 +172,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     State::Lost => {}
                 }
             }
-            self.again.call(async || self.catalog.guards_check().await).await?;
+            self.guards_check(Instant::now()).await?;
             // Last, as nobody would know what belongs together
             self.catalog.group_delete(group.id).await?;
             {

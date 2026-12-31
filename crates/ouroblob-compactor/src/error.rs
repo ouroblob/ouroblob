@@ -87,6 +87,9 @@ pub enum Error {
     /// for another node.
     #[error("too few nodes with room for a new group, so the old one waits for another node")]
     Waits,
+    /// The store had lost records for a while, so what was looked up since says nothing.
+    #[error("Oxia had lost records for a while, so what is used must be looked up again")]
+    LostMeanwhile,
     /// It took too long to tell the catalog about new data, which may be deleted soon.
     #[error("it took too long to write new data")]
     TooSlow,
