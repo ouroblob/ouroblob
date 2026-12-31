@@ -17,7 +17,6 @@ use std::time::SystemTime;
 
 use bytes::Bytes;
 use compio::time::sleep;
-use compio::time::timeout;
 use futures_rustls::rustls;
 use futures_rustls::rustls::ClientConfig;
 use futures_rustls::rustls::RootCertStore;
@@ -410,9 +409,10 @@ impl Bucket {
         };
         let size: usize = call.body.iter().map(Bytes::len).sum();
         let extra = if call.takes_long { LONG } else { Duration::from_secs(size as u64 / MIN_RATE) };
-        match timeout(options.within + extra, attempts).await {
-            Ok(result) => result,
-            Err(_) => Err(last.take().unwrap_or_else(silent)),
+        // What is there in the last moment counts. `timeout` would look at the two in a random order
+        match select(pin!(attempts), pin!(sleep(options.within + extra))).await {
+            Either::Left((result, _)) => result,
+            Either::Right(_) => Err(last.take().unwrap_or_else(silent)),
         }
     }
 
@@ -498,10 +498,9 @@ impl Bucket {
         let too_long = patience + extra + Duration::from_secs(size / MIN_RATE);
         let start = Instant::now();
         let (exchange, stuck) = (pin!(exchange), pin!(stuck));
-        let done = timeout(too_long, select(exchange, stuck)).await;
-        let done = match done {
-            Ok(Either::Left((result, _))) => result,
-            Ok(Either::Right(_)) | Err(_) => Err("the server doesn't answer".to_owned()),
+        let done = match select(select(exchange, stuck), pin!(sleep(too_long))).await {
+            Either::Left((Either::Left((result, _)), _)) => result,
+            _ => Err("the server doesn't answer".to_owned()),
         };
         let (status, headers, body) = match done {
             Ok(answer) => {
