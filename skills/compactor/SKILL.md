@@ -63,7 +63,7 @@ A disk with 10 TB of copies is back after about 3 hours with a network of 10 Gbi
 
 ## When old objects go away
 
-It looks for them about once an hour, so they are gone soon after the end of the day (UTC) on which they are due. Before that, and while it goes on, it asks Oxia and all nodes what time it is. If a clock is more than 5 minutes off, or one of them doesn't answer, nothing is deleted, and `ouroblob status` says so. So all nodes need `internal_listen` for that. The space comes back after that, as above.
+It looks for them about once an hour, so they are gone soon after the end of the day (UTC) on which they are due. The space comes back after that, as above. Before it deletes anything, and while it goes on, it asks Oxia and all nodes what time it is. If a clock is more than 5 minutes off, or one of them doesn't answer, nothing is deleted, and `ouroblob status` says so. So all nodes need `internal_listen` for that.
 
 ## Rules
 

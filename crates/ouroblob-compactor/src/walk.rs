@@ -19,6 +19,7 @@ use ouroblob_catalog::Chunk;
 use ouroblob_catalog::ChunkOwner;
 use ouroblob_catalog::Contents;
 use ouroblob_catalog::Error as CatalogError;
+use ouroblob_catalog::ExpiryRule;
 use ouroblob_catalog::Read;
 use ouroblob_catalog::WalkPage;
 use ouroblob_meta::CLUSTER_FORMAT;
@@ -172,7 +173,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             is_complete.set(false);
         }
         for (bucket, record) in buckets.found {
-            let expired = Cell::new(0_u64);
+            let expired = Expired { bucket: &bucket, counts: RefCell::default() };
             let has_rules = record.expiry.iter().any(|rule| rule.is_enabled);
             let walk = Walk {
                 aim,
@@ -204,13 +205,13 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     let time = if may_expire.get() && has_rules { self.agreed_ms().await } else { None };
                     may_expire.set(may_expire.get() && (time.is_some() || !has_rules));
                     if let Some(now_ms) = time
-                        && record.upload_is_expired(&upload.name, &upload.record, now_ms)
+                        && let Some(rule) = record.upload_expiry(&upload.name, &upload.record, now_ms)
                     {
                         let expire = async || {
                             self.catalog.upload_expire(&bucket, &upload.name, upload.id, now_ms).await
                         };
                         if self.unless_unread(walk, self.again.call(expire).await)? == Some(true) {
-                            expired.set(expired.get() + 1);
+                            expired.note(rule, format_args!("upload {} of {}", upload.id, upload.name));
                             continue;
                         }
                     }
@@ -247,11 +248,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 may_expire.set(may_expire.get() && (time.is_some() || !has_rules));
                 let repairs = page.found.iter().map(|(name, object)| async move {
                     if let Some(now_ms) = time
-                        && record.object_is_expired(name, object, now_ms)
+                        && let Some(rule) = record.object_expiry(name, object, now_ms)
                     {
                         let expire = async || self.catalog.object_expire(walk.bucket, name, now_ms).await;
                         if self.unless_unread(walk, self.again.call(expire).await)? == Some(true) {
-                            expired.set(expired.get() + 1);
+                            expired.note(rule, format_args!("object {name}"));
                             return Ok(());
                         }
                     }
@@ -294,10 +295,6 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 if start.is_none() {
                     break;
                 }
-            }
-            if expired.get() > 0 {
-                let expired = expired.get();
-                tracing::info!(bucket, expired, "deleted old objects and uploads, as the bucket says");
             }
         }
 
@@ -519,6 +516,35 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
         });
         stream::iter(repairs).buffer_unordered(CHUNKS).collect::<()>().await;
+    }
+}
+
+/// What the rules of a bucket have deleted. The log has the sum of each of them once this is
+/// dropped, also if the walk ends early.
+struct Expired<'a> {
+    bucket: &'a str,
+    /// By the ids of the rules.
+    counts: RefCell<BTreeMap<String, u64>>,
+}
+
+impl Expired<'_> {
+    fn note(&self, rule: &ExpiryRule, what: std::fmt::Arguments<'_>) {
+        let (bucket, rule) = (self.bucket, &rule.id);
+        tracing::debug!(bucket, rule, "deleted the old {what}");
+        *self.counts.borrow_mut().entry(rule.clone()).or_default() += 1;
+    }
+}
+
+impl Drop for Expired<'_> {
+    fn drop(&mut self) {
+        for (rule, count) in self.counts.take() {
+            tracing::info!(
+                bucket = self.bucket,
+                rule,
+                count,
+                "deleted old objects and uploads, as a rule says"
+            );
+        }
     }
 }
 

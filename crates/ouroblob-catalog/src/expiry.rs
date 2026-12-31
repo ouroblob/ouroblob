@@ -1,7 +1,10 @@
 //! Objects and uploads that are deleted once they are old, by the rules of their bucket.
 
+use std::time::Duration;
+
 use ouroblob_meta::Meta;
 use ouroblob_meta::Records;
+use ouroblob_types::Stopwatch;
 use ouroblob_types::Uuid;
 
 use crate::BucketRecord;
@@ -38,6 +41,9 @@ pub struct ExpiryRule {
     pub has_filter: bool,
 }
 
+/// How long the rules count that were just read.
+const RULES_FOR: Duration = Duration::from_secs(10);
+
 /// Returns whether something is so many days old. As in S3, it lasts until the end of a day.
 fn is_due(written_ms: u64, days: u32, now_ms: u64) -> bool {
     const DAY: u64 = 24 * 60 * 60 * 1000;
@@ -46,10 +52,10 @@ fn is_due(written_ms: u64, days: u32, now_ms: u64) -> bool {
 }
 
 impl BucketRecord {
-    /// Returns whether a rule says that this object is to be deleted by now, in milliseconds
-    /// since 1970.
-    pub fn object_is_expired(&self, name: &str, object: &ObjectRecord, now_ms: u64) -> bool {
-        self.expiry.iter().any(|rule| {
+    /// Returns a rule that says that this object is to be deleted by now, in milliseconds since
+    /// 1970, if there is one.
+    pub fn object_expiry(&self, name: &str, object: &ObjectRecord, now_ms: u64) -> Option<&ExpiryRule> {
+        self.expiry.iter().find(|rule| {
             rule.is_enabled
                 && rule.object_days.is_some_and(|days| is_due(object.created_ms, days, now_ms))
                 && name.starts_with(&rule.prefix)
@@ -59,10 +65,10 @@ impl BucketRecord {
         })
     }
 
-    /// Returns whether a rule says that this upload is to be aborted by now, in milliseconds
-    /// since 1970.
-    pub fn upload_is_expired(&self, name: &str, upload: &UploadRecord, now_ms: u64) -> bool {
-        self.expiry.iter().any(|rule| {
+    /// Returns a rule that says that this upload is to be aborted by now, in milliseconds since
+    /// 1970, if there is one.
+    pub fn upload_expiry(&self, name: &str, upload: &UploadRecord, now_ms: u64) -> Option<&ExpiryRule> {
+        self.expiry.iter().find(|rule| {
             rule.is_enabled
                 && rule.upload_days.is_some_and(|days| is_due(upload.created_ms, days, now_ms))
                 && name.starts_with(&rule.prefix)
@@ -73,13 +79,18 @@ impl BucketRecord {
 impl<S: Meta + Records> RecordCatalog<S> {
     pub(crate) async fn object_expire(&self, bucket: &str, name: &str, now_ms: u64) -> Result<bool, Error> {
         key::check_name(name)?;
+        let started = Stopwatch::start();
         let Some(bucket) = self.bucket_get(bucket, Read::Fresh).await? else { return Ok(false) };
         let key = key::object(bucket.id, name)?;
         let Some(found) = self.object_find(&key).await? else { return Ok(false) };
         // Only the one that was read, with these tags. If its chunks have moved, the next walk
         // finds it again
-        let is_expired = bucket.object_is_expired(name, &found.object, now_ms);
-        if !is_expired || !self.store.record_delete(&key, found.stored.version).await? {
+        let is_expired = bucket.object_expiry(name, &found.object, now_ms).is_some();
+        // The user may have removed the rule while this machine stood still
+        if !is_expired
+            || started.elapsed() >= RULES_FOR
+            || !self.store.record_delete(&key, found.stored.version).await?
+        {
             return Ok(false);
         }
         self.object_clean(&key, &found.object).await;
@@ -94,10 +105,14 @@ impl<S: Meta + Records> RecordCatalog<S> {
         now_ms: u64,
     ) -> Result<bool, Error> {
         key::check_name(name)?;
+        let started = Stopwatch::start();
         let Some(found) = self.bucket_get(bucket, Read::Fresh).await? else { return Ok(false) };
         let object = key::object(found.id, name)?;
-        let Some((started, _)) = self.upload_find_going(&object, upload).await? else { return Ok(false) };
-        if !found.upload_is_expired(name, &started.record, now_ms) {
+        let Some((upload_found, _)) = self.upload_find_going(&object, upload).await? else {
+            return Ok(false);
+        };
+        if found.upload_expiry(name, &upload_found.record, now_ms).is_none() || started.elapsed() >= RULES_FOR
+        {
             return Ok(false);
         }
         match self.upload_abort(bucket, name, upload).await {
