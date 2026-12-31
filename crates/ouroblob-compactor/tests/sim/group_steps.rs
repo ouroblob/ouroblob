@@ -1,7 +1,10 @@
 //! A new group protects its data at every moment, whatever happens between two steps.
 
 use std::cell::Cell;
+use std::future::poll_fn;
+use std::pin::pin;
 use std::rc::Rc;
+use std::task::Poll;
 use std::time::Duration;
 
 use compio::time::sleep;
@@ -160,4 +163,51 @@ async fn test_a_compactor_that_was_paused_makes_no_group() {
     rounds(&compactor, 250).await;
     assert!(!groups(&scene).await.is_empty(), "the next one is");
     assert_eq!(lonely_parity(&scene).await, 0);
+}
+
+/// Polls the work only while it isn't held, as a process on a machine that is suspended.
+async fn held<T>(is_held: Rc<Cell<bool>>, work: impl Future<Output = T>) -> T {
+    let mut work = pin!(work);
+    poll_fn(|cx| if is_held.get() { Poll::Pending } else { work.as_mut().poll(cx) }).await
+}
+
+/// The group is there, and the store fails when the first chunk should move into it. While that
+/// is tried again, the machine is suspended for so long that another compactor deletes the group.
+#[compio_sim::test]
+async fn test_no_chunk_moves_into_a_group_that_was_deleted_meanwhile() {
+    let scene = old_objects(60).await;
+    let (is_made, is_held) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let (store, made) = (scene.store.clone(), is_made.clone());
+    let nodes = nodes(&scene, move |_| {
+        if !made.replace(true) {
+            // The record of the group, and one for each of its volumes
+            store.fail_write(7, WriteFault::Away);
+        }
+        Duration::ZERO
+    });
+    let (_, first) = scene.compactor_with(options(), nodes);
+    // It makes no groups, and moves nothing
+    let deletes_only = CompactorOptions { group_volume: 1 << 40, max_used: 0.0, ..options() };
+    let (_, second) = scene.compactor(deletes_only, 0.0);
+    let others = async {
+        while !is_made.get() {
+            sleep(Duration::from_millis(10)).await;
+        }
+        sleep(Duration::from_millis(200)).await;
+        is_held.set(true);
+        scene.store.set_away(false);
+        assert_eq!(groups(&scene).await.len(), 1);
+        rounds(&second, 200).await;
+        assert!(groups(&scene).await.is_empty(), "nothing is in it");
+        is_held.set(false);
+        // Wakes the one that was held
+        sleep(Duration::from_millis(1)).await;
+    };
+    let work = async {
+        while !is_made.get() {
+            _ = first.round().await;
+        }
+    };
+    futures_util::future::join(held(is_held.clone(), work), others).await;
+    scene.check(3).await;
 }

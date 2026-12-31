@@ -7,6 +7,8 @@ use std::task::Poll;
 use std::task::Waker;
 use std::time::Instant;
 
+#[cfg(not(compio_sim))]
+use compio::runtime::Runtime;
 use ouroblob_meta::MemoryStore;
 use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::Stopwatch;
@@ -309,4 +311,114 @@ fn test_nothing_is_confirmed_that_the_compactor_has_deleted() {
             assert_eq!(unsure > 0, is_unsure, "{change} {is_compactor_first} {unsure}");
         }
     }
+}
+
+/// Begins a change of something whose data was just written, and stands still after so many
+/// steps, until that data may be deleted. Meanwhile, `others` do something. Returns whether
+/// the change was done before and in the end, and what it says.
+fn stand_still<T: PartialEq, F: Future<Output = Result<(), Error>>>(
+    count: usize,
+    change: impl FnOnce(Stopwatch) -> F,
+    read: impl Fn() -> T,
+    others: impl Fn(),
+) -> (bool, bool, Result<(), Error>) {
+    let before = read();
+    let started = Stopwatch::started_before(MAX_WRITE_TIME - Duration::from_millis(20));
+    let mut change = pin!(change(started));
+    let result = steps(change.as_mut(), count);
+    let was_done = read() != before;
+    others();
+    let before = if was_done { before } else { read() };
+    while started.elapsed() < MAX_WRITE_TIME {
+        #[allow(clippy::disallowed_methods, reason = "a test may block its thread")]
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // It may wait a moment before it tries again
+    #[cfg(not(compio_sim))]
+    let result = result.unwrap_or_else(|| Runtime::new().expect("starts").block_on(change));
+    #[cfg(compio_sim)]
+    let result = result.unwrap_or_else(|| all(change));
+    (was_done, read() != before, result)
+}
+
+/// Tries that at each step. Only the write that is already on its way to the store may still
+/// come late, and that is one step.
+fn check_late(try_at: impl Fn(usize) -> (bool, bool, Result<(), Error>), most_late: usize) {
+    let (mut too_slow, mut late) = (0, 0);
+    for count in 0..30 {
+        let (was_done, is_done, result) = try_at(count);
+        match result {
+            Ok(()) => late += usize::from(is_done && !was_done),
+            Err(error) => {
+                assert!(matches!(error, Error::TooSlow), "{count}: {error:?}");
+                assert!(!is_done, "{count}: it says that nothing has changed");
+                too_slow += 1;
+            }
+        }
+    }
+    assert!(too_slow > 0 && late <= most_late, "{too_slow} were too slow, and {late} came late");
+}
+
+#[test]
+fn test_no_chunk_moves_to_copies_that_may_be_deleted() {
+    for is_overtaken in [false, true] {
+        let try_at = |count| {
+            let catalog = RecordCatalog::new(MemoryStore::new().connect());
+            let bucket = all(catalog.bucket_create(BUCKET)).expect("creates it").id;
+            let both = NewObject { chunks: vec![chunk(1), chunk(2)], ..object(1) };
+            all(catalog.object_commit(BUCKET, "a", both, Condition::None)).expect("writes it");
+            let owner = ChunkOwner::object(bucket, "a").expect("a good name");
+            let replace = async |from, to, started| {
+                let (from, to) = (chunk(from).offsets, chunk(to).offsets);
+                catalog.chunk_replace(&owner, &from, &to, started, MAX_WRITE_TIME).await.map(|_| ())
+            };
+            // Then the write fails, and the record is read again
+            let others = || {
+                if is_overtaken {
+                    all(replace(2, 4, Stopwatch::start())).expect("moves it");
+                }
+            };
+            let read = || all(read(&catalog, BUCKET, "a")).expect("it is there")[0].clone();
+            stand_still(count, |started| replace(1, 3, started), read, others)
+        };
+        check_late(try_at, usize::from(!is_overtaken));
+    }
+}
+
+#[test]
+fn test_no_object_is_made_of_chunks_that_may_be_deleted() {
+    // Nothing can wait in the simulated build here
+    for is_overtaken in [false, cfg!(not(compio_sim))] {
+        let try_at = |count| {
+            let catalog = RecordCatalog::new(MemoryStore::new().connect());
+            all(catalog.bucket_create(BUCKET)).expect("creates it");
+            let commit = async |number, started| {
+                let object = NewObject { started, ..object(number) };
+                catalog.object_commit(BUCKET, "a", object, Condition::None).await.map(|_| ())
+            };
+            all(commit(1, None)).expect("writes it");
+            let others = || {
+                if is_overtaken {
+                    all(commit(2, None)).expect("writes it");
+                }
+            };
+            let read = || all(read(&catalog, BUCKET, "a"));
+            stand_still(count, |started| commit(3, Some(started)), read, others)
+        };
+        check_late(try_at, usize::from(!is_overtaken));
+    }
+}
+
+#[test]
+fn test_no_part_is_made_of_chunks_that_may_be_deleted() {
+    let try_at = |count| {
+        let (catalog, upload) = upload();
+        let commit = async |started| {
+            let part = NewPart { started: Some(started), ..part(11) };
+            catalog.part_commit(BUCKET, "a", upload, 1, part).await
+        };
+        let read = || all(catalog.part_list(BUCKET, "a", upload, 0, 1)).expect("lists it");
+        stand_still(count, commit, read, || {})
+    };
+    check_late(try_at, 1);
 }
