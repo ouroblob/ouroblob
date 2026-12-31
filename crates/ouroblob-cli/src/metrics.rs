@@ -16,6 +16,7 @@ use serde::Deserialize;
 use crate::config_file;
 use crate::error::Error;
 use crate::logs;
+use crate::wait::until_free;
 
 /// Who can ask how the program is. Nothing in it is secret, but it says a lot about the cluster.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
@@ -74,6 +75,7 @@ impl Shown {
         }
         let Some(Metrics { listen }) = metrics else { return work.await };
         let failed = |source| Error::Metrics { address: listen, source };
+        until_free(listen).await;
         let listener = Listener::bind(listen).await.map_err(failed)?;
         let page = || {
             let mut page = Page::default();
