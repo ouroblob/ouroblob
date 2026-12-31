@@ -82,6 +82,9 @@ impl std::fmt::Debug for GatewayTls {
 struct Key {
     access_key: String,
     secret_key: String,
+    /// The access key that the secret belongs to, if that comes from another place: a config and
+    /// the files that it names may not change at the same time.
+    secret_is_for: Option<String>,
     #[serde(default)]
     read_only: bool,
     /// The only ones that it can use. Names can have a `*`.
@@ -210,6 +213,10 @@ fn access_keys(keys: &[Key]) -> Vec<AccessKey> {
 fn check_keys(keys: &[Key]) -> Result<(), &'static str> {
     if keys.iter().any(|key| key.access_key.is_empty() || key.secret_key.is_empty()) {
         return Err("a key can't be empty");
+    }
+    let is_mixed = |key: &Key| key.secret_is_for.as_ref().is_some_and(|of| *of != key.access_key);
+    if keys.iter().any(is_mixed) {
+        return Err("the `secret_key` of a key belongs to another `access_key`, as `secret_is_for` says");
     }
     let is_wrong = |name: &String| {
         let known = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "-.*".contains(c);

@@ -95,6 +95,9 @@ listen = "0.0.0.0:7002"
 
 {{/* How the parts of the cluster know each other. */}}
 {{- define "ouroblob.clusterConfig" -}}
+{{- if and .Values.cluster.tlsStep (not .Values.cluster.tlsSecret) }}
+{{- fail "`cluster.tlsStep` needs `cluster.tlsSecret`: nothing would be encrypted without it" }}
+{{- end }}
 [cluster]
 secret = "${file:/etc/ouroblob-cluster/secret}"
 old_secret = "${file:/etc/ouroblob-cluster/old-secret}"
@@ -284,11 +287,12 @@ key = "${file:/etc/ouroblob-gateway-tls/tls.key}"
 [[gateway.keys]]
 access_key = "${file:/etc/ouroblob-keys/access-key}"
 secret_key = "${file:/etc/ouroblob-keys/secret-key}"
-{{- range $index, $key := .Values.gateway.moreKeys }}
+{{- range $_, $key := .Values.gateway.moreKeys }}
 
 [[gateway.keys]]
-access_key = "${file:/etc/ouroblob-keys-{{ $index }}/access-key}"
-secret_key = "${file:/etc/ouroblob-keys-{{ $index }}/secret-key}"
+access_key = {{ quote $key.accessKey }}
+secret_key = "${file:/etc/ouroblob-keys-of/{{ $key.existingSecret }}/secret-key}"
+secret_is_for = "${file:/etc/ouroblob-keys-of/{{ $key.existingSecret }}/access-key}"
 read_only = {{ $key.readOnly | default false }}
 {{- if hasKey $key "buckets" }}
 buckets = {{ toJson $key.buckets }}

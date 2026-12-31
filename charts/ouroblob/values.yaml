@@ -45,8 +45,9 @@ gateway:
   accessKey: ""
   secretKey: ""
   existingSecret: ""
-  # More keys: each has the name of a secret like that, and can have less rights, such as
-  # `{existingSecret: logs, readOnly: true, buckets: ["logs-*"]}`.
+  # More keys, each with a secret of its own like that. They can have less rights, such as
+  # `{accessKey: LOGS, existingSecret: logs, readOnly: true, buckets: ["logs-*"]}`. The rights are
+  # those of this `accessKey`, which the secret must have, too.
   moreKeys: []
   # The name of a secret with a certificate for clients as `tls.crt` and `tls.key`, as those of
   # cert-manager are. Without it, connections are not encrypted.
