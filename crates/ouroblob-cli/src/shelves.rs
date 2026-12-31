@@ -1,16 +1,22 @@
 //! What people do with shelves: take them out of service, and forget about them.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fmt::Write;
 use std::path::Path;
 
 use compio::runtime::Runtime;
 use ouroblob_catalog::ARCHIVE_FILESYSTEM;
+use ouroblob_catalog::Groups;
+use ouroblob_catalog::RecordCatalog;
 use ouroblob_meta::CLUSTER_FORMAT;
 use ouroblob_meta::Cluster;
+use ouroblob_meta::GROUP_DATA;
+use ouroblob_meta::GROUP_PARITY;
 use ouroblob_meta::Meta;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::RecordVersion;
+use ouroblob_meta::Records;
 use ouroblob_meta::ShelfRecord;
 use ouroblob_meta::ShelfRecords;
 use ouroblob_meta::ShelfState;
@@ -60,7 +66,7 @@ pub(crate) fn run(runtime: &Runtime, config: &Path, task: Task) -> Result<String
     runtime.block_on(work)
 }
 
-async fn work(meta: &(impl Meta + Cluster), task: Task) -> Result<String, Error> {
+async fn work(meta: &(impl Meta + Cluster + Records + Clone), task: Task) -> Result<String, Error> {
     let ShelfRecords { found: mut shelves, damaged } = meta.shelf_records().await?;
     // An archive is no disk
     shelves.retain(|(record, _)| record.shelf.filesystem != ARCHIVE_FILESYSTEM);
@@ -103,6 +109,26 @@ async fn work(meta: &(impl Meta + Cluster), task: Task) -> Result<String, Error>
                 let reason = "all parts of the cluster must have version 0.2.0 or newer for that. Upgrade \
                               them, and then run `ouroblob finish-upgrade <config file>`";
                 return Err(Error::Shelf(reason.to_owned()));
+            }
+            // Groups can't leave a node if there are too few others, and would stay for ever
+            let (data, parity) = (meta.config_get(GROUP_DATA).await?, meta.config_get(GROUP_PARITY).await?);
+            let needed = (data.get() + parity) as usize;
+            let is_chosen = |shelf: ShelfId| chosen.iter().any(|(record, _)| record.id == shelf);
+            let nodes = |with_chosen: bool| {
+                let active = shelves.iter().filter(|(record, _)| record.state == ShelfState::Active);
+                let left = active.filter(|(record, _)| with_chosen || !is_chosen(record.id));
+                left.filter_map(|(record, _)| owners.get(&record.id)).collect::<HashSet<_>>().len()
+            };
+            let (before, after) = (nodes(true), nodes(false));
+            if matches!(task, Task::Drain(_)) && parity > 0 && after < before && after < needed {
+                let first =
+                    RecordCatalog::new(meta.clone()).group_walk(None, 1).await.map_err(Error::Catalog)?;
+                if !first.found.is_empty() || !first.damaged.is_empty() {
+                    return Err(Error::Shelf(format!(
+                        "old data is in groups of {needed} volumes, each on another node, and only {after} nodes \
+                         would be left. Add a node first"
+                    )));
+                }
             }
             for (ShelfRecord { id, state, shelf, .. }, _) in chosen {
                 match (task, state) {
