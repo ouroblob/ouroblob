@@ -225,6 +225,12 @@ impl Request {
                 KeyWrite::Done(result) => break result,
                 // It replaces what others have written since
                 KeyWrite::Changed(found) if expected == Expected::Any => before = found,
+                // What was in the way is gone again. If the client of Oxia has sent the write twice, that was
+                // ours, so another try could bring back what somebody has deleted
+                KeyWrite::Changed(None) if expected == Expected::Absent => {
+                    let reason = "the key was there, but is gone again";
+                    return Err(Error::Unknown(reason.to_owned()));
+                }
                 KeyWrite::Changed(found) => {
                     return Err(Error::Conflict { found: found.map(|found| found.version.into()) });
                 }
