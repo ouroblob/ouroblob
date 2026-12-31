@@ -35,7 +35,7 @@ secret = "${CLUSTER_SECRET}"         # or "${file:/etc/ouroblob/secret}"
 
 The secret is for port 7001. Who knows it can delete data. All nodes, gateways and compactors have the same `[cluster]`. Make one of 32 characters or more, with `openssl rand -hex 32`.
 
-It is never sent. Each call to `internal_listen` proves that the caller knows it, counts once, and only for that node. The answer proves that the node knows it, too. Clocks must be right, up to 5 minutes. Without TLS, whoever is between two machines can still read and change what they send.
+It is never sent. Each call to `internal_listen` proves that the caller knows it, and the answer proves that the node does, too. Nobody can use a call twice or change what is in it. Clocks must be right, up to 5 minutes. Without TLS, whoever is between two machines can still read what they send.
 
 Without a secret, a node with `internal_listen` doesn't start. `insecure_internal = true` trusts everybody instead.
 
@@ -59,7 +59,9 @@ To begin or end with TLS, stop all parts: those with it and those without can't 
 
 ## Changes without a restart
 
-All programs look at their config every 10 seconds, and at once after a SIGHUP. New secrets, certificates and keys of S3 count from then on. For the CA, first add the new one to the file `ca`, then change the certificates, then remove the old one. If something is wrong, the logs say so, and the program goes on as before. Everything else in the config needs a restart. So do variables of the environment: use `${file:/path}` for what will change.
+All programs look at their config every 10 seconds, and at once after a SIGHUP. New secrets, certificates and keys of S3 count from then on. For the CA, first add the new one to the file `ca`, then change the certificates, then remove the old one. If something is wrong, the logs say so, and the program goes on as before, but for this: keys and secrets that you take out of the config no longer count, whatever else is wrong with it. Only if the program can't read them at all do the old ones stay, and the logs have an error each time, so look at them after you have taken one away. Everything else in the config needs a restart. So do variables of the environment: use `${file:/path}` for what will change.
+
+Connections that are open stay for up to an hour, or 10 minutes more between the parts, also if their certificate or CA no longer counts. Restart the program to end them at once.
 
 ## How safe a write is
 
