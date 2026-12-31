@@ -37,6 +37,8 @@ An object is written to three nodes, and confirmed once two of them have it. The
 
 A disk is known by the UUID of its file system, so it may be mounted in another folder. To move it to another node, stop the node that has it first. A running node keeps its disks busy, so `umount` works only once it has stopped.
 
+Move a disk only into a node that is new or has no other disks, or into a machine that takes the place of its old node. Never bring disks of different nodes together in one: both can have a copy of the same object, or a part of the same group. The copies are on different nodes only when they are written, and nothing notices or repairs it when two of them come to the same node later. If that node is lost then, both are gone at once.
+
 ## Rules
 
 - **One machine at a time.** Each disk is attached to one machine. Network file systems, such as NFS, are not supported: two nodes could write to the same folder.
