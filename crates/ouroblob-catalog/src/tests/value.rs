@@ -55,6 +55,23 @@ fn test_a_place_outside_of_its_chunk_is_an_error() {
 }
 
 #[test]
+fn test_more_bytes_than_there_can_be_are_an_error() {
+    // A piece with a record of its own says how large it is, and nothing else
+    let mut value = value();
+    value.pieces[1].size = u64::MAX;
+    assert!(ValueRecord::decode("key", &value.encode(&[])).is_err());
+    value.pieces[1].size -= value.pieces[0].size;
+    assert_eq!(ValueRecord::decode("key", &value.encode(&[])).expect("it is just enough").size(), u64::MAX);
+
+    let chunk = Chunk { length: u64::MAX, crc32c: 9, offsets: Vec::new() };
+    let extents = [Extent::from(chunk.clone()), Extent { chunk, start: 0, size: 1 }];
+    let piece =
+        |extents: &[Extent]| PieceRecord { extents: extents.to_vec(), holders: Vec::new() }.encode(&[]);
+    assert!(PieceRecord::decode("piece", &piece(&extents[..1])).is_ok());
+    assert!(PieceRecord::decode("piece", &piece(&extents)).is_err());
+}
+
+#[test]
 fn test_a_piece_with_another_size_than_its_data_is_an_error() {
     let mut value = value();
     value.pieces[0].size += 1;

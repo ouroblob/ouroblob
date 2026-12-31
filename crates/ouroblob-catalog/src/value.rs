@@ -126,8 +126,16 @@ impl PieceRecord {
             Ok(Holder { namespace: id(key, &namespace)?, partition, key: name, is_numbered })
         };
         let holders = holders.into_iter().map(holder).collect::<Result<_, Error>>()?;
-        Ok(Self { extents: to_extents(key, extents)?, holders })
+        let extents = to_extents(key, extents)?;
+        total(key, extents.iter().map(|extent| extent.size))?;
+        Ok(Self { extents, holders })
     }
+}
+
+/// Adds up sizes. Whoever has read a record can do so again without a look.
+fn total(key: &str, mut sizes: impl Iterator<Item = u64>) -> Result<u64, Error> {
+    let total = sizes.try_fold(0_u64, u64::checked_add);
+    total.ok_or_else(|| invalid(key, "it has more bytes than there can be"))
 }
 
 fn from_extents(extents: &[Extent]) -> Vec<StoredExtent> {
@@ -202,13 +210,14 @@ impl ValueRecord {
             read_record(key, stored)?;
         let piece = |piece: StoredPiece| {
             let (id, extents) = (id(key, &piece.id)?, to_extents(key, piece.extents)?);
-            let found = extents.iter().try_fold(0_u64, |sum, extent| sum.checked_add(extent.size));
-            if !extents.is_empty() && found != Some(piece.size) {
+            let found = total(key, extents.iter().map(|extent| extent.size))?;
+            if !extents.is_empty() && found != piece.size {
                 return Err(invalid(key, "it has a piece whose size isn't that of its data"));
             }
             Ok(Piece { id, size: piece.size, extents })
         };
-        let pieces = pieces.into_iter().map(piece).collect::<Result<_, Error>>()?;
+        let pieces = pieces.into_iter().map(piece).collect::<Result<Vec<_>, Error>>()?;
+        total(key, pieces.iter().map(|piece| piece.size))?;
         let indexes = indexes.into_iter().map(|index| (index.name, index.key)).collect();
         let write = id(key, &write)?;
         let replaced = replaced.iter().map(|write| id(key, write)).collect::<Result<_, _>>()?;
