@@ -65,6 +65,10 @@ The clients write, read, list and delete the same few objects, with and without 
 | `OUROBLOB_CONSISTENCY_CLIENTS`, `_OBJECTS` | How many clients share how many objects: 12 and 6 |
 | `OUROBLOB_CONSISTENCY_PATIENCE` | For how many seconds something may be away after a round: 600 |
 
+## Every night
+
+[nightly.yml](../../.github/workflows/nightly.yml) runs on `main` what takes too long for each commit: `just consistency` for an hour, `just aws-test`, `just random` with ten minutes for each test, `just upgrade-test` from the last version, and all simulated tests with 512 seeds. The seeds are other ones each night, and the page of the run shows them. If something fails, it also shows the seed, and for a simulated test the command that runs it again. By hand, as on a branch: `gh workflow run nightly.yml --ref BRANCH`.
+
 ## For long, in a cluster
 
 `just tests-image TAG` builds an image with these tests. `tests/cluster/job.sh` prints a job whose pods share the work, and each ends with a line `result: ok` or `result: FAILED`:

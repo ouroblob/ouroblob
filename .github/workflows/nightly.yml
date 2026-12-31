@@ -1,0 +1,160 @@
+# What ci.yml leaves out, as it takes too long: each night on `main`, and by hand. It only
+# tests, and never publishes anything.
+name: Nightly
+
+on:
+  schedule:
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+    inputs:
+      first-seed:
+        description: The first seed of the simulated tests. Empty for new ones
+        default: ""
+      seeds:
+        description: With how many seeds each of the 8 jobs runs all simulated tests
+        default: "64"
+
+# A run by hand waits for the one of the night
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # So that a test that skips itself says so, and is noticed
+  RUST_TEST_NOCAPTURE: 1
+
+jobs:
+  # Each night has other seeds, which come from the number of the run. The same run has the same
+  # ones when it is started again
+  seeds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      first: ${{ steps.choose.outputs.first }}
+      jobs: ${{ steps.choose.outputs.jobs }}
+      count: ${{ steps.choose.outputs.count }}
+    steps:
+      - id: choose
+        env:
+          FIRST: ${{ inputs.first-seed }}
+          COUNT: ${{ inputs.seeds || '64' }}
+          NIGHT: ${{ github.run_number }}
+        run: |
+          case "$FIRST$COUNT" in *[!0-9]*) echo "a seed is a number"; exit 1 ;; esac
+          # Far from those of ci.yml and of the long runs in a cluster
+          first=${FIRST:-$((1000000 + NIGHT * 10000))}
+          jobs=$(seq "$first" "$COUNT" $((first + 7 * COUNT)) | paste -sd ,)
+          {
+            echo "first=$first"
+            echo "count=$COUNT"
+            echo "jobs=[$jobs]"
+          } | tee -a "$GITHUB_OUTPUT"
+          echo "Simulated tests with the seeds $first to $((first + 8 * COUNT - 1))" >> "$GITHUB_STEP_SUMMARY"
+
+  sim-test:
+    name: sim-test, ${{ needs.seeds.outputs.count }} seeds from ${{ matrix.first-seed }}
+    needs: seeds
+    runs-on: ubuntu-latest
+    timeout-minutes: 230
+    strategy:
+      fail-fast: false
+      # Others need machines, too
+      max-parallel: 4
+      matrix:
+        first-seed: ${{ fromJSON(needs.seeds.outputs.jobs) }}
+    env:
+      # The names of all that fail are in the last lines
+      RUST_TEST_NOCAPTURE: 0
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.40.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # That of ci.yml
+          shared-key: sim-test
+          save-if: false
+      - run: just sim-test "$COUNT" --no-fail-fast 2>&1 | tee sim-test.log
+        shell: bash
+        timeout-minutes: 210
+        env:
+          COUNT: ${{ needs.seeds.outputs.count }}
+          COMPIO_SIM_FIRST_SEED: ${{ matrix.first-seed }}
+      - name: How to replay what has failed
+        if: failure()
+        run: awk -f .github/replay.awk sim-test.log | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # All that needs Docker or real processes, and random input
+  long:
+    name: ${{ matrix.name }}
+    needs: seeds
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: consistency
+            run: just consistency 3600
+          - name: aws-test
+            run: just aws-test
+          - name: random
+            run: just random 600 "$SEED"
+          - name: upgrade-test
+            run: just upgrade-test old/ouroblob
+    env:
+      # Each test tries less than this in its time, so no two nights have the same input
+      SEED: ${{ needs.seeds.outputs.first }}000000
+      # The last version whose data this one has to take
+      OLD: 0.1.0
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.40.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # That of ci.yml
+          shared-key: test
+          save-if: false
+      # The program that users have
+      - name: Get the older program
+        id: old
+        if: matrix.name == 'upgrade-test'
+        run: |
+          if ! just --summary | grep -qw upgrade-test; then
+            echo "::notice::this branch has no upgrade-test yet"
+          elif ! git ls-remote --exit-code --tags origin "v$OLD"; then
+            echo "::notice::there is no v$OLD yet"
+          else
+            container=$(docker create "docker.io/ouroblob/ouroblob:$OLD")
+            mkdir old
+            docker cp "$container:/usr/local/bin/ouroblob" old/ouroblob
+            docker rm "$container"
+            old/ouroblob --version
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
+      - run: ${{ matrix.run }} 2>&1 | tee test.log
+        if: matrix.name != 'upgrade-test' || steps.old.outputs.found == 'true'
+        shell: bash
+        timeout-minutes: 120
+      - name: Nothing was skipped
+        run: "! grep -s 'skipped: ' test.log"
+      - name: The seeds of what has failed
+        if: failure()
+        run: |
+          {
+            echo "\`${{ matrix.name }}\` has failed. Its seeds, if it has some:"
+            grep -hoE 'the seed is [0-9]+|OUROBLOB_RANDOM_SEED=[0-9]+' test.log | sort -u
+          } | tee -a "$GITHUB_STEP_SUMMARY"
