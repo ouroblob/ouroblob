@@ -174,7 +174,7 @@ impl<'a> Day<'a> {
         eprintln!("WRONG: {what}");
         self.count(|numbers| numbers.wrong += 1);
         let mut wrong = self.wrong.borrow_mut();
-        if wrong.len() < 20 {
+        if wrong.len() < 100 {
             wrong.push(what);
         }
     }
