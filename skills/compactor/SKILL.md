@@ -42,7 +42,7 @@ secret = "${CLUSTER_SECRET}"   # the one that the nodes have
 ouroblob compactor compactor.toml
 ```
 
-It reaches the nodes at their `internal_listen`. Several can run, and one of them works.
+It must reach both ports of the nodes, `listen` and `internal_listen`. Several can run, and one of them works.
 
 ## When the space comes back
 

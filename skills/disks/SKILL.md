@@ -19,7 +19,7 @@ namespace = "default"
 [server]
 listen = "0.0.0.0:7000"
 advertise = "node-1:7000"             # what clients connect to: the name of the machine if left out
-internal_listen = "0.0.0.0:7001"      # for other nodes and the compactor
+internal_listen = "0.0.0.0:7001"      # for compactors, and gateways that restore lost data
 internal_advertise = "node-1:7001"
 slots = 4                             # threads that serve clients: one for each core if left out
 sync = false                          # whether each chunk is on disk before it is confirmed
@@ -28,7 +28,7 @@ sync = false                          # whether each chunk is on disk before it 
 secret = "${CLUSTER_SECRET}"         # or "${file:/etc/ouroblob/secret}"
 ```
 
-`${NAME}` in a config is a variable of the environment, and `${file:/path}` is what a file has in it.
+`${NAME}` in a config is a variable of the environment, or `other` for `${NAME:-other}` if there is none. `${file:/path}` is what a file has in it.
 
 ## The secret of the cluster
 
