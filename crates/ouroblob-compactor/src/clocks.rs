@@ -4,6 +4,7 @@ use std::time::Instant;
 use compio::time::timeout;
 use futures_util::future::join;
 use futures_util::future::join_all;
+use ouroblob_catalog::Catalog;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::now_ms;
 
@@ -26,10 +27,11 @@ pub(crate) struct Agreed {
     ms: u64,
 }
 
-impl<C, M: Cluster, N: Nodes> Compactor<C, M, N> {
+impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Returns the time to go by when old data is deleted, in milliseconds since 1970. Nothing
-    /// if the clocks of this machine, of the store and of all nodes aren't about the same, or if
-    /// one of them doesn't answer: one that is wrong could make everything look old.
+    /// if the store has lost records. Nor if the clocks of this machine, of the store and of all nodes
+    /// aren't about the same, or one of them doesn't answer: one that is wrong could make everything
+    /// look old.
     pub(crate) async fn agreed_ms(&self) -> Option<u64> {
         // From here on, it doesn't matter what is done to the clock of this machine
         let passed = |agreed: Agreed| agreed.ms + agreed.at.elapsed().as_millis() as u64;
@@ -37,6 +39,11 @@ impl<C, M: Cluster, N: Nodes> Compactor<C, M, N> {
             return Some(passed(agreed));
         }
         self.agreed.take();
+        if let Err(error) = self.guards_check(Instant::now()).await {
+            self.note_problem();
+            tracing::error!(%error, "no lifecycle rule deletes anything for now");
+            return None;
+        }
         let (at, own) = (Instant::now(), now_ms());
         let nodes = self.nodes.patient();
         let store = async {

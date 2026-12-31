@@ -313,8 +313,10 @@ fn test_nothing_is_lost_while_everything_fails() {
     long("faults", faults);
 }
 
-/// Stands still for a while when it is polled for the nth time, as a process that gets no time.
+/// Stands still for a while when it is polled for the nth time, as a process that gets no time. But
+/// not while a write is on its way to the store, as nobody can notice that one.
 struct Paused<F> {
+    store: MemoryStore,
     work: Pin<Box<F>>,
     polls: Rc<Cell<Option<u64>>>,
     length: Duration,
@@ -326,6 +328,9 @@ impl<F: Future> Future for Paused<F> {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
         let polls = self.polls.get();
+        if polls == Some(0) && self.store.is_writing() {
+            return self.work.as_mut().poll(cx);
+        }
         self.polls.set(polls.and_then(|polls| polls.checked_sub(1)));
         if polls == Some(0) {
             self.pause = Some(Box::pin(sleep(self.length)));
@@ -355,7 +360,13 @@ async fn pauses() {
         let (_, first) = rig.archiver(options(), 0.0).await;
         first.round().await.expect("works");
         let (polls, length) = (Rc::new(Cell::new(Some(below(2500)))), SECOND * (20 + below(400) as u32));
-        let paused = Paused { work: Box::pin(first.archive_round()), polls, length, pause: None };
+        let paused = Paused {
+            store: rig.store.clone(),
+            work: Box::pin(first.archive_round()),
+            polls,
+            length,
+            pause: None,
+        };
         let other = if chance(0.5) { &second } else { &cleaner };
         let others = async {
             // It begins at some time of the pause
@@ -400,6 +411,7 @@ async fn pauses_before_changes() {
         Fault::None
     });
     let paused = Paused {
+        store: rig.store.clone(),
         work: Box::pin(first.archive_round()),
         polls: polls.clone(),
         length: 500 * SECOND,
@@ -578,7 +590,13 @@ async fn pauses_before_deletes() {
             sleep(5 * SECOND).await;
         }
     };
-    let paused = Paused { work: Box::pin(rounds), polls: polls.clone(), length: 600 * SECOND, pause: None };
+    let paused = Paused {
+        store: rig.store.clone(),
+        work: Box::pin(rounds),
+        polls: polls.clone(),
+        length: 600 * SECOND,
+        pause: None,
+    };
     let others = async {
         sleep(90 * SECOND).await;
         rig.server.fail(|_| Fault::None);

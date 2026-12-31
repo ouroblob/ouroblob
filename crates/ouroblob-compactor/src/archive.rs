@@ -205,12 +205,16 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
             return Ok(false);
         }
+        // First, as it would begin another archive if the record of this one is lost
+        let began = Instant::now();
+        self.guards_check(began).await?;
         let mut owned = self.archive_take(work).await?;
         self.archive_is_shared(work, &mut owned).await?;
         for record in self.again.call(async || self.catalog.archive_list().await).await? {
             self.shelves.add_archive(record.shelf);
         }
         let seen = self.archive_look(work, &owned).await?;
+        self.guards_check(began).await?;
         if seen.is_complete {
             self.archive_free(work, &mut owned, &seen).await?;
         }
@@ -556,6 +560,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         // taken over is not among that. Again after a while, as this process may stand still
         let mut checked = None::<Stopwatch>;
         let mut may_delete = async || {
+            // What refers to it may be lost
+            self.guards_check(seen.began).await?;
             if checked.is_none_or(|checked| checked.elapsed() >= work.options.watch) {
                 let now = Stopwatch::start();
                 self.archive_check(work, owned).await?;

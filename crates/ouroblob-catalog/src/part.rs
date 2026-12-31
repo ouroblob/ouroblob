@@ -17,6 +17,7 @@ use ouroblob_types::Uuid;
 
 use crate::Contents;
 use crate::Error;
+use crate::Guards;
 use crate::NewPart;
 use crate::ObjectRecord;
 use crate::PartRecord;
@@ -150,23 +151,36 @@ impl<S: Meta + Records> RecordCatalog<S> {
         let mut pages = self.pages(key::PARTS);
         let (mut deleted, mut unread) = (0, Unread::default());
         // Parts of the same upload come one after the other
-        let (mut last, mut object) = (None, None);
+        let (mut last, mut object, mut is_checked) = (None, None, false);
         while let Some(page) = pages.next().await? {
             for stored in &page {
                 let Some(part) = unread.skip(decode_part(&stored.key, &stored.value))? else { continue };
-                let Some((upload, _)) = key::parse_part(&stored.key) else { continue };
+                let Some((upload, number)) = key::parse_part(&stored.key) else { continue };
                 if last != Some(upload) {
-                    last = Some(upload);
+                    (last, is_checked) = (Some(upload), false);
                     // If nobody can tell, it may go on
                     let over = self.upload_over(&part.object, upload, is_old).await;
                     object = unread.skip(over)?.flatten();
                 }
-                if let Some(object) = &object
-                    && part.versions.iter().all(|version| is_old(version.record.created_ms))
-                    && self.part_trim(stored, object.as_ref()).await?
+                let Some(found) = &object else { continue };
+                // Most are just what their object needs
+                let etag = found.as_ref().and_then(|object| object.part_etag(upload, number));
+                let is_needed = etag.is_some_and(|etag| part.sealed(etag).is_some());
+                if (is_needed && part.versions.len() == 1)
+                    || !part.versions.iter().all(|version| is_old(version.record.created_ms))
                 {
-                    deleted += 1;
+                    continue;
                 }
+                // The upload or the object may only be lost, or have been until a moment ago
+                if !is_checked {
+                    self.guards_check().await?;
+                    let over = self.upload_over(&part.object, upload, is_old).await;
+                    object = unread.skip(over)?.flatten();
+                    self.guards_check().await?;
+                    is_checked = true;
+                }
+                let Some(object) = &object else { continue };
+                deleted += usize::from(self.part_trim(stored, object.as_ref()).await?);
             }
         }
         unread.end(deleted)
@@ -228,9 +242,12 @@ impl<S: Meta + Records> RecordCatalog<S> {
     ) -> Result<Option<Option<ObjectRecord>>, Error> {
         if let Some((started, stored)) = self.upload_find(object, upload).await? {
             let since_ms = started.aborted_ms.or(started.completing.map(|completing| completing.since_ms));
+            if !since_ms.is_some_and(is_old) {
+                return Ok(None);
+            }
+            self.guards_check().await?;
             // If it has changed, then somebody completes it again
-            if !since_ms.is_some_and(is_old) || !self.store.record_delete(&stored.key, stored.version).await?
-            {
+            if !self.store.record_delete(&stored.key, stored.version).await? {
                 return Ok(None);
             }
         }

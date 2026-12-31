@@ -1,7 +1,15 @@
 use bytes::Bytes;
+use ouroblob_types::ShelfId;
 
 use crate::Error;
+use crate::Meta;
 use crate::Namespaces;
+use crate::encoding::encode_sequence;
+use crate::key::SHELF_SEQUENCE;
+
+/// How many numbers of shelves are left out once the last one is lost. The highest one that is still
+/// known is nowhere near that far behind it.
+const LEFT_OUT: u64 = 10_000;
 
 /// A record as it is in the store.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,6 +92,28 @@ pub trait Records: Namespaces {
     ///
     /// When the store fails.
     async fn record_scan(&self, start: &str, end: &str, limit: usize) -> Result<Vec<StoredRecord>, Error>;
+}
+
+/// Writes which number a shelf has got last, unless that is there. If it is lost, new shelves get
+/// numbers that none has ever had: what refers to an old one must not lead to them.
+///
+/// # Errors
+///
+/// When the store fails, or the record of a shelf can't be read.
+pub async fn shelf_sequence_keep(store: &(impl Meta + Records)) -> Result<(), Error> {
+    if store.record_get(SHELF_SEQUENCE).await?.is_some() {
+        return Ok(());
+    }
+    let shelves = store.shelf_records().await?;
+    if let Some(error) = shelves.damaged.into_iter().next() {
+        return Err(error);
+    }
+    let last = shelves.found.iter().map(|(shelf, _)| shelf.id.get()).max();
+    // Without any shelf, the first one gets number 2
+    let last = ShelfId::new(last.map_or(1, |last| last + LEFT_OUT));
+    // If somebody else was faster, that is fine as well
+    store.record_put(SHELF_SEQUENCE, encode_sequence(last), None).await?;
+    Ok(())
 }
 
 #[cfg(test)]
