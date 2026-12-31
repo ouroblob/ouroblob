@@ -136,7 +136,9 @@ lifecycle    test_lifecycle_cloud_*
 lifecycle    test_lifecycle_deletemarker_*
 lifecycle    test_lifecycle_expiration
 lifecycle    test_lifecycle_expiration_date
-lifecycle    test_lifecycle_expiration_header_*
+lifecycle    test_lifecycle_expiration_header_head
+lifecycle    test_lifecycle_expiration_header_put
+lifecycle    test_lifecycle_expiration_header_tags_head
 lifecycle    test_lifecycle_expiration_newer_noncurrent
 lifecycle    test_lifecycle_expiration_noncur_tags1
 lifecycle    test_lifecycle_expiration_size_*
