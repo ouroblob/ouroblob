@@ -119,7 +119,7 @@ async fn run(last: Option<MemoryMeta>, meta: MemoryMeta, options: NodeOptions, s
                 internal_listen,
                 slots: SLOTS,
                 sync,
-                max_waiting: 64 << 20,
+                max_waiting: 16 << 20,
             })
             .await
         {
