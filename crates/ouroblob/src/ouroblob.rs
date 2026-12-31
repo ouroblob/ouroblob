@@ -23,7 +23,9 @@ use crate::List;
 use crate::Put;
 use crate::Result;
 use crate::Scan;
+use crate::Update;
 use crate::Walk;
+use crate::Watch;
 use crate::objects::Client;
 
 /// The state of the cluster and the records of its data.
@@ -108,6 +110,17 @@ impl Ouroblob {
         Find::new(self.clone(), key.into())
     }
 
+    /// Changes what is said about a value, without writing its data again. That makes a new version,
+    /// also if nothing is different. A key that goes away with the session of a client then goes
+    /// away with that of this one.
+    ///
+    /// # Errors
+    ///
+    /// Like those of [`put`](Self::put), and [`Error::NotFound`] when there is no such key.
+    pub fn update(&self, key: impl Into<String>) -> Update {
+        Update::new(self.clone(), key.into())
+    }
+
     /// Deletes a key. Its data takes space for about two more days.
     ///
     /// # Errors
@@ -126,6 +139,25 @@ impl Ouroblob {
     /// [`Error::Unknown`] when some or all of it may not be done.
     pub fn delete_range(&self, start: impl Into<String>, end: impl Into<String>) -> DeleteRange {
         DeleteRange::new(self.clone(), start.into(), end.into())
+    }
+
+    /// Tells what happens to a key from now on, or to [all that start like it](Watch::prefix).
+    ///
+    /// ```no_run
+    /// # use futures_util::StreamExt;
+    /// # async fn example(ouroblob: ouroblob::Ouroblob) -> ouroblob::Result<()> {
+    /// let mut events = ouroblob.watch("cats/").prefix().with_current().await?;
+    /// while let Some(event) = events.next().await {
+    ///     println!("{event:?}");
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// The changes of one key come in order. After a lost connection it goes on where it was, unless
+    /// that takes about an hour: see [`Event::Missed`](crate::Event::Missed).
+    pub fn watch(&self, key: impl Into<String>) -> Watch {
+        Watch::new(self.clone(), key.into())
     }
 
     /// Returns the keys from `start` to before `end`, in the order of the namespace, as a stream.

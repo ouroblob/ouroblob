@@ -2,9 +2,12 @@
 #![cfg(compio_sim)]
 
 use bytes::Bytes;
+use futures_util::StreamExt;
 use futures_util::TryStreamExt;
 use futures_util::stream;
 use ouroblob::Error;
+use ouroblob::Event;
+use ouroblob::Grouped;
 use ouroblob::Ouroblob;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
@@ -87,4 +90,68 @@ async fn test_keys_with_numbers_and_indexes_are_found() {
     assert!(matches!(none, Err(Error::Invalid(_))));
     let ours = ouroblob.head("a").by_index("__ouroblob-pieces").await;
     assert!(matches!(ours, Err(Error::Invalid(_))));
+}
+
+#[compio_sim::test]
+async fn test_a_watcher_hears_of_all_that_is_there_and_all_that_happens() {
+    let scene = ObjectScene::start(3, 3).await;
+    let ouroblob = open(&scene).await;
+    let old = ouroblob.put("a/1", "one").partition("p").await.expect("works").version;
+    ouroblob.put("b", "other").await.expect("works");
+    let mut events = ouroblob.watch("a/").prefix().with_current().await.expect("works");
+    let put = |key: &str, version, size| Event::Put { key: key.to_owned(), version, size };
+    assert_eq!(events.next().await, Some(put("a/1", old, 3)));
+    assert_eq!(events.next().await, Some(Event::Current));
+
+    let first = ouroblob.put("a/2", "two").attribute("a", "b").index("i", "x").await.expect("works").version;
+    let new = ouroblob.update("a/2").remove_attribute("a").attribute("c", "d").await.expect("works").version;
+    ouroblob.delete("b").await.expect("works");
+    ouroblob.delete("a/2").if_version(new.id).await.expect("works");
+    let mut next = events.next().await;
+    // The first version may be gone by the time that it is looked up, and the second one, too
+    for version in [first, new] {
+        if next == Some(put("a/2", version, 3)) {
+            next = events.next().await;
+        }
+    }
+    assert_eq!(next, Some(Event::Delete { key: "a/2".to_owned() }));
+}
+
+#[compio_sim::test]
+async fn test_an_update_changes_only_what_it_says() {
+    let scene = ObjectScene::start(3, 3).await;
+    let ouroblob = open(&scene).await;
+    assert!(matches!(ouroblob.update("a").attribute("a", "b").await, Err(Error::NotFound)));
+    let first = ouroblob.put("a", "one").attribute("a", "1").attribute("b", "2").index("i", "x").await;
+    let first = first.expect("works").version;
+    let update = ouroblob.update("a").remove_attribute("a").attribute("b", "3").attribute("c", "4");
+    update.if_version(first.id).await.expect("works");
+    let again = ouroblob.update("a").if_version(first.id).await;
+    assert!(matches!(again, Err(Error::Conflict { found: Some(_) })));
+    let found = ouroblob.get("x").by_index("i").await.expect("works").expect("it is there");
+    let attributes: Vec<_> =
+        found.record.attributes.iter().map(|(name, text)| format!("{name}{text}")).collect();
+    assert_eq!((found.record.key.as_str(), attributes), ("a", vec!["b3".to_owned(), "c4".to_owned()]));
+    assert_eq!(found.value.bytes().await.expect("works"), Bytes::from_static(b"one"));
+}
+
+#[compio_sim::test]
+async fn test_a_list_jumps_over_groups() {
+    let scene = ObjectScene::start(3, 3).await;
+    let ouroblob = open(&scene).await;
+    for key in ["a", "b/1", "b/2/x", "b/2/y", "b/3", "b/4/z", "c/1"] {
+        ouroblob.put(key, "").await.expect("works");
+    }
+    let list = async |start, end, limit| {
+        let list = ouroblob.list(start, end).limit(limit).group_by("/");
+        let show = |found| match found {
+            Grouped::One(key) => key,
+            Grouped::Group(group) => format!("<{group}>"),
+        };
+        list.map_ok(show).try_collect::<Vec<_>>().await.expect("works")
+    };
+    assert_eq!(list("", "", 9).await, ["a", "<b/>", "<c/>"]);
+    assert_eq!(list("b/", "b0", 9).await, ["b/1", "<b/2/>", "b/3", "<b/4/>"]);
+    assert_eq!(list("b/", "b0", 2).await, ["b/1", "<b/2/>"]);
+    assert_eq!(list("b/20", "b0", 9).await, ["b/3", "<b/4/>"]);
 }

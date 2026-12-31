@@ -16,6 +16,7 @@ mod error;
 mod exchange;
 mod failure;
 mod find;
+mod groups;
 mod list;
 mod nodes;
 mod object;
@@ -26,11 +27,11 @@ pub mod objects;
 mod ouroblob;
 #[allow(dead_code, reason = "for the journal that is still to come")]
 mod put;
-#[allow(dead_code, reason = "for the client that is still to come")]
 mod record;
 mod restores;
-#[allow(dead_code, reason = "for the client that is still to come")]
+mod update;
 mod value;
+mod watch;
 mod write;
 
 pub use delete::Delete;
@@ -40,6 +41,8 @@ pub use failure::Result;
 pub use find::Find;
 pub use find::Get;
 pub use find::Head;
+pub use groups::Grouped;
+pub use groups::Groups;
 pub use list::List;
 pub use list::Scan;
 pub use list::Walk;
@@ -53,9 +56,13 @@ pub use record::GetResult;
 pub use record::PutResult;
 pub use record::Record;
 pub use record::Version;
+pub use update::Update;
 pub use value::IntoValue;
 pub use value::Pieces;
 pub use value::Results;
 pub use value::Value;
 pub use value::ValueStream;
 pub use value::Whole;
+pub use watch::Event;
+pub use watch::Events;
+pub use watch::Watch;

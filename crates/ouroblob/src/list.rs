@@ -26,13 +26,13 @@ pub type Scan = Walk<GetResult>;
 /// Goes through a range of keys, as a stream of `T`. Nothing happens before it is polled.
 #[must_use = "nothing happens before it is polled"]
 pub struct Walk<T> {
-    ouroblob: Ouroblob,
-    start: String,
-    end: String,
-    place: KeyPlace,
-    limit: usize,
+    pub(crate) ouroblob: Ouroblob,
+    pub(crate) start: String,
+    pub(crate) end: String,
+    pub(crate) place: KeyPlace,
+    pub(crate) limit: usize,
     /// Once it was polled.
-    found: Option<LocalBoxStream<'static, Result<T>>>,
+    pub(crate) found: Option<LocalBoxStream<'static, Result<T>>>,
 }
 
 impl<T> fmt::Debug for Walk<T> {
@@ -65,12 +65,17 @@ impl<T> Walk<T> {
     }
 }
 
-/// What a [`Walk`] can find.
-trait Found: Sized + 'static {
+/// What a [`Walk`] can find. Nobody else can name it.
+pub trait Found: Sized + 'static {
+    fn key(&self) -> &str;
     fn open(walk: &Walk<Self>) -> LocalBoxStream<'static, Result<Self>>;
 }
 
 impl Found for String {
+    fn key(&self) -> &str {
+        self
+    }
+
     fn open(walk: &Walk<Self>) -> LocalBoxStream<'static, Result<Self>> {
         let (keys, start, end) = (walk.ouroblob.0.keys.clone(), walk.start.clone(), walk.end.clone());
         let place = walk.place.clone();
@@ -79,6 +84,10 @@ impl Found for String {
 }
 
 impl Found for GetResult {
+    fn key(&self) -> &str {
+        &self.record.key
+    }
+
     fn open(walk: &Walk<Self>) -> LocalBoxStream<'static, Result<Self>> {
         let (ouroblob, start, end) = (walk.ouroblob.clone(), walk.start.clone(), walk.end.clone());
         let place = walk.place.clone();
