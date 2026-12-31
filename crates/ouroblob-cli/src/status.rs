@@ -10,8 +10,10 @@ use compio::net::TcpStream;
 use compio::runtime::Runtime;
 use compio::time::timeout;
 use futures_util::future::join_all;
+use ouroblob_catalog::Checks;
 use ouroblob_catalog::Groups;
 use ouroblob_catalog::OxiaCatalog;
+use ouroblob_catalog::ShelfCheck;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::CompactorStats;
 use ouroblob_meta::Meta;
@@ -21,6 +23,7 @@ use ouroblob_meta::ShelfStatus;
 use ouroblob_meta::Zones;
 use ouroblob_meta::now_ms;
 use ouroblob_types::NodeId;
+use ouroblob_types::ShelfId;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -32,6 +35,9 @@ use crate::error::Error;
 const PATIENCE: Duration = Duration::from_secs(3);
 /// The compactor looks at all copies every hour. After this, something is wrong with it.
 const TOO_OLD: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// The daily check takes some days for hard disks with many small objects, but not this long.
+const CHECK_TOO_OLD: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// The part that the config files of all programs have.
 #[derive(Debug, Deserialize)]
@@ -50,6 +56,8 @@ struct Status {
     /// What the compactor has found out about the copies of all chunks. Nothing if it has never
     /// looked at all of them.
     copies: Option<Copies>,
+    /// What the daily check has found, once there was one.
+    check: Option<CheckStatus>,
     groups: GroupsStatus,
     /// Where the shelves are.
     zones: BTreeSet<String>,
@@ -94,6 +102,17 @@ struct Copies {
     records_unread: u64,
 }
 
+/// The last daily check of all shelves together. `ouroblob check` tells it for each.
+#[derive(Debug, PartialEq, Serialize)]
+struct CheckStatus {
+    /// When it began, for the shelf where that is longest ago.
+    began_ms: u64,
+    compared: u64,
+    bad: u64,
+    /// Those of them that were replaced.
+    replaced: u64,
+}
+
 /// The groups that old data is in, where lost volumes are restored from others.
 #[derive(Debug, Default, PartialEq, Serialize)]
 struct GroupsStatus {
@@ -120,7 +139,11 @@ pub(crate) fn run(runtime: &Runtime, config: &Path, is_json: bool) -> Result<Str
     Ok(status.text(now_ms()))
 }
 
-async fn look(meta: &(impl Meta + Cluster), catalog: &impl Groups, now_ms: u64) -> Result<Status, Error> {
+async fn look(
+    meta: &(impl Meta + Cluster),
+    catalog: &(impl Groups + Checks),
+    now_ms: u64,
+) -> Result<Status, Error> {
     let failed = |error| Error::from(ouroblob_node::Error::from(error));
     let records = meta.shelf_records().await.map_err(failed)?;
     let records: Vec<_> = records.into_iter().map(|(record, _)| record).collect();
@@ -129,6 +152,7 @@ async fn look(meta: &(impl Meta + Cluster), catalog: &impl Groups, now_ms: u64) 
     let stats: BTreeMap<_, _> = meta.shelf_stats_list().await.map_err(failed)?.into_iter().collect();
     let found = meta.compactor_stats().await.map_err(failed)?;
     let groups = catalog.group_list().await.map_err(Error::Catalog)?;
+    let checks = catalog.check_list().await.map_err(Error::Catalog)?;
     let zones = Zones::new(&records, &nodes, &owners, &Zones::default());
     let owners: BTreeMap<_, _> = owners.into_iter().collect();
     let mut problems = Vec::new();
@@ -250,6 +274,29 @@ async fn look(meta: &(impl Meta + Cluster), catalog: &impl Groups, now_ms: u64) 
         }
     }
 
+    // Those that are gone for good are of no interest any more
+    let checks = shelves.iter().filter_map(|shelf| checks.get(&ShelfId::new(shelf.id)));
+    let sum = |count: fn(&ShelfCheck) -> u64| checks.clone().map(count).sum::<u64>();
+    let check = checks.clone().map(|check| check.began_ms).min().map(|began_ms| CheckStatus {
+        began_ms,
+        compared: sum(|check| check.compared),
+        bad: sum(ShelfCheck::bad),
+        replaced: sum(|check| check.mended),
+    });
+    let left = sum(ShelfCheck::left);
+    if left > 0 {
+        problems.push(format!(
+            "{left} copies are bad and could not be replaced: `ouroblob check` says on which shelves"
+        ));
+    }
+    if let Some(age) =
+        check.as_ref().map(|check| Duration::from_millis(now_ms.saturating_sub(check.began_ms)))
+        && age > CHECK_TOO_OLD
+    {
+        let age = ago(age);
+        problems.push(format!("the last daily check of a shelf began {age} ago: see `ouroblob check`"));
+    }
+
     let used = shelves.iter().filter(|shelf| shelf.free_bytes.is_some());
     let total_bytes = used.clone().map(|shelf| shelf.total_bytes).sum();
     let free_bytes = used.filter_map(|shelf| shelf.free_bytes).sum();
@@ -259,6 +306,7 @@ async fn look(meta: &(impl Meta + Cluster), catalog: &impl Groups, now_ms: u64) 
         total_bytes,
         free_bytes,
         copies,
+        check,
         groups: counts,
         zones: zone_names,
         problems,
@@ -314,6 +362,12 @@ impl Status {
             let short = copies.chunks_short + copies.chunks_not_repaired;
             let found = if short == 0 { "all had enough".to_owned() } else { format!("{short} had too few") };
             tell(&format!("Copies of chunks: {found}, {age} ago"));
+        }
+        if let Some(CheckStatus { began_ms, bad, replaced, .. }) = self.check {
+            let age = ago(Duration::from_millis(now_ms.saturating_sub(began_ms)));
+            tell(&format!(
+                "Daily check: {bad} bad copies, of which {replaced} are replaced, begun {age} ago"
+            ));
         }
         let GroupsStatus { total, degraded, .. } = self.groups;
         if total > 0 {

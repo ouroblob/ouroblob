@@ -31,6 +31,7 @@ use ouroblob_types::Offset;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
+use crate::compare::Compared;
 use crate::groups::MAX_WAIT;
 use crate::groups::Troubles;
 use crate::repair::Mended;
@@ -85,6 +86,8 @@ pub struct Compactor<C, M, N> {
     pub(crate) checked: RefCell<HashMap<VolumeKey, u64>>,
     /// The copies that are being replaced, as their nodes have just said that they are bad.
     pub(crate) bad: RefCell<HashSet<Offset>>,
+    /// What is known from the daily check.
+    pub(crate) compared: Cell<Option<Compared>>,
     /// Whether records with too few good copies were left alone since they are new.
     pub(crate) has_young: Cell<bool>,
     /// Each chunk that is copied takes one.
@@ -138,6 +141,7 @@ impl<C, M, N> Compactor<C, M, N> {
             listed: Cell::default(),
             checked: RefCell::default(),
             bad: RefCell::default(),
+            compared: Cell::default(),
             has_young: Cell::default(),
             chunk_slots: Slots::new(options.max_memory / 4 / CHUNK_MEMORY),
             group_slots: Slots::new(options.max_memory / 4 * 3 / GROUP_MEMORY),
@@ -259,6 +263,17 @@ impl<C, M, N> Compactor<C, M, N> {
             one(page, "ouroblob_chunks_not_repaired", help, found.chunks_failed as f64);
             let help = "How many records could not be read then, so that nobody looks after their data.";
             one(page, "ouroblob_records_unread", help, found.records_unread as f64);
+        }
+        if let Some(Compared { began_ms, bad_copies }) = self.compared.get().filter(|_| self.is_at_work.get())
+        {
+            let help = "How many copies the daily check has found to be bad that aren't replaced yet.";
+            one(page, "ouroblob_check_bad_copies", help, bad_copies as f64);
+            if let Some(began_ms) = began_ms {
+                let help =
+                    "How long ago the last check of a shelf began, of the shelf where that is longest.";
+                let age = now_ms().saturating_sub(began_ms) as f64 / 1e3;
+                one(page, "ouroblob_check_age_seconds", help, age);
+            }
         }
     }
 

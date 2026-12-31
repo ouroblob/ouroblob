@@ -40,6 +40,18 @@ pub struct ShelfCheck {
     pub mended: u64,
 }
 
+impl ShelfCheck {
+    /// Returns how many copies were bad, whether they were replaced or not.
+    pub fn bad(&self) -> u64 {
+        self.damaged + self.other + self.missing
+    }
+
+    /// Returns how many bad ones are still so.
+    pub fn left(&self) -> u64 {
+        self.bad().saturating_sub(self.mended)
+    }
+}
+
 /// A check that isn't done yet.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RunningCheck {

@@ -68,13 +68,13 @@ async fn tell(
             continue;
         };
         let ShelfCheck { began_ms, compared, skipped, damaged, other, missing, mended, .. } = *check;
-        is_bad |= damaged + other + missing > mended;
+        is_bad |= check.left() > 0;
         let columns = [compared, skipped, damaged, other, missing, mended];
         line(&shelf.to_string(), &ago(began_ms), columns.map(|count| count.to_string()));
     }
     if let Some(running) = running {
         let sum = |count: fn(&ShelfCheck) -> u64| running.shelves.values().map(count).sum::<u64>();
-        let bad = sum(|check| check.damaged + check.other + check.missing);
+        let bad = sum(ShelfCheck::bad);
         let (begun, compared) = (ago(running.began_ms), sum(|check| check.compared));
         let replaced = sum(|check| check.mended);
         is_bad |= bad > replaced;
