@@ -133,6 +133,10 @@ impl Cluster for LossyStore {
     async fn compactor_stats(&self) -> Result<Option<CompactorStats>, Error> {
         self.ask(async || self.store.compactor_stats().await).await
     }
+
+    async fn store_time(&self) -> Result<u64, Error> {
+        self.ask(async || self.store.store_time().await).await
+    }
 }
 
 /// Hands on what a gateway hardly ever asks.

@@ -280,6 +280,13 @@ async fn look(
     }
 
     counts.held_back = found.is_some_and(|found| found.keeps_copies);
+    if found.is_some_and(|found| found.clocks_apart) {
+        problems.push(
+            "the clocks of the machines are apart, so no lifecycle rule deletes anything: the log of the \
+             compactor says which"
+                .to_owned(),
+        );
+    }
     let copies =
         found.map(|CompactorStats { checked_ms, chunks_short, chunks_failed, records_unread, .. }| Copies {
             checked_ms,

@@ -44,6 +44,10 @@ impl Cluster for PanicsFirst {
     async fn compactor_stats(&self) -> Result<Option<CompactorStats>, Error> {
         self.meta.compactor_stats().await
     }
+
+    async fn store_time(&self) -> Result<u64, Error> {
+        self.meta.store_time().await
+    }
 }
 
 #[compio::test]

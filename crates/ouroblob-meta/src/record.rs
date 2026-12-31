@@ -114,6 +114,8 @@ pub struct CompactorStats {
     pub records_unread: u64,
     /// Whether old data stays as copies, since a lost zone would destroy it in groups.
     pub keeps_copies: bool,
+    /// Whether the clocks of the cluster are apart, so that nothing old is deleted.
+    pub clocks_apart: bool,
 }
 
 /// How a shelf is doing.

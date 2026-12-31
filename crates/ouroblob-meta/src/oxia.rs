@@ -593,6 +593,11 @@ impl Cluster for OxiaMeta {
         let found = self.record_get(key).await?;
         found.map(|found| encoding::decode_compactor_stats(key, &found.value)).transpose()
     }
+
+    async fn store_time(&self) -> Result<u64, Error> {
+        let put = self.client.put(key::CLOCK, Vec::new()).await.map_err(store)?;
+        Ok(put.version.modified_timestamp)
+    }
 }
 
 impl Records for OxiaMeta {

@@ -8,6 +8,8 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 use std::time::Instant;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 use compio::time::sleep;
 use compio::time::timeout;
@@ -37,6 +39,8 @@ use ouroblob_proto::replica::ChunkCheckResponse;
 use ouroblob_proto::replica::ChunkInfo;
 use ouroblob_proto::replica::ChunkListRequest;
 use ouroblob_proto::replica::ChunkState;
+use ouroblob_proto::replica::ClockRequest;
+use ouroblob_proto::replica::ClockResponse;
 use ouroblob_proto::replica::ExpectedChunk;
 use ouroblob_proto::replica::VolumeDeleteRequest;
 use ouroblob_proto::replica::VolumeDeleteResponse;
@@ -447,6 +451,11 @@ impl Replica for ReplicaService {
             }
         };
         Ok(Response::new(stream::iter(pieces).map(read).buffered(READ_AT_ONCE).boxed_local()))
+    }
+
+    async fn clock(&self, _: Request<ClockRequest>) -> Result<Response<ClockResponse>, Status> {
+        let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        Ok(Response::new(ClockResponse { now_ms: since.as_millis() as u64 }))
     }
 
     async fn chunk_check(

@@ -33,6 +33,7 @@ use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
 use crate::archive::ArchiveWork;
+use crate::clocks::Agreed;
 use crate::compare::Compared;
 use crate::groups::MAX_WAIT;
 use crate::groups::Troubles;
@@ -90,6 +91,10 @@ pub struct Compactor<C, M, N> {
     pub(crate) bad: RefCell<HashSet<Offset>>,
     /// What is known from the daily check.
     pub(crate) compared: Cell<Option<Compared>>,
+    /// What time it is, as all clocks have said a moment ago.
+    pub(crate) agreed: Cell<Option<Agreed>>,
+    /// Whether they weren't about the same the last time, or one didn't answer.
+    pub(crate) clocks_apart: Cell<bool>,
     /// Whether records with too few good copies were left alone since they are new.
     pub(crate) has_young: Cell<bool>,
     /// Each chunk that is copied takes one.
@@ -150,6 +155,8 @@ impl<C, M, N> Compactor<C, M, N> {
             checked: RefCell::default(),
             bad: RefCell::default(),
             compared: Cell::default(),
+            agreed: Cell::default(),
+            clocks_apart: Cell::default(),
             has_young: Cell::default(),
             chunk_slots: Slots::new(options.max_memory / 4 / CHUNK_MEMORY),
             group_slots: Slots::new(options.max_memory / 4 * 3 / GROUP_MEMORY),
@@ -284,6 +291,8 @@ impl<C, M, N> Compactor<C, M, N> {
             one(page, "ouroblob_chunks_not_repaired", help, found.chunks_failed as f64);
             let help = "How many records could not be read then, so that nobody looks after their data.";
             one(page, "ouroblob_records_unread", help, found.records_unread as f64);
+            let help = "1 if the clocks of the machines were apart then, or one didn't answer, so that no lifecycle rule has deleted anything.";
+            one(page, "ouroblob_clocks_apart", help, f64::from(u8::from(found.clocks_apart)));
         }
         if let Some(risks) = self.risks.get().filter(|_| self.is_at_work.get()) {
             let help = "How many groups had more volumes on shelves that were away than can be restored.";

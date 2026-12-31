@@ -105,6 +105,7 @@ pub(crate) async fn test_what_the_compactor_found_out_stays(cluster: &impl TestC
             chunks_failed: 3,
             records_unread: 4,
             keeps_copies: true,
+            clocks_apart: true,
         };
         compactor.compactor_report(stats).await.expect("the store works");
         assert_eq!(client.compactor_stats().await.expect("reads it"), Some(stats));

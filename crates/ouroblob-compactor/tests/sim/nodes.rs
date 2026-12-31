@@ -260,6 +260,12 @@ impl Nodes for RemoteNodes {
         self.call(read).await
     }
 
+    async fn clock(&self, node: NodeId) -> Result<u64, Error> {
+        let node = self.node(node);
+        self.reach(node, false).await?;
+        self.call(async { Ok(node.clock_ms()) }).await
+    }
+
     async fn chunk_check(&self, shelf: ShelfId, copies: &[ExpectedCopy]) -> Result<Vec<CopyState>, Error> {
         self.reach(self.at(shelf), false).await?;
         let check = async {

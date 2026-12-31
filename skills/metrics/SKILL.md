@@ -57,6 +57,7 @@ These have no alert, but are worth a look:
 
 | Metric | |
 |---|---|
+| `ouroblob_clocks_apart` | 1: the clocks of Oxia, the nodes and the compactor are more than 5 minutes apart, or one of them doesn't answer. No lifecycle rule deletes anything until that is over. The log of the compactor says which it is |
 | `ouroblob_records_unread` | More than 0: a record in Oxia is damaged or of a newer version, and nobody looks after its data. The log of the compactor names it |
 | `ouroblob_sync_failed_total` | Goes up: chunks may be lost that were confirmed. The disk fails, too |
 | `ouroblob_sync_lag_seconds` | More than 30: a disk is too slow, and a power cut can take more than the last seconds. Not used with `sync = true` |

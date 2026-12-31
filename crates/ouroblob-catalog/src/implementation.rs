@@ -193,12 +193,18 @@ impl<S: Meta + Records> Catalog for RecordCatalog<S> {
         self.object_drop_empty(bucket, name, min_age).await
     }
 
-    async fn object_expire(&self, bucket: &str, name: &str) -> Result<bool, Error> {
-        self.object_expire(bucket, name).await
+    async fn object_expire(&self, bucket: &str, name: &str, now_ms: u64) -> Result<bool, Error> {
+        self.object_expire(bucket, name, now_ms).await
     }
 
-    async fn upload_expire(&self, bucket: &str, name: &str, upload: Uuid) -> Result<bool, Error> {
-        self.upload_expire(bucket, name, upload).await
+    async fn upload_expire(
+        &self,
+        bucket: &str,
+        name: &str,
+        upload: Uuid,
+        now_ms: u64,
+    ) -> Result<bool, Error> {
+        self.upload_expire(bucket, name, upload, now_ms).await
     }
 
     async fn object_walk(
