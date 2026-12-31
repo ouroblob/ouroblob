@@ -285,7 +285,7 @@ pub(crate) async fn read<T: DeserializeOwned>(mut payload: Payload<'_>) -> Resul
     while let Some(data) = payload.read().await? {
         document.extend_from_slice(&data);
     }
-    payload.finish()?;
+    payload.finish().await?;
     quick_xml::de::from_reader(document.as_slice())
         .map_err(|_| malformed("The XML is not valid, or has the wrong elements."))
 }
