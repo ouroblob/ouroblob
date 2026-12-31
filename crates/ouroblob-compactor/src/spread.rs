@@ -101,7 +101,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 let new = |offset: &Offset| if *offset == from { to } else { *offset };
                 let moved: Vec<_> = chunk.offsets.iter().map(new).collect();
                 // If it isn't so, the chunk was deleted or changed
-                let replace = async || self.catalog.chunk_replace(&owner, &chunk.offsets, &moved).await;
+                let replace = async || {
+                    self.catalog
+                        .chunk_replace(&owner, &chunk.offsets, &moved, started, self.options.max_write_time)
+                        .await
+                };
                 if !self.again.call(replace).await? {
                     return Ok(());
                 }

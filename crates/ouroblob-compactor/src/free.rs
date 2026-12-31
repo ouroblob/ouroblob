@@ -167,7 +167,17 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     let new = |offset: &Offset| if *offset == from { to } else { *offset };
                     let moved: Vec<_> = chunk.offsets.iter().map(new).collect();
                     self.check_is_new(started)?;
-                    let replace = async || self.catalog.chunk_replace(&owner, &chunk.offsets, &moved).await;
+                    let replace = async || {
+                        self.catalog
+                            .chunk_replace(
+                                &owner,
+                                &chunk.offsets,
+                                &moved,
+                                started,
+                                self.options.max_write_time,
+                            )
+                            .await
+                    };
                     if self.again.call(replace).await? {
                         self.count(|numbers| numbers.bytes_moved += chunk.length);
                         return Ok::<_, Error>(());

@@ -464,6 +464,7 @@ pub(crate) fn decode_part(key: &str, value: &[u8]) -> Result<Part, Error> {
                 etag: version.etag,
                 checksum: version.checksum,
                 chunks: to_chunks(version.chunks),
+                started: None,
             },
         },
         sealed: version.sealed,

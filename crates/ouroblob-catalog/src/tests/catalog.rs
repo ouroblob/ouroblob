@@ -135,6 +135,7 @@ pub(crate) fn object(number: u64) -> NewObject {
         metadata,
         tags,
         chunks: vec![chunk(number)],
+        started: None,
         owner: None,
     }
 }

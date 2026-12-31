@@ -8,6 +8,7 @@ use ouroblob_meta::Meta;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::Records;
 use ouroblob_types::Offset;
+use ouroblob_types::Stopwatch;
 use ouroblob_types::Uuid;
 
 use crate::BucketChange;
@@ -251,8 +252,15 @@ impl<S: Meta + Records> Catalog for RecordCatalog<S> {
         self.chunk_find(owner, offset).await
     }
 
-    async fn chunk_replace(&self, owner: &ChunkOwner, old: &[Offset], new: &[Offset]) -> Result<bool, Error> {
-        self.chunk_replace(owner, old, new).await
+    async fn chunk_replace(
+        &self,
+        owner: &ChunkOwner,
+        old: &[Offset],
+        new: &[Offset],
+        started: Stopwatch,
+        limit: Duration,
+    ) -> Result<bool, Error> {
+        self.chunk_replace(owner, old, new, started, limit).await
     }
 }
 

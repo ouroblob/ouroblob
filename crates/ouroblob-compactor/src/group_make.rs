@@ -18,6 +18,7 @@ use futures_util::stream;
 use futures_util::stream::LocalBoxStream;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::ChunkOwner;
+use ouroblob_catalog::Error as CatalogError;
 use ouroblob_catalog::GroupRecord;
 use ouroblob_catalog::GroupVolume;
 use ouroblob_group::Encoder;
@@ -253,9 +254,13 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     self.nodes.volume_read(VolumeKey { shelf: volume.shelf, volume: volume.volume }, 0..1)
                 };
                 try_join_all(group.volumes().map(check)).await?;
-                self.check_is_new(started)?;
+                let limit = self.options.max_write_time;
                 // Before any chunk is said to be there, so that it can be restored from then on
-                self.again.call(async || self.catalog.group_create(&group).await).await?;
+                let create = async || match started.elapsed() < limit {
+                    true => self.catalog.group_create(&group).await,
+                    false => Err(CatalogError::TooSlow),
+                };
+                self.again.call(create).await?;
                 self.count(|numbers| numbers.groups_made += 1);
                 tracing::debug!(group = %group.id, chunks = moved.len(), "made a group");
                 {
@@ -283,7 +288,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     self.check_is_new(started)?;
                     let Moved { owner, length, old, new } = chunk;
                     // If it isn't so, the chunk was deleted or changed
-                    let replace = async || self.catalog.chunk_replace(&owner, &old, &[new]).await;
+                    let replace = async || {
+                        self.catalog
+                            .chunk_replace(&owner, &old, &[new], started, self.options.max_write_time)
+                            .await
+                    };
                     if self.again.call(replace).await? {
                         self.count(|numbers| numbers.bytes_moved += length);
                     }

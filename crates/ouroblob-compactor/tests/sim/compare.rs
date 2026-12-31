@@ -13,7 +13,9 @@ use ouroblob_catalog::ChunkOwner;
 use ouroblob_catalog::ShelfCheck;
 use ouroblob_compactor::CompactorOptions;
 use ouroblob_metrics::Page;
+use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::Offset;
+use ouroblob_types::Stopwatch;
 
 use crate::group::groups;
 use crate::group::old_objects;
@@ -84,7 +86,12 @@ async fn test_bad_copies_are_found_and_replaced() {
     let mut offsets = other.offsets.clone();
     offsets[1] = Offset { ..damaged.offsets[1] };
     offsets[2].position += 8;
-    assert!(catalog.chunk_replace(&owner, &other.offsets, &offsets).await.expect("works"));
+    assert!(
+        catalog
+            .chunk_replace(&owner, &other.offsets, &offsets, Stopwatch::start(), MAX_WRITE_TIME)
+            .await
+            .expect("works")
+    );
 
     let (_, compactor) = scene.compactor(comparing(), 0.0);
     rounds(&compactor, 20).await;
@@ -224,7 +231,18 @@ async fn test_an_old_answer_changes_nothing() {
                     let new = free.expect("there are four").write(text.into(), data, true).await;
                     let mut offsets = chunk.offsets.clone();
                     offsets[0] = new.expect("the disk works");
-                    assert!(catalog.chunk_replace(&owner, &chunk.offsets, &offsets).await.expect("works"));
+                    assert!(
+                        catalog
+                            .chunk_replace(
+                                &owner,
+                                &chunk.offsets,
+                                &offsets,
+                                Stopwatch::start(),
+                                MAX_WRITE_TIME
+                            )
+                            .await
+                            .expect("works")
+                    );
                     spoil(&of, bad).await;
                 }
                 "deleted" => of.delete("0").await,
@@ -335,7 +353,12 @@ async fn test_a_shelf_that_has_lost_much_gets_it_back() {
                 missing += 1;
             }
             if offsets != chunk.offsets {
-                assert!(catalog.chunk_replace(&owner, &chunk.offsets, &offsets).await.expect("works"));
+                assert!(
+                    catalog
+                        .chunk_replace(&owner, &chunk.offsets, &offsets, Stopwatch::start(), MAX_WRITE_TIME)
+                        .await
+                        .expect("works")
+                );
             }
         }
     }

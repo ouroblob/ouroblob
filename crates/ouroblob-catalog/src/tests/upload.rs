@@ -24,6 +24,7 @@ pub(crate) fn part(number: u64) -> NewPart {
         etag: number.to_string(),
         checksum: Some("c".into()),
         chunks: vec![chunk(number)],
+        started: None,
     }
 }
 

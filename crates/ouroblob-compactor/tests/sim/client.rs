@@ -29,7 +29,9 @@ use ouroblob_group::Scheme;
 use ouroblob_group::VolumeSource;
 use ouroblob_group::restore;
 use ouroblob_shelf::VolumeParser;
+use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::Offset;
+use ouroblob_types::Stopwatch;
 
 use crate::node::Node;
 use crate::nodes::RemoteNodes;
@@ -115,7 +117,7 @@ impl Client {
         if !self.is_lazy.get() {
             return;
         }
-        let client = self.clone();
+        let (client, started) = (self.clone(), Stopwatch::start());
         let add = async move {
             let mut data = Bytes::from(data);
             for chunk in chunks {
@@ -131,7 +133,10 @@ impl Client {
                 let bytes = Bytes::copy_from_slice(owner.as_str().as_bytes());
                 if let Ok(offset) = client.nodes.chunk_write(node, bytes, data).await {
                     let offsets = [chunk.offsets.clone(), vec![offset]].concat();
-                    _ = client.catalog.chunk_replace(&owner, &chunk.offsets, &offsets).await;
+                    _ = client
+                        .catalog
+                        .chunk_replace(&owner, &chunk.offsets, &offsets, started, MAX_WRITE_TIME)
+                        .await;
                 }
             }
         };

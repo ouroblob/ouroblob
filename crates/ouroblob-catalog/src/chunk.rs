@@ -1,8 +1,11 @@
 //! What is done with chunks.
 
+use std::time::Duration;
+
 use ouroblob_meta::Meta;
 use ouroblob_meta::Records;
 use ouroblob_types::Offset;
+use ouroblob_types::Stopwatch;
 
 use crate::Chunk;
 use crate::ChunkOwner;
@@ -72,6 +75,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
         owner: &ChunkOwner,
         old: &[Offset],
         new: &[Offset],
+        started: Stopwatch,
+        limit: Duration,
     ) -> Result<bool, Error> {
         let key = owner.as_str();
         loop {
@@ -89,6 +94,12 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 Moved::Before => return Ok(true),
                 Moved::Unknown => return Ok(false),
                 Moved::Now => {}
+            }
+            // Now, as this process may have stood still for days since it was called. The gap that
+            // is left is the way of this one write to the store. Taking it back afterwards would
+            // be worse: if it was in time and only the answer is late, the old copies may be gone
+            if started.elapsed() >= limit {
+                return Err(Error::TooSlow);
             }
             if self.store.record_put(key, value, Some(version)).await?.is_some() {
                 return Ok(true);

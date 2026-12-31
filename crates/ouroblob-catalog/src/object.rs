@@ -45,9 +45,6 @@ pub(crate) struct FoundObject {
 pub(crate) struct FirstTry {
     /// The object that the first try to complete the upload has found, if there was one.
     pub(crate) over: Option<Uuid>,
-    /// Since when this try says that it completes the upload. Once that is too long ago,
-    /// the upload may be cleaned up.
-    pub(crate) watch: Stopwatch,
 }
 
 /// What has become of an object that was to be written.
@@ -101,7 +98,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
     ) -> Result<Option<ObjectRecord>, Error> {
         key::check_name(name)?;
         let end = Instant::now() + self.patience;
-        let owner = object.owner;
+        let (owner, started) = (object.owner, object.started);
         let object = ObjectRecord {
             id: Uuid::new_v4(),
             created_ms: now_ms(),
@@ -120,7 +117,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
             if owner.as_ref().is_some_and(|owner| owner.as_str() != key) {
                 return Err(Error::NoSuchBucket { bucket: bucket.name.to_owned() });
             }
-            let placed = self.object_place(bucket, &key, &object, condition, None, end).await?;
+            let placed = self.object_place(bucket, &key, &object, condition, None, (started, end)).await?;
             Ok((key, placed))
         };
         let (key, placed) = self.bucket_write(bucket, end, place).await?;
@@ -247,7 +244,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
     /// changed the object since the first one, and the condition fails only by what was there
     /// before that. Without one, it also writes over what has overtaken it, but only if no
     /// answer was lost and the record there says that this one was never there: the client of
-    /// the store may have sent it twice. `first` is for an object from an upload.
+    /// the store may have sent it twice. `first` is for an object from an upload. Once `started`
+    /// is too long ago, its chunks may be deleted, or its upload cleaned up.
     pub(crate) async fn object_place(
         &self,
         bucket: BucketRef<'_>,
@@ -255,7 +253,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
         object: &ObjectRecord,
         condition: Condition<'_>,
         first: Option<&FirstTry>,
-        end: Instant,
+        (started, end): (Option<Stopwatch>, Instant),
     ) -> Result<Placed, Error> {
         // Whether the answer to a write was lost. Then it is never written over anything newer
         let (mut tries, mut is_lost) = (0, false);
@@ -281,7 +279,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
                     return Err(Error::NoSuchUpload { upload });
                 }
             }
-            if let Some(FirstTry { over, .. }) = first
+            if let Some(FirstTry { over }) = first
                 && *over != id(&current)
                 && !(condition == Condition::None
                     && current.as_ref().is_some_and(|now| now.object.is_right_after(*over, object.upload())))
@@ -289,7 +287,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 return Err(condition.unsure());
             }
             condition.check(current.as_ref())?;
-            if first.is_some_and(|first| first.watch.elapsed() >= MAX_WRITE_TIME) {
+            if started.is_some_and(|started| started.elapsed() >= MAX_WRITE_TIME) {
                 return Err(Error::TooSlow);
             }
             let expected = current.as_ref().map(|found| found.stored.version);

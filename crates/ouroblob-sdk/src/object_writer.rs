@@ -89,12 +89,14 @@ impl<C: Catalog + 'static, K: Cluster + 'static> ObjectWriter<C, K> {
     /// [`Error::BucketReplaced`] when the bucket was deleted and created again.
     pub async fn close(self, etag: impl Into<String>, checksum: Option<String>) -> Result<Object, Error> {
         let Self { client, bucket, name, options, chunks, owner } = self;
+        let started = Some(chunks.started());
         let Written { size, chunks, late } = chunks.finish().await?;
         let WriterOptions { headers, metadata, tags, condition } = options;
         // Without chunks, it doesn't matter for which bucket they were written
         let for_owner = (!chunks.is_empty()).then(|| owner.clone());
         let etag = etag.into();
-        let object = NewObject { size, etag, checksum, headers, metadata, tags, chunks, owner: for_owner };
+        let object =
+            NewObject { size, etag, checksum, headers, metadata, tags, chunks, owner: for_owner, started };
         let created = SystemTime::now();
         let condition = Condition::of(condition.as_ref());
         match client.catalog.object_commit(&bucket, &name, object.clone(), condition).await {
@@ -160,8 +162,9 @@ impl<C: Catalog + 'static, K: Cluster + 'static> PartWriter<C, K> {
     pub async fn close(self, etag: impl Into<String>, checksum: Option<String>) -> Result<Part, Error> {
         let Self { client, upload, number, chunks } = self;
         let Upload { bucket, name, id } = &upload;
+        let started = Some(chunks.started());
         let Written { size, chunks, late } = chunks.finish().await?;
-        let part = NewPart { size, etag: etag.into(), checksum, chunks };
+        let part = NewPart { size, etag: etag.into(), checksum, chunks, started };
         let created = SystemTime::now();
         client.catalog.part_commit(bucket, name, *id, number, part.clone()).await?;
         client.add_late(ChunkOwner::part(*id, number)?, late).await;

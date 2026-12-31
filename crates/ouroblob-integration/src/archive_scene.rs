@@ -23,6 +23,8 @@ use ouroblob_shelf::Shelf;
 use ouroblob_shelf::ShelfOptions;
 use ouroblob_test_bucket::TestBucket;
 use ouroblob_types::Disk;
+use ouroblob_types::MAX_WRITE_TIME;
+use ouroblob_types::Stopwatch;
 
 use crate::BUCKET;
 use crate::ObjectScene;
@@ -130,7 +132,12 @@ impl ArchiveScene {
         let name = format!("{PREFIX}{}/{:020}", self.record.uuid, id.get());
         self.server.set(&name, Some(bytes));
         for (owner, old, place) in moves {
-            assert!(catalog.chunk_replace(&owner, &old, &[place]).await.expect("the store works"));
+            assert!(
+                catalog
+                    .chunk_replace(&owner, &old, &[place], Stopwatch::start(), MAX_WRITE_TIME)
+                    .await
+                    .expect("the store works")
+            );
         }
         name
     }

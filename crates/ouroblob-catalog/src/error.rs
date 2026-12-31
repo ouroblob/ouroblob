@@ -72,9 +72,10 @@ pub enum Error {
     /// An upload can't be completed without parts, or with parts out of order.
     #[error("the parts must be in ascending order, and at least one")]
     InvalidPartOrder,
-    /// An upload took too long to complete: more than [`ouroblob_types::MAX_WRITE_TIME`].
-    /// It is still there, and can be completed again.
-    #[error("it took too long to complete the upload")]
+    /// It took too long until the catalog was told, mostly more than
+    /// [`ouroblob_types::MAX_WRITE_TIME`], so the data may be deleted. Nothing has changed. An
+    /// upload is still there, and can be completed again.
+    #[error("it took too long to tell the catalog about new data")]
     TooSlow,
     /// An older version of the program may still run, which would read the record wrongly.
     #[error("the cluster can't do this before its upgrade is finished")]

@@ -67,5 +67,6 @@ It looks for them about once an hour, so they are gone soon after the end of the
 ## Rules
 
 - **Clocks** of the nodes and of the compactor must be right, up to some hours.
+- **Suspended machines:** stop gateways and compactors before you suspend their machine or VM for long. What wakes up too late notices that, and the data it was just writing is not used. Only a write that was on its way to Oxia in the very moment of the suspension isn't noticed. It is safe if the pause was shorter than `min_age` less 12 hours, so 12 hours by default, and less the difference between the clocks. After a longer one, that object may have lost its data.
 - **Oxia:** never use a backup that is older than the data. What Oxia doesn't know is deleted.
 - **Many copies:** a bucket with four or more copies loses some protection. In a group its data survives the loss of two disks, not of three.

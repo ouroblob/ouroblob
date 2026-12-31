@@ -7,6 +7,8 @@ mod lossy;
 use lossy::Lossy;
 use lossy::Lost;
 
+use ouroblob_types::MAX_WRITE_TIME;
+use ouroblob_types::Stopwatch;
 use ouroblob_types::Uuid;
 
 use super::*;
@@ -377,7 +379,12 @@ pub(crate) async fn test_tags_change_without_the_object_and_never_come_back(stor
                     "moved" => {
                         let owner = ChunkOwner::object(id, "a").expect("a good name");
                         let (old, new) = (chunk(1).offsets, chunk(3).offsets);
-                        assert!(process.chunk_replace(&owner, &old, &new).await.expect("the store works"));
+                        assert!(
+                            process
+                                .chunk_replace(&owner, &old, &new, Stopwatch::start(), MAX_WRITE_TIME)
+                                .await
+                                .expect("the store works")
+                        );
                     }
                     _ => {}
                 }
@@ -520,7 +527,12 @@ pub(crate) async fn test_an_object_knows_those_before_it(store: &impl Store) {
     let id = other.bucket_known(&bucket).await.expect("it is there").id;
     let owner = ChunkOwner::object(id, "a").expect("a good name");
     let (old, new) = (chunk(4).offsets, chunk(5).offsets);
-    assert!(catalog.chunk_replace(&owner, &old, &new).await.expect("the store works"));
+    assert!(
+        catalog
+            .chunk_replace(&owner, &old, &new, Stopwatch::start(), MAX_WRITE_TIME)
+            .await
+            .expect("the store works")
+    );
     let changed = get().await;
     assert_eq!((changed.id, changed.replaced), (last.id, last.replaced.clone()));
 

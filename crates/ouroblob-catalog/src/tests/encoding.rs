@@ -1,6 +1,9 @@
 use ouroblob_meta::MemoryStore;
 use ouroblob_meta::Records;
 
+use ouroblob_types::MAX_WRITE_TIME;
+use ouroblob_types::Stopwatch;
+
 use super::*;
 use crate::ChunkOwner;
 use crate::Condition;
@@ -76,7 +79,8 @@ fn completing() -> Option<Completing> {
 }
 
 fn part() -> Part {
-    let part = NewPart { size: 5, etag: "p".into(), checksum: Some("d".into()), chunks: chunks() };
+    let part =
+        NewPart { size: 5, etag: "p".into(), checksum: Some("d".into()), chunks: chunks(), started: None };
     let version = PartVersion { record: PartRecord { created_ms: 6, part }, sealed: true };
     Part { object: "object:o".into(), versions: vec![version] }
 }
@@ -205,7 +209,12 @@ async fn test_whoever_changes_a_record_keeps_what_is_unknown() {
     add(&catalog, &object_key, UNKNOWN).await;
     let owner = ChunkOwner::object(id, "a").expect("a good name");
     let to: Vec<_> = moved(9);
-    assert!(catalog.chunk_replace(&owner, &chunks()[0].offsets, &to).await.expect("works"));
+    assert!(
+        catalog
+            .chunk_replace(&owner, &chunks()[0].offsets, &to, Stopwatch::start(), MAX_WRITE_TIME)
+            .await
+            .expect("works")
+    );
     assert!(has_unknown(&catalog, &object_key).await);
 
     // A bucket that is almost deleted
