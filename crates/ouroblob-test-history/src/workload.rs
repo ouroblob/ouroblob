@@ -28,6 +28,11 @@ pub trait Target {
     async fn read(&self, gateway: usize, name: &str) -> Answer;
     /// Returns the versions of all objects whose names start with `prefix`, unless it fails.
     async fn list(&self, gateway: usize, prefix: &str) -> Option<BTreeMap<String, u64>>;
+    /// Returns whether this version may be deleted at any time after it was written, as a rule of
+    /// the bucket says. Nothing else may.
+    fn may_expire(&self, _version: u64) -> bool {
+        false
+    }
 }
 
 /// How much happens in a round.
@@ -158,6 +163,11 @@ impl<T: Target> Workload<T> {
                         let (version, start) = (self.versions.get(), self.now());
                         if let Some(answer) = self.target.write(gateway, name, version, condition).await {
                             note(name, gateway, start, Request::Write(version, condition), answer);
+                            if self.target.may_expire(version) {
+                                // As if somebody had asked for that, and has heard nothing
+                                let delete = Request::Delete(Condition::Is(version));
+                                note(name, gateway, start, delete, Answer::Unknown);
+                            }
                         }
                     }
                 }

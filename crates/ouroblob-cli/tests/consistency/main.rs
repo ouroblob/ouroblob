@@ -248,6 +248,7 @@ impl Cluster {
             random: RefCell::new(fastrand::Rng::with_seed(seed)),
             versions: RefCell::default(),
             answers: RefCell::default(),
+            has_tags: true,
         };
         Some((Self { nodes, gateways, dir }, clients))
     }

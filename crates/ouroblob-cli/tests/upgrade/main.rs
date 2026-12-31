@@ -185,6 +185,7 @@ impl Cluster {
             random: RefCell::new(fastrand::Rng::with_seed(seed)),
             versions: RefCell::default(),
             answers: RefCell::default(),
+            has_tags: false,
         };
         let meta = OxiaMeta::connect(oxia).await.expect("connects");
         let cluster = Self { nodes, compactor, gateways, meta, workload: Workload::new(clients, ""), dir };

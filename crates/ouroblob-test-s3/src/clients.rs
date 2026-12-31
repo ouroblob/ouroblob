@@ -34,6 +34,12 @@ use time::OffsetDateTime;
 const LEAST_PART: u64 = 5 << 20;
 /// How long a client waits for an answer.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// The tag of objects that are deleted when they are a day old.
+pub const PASSING: (&str, &str) = ("passing", "yes");
+/// Where pages come from that may use the bucket.
+pub const ORIGIN: &str = "https://a.example";
+/// What takes the place of other tags.
+const NOTE: (&str, &str) = ("note", "new");
 /// How often the addresses of the gateways are looked up.
 const LOOK_UP: Duration = Duration::from_secs(1);
 /// How many answers are remembered.
@@ -54,6 +60,9 @@ pub struct S3Clients {
     pub random: RefCell<fastrand::Rng>,
     /// Which version has an etag, of all that were ever sent.
     pub versions: RefCell<HashMap<String, u64>>,
+    /// Whether objects get tags, and the bucket gets rules for them. Without that, they can use
+    /// gateways of 0.1.0 too, and a cluster whose upgrade isn't finished.
+    pub has_tags: bool,
     /// The last answers of the gateways, for whoever looks for what went wrong.
     pub answers: RefCell<VecDeque<String>>,
 }
@@ -69,7 +78,7 @@ pub struct Response {
 }
 
 impl Response {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.head.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':')).map(str::trim)
     }
 
@@ -79,6 +88,15 @@ impl Response {
         let start = format!("<{element}>");
         let parts = body.split(&start).skip(1);
         parts.filter_map(|part| Some(part.split_once("</")?.0.replace("&quot;", "\""))).collect()
+    }
+
+    /// Returns the tags that it lists, as in the header of a request.
+    pub(crate) fn query_of_tags(&self) -> String {
+        let tags = self.texts("Key").into_iter().zip(self.texts("Value"));
+        let mut tags: Vec<_> = tags.map(|(key, value)| format!("{key}={value}")).collect();
+        // With the version first
+        tags.sort_by(|one, other| other.cmp(one));
+        tags.join("&")
     }
 
     /// Returns what the client hears of a change.
@@ -133,6 +151,7 @@ impl S3Clients {
             random: RefCell::new(fastrand::Rng::with_seed(seed)),
             versions: RefCell::default(),
             answers: RefCell::default(),
+            has_tags: variable("OUROBLOB_TAGS", Some(1_u8)) > 0,
         };
         (clients, endpoints)
     }
@@ -171,17 +190,79 @@ impl S3Clients {
         }
     }
 
-    /// Makes the bucket, unless it is there. Returns whether that works in time.
+    /// Makes the bucket, unless it is there. If there are tags, objects with [`PASSING`] last a
+    /// day in it, and pages of `ORIGIN` may use it. Returns whether that works in time.
     pub async fn make_bucket(&self, patience: Duration) -> bool {
-        let end = Instant::now() + patience;
-        while Instant::now() < end {
-            let made = self.send(0, "PUT", "", &[], &[], Vec::new()).await;
-            if made.is_some_and(|made| [200, 409].contains(&made.status)) {
-                return true;
-            }
-            sleep(Duration::from_secs(1)).await;
+        let (key, value) = PASSING;
+        let expiry = format!(
+            "<LifecycleConfiguration><Rule><ID>passing</ID><Status>Enabled</Status><Filter><Tag><Key>{key}</Key>\
+             <Value>{value}</Value></Tag></Filter><Expiration><Days>1</Days></Expiration></Rule>\
+             </LifecycleConfiguration>"
+        );
+        let cors = format!(
+            "<CORSConfiguration><CORSRule><AllowedOrigin>{ORIGIN}</AllowedOrigin><AllowedMethod>GET\
+             </AllowedMethod></CORSRule></CORSConfiguration>"
+        );
+        let mut steps = vec![(None, String::new())];
+        if self.has_tags {
+            steps.extend([(Some(("lifecycle", "")), expiry), (Some(("cors", "")), cors)]);
         }
-        false
+        let end = Instant::now() + patience;
+        for (query, body) in steps {
+            loop {
+                let sent = self.send(0, "PUT", "", query.as_slice(), &[], body.clone().into_bytes()).await;
+                if sent.is_some_and(|sent| sent.status == 200 || sent.status == 409 && query.is_none()) {
+                    break;
+                }
+                if Instant::now() >= end {
+                    return false;
+                }
+                sleep(Duration::from_secs(1)).await;
+            }
+        }
+        true
+    }
+
+    /// Replaces all tags of an object.
+    pub(crate) async fn tag(&self, gateway: usize, name: &str, key: &str, value: &str) -> Option<Response> {
+        let tag = format!("<Tag><Key>{key}</Key><Value>{value}</Value></Tag>");
+        let body = format!("<Tagging><TagSet>{tag}</TagSet></Tagging>").into_bytes();
+        self.send(gateway, "PUT", name, &[("tagging", "")], &[], body).await
+    }
+
+    /// Returns the header with the tags that a version of an object is written with. Some have
+    /// none.
+    fn tags(&self, version: u64) -> Vec<(&'static str, String)> {
+        if !self.has_tags || !version.is_multiple_of(2) {
+            return Vec::new();
+        }
+        let mut tags = format!("version={version}");
+        if self.may_expire(version) {
+            tags += &format!("&{}={}", PASSING.0, PASSING.1);
+        }
+        vec![("x-amz-tagging", tags)]
+    }
+
+    /// Reads the version of an object from its tags.
+    async fn read_tags(&self, gateway: usize, name: &str) -> Answer {
+        let response = self.send(gateway, "GET", name, &[("tagging", "")], &[], Vec::new()).await;
+        let Some(response) = response else { return Answer::Unknown };
+        match (response.status, response.texts("Code").concat().as_str()) {
+            (200, _) => {}
+            (404, "NoSuchKey") => return Answer::Found(None),
+            (500.., _) => return Answer::Unknown,
+            (status, code) => return Answer::Damaged(format!("{status} {code} for the tags")),
+        }
+        let tags = response.query_of_tags();
+        let version = response.texts("Key").iter().position(|key| key == "version");
+        match version.and_then(|index| response.texts("Value")[index].parse().ok()) {
+            Some(version) if self.tags(version) == [("x-amz-tagging", tags.clone())] => {
+                Answer::Found(Some(version))
+            }
+            // It has none, or somebody has replaced them: any version can be like that
+            None if tags.is_empty() || tags == NOTE.0.to_owned() + "=" + NOTE.1 => Answer::Unknown,
+            _ => Answer::Damaged(format!("nobody has written these tags: {tags}")),
+        }
     }
 
     /// Sends a request about an object, or about the bucket if `name` is empty. Returns nothing
@@ -379,13 +460,15 @@ impl Target for S3Clients {
         let content = Content::of(version, LEAST_PART);
         self.etag(content);
         let condition = self.condition(condition);
+        let tags = self.tags(version);
         let Some(middle) = content.first_part else {
             let data = content.bytes(0..content.size);
-            let response = self.send(gateway, "PUT", name, &[], &condition, data).await;
+            let headers = [condition, tags].concat();
+            let response = self.send(gateway, "PUT", name, &[], &headers, data).await;
             return Some(response.map_or(Answer::Unknown, |response| response.answer()));
         };
 
-        let response = self.send(gateway, "POST", name, &[("uploads", "")], &[], Vec::new()).await?;
+        let response = self.send(gateway, "POST", name, &[("uploads", "")], &tags, Vec::new()).await?;
         let id = response.texts("UploadId").pop()?;
         // The parts, and the numbers for which another one may still come, as nobody has
         // confirmed it
@@ -446,6 +529,16 @@ impl Target for S3Clients {
     }
 
     async fn read(&self, gateway: usize, name: &str) -> Answer {
+        if self.has_tags && self.below(12) == 0 {
+            // Of whatever version is there. It must not bring back one that is replaced meanwhile
+            let sent = self.tag(gateway, name, NOTE.0, NOTE.1).await;
+            if let Some(Answer::Damaged(wrong)) = sent.map(|sent| sent.answer()) {
+                return Answer::Damaged(format!("{wrong} for new tags"));
+            }
+        }
+        if self.has_tags && self.below(6) == 0 {
+            return self.read_tags(gateway, name).await;
+        }
         let method = if self.below(5) == 0 { "HEAD" } else { "GET" };
         let start = self.below(8);
         let end = start + self.below(1 << self.below(24));
@@ -474,6 +567,10 @@ impl Target for S3Clients {
             return Answer::Found(Some(version));
         }
         Answer::Damaged(format!("{method} {range:?} of {content:?} has {} bytes", response.body.len()))
+    }
+
+    fn may_expire(&self, version: u64) -> bool {
+        self.has_tags && version.is_multiple_of(6)
     }
 
     async fn list(&self, gateway: usize, prefix: &str) -> Option<BTreeMap<String, u64>> {
