@@ -7,6 +7,8 @@ use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::Stopwatch;
 
 use super::*;
+use crate::ARCHIVE_FORMAT;
+use crate::Archives;
 use crate::Catalog;
 use crate::Condition;
 use crate::Read;
@@ -113,4 +115,53 @@ pub(crate) async fn test_only_old_parts_that_nobody_has_are_cleaned_up(store: &i
     assert_eq!(read(&catalog, &bucket, "a").await, Some(vec![chunk(10)]));
     let parts = catalog.part_list(&bucket, "b", started, 0, 10).await.expect("lists them");
     assert_eq!(parts.len(), 1);
+}
+
+pub(crate) async fn test_a_record_with_a_place_in_an_archive_has_its_format(store: &impl Store) {
+    let catalog = store.join().await;
+    let bucket = new_bucket(store, &catalog).await;
+    let id = catalog.bucket_get(&bucket, Read::Fresh).await.expect("reads it").expect("it is there").id;
+    catalog.object_commit(&bucket, "a", object(1), Condition::None).await.expect("writes it");
+    let upload = start(&catalog, &bucket, "b", &[(1, 10)]).await;
+    let owners =
+        [ChunkOwner::object(id, "a").expect("a name"), ChunkOwner::part(upload, 1).expect("a number")];
+    for (owner, data) in owners.into_iter().zip([1, 10]) {
+        // The field with the format, which all versions know
+        let is_marked = async || {
+            let stored = store.records().await.record_get(owner.as_str()).await.expect("reads it");
+            stored
+                .expect("it is there")
+                .value
+                .windows(3)
+                .any(|bytes| bytes == [0xa0, 0x06, ARCHIVE_FORMAT as u8])
+        };
+        assert!(!is_marked().await);
+        let (old, place) = (chunk(data).offsets, chunk(20).offsets[0]);
+        assert!(
+            !catalog
+                .chunk_archive(&owner, &old[..1], place, Stopwatch::start(), MAX_WRITE_TIME)
+                .await
+                .expect("works"),
+            "it has one more"
+        );
+        for _ in 0..2 {
+            assert!(
+                catalog
+                    .chunk_archive(&owner, &old, place, Stopwatch::start(), MAX_WRITE_TIME)
+                    .await
+                    .expect("works")
+            );
+        }
+        let found = catalog.chunk_find(&owner, place).await.expect("works").expect("it lists it");
+        assert_eq!(found.offsets, [place]);
+        assert!(is_marked().await);
+        // It stays, as nobody looks where the others are
+        assert!(
+            catalog
+                .chunk_replace(&owner, &[place], &old, Stopwatch::start(), MAX_WRITE_TIME)
+                .await
+                .expect("works")
+        );
+        assert!(is_marked().await);
+    }
 }
