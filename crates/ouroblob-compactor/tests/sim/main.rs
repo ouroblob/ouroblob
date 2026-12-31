@@ -18,6 +18,7 @@ mod group_steps;
 mod long_round;
 mod losses;
 mod many_losses;
+mod moved_disk;
 mod node;
 mod nodes;
 mod other_chunk;
