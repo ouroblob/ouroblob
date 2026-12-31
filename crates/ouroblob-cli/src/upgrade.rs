@@ -42,7 +42,8 @@ pub(crate) fn finish(runtime: &Runtime, config: &Path) -> Result<String, Error> 
             }
             meta.config_set(CLUSTER_FORMAT, FORMAT).await?;
             Ok::<_, ouroblob_meta::Error>(Ok(format!(
-                "the cluster has format {FORMAT} now, instead of {format}: no older version can start any more\n"
+                "the cluster has format {FORMAT} now, instead of {format}: no older version can start any more. \
+                 If older gateways, waiting compactors or programs with the SDK still run, stop them now\n"
             )))
         };
         let finished = finish.await;
