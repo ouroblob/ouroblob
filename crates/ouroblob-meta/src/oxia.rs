@@ -566,10 +566,7 @@ impl Records for OxiaMeta {
 
     async fn record_scan(&self, start: &str, end: &str, limit: usize) -> Result<Vec<StoredRecord>, Error> {
         let found: Vec<_> = self.scan(start, end, limit).await?.into_iter().map(stored).collect();
-        // Whoever has seen these must not get older ones after that
-        for record in &found {
-            self.cache.note_changed(&record.key, Some(record.version.0));
-        }
+        self.cache.note_listed(start, end, limit, &found);
         Ok(found)
     }
 }

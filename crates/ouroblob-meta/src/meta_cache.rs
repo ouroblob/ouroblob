@@ -1,4 +1,6 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::ops::Bound;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
@@ -52,9 +54,11 @@ struct State {
     /// Goes up when everything is forgotten. What is from before that goes bit by bit.
     era: u64,
     /// The one that wasn't used for the longest time goes when it is full.
-    records: LruCache<String, Record>,
+    records: LruCache<Arc<str>, Record>,
+    /// The keys of these records.
+    keys: BTreeSet<Arc<str>>,
     /// The calls of the store that have no answer yet.
-    calls: HashMap<String, Vec<Call>>,
+    calls: BTreeMap<String, Vec<Call>>,
     last_call: u64,
 }
 
@@ -127,7 +131,8 @@ impl MetaCache {
             is_on: false,
             era: 0,
             records: LruCache::unbounded(),
-            calls: HashMap::new(),
+            keys: BTreeSet::new(),
+            calls: BTreeMap::new(),
             last_call: 0,
         })))
     }
@@ -235,6 +240,25 @@ impl MetaCache {
         }
     }
 
+    /// Says what the first `limit` records from `start` to before `end` are now. Whoever has
+    /// seen them must not get older ones after that, nor any that is gone.
+    pub(crate) fn note_listed(&self, start: &str, end: &str, limit: usize, found: &[StoredRecord]) {
+        let mut state = self.lock();
+        for record in found {
+            state.note_changed(&record.key, Some(record.version.0));
+        }
+        // It says nothing about what comes after the last one if there may be more
+        let last = found.last().filter(|_| found.len() >= limit);
+        let is_listed = |key: &str| last.map_or(key < end, |last| key <= last.key.as_str());
+        let is_gone = |key: &&str| found.binary_search_by(|record| record.key.as_str().cmp(key)).is_err();
+        let from = (Bound::Included(start), Bound::Unbounded);
+        let remembered = state.keys.range::<str, _>(from).map(|key| &**key).take_while(|key| is_listed(key));
+        let called = state.calls.range::<str, _>(from).map(|(key, _)| key.as_str());
+        let called = called.take_while(|key| is_listed(key));
+        let gone: Vec<_> = remembered.chain(called).filter(is_gone).map(str::to_owned).collect();
+        gone.iter().for_each(|key| state.note_changed(key, None));
+    }
+
     /// Forgets all records, as any of them may have changed.
     #[cfg(any(test, not(compio_sim)))]
     pub(crate) fn clear(&self) {
@@ -263,6 +287,7 @@ impl State {
 
     fn forget(&mut self, key: &str) {
         if let Some(record) = self.records.pop(key) {
+            self.keys.remove(key);
             self.used -= OVERHEAD + key.len() as u64 + record.value.len() as u64;
         }
     }
@@ -322,12 +347,15 @@ impl Begun<'_> {
                 let value = Bytes::copy_from_slice(&record.value);
                 let era = state.era;
                 let record = Record { value, version: record.version, since: call.since, era };
-                state.records.put(self.key.to_owned(), record);
+                let key: Arc<str> = self.key.into();
+                state.keys.insert(key.clone());
+                state.records.put(key, record);
                 state.used += size;
             }
             while state.used > state.limit
                 && let Some((key, record)) = state.records.pop_lru()
             {
+                state.keys.remove(&key);
                 state.used -= OVERHEAD + key.len() as u64 + record.value.len() as u64;
             }
         }
