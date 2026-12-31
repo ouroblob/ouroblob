@@ -204,13 +204,15 @@ impl Usage {
 }
 
 /// What is known about a volume that nobody writes to any more.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Known {
     /// Nothing in it was used at that time, which was after it had become too old for
     /// anybody to begin to use it.
     Unused {
         /// When.
         since: Instant,
+        /// The namespaces of users that were asked, any of which may have lost keys.
+        namespaces: BTreeSet<Uuid>,
     },
     /// Something was used at that time, or nobody could tell.
     Used {
@@ -246,7 +248,7 @@ pub(crate) struct KnownVolumes(RefCell<HashMap<VolumeKey, Known>>);
 
 impl KnownVolumes {
     pub(crate) fn get(&self, volume: VolumeKey) -> Option<Known> {
-        self.0.borrow().get(&volume).copied()
+        self.0.borrow().get(&volume).cloned()
     }
 
     /// Returns the volumes that are damaged.
@@ -262,7 +264,7 @@ impl KnownVolumes {
 
     /// Lets a volume that nothing uses wait once more.
     pub(crate) fn put_off(&self, volume: VolumeKey) {
-        if let Some(Known::Unused { since }) = self.0.borrow_mut().get_mut(&volume) {
+        if let Some(Known::Unused { since, .. }) = self.0.borrow_mut().get_mut(&volume) {
             *since = Instant::now();
         }
     }

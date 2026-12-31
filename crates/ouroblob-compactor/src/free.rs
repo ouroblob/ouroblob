@@ -74,7 +74,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         // Deletes what needs only the last look, and puts off what fails
         let is_due = |volume: VolumeKey| {
             let known = self.known.get(volume);
-            matches!(known, Some(Known::Unused { since }) if since.elapsed() >= self.options.delete_delay)
+            matches!(known, Some(Known::Unused { since, .. }) if since.elapsed() >= self.options.delete_delay)
         };
         let start = Instant::now();
         for volume in self.old_volumes() {
@@ -122,11 +122,12 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let is_over = match (volume.kind, self.known.get(volume.key)) {
             (VolumeKind::Data, _) => self.volume_is_over(volume).await,
             // Nobody reads parity whose group was never written, or is gone
-            (VolumeKind::Parity, Some(Known::Unused { since })) => {
+            (VolumeKind::Parity, Some(Known::Unused { since, .. })) => {
                 since.elapsed() >= self.options.delete_delay
             }
             (VolumeKind::Parity, _) => {
-                self.known.set(volume.key, Known::Unused { since: Instant::now() });
+                let known = Known::Unused { since: Instant::now(), namespaces: BTreeSet::new() };
+                self.known.set(volume.key, known);
                 false
             }
         };
@@ -311,7 +312,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     pub(crate) async fn volume_is_over(&self, volume: &VolumeInfo) -> bool {
         let known = self.known.get(volume.key);
         match known {
-            Some(Known::Unused { since }) if since.elapsed() < self.options.delete_delay => return false,
+            Some(Known::Unused { since, .. }) if since.elapsed() < self.options.delete_delay => return false,
             Some(Known::Used { at, .. }) if at.elapsed() < self.options.look_again => return false,
             Some(Known::Damaged { is_unused, .. }) => return is_unused,
             _ => {}
@@ -324,8 +325,19 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         if self.guards_check(began).await.is_err() {
             return false;
         }
-        // Nobody knows yet whether it has data of users
-        self.keys_watch().await;
+        let first = match known {
+            Some(Known::Unused { namespaces, .. }) => {
+                // This look decides, so what was found a while ago isn't enough. If it fails, that
+                // still counts after the last key
+                _ = self.keys_check(began, Some(&namespaces)).await;
+                Some(namespaces)
+            }
+            _ => {
+                // Nobody knows yet whether it has data of users
+                self.keys_watch().await;
+                None
+            }
+        };
         self.count(|numbers| numbers.volumes_read += 1);
         let (mut usage, mut namespaces, mut is_left) = (Usage::default(), BTreeSet::new(), false);
         let mut chunks = pin!(self.all_chunks(volume.key));
@@ -360,10 +372,10 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         if self.guards_check(began).await.is_err() {
             return false;
         }
-        if matches!(known, Some(Known::Unused { .. })) {
+        if first.is_some_and(|first| namespaces.is_subset(&first)) {
             return true;
         }
-        self.known.set(volume.key, Known::Unused { since: now });
+        self.known.set(volume.key, Known::Unused { since: now, namespaces });
         false
     }
 
