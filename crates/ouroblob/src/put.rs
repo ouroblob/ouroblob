@@ -231,14 +231,9 @@ impl Request {
             match inner.key_write(&put, version, has_piece, started).await? {
                 KeyWrite::Done(result) => break result,
                 // It replaces what others have written since
-                KeyWrite::Changed { found, .. } if expected == Expected::Any => before = found,
-                KeyWrite::Changed { found, was_ours } => {
-                    let found = found.map(|found| found.version.into());
-                    return Err(if was_ours {
-                        Error::Unknown("no answer came, and others have changed the key since".to_owned())
-                    } else {
-                        Error::Conflict { found }
-                    });
+                KeyWrite::Changed(found) if expected == Expected::Any => before = found,
+                KeyWrite::Changed(found) => {
+                    return Err(Error::Conflict { found: found.map(|found| found.version.into()) });
                 }
             }
         };
