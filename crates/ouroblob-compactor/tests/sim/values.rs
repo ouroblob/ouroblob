@@ -47,6 +47,8 @@ use crate::scene::options;
 
 /// The id of the namespace.
 const HOME: Uuid = Uuid::from_u128(77);
+/// The id of another one.
+const AWAY: Uuid = Uuid::from_u128(78);
 
 /// Users that keep values in a namespace of their own.
 struct Users {
@@ -358,6 +360,60 @@ async fn test_nothing_is_freed_while_keys_may_be_lost() {
     assert_eq!(node.state().await, ShelfState::Drained);
     node.lose();
     users.check(3).await;
+}
+
+/// A key of another namespace may have the piece, and that one has lost some.
+#[compio_sim::test]
+async fn test_nothing_is_freed_while_another_namespace_may_have_lost_its_key() {
+    let (users, compactor) = old_values(8, 12).await;
+    let namespace = MemoryNamespace::new(KeyOrder::Hierarchical);
+    users.scene.store.add_namespace(AWAY, namespace);
+    users.scene.store.set_namespace_whole(AWAY, false);
+    let expected = users.expected.borrow().clone();
+    for (key, (piece, _)) in expected {
+        let started = Stopwatch::start();
+        let extents = users.chunks(&key).await.into_iter().map(Into::into).collect();
+        let owner = owner_of(&key, piece);
+        let other = Holder::from(&ValueOwner { namespace: AWAY, ..owner.clone() });
+        let record = PieceRecord { extents, holders: vec![Holder::from(&owner), other] };
+        let put = users.scene.client.catalog.piece_put(piece, &record, None, started, MAX_WRITE_TIME).await;
+        assert!(put.expect("it is in time"));
+        users.delete(&key).await;
+    }
+    let volumes = users.volumes().await;
+    let numbers = rounds(&compactor, 600).await;
+    assert_eq!((sum(&numbers, |round| round.volumes_freed), users.records().await), (0, 12));
+    assert!(volumes.is_subset(&users.volumes().await));
+
+    users.scene.store.set_namespace_whole(AWAY, true);
+    rounds(&compactor, 1200).await;
+    assert_eq!((users.records().await, users.volumes().await.len()), (0, 0));
+}
+
+/// Nobody goes over the keys of a namespace whose id is lost, so they are missing in the walk.
+#[compio_sim::test]
+async fn test_no_shelf_counts_as_empty_with_data_of_a_namespace_that_nobody_knows() {
+    let users = Users::new(5).await;
+    let owner = ValueOwner { namespace: AWAY, ..owner_of("key", Uuid::new_v4()) };
+    let id = ChunkOwner::value(&owner).expect("it is short");
+    let (chunks, _) =
+        users.scene.client.chunks_write(&id, Duration::ZERO).await.expect("all nodes are there");
+    users.close().await;
+    sleep(61 * SECOND).await;
+    let (_, compactor) = users.scene.compactor(quick(), 0.0);
+    let nodes = users.scene.nodes();
+    let node = nodes.iter().find(|node| node.shelf_id() == chunks[0].offsets[0].shelf).expect("there is one");
+    node.change_state(ShelfState::Draining).await;
+    // While it is there, its volumes would tell
+    node.lose();
+    rounds(&compactor, 600).await;
+    assert_eq!(node.state().await, ShelfState::Draining);
+    assert!(!users.volumes().await.is_empty(), "it is freed");
+
+    let namespace = MemoryNamespace::new(KeyOrder::Hierarchical);
+    users.scene.store.add_namespace(AWAY, namespace);
+    rounds(&compactor, 600).await;
+    assert_eq!(node.state().await, ShelfState::Drained);
 }
 
 /// The same, but one is only away for a moment in each round. The others take some time.
