@@ -84,6 +84,8 @@ pub struct Compactor<C, M, N> {
     pub(crate) survey: RefCell<Survey>,
     /// When it was last looked for what can't wait.
     pub(crate) paused: Cell<Option<Instant>>,
+    /// When the store had lost records the last time, or nobody could tell.
+    guards_failed: Cell<Option<Instant>>,
     pub(crate) mended: RefCell<Option<Mended>>,
     /// When it was last known of all damaged volumes whether the catalog lists them.
     pub(crate) listed: Cell<Option<Instant>>,
@@ -161,6 +163,7 @@ impl<C, M, N> Compactor<C, M, N> {
             view,
             survey: RefCell::default(),
             paused: Cell::default(),
+            guards_failed: Cell::default(),
             shelves: Shelves::new(options.repair_after),
             mended: RefCell::default(),
             listed: Cell::default(),
@@ -204,11 +207,20 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
         let min_age = u64::try_from(self.options.min_age.as_millis()).unwrap_or(u64::MAX);
         let store_ms = self.cluster.store_time().await.unwrap_or_default();
         self.old_ms.set(store_ms.saturating_sub(min_age));
+        // Each thing that deletes something asks again. This one tells it, also if there is nothing
+        // to delete, and writes the guards the first time
+        let guards = self.guards_check(Instant::now()).await;
+        if let Err(error) = &guards {
+            self.note_problem();
+            tracing::error!(%error, "nothing is deleted for now");
+        }
         let work = async {
             self.survey_take().await?;
             // What has lost copies goes first, and again before each thing that takes a while
             self.step().await;
-            self.free_all().await;
+            if guards.is_ok() {
+                self.free_all().await;
+            }
             // What it says about groups may be unreadable, which is no reason to do nothing else
             let scheme = self.scheme().await;
             let wanted = scheme.as_ref().ok().copied().flatten();
@@ -419,6 +431,22 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
                 }
             }
             sleep(CLAIM_EVERY).await;
+        }
+    }
+}
+
+impl<C: Catalog, M, N> Compactor<C, M, N> {
+    /// Fails if the store has lost records, or had since a look at the catalog began: they may have
+    /// come back in the middle of it. So this has to be asked before the look, and after it.
+    pub(crate) async fn guards_check(&self, began: Instant) -> Result<(), Error> {
+        if let Err(error) = self.again.call(async || self.catalog.guards_check().await).await {
+            self.guards_failed.set(Some(Instant::now()));
+            return Err(error.into());
+        }
+        if self.guards_failed.get().is_some_and(|at| at >= began) {
+            Err(Error::LostMeanwhile)
+        } else {
+            Ok(())
         }
     }
 }

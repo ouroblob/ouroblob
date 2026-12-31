@@ -8,6 +8,14 @@ use ouroblob_types::Uuid;
 /// Holds the last shelf id that was given out.
 pub(crate) const SHELF_SEQUENCE: &str = "shelf:sequence";
 
+/// The keys of the guards start with it, and no others. Some of them are missing once the store has
+/// lost records. The value of one is empty until all are there.
+pub const GUARDS: &str = "guard:";
+pub(crate) const GUARDS_END: &str = "guard;";
+/// How many guards there are. With 64 shards of the same size, the chance that one has none is less
+/// than 1 in 100,000.
+pub const GUARD_COUNT: usize = 1024;
+
 /// Holds a registered shelf.
 pub(crate) fn shelf(uuid: Uuid) -> String {
     format!("shelf:{uuid}")

@@ -44,6 +44,7 @@ fn test_wrong_arguments_are_an_error() {
         &["node", "a", "b"],
         &["check"],
         &["finish-upgrade"],
+        &["accept-loss"],
         &["nod", "a"],
         &["--help", "a"],
     ];

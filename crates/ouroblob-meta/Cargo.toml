@@ -20,13 +20,13 @@ ouroblob-metrics.workspace = true
 ouroblob-types.workspace = true
 prost.workspace = true
 thiserror.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 xxhash-rust.workspace = true
 
 # The client runs on the real compio, so simulated builds go without it.
 [target.'cfg(not(compio_sim))'.dependencies]
 compio = { workspace = true, features = ["net", "time"] }
 oxia-client.workspace = true
-uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(not(compio_sim))'.dev-dependencies]
 compio = { workspace = true, features = ["macros"] }
