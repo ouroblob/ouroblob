@@ -13,6 +13,14 @@ use grpc_compio::codec::Streaming;
 use grpc_compio::server::Server;
 use grpc_compio::server::Slots;
 use grpc_compio::server::SlotsHandle;
+use ouroblob_catalog::MemoryCatalog;
+use ouroblob_meta::BUCKET_REPLICAS;
+use ouroblob_meta::DiskStats;
+use ouroblob_meta::MemoryStore;
+use ouroblob_meta::Meta;
+use ouroblob_meta::NewShelf;
+use ouroblob_meta::NodeRecord;
+use ouroblob_meta::NodeStats;
 use ouroblob_proto::Failure;
 use ouroblob_proto::MAX_SMALL;
 use ouroblob_proto::ReadResponse;
@@ -20,8 +28,14 @@ use ouroblob_proto::Response;
 use ouroblob_proto::WriteAck;
 use ouroblob_proto::ouroblob_server::Ouroblob;
 use ouroblob_proto::ouroblob_server::OuroblobServer;
+use ouroblob_types::Disk;
+use ouroblob_types::NodeId;
+use ouroblob_types::Uuid;
 
 use super::*;
+use crate::objects::Client;
+use crate::objects::ReaderOptions;
+use crate::objects::WriterOptions;
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -33,8 +47,13 @@ struct Seen {
     messages: AtomicUsize,
     requests: AtomicUsize,
     cancels: AtomicUsize,
-    /// Whether it knows the call.
+    /// Whether it doesn't know the call.
     is_old: AtomicBool,
+    /// How often it was asked with the other calls.
+    others: AtomicUsize,
+    /// How many of the next writes find that it has too much to do, and whether all reads do.
+    refuses: AtomicUsize,
+    refuses_reads: AtomicBool,
 }
 
 /// A node without disks. The owner of a chunk tells it what to do with it.
@@ -48,16 +67,23 @@ impl Ouroblob for Fake {
 
     async fn write(
         &self,
-        _: grpc_compio::Request<Streaming<WriteRequest>>,
+        request: grpc_compio::Request<Streaming<WriteRequest>>,
     ) -> Result<grpc_compio::Response<Self::WriteStream>, Status> {
-        Err(Status::unimplemented("nobody asks for it"))
+        self.0.others.fetch_add(1, Relaxed);
+        let offset = Some(ouroblob_proto::Offset { shelf: 1, volume: 2, position: 3 });
+        let ack = move |chunk: Result<_, _>| chunk.map(|_| WriteAck { offset, ..WriteAck::default() });
+        Ok(grpc_compio::Response::new(request.into_inner().map(ack).boxed_local()))
     }
 
     async fn read(
         &self,
-        _: grpc_compio::Request<ReadRequest>,
+        read: grpc_compio::Request<ReadRequest>,
     ) -> Result<grpc_compio::Response<Self::ReadStream>, Status> {
-        Err(Status::unimplemented("nobody asks for it"))
+        self.0.others.fetch_add(1, Relaxed);
+        let data = Bytes::from(vec![0; read.into_inner().length as usize]);
+        let crc32c = crc32c(&data);
+        let answer = Ok(ReadResponse { data, crc32c });
+        Ok(grpc_compio::Response::new(stream::iter([answer]).boxed_local()))
     }
 
     async fn exchange(
@@ -86,6 +112,13 @@ impl Ouroblob for Fake {
                     Some(Kind::Cancel(_)) => {
                         seen.cancels.fetch_add(1, Relaxed);
                         failure(Code::Cancelled, "")
+                    }
+                    Some(Kind::Read(_)) if seen.refuses_reads.load(Relaxed) => {
+                        failure(Code::Aborted, "too much")
+                    }
+                    Some(Kind::Write(_)) if seen.refuses.load(Relaxed) > 0 => {
+                        seen.refuses.fetch_sub(1, Relaxed);
+                        failure(Code::Aborted, "too much")
                     }
                     Some(Kind::Read(read)) => {
                         let data = Bytes::from(vec![read.start as u8; read.length as usize]);
@@ -140,6 +173,7 @@ fn kind_of(result: &Option<Outcome>) -> Option<Code> {
 /// A node, and a client of it that has told so many times that a stream has broken.
 struct Pair {
     seen: Arc<Seen>,
+    address: String,
     exchange: Exchange,
     broken: Rc<Cell<usize>>,
     _node: SlotsHandle,
@@ -156,12 +190,13 @@ impl Pair {
             })
             .serve();
         node.ready().await.expect("starts");
-        let address = format!("http://{}", node.local_addrs()[0]);
+        let plain = node.local_addrs()[0].to_string();
+        let address = format!("http://{plain}");
         let broken = Rc::<Cell<usize>>::default();
         let count = broken.clone();
         let connect = move || Some(Endpoint::from_shared(address.clone()).ok()?.connect_lazy());
         let exchange = Exchange::new(connect, move |_| count.update(|count| count + 1));
-        Self { seen, exchange, broken, _node: node }
+        Self { seen, address: plain, exchange, broken, _node: node }
     }
 
     async fn write(&self, owner: &'static str) -> Result<Offset, Failed> {
@@ -322,4 +357,74 @@ async fn test_a_node_that_is_not_there_fails_all_at_once() {
     let results = join_all((0..10).map(|_| exchange.write(WriteRequest::default()))).await;
     assert!(results.iter().all(|result| matches!(result, Err(Failed::Broken(_)))), "{results:?}");
     assert_eq!(broken.get(), 1);
+}
+
+#[compio::test]
+async fn test_small_objects_go_over_the_stream_unless_a_node_can_not() {
+    // What the node has seen in the end: small requests, and other calls
+    for (is_old, is_full, expected) in [(false, false, (6, 0)), (true, false, (0, 6)), (false, true, (11, 3))]
+    {
+        let pair = Pair::start().await;
+        pair.seen.is_old.store(is_old, Relaxed);
+        // It has room again after a while, but only for writes
+        pair.seen.refuses.store(if is_full { 5 } else { 0 }, Relaxed);
+        pair.seen.refuses_reads.store(is_full, Relaxed);
+        let (meta, id) = (MemoryStore::new().connect(), NodeId::new(1));
+        let shelf = NewShelf {
+            uuid: Uuid::from_u128(1),
+            disk: Disk::Ssd,
+            zone: String::new(),
+            capacity_bytes: 1 << 40,
+            filesystem: String::new(),
+            device: String::new(),
+            serial: String::new(),
+        };
+        let shelf = meta.shelf_register(shelf).await.expect("the store works").id;
+        let record = NodeRecord { data_address: pair.address.clone(), ..NodeRecord::default() };
+        _ = meta.node_claim(id, record).await.expect("the store works");
+        _ = meta.shelf_claim(shelf, id).await.expect("the store works");
+        let ssd = DiskStats { shelves: 1, writable: 1, total_bytes: 1 << 40, free_bytes: 1 << 40 };
+        let stats = NodeStats { ssd, ..NodeStats::default() };
+        meta.node_report(id, stats).await.expect("the store works");
+        let one = std::num::NonZeroU32::MIN;
+        meta.config_set(BUCKET_REPLICAS, one).await.expect("the store works");
+
+        let client = Client::new(MemoryCatalog::new(meta.clone()), meta, "");
+        client.bucket_create("bucket").await.expect("the store works");
+        for _ in 0..3 {
+            let writer = client.object_writer("bucket", "o", WriterOptions::default()).await;
+            let mut writer = writer.expect("the store works");
+            writer.write(Bytes::from_static(&[0; 100])).await.expect("the node works");
+            writer.close("etag", None).await.expect("the node works");
+            let reader = client.object_reader("bucket", "o", ReaderOptions::default()).await;
+            let data = reader.expect("it is there").read().await.expect("the node works");
+            assert_eq!(data.expect("it isn't empty"), [0; 100][..]);
+        }
+        let (small, others) = (pair.seen.requests.load(Relaxed), pair.seen.others.load(Relaxed));
+        assert_eq!((small, others), expected);
+        assert_eq!(pair.broken.get(), 0);
+    }
+}
+
+#[compio::test]
+async fn test_a_write_waits_for_its_turn_but_not_behind_later_ones() {
+    let pair = Pair::start().await;
+    for _ in 0..3 {
+        pair.write("me").await.expect("writes it");
+    }
+    // Nothing is before this one
+    assert!(!pair.exchange.turn().is_waiting(SECOND));
+    let mut held: Vec<_> = (0..5).map(|_| Box::pin(pair.write("hold"))).collect();
+    for held in &mut held {
+        assert!(futures_util::poll!(held).is_pending());
+    }
+    let turn = pair.exchange.turn();
+    for _ in 0..5 {
+        assert!(turn.is_waiting(SECOND));
+        pair.write("me").await.expect("writes it");
+    }
+    assert!(!turn.is_waiting(SECOND), "as many later ones are written");
+    let turn = pair.exchange.turn();
+    sleep(Duration::from_millis(50)).await;
+    assert!(turn.is_waiting(SECOND) && !turn.is_waiting(Duration::from_millis(20)));
 }

@@ -30,7 +30,6 @@ mod copies;
 mod delete;
 mod door;
 mod error;
-#[allow(dead_code, reason = "the next patches use it")]
 mod exchange;
 mod failure;
 mod find;

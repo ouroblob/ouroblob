@@ -11,6 +11,7 @@ use grpc_compio::client::Channel;
 use grpc_compio::codec::Streaming;
 use ouroblob_proto::Cancel;
 use ouroblob_proto::FIRST_LIMITS;
+use ouroblob_proto::MAX_REQUESTS;
 use ouroblob_proto::MAX_SMALL;
 use ouroblob_proto::Offset;
 use ouroblob_proto::ReadRequest;
@@ -163,6 +164,20 @@ async fn test_what_is_too_much_is_refused_and_the_rest_is_done() {
     assert_eq!(refused.len(), 1);
     assert_eq!((*refused[0].0, code(refused[0].1)), (large + 1001, Code::Aborted));
     exchange.end().await.expect("all is answered");
+    node.stop().await;
+}
+
+#[compio::test]
+async fn test_a_message_with_too_many_requests_ends_the_stream() {
+    let Some(node) = Node::start(1).await else { return };
+    let mut exchange = Exchange::open(&node.client().await).await;
+    let cancels = |count: usize| (1..=count as u64).map(|id| (id, Kind::Cancel(Cancel {})));
+    exchange.send(cancels(MAX_REQUESTS));
+    exchange.send([(1, Kind::Write(chunk(1, 100)))]);
+    exchange.take(1).await;
+    exchange.send(cancels(MAX_REQUESTS + 1));
+    let ended = exchange.end().await.expect_err("these are too many");
+    assert_eq!(ended.code(), Code::InvalidArgument);
     node.stop().await;
 }
 

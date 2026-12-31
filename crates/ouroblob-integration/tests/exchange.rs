@@ -41,6 +41,8 @@ use ouroblob_proto::response::Result as Outcome;
 const SECOND: Duration = Duration::from_secs(1);
 /// So many requests a stream can have open.
 const MOST: u64 = FIRST_LIMITS.requests as u64;
+/// How many bytes of small writes a slot takes at once: an eighth of what it may have in memory.
+const WRITES_OF_SLOT: u64 = 4 << 20;
 
 fn chunk(len: usize) -> WriteRequest {
     let data = Bytes::from(vec![below(256) as u8; len]);
@@ -200,7 +202,7 @@ async fn test_clients_that_go_away_leave_nothing_behind() {
             sleep(5 * SECOND).await;
         }
 
-        // Others can have all that a stream may have, and at once. That is also all that a slot has
+        // Others can have all that a slot has for writes, and at once
         disk.set_faults(DiskFaults::new());
         for client in &stay {
             let open = async {
@@ -213,7 +215,7 @@ async fn test_clients_that_go_away_leave_nothing_behind() {
                 }
             };
             let mut exchange = timeout(20 * SECOND, open).await.expect("the node works");
-            let count = (FIRST_LIMITS.bytes / (MAX_SMALL as u64 + 5)).min(MOST);
+            let count = WRITES_OF_SLOT / (MAX_SMALL as u64 + 5);
             let chunks: Vec<_> = (0..count).map(|_| chunk(MAX_SMALL)).collect();
             exchange.send(chunks.iter().cloned().map(Kind::Write));
             let answers = exchange.rest().await.expect("works");

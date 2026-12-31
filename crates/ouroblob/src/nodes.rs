@@ -8,6 +8,8 @@ use std::time::Duration;
 use std::time::Instant;
 
 use futures_util::future::join_all;
+use grpc_compio::Code;
+use grpc_compio::Status;
 use grpc_compio::client::Channel;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Error;
@@ -23,6 +25,7 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::Stopwatch;
 
 use crate::door::Door;
+use crate::exchange::Exchange;
 
 /// How old the list of nodes may be.
 const LIST_AGE: Duration = Duration::from_secs(3);
@@ -56,15 +59,17 @@ pub(crate) struct Nodes<K> {
     /// How it knows that they belong to the cluster, and they that it does.
     trust: RefCell<Trust>,
     /// Those that have failed or were late a moment ago.
-    failures: RefCell<BTreeMap<NodeId, Failure>>,
+    failures: Rc<RefCell<BTreeMap<NodeId, Failure>>>,
     /// Those that were waited for in vain, only since they are in another zone.
     far: RefCell<BTreeMap<NodeId, Instant>>,
     /// Where all chunks wait that are written to them: the small ones, and the others.
     pub(crate) doors: [Rc<Door>; 2],
+    /// Whether small chunks go over the same calls as large ones, only to compare the two.
+    pub(crate) has_no_exchange: Cell<bool>,
     rng: RefCell<fastrand::Rng>,
 }
 
-type Connection = (OuroblobClient<Channel>, Rc<Turns>);
+type Connection = (OuroblobClient<Channel>, Rc<Turns>, Exchange);
 
 /// A node that can be called.
 #[derive(Clone, Debug)]
@@ -74,6 +79,8 @@ pub(crate) struct NodeClient {
     pub(crate) client: OuroblobClient<Channel>,
     /// Of all chunks that go over this connection.
     pub(crate) turns: Rc<Turns>,
+    /// For what is small. It has a connection of its own.
+    pub(crate) exchange: Exchange,
 }
 
 /// Tells a chunk that waits for its turn from one that a node has forgotten. A node takes
@@ -185,9 +192,10 @@ impl<K: Cluster> Nodes<K> {
             connections: RefCell::default(),
             replicas: RefCell::default(),
             trust: RefCell::default(),
-            failures: RefCell::default(),
+            failures: Rc::default(),
             far: RefCell::default(),
             doors: Door::pair(),
+            has_no_exchange: Cell::default(),
             rng: RefCell::new(fastrand::Rng::with_seed(seed)),
         }
     }
@@ -347,7 +355,7 @@ impl<K: Cluster> Nodes<K> {
         if let Some(client) = replicas.get(&key) {
             return Some(client.clone());
         }
-        let channel = self.channel(address)?.interceptor(self.trust.borrow().caller(owner));
+        let channel = channel(&self.trust.borrow(), address)?.interceptor(self.trust.borrow().caller(owner));
         let client = ReplicaClient::new(channel).max_decoding_message_size(MAX_MESSAGE);
         replicas.insert(key, client.clone());
         Some(client)
@@ -355,10 +363,13 @@ impl<K: Cluster> Nodes<K> {
 
     /// Notes that a call to a node went wrong. The next one makes a new connection.
     pub(crate) fn note(&self, node: NodeId, health: Health) {
-        let mut failures = self.failures.borrow_mut();
-        failures.retain(|_, failure| failure.since.elapsed() < MEMORY);
-        failures.insert(node, Failure { since: Instant::now(), health, late: 0 });
+        note(&self.failures, node, health);
         self.disconnect(node);
+    }
+
+    /// Notes that a small request went wrong. Others go on over the same connection.
+    pub(crate) fn note_small(&self, node: NodeId, health: Health) {
+        note(&self.failures, node, health);
     }
 
     /// Notes that a node doesn't go on, so that for a while it only gets chunks that need it.
@@ -405,17 +416,38 @@ impl<K: Cluster> Nodes<K> {
         let mut connections = self.connections.borrow_mut();
         let address = &node.record.data_address;
         if !connections.contains_key(address) {
-            let client = OuroblobClient::new(self.channel(address)?).max_decoding_message_size(MAX_MESSAGE);
-            connections.insert(address.clone(), (client, Rc::default()));
+            let client = OuroblobClient::new(channel(&self.trust.borrow(), address)?)
+                .max_decoding_message_size(MAX_MESSAGE);
+            let (trust, address, failures) =
+                (self.trust.borrow().clone(), address.clone(), self.failures.clone());
+            let (id, to) = (node.id, address.clone());
+            let connect = move || channel(&trust, &to);
+            // Once for all requests of a stream
+            let broken = move |status: &Status| {
+                let is_silent = status.code() == Code::DeadlineExceeded;
+                note(&failures, id, if is_silent { Health::Silent } else { Health::Failed });
+            };
+            let exchange = Exchange::new(connect, broken);
+            if self.has_no_exchange.get() {
+                exchange.turn_off();
+            }
+            connections.insert(address, (client, Rc::default(), exchange));
         }
-        let (client, turns) = connections[address].clone();
-        Some(NodeClient { id: node.id, zone: node.record.zone.clone(), client, turns })
+        let (client, turns, exchange) = connections[address].clone();
+        Some(NodeClient { id: node.id, zone: node.record.zone.clone(), client, turns, exchange })
     }
+}
 
-    fn channel(&self, address: &str) -> Option<Channel> {
-        let endpoint = self.trust.borrow().endpoint(address).ok()?;
-        Some(endpoint.connect_timeout(CONNECT_TIMEOUT).max_frame_size(MAX_FRAME).connect_lazy())
-    }
+/// Remembers a failure of a node, and forgets the old ones.
+fn note(failures: &RefCell<BTreeMap<NodeId, Failure>>, node: NodeId, health: Health) {
+    let mut failures = failures.borrow_mut();
+    failures.retain(|_, failure| failure.since.elapsed() < MEMORY);
+    failures.insert(node, Failure { since: Instant::now(), health, late: 0 });
+}
+
+fn channel(trust: &Trust, address: &str) -> Option<Channel> {
+    let endpoint = trust.endpoint(address).ok()?;
+    Some(endpoint.connect_timeout(CONNECT_TIMEOUT).max_frame_size(MAX_FRAME).connect_lazy())
 }
 
 #[cfg(test)]

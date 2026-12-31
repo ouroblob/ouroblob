@@ -53,6 +53,8 @@ const SILENT: Duration = Duration::from_secs(5);
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// How long to believe that a node doesn't know such streams. It may be a newer one after that.
 const UNKNOWN_FOR: Duration = Duration::from_secs(60);
+/// How long a write waits for its turn at most.
+const MAX_TURN: Duration = Duration::from_secs(30);
 /// About what a request has besides its data.
 const OVERHEAD: u64 = 64;
 
@@ -60,6 +62,27 @@ const OVERHEAD: u64 = 64;
 /// connection of its own.
 #[derive(Clone, Debug)]
 pub(crate) struct Exchange(Rc<Inner>);
+
+/// Tells a write that waits for its turn from one whose disk hangs. A node takes them about in the
+/// order they were sent.
+#[derive(Clone, Debug)]
+pub(crate) struct Turn {
+    exchange: Exchange,
+    since: Instant,
+    /// After so many writes, all that were sent before it would be done.
+    end: u64,
+}
+
+impl Turn {
+    /// Whether the node is still busy with others before it, and has written one in the time of
+    /// `within`.
+    pub(crate) fn is_waiting(&self, within: Duration) -> bool {
+        let Inner { written, last_written, .. } = &*self.exchange.0;
+        written.get() < self.end
+            && last_written.get().is_some_and(|last| last.elapsed() < within)
+            && self.since.elapsed() < MAX_TURN
+    }
+}
 
 /// Why a request has no result.
 #[derive(Debug)]
@@ -81,6 +104,11 @@ struct Inner {
     line: RefCell<Option<Rc<Line>>>,
     /// When the node has said that it doesn't know such streams.
     unknown: Cell<Option<Instant>>,
+    /// How much it has written, and when it did last.
+    written: Cell<u64>,
+    last_written: Cell<Option<Instant>>,
+    /// Whether it isn't used at all.
+    is_off: Cell<bool>,
 }
 
 /// A stream to the node.
@@ -142,6 +170,9 @@ impl Exchange {
             waiting: RefCell::default(),
             line: RefCell::default(),
             unknown: Cell::default(),
+            written: Cell::default(),
+            last_written: Cell::default(),
+            is_off: Cell::default(),
         }))
     }
 
@@ -150,11 +181,15 @@ impl Exchange {
     pub(crate) async fn write(&self, chunk: WriteRequest) -> Result<Offset, Failed> {
         let bytes = (chunk.data.len() + chunk.owner.len()) as u64;
         match self.ask(Kind::Write(chunk), bytes).await? {
-            Outcome::Written(offset) => Ok(Offset {
-                shelf: ShelfId::new(offset.shelf),
-                volume: VolumeId::new(offset.volume),
-                position: offset.position,
-            }),
+            Outcome::Written(offset) => {
+                self.0.written.update(|written| written + 1);
+                self.0.last_written.set(Some(Instant::now()));
+                Ok(Offset {
+                    shelf: ShelfId::new(offset.shelf),
+                    volume: VolumeId::new(offset.volume),
+                    position: offset.position,
+                })
+            }
             _ => Err(Failed::Refused(Status::internal("the node has answered something else"))),
         }
     }
@@ -175,8 +210,25 @@ impl Exchange {
         }
     }
 
+    /// Whether the node has said that it doesn't know such streams, not long ago.
+    pub(crate) fn is_unknown(&self) -> bool {
+        self.0.is_off.get() || self.0.unknown.get().is_some_and(|since| since.elapsed() < UNKNOWN_FOR)
+    }
+
+    /// Lets it be as if the node didn't know such streams.
+    pub(crate) fn turn_off(&self) {
+        self.0.is_off.set(true);
+    }
+
+    /// Returns when it is the turn of a write that is about to be sent.
+    pub(crate) fn turn(&self) -> Turn {
+        let sent = self.0.line.borrow().as_ref().map_or(0, |line| line.open.borrow().len());
+        let ahead = self.0.waiting.borrow().len() + sent;
+        Turn { exchange: self.clone(), since: Instant::now(), end: self.0.written.get() + ahead as u64 }
+    }
+
     async fn ask(&self, kind: Kind, bytes: u64) -> Result<Outcome, Failed> {
-        if self.0.unknown.get().is_some_and(|since| since.elapsed() < UNKNOWN_FOR) {
+        if self.is_unknown() {
             return Err(Failed::Unknown);
         }
         let (answer, answered) = oneshot::channel();

@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::task::Context;
 use std::task::Poll;
 use std::time::Duration;
@@ -20,10 +22,12 @@ use futures_util::stream::StreamExt;
 use futures_util::task::AtomicWaker;
 use grpc_compio::Status;
 use grpc_compio::codec::Streaming;
+use ouroblob_metrics::Counter;
 use ouroblob_proto::FIRST_LIMITS;
 use ouroblob_proto::Failure;
 use ouroblob_proto::Limits;
 use ouroblob_proto::MAX_BATCH;
+use ouroblob_proto::MAX_REQUESTS;
 use ouroblob_proto::MAX_SMALL;
 use ouroblob_proto::ReadRequest;
 use ouroblob_proto::ReadResponse;
@@ -48,6 +52,11 @@ const CLOSE_WITHIN: Duration = Duration::from_secs(5);
 /// About what an answer has besides its data.
 const OVERHEAD: usize = 48;
 
+/// How many writes and how many reads were refused as the slot had no memory left for them.
+pub(crate) static REFUSED: [Counter; 2] = [Counter::new(), Counter::new()];
+/// The most memory that the writes of a slot have had, and its reads.
+pub(crate) static MOST: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
 /// What the streams of a slot share.
 #[derive(Debug)]
 pub(crate) struct Exchanges {
@@ -55,9 +64,10 @@ pub(crate) struct Exchanges {
     reader: Rc<SlotReader>,
     /// For writes and for reads: neither waits for the other.
     lanes: [Lane; 2],
-    /// How many bytes all requests of the slot may have.
+    /// How many bytes all writes of the slot may have, and as many all its reads. So whoever writes
+    /// much keeps nobody from reading.
     limit: u64,
-    used: Cell<u64>,
+    used: [Cell<u64>; 2],
 }
 
 #[derive(Debug, Default)]
@@ -114,18 +124,20 @@ struct Answer {
 #[derive(Debug)]
 struct Memory {
     slot: Rc<Exchanges>,
+    index: usize,
     bytes: u64,
 }
 
 impl Drop for Memory {
     fn drop(&mut self) {
-        self.slot.used.update(|used| used - self.bytes);
+        self.slot.used[self.index].update(|used| used - self.bytes);
     }
 }
 
 impl Exchanges {
-    pub(crate) fn new(writer: Rc<SlotWriter>, reader: Rc<SlotReader>, limit: u64) -> Self {
-        Self { writer, reader, lanes: Default::default(), limit, used: Cell::default() }
+    /// They have up to `memory` bytes.
+    pub(crate) fn new(writer: Rc<SlotWriter>, reader: Rc<SlotReader>, memory: u64) -> Self {
+        Self { writer, reader, lanes: Default::default(), limit: memory / 2, used: Default::default() }
     }
 
     /// Begins with requests that wait, unless enough are running.
@@ -285,22 +297,24 @@ impl Exchange {
             }
         };
         let open = &self.open;
-        let has_room = |bytes: u64| {
-            let (used, limit) = (self.slot.used.get(), self.slot.limit);
-            open.requests.get() < self.limits.requests
-                && open.bytes.get() + bytes <= self.limits.bytes
-                && (used == 0 || used + bytes <= limit)
-        };
-        let checked = checked.and_then(|(work, bytes, index)| match has_room(bytes) {
-            true => Ok((work, bytes, index)),
-            false => Err(Status::aborted("the node has too much to do")),
+        let checked = checked.and_then(|(work, bytes, index)| {
+            let used = self.slot.used[index].get();
+            if open.requests.get() >= self.limits.requests || open.bytes.get() + bytes > self.limits.bytes {
+                return Err(Status::aborted("the stream has too much open"));
+            }
+            if used > 0 && used + bytes > self.slot.limit {
+                REFUSED[index].add(1);
+                return Err(Status::aborted("the node has too much to do"));
+            }
+            MOST[index].fetch_max(used + bytes, Ordering::Relaxed);
+            Ok((work, bytes, index))
         });
         open.requests.update(|requests| requests + 1);
         match checked {
             Ok((work, bytes, index)) => {
                 open.bytes.update(|open| open + bytes);
-                self.slot.used.update(|used| used + bytes);
-                let memory = Memory { slot: self.slot.clone(), bytes };
+                self.slot.used[index].update(|used| used + bytes);
+                let memory = Memory { slot: self.slot.clone(), index, bytes };
                 open.waiting[index].borrow_mut().push_back(Job { id, bytes, work, memory });
                 if !open.is_ready[index].replace(true) {
                     self.slot.lanes[index].ready.borrow_mut().push_back(open.clone());
@@ -351,6 +365,9 @@ impl Stream for Exchange {
         {
             match requests.poll_next_unpin(context) {
                 Poll::Ready(Some(Ok(message))) => {
+                    if message.requests.len() > MAX_REQUESTS {
+                        return this.fail(Status::invalid_argument("a message has too many requests"));
+                    }
                     for request in message.requests {
                         if let Err(status) = this.take(request) {
                             return this.fail(status);

@@ -311,7 +311,8 @@ impl Journal {
             // The number of the entry is that of its last record
             let count = answers.len() as u64;
             let error = match self.bundle_write(bundle.freeze(), &answers).await {
-                Ok(last) => {
+                Ok(None) => continue,
+                Ok(Some(last)) => {
                     for (number, answer) in (last + 1 - count..).zip(answers) {
                         _ = answer.send(Ok(Sequence(number)));
                     }
@@ -385,11 +386,12 @@ impl Journal {
 
     /// Writes a bundle with a record for each of the `answers`, and returns the number of the last
     /// one.
+    /// Nothing if nobody waits for them any more.
     async fn bundle_write(
         &self,
         bundle: Bytes,
         answers: &[oneshot::Sender<Result<Sequence>>],
-    ) -> Result<u64> {
+    ) -> Result<Option<u64>> {
         let count = answers.len() as u64;
         let (inner, clock) = (&self.inner, &self.inner.journals.clock);
         let key = format!("{}{KIND}", self.name);
@@ -397,7 +399,7 @@ impl Journal {
         for _ in 0..NEW_TRIES {
             // The last answer may have shown that it is too early
             if !self.settle(|| answers.iter().any(|answer| !answer.is_canceled())).await {
-                break;
+                return Ok(None);
             }
             let id = Uuid::new_v4();
             let (namespace, pieces) = (inner.namespace, vec![id]);
@@ -452,6 +454,14 @@ impl Journal {
                         clock.set(Some((version.modified_ms, Instant::now())));
                         let number = self.number(&key).filter(|number| *number >= count);
                         let does_count = is_in_time(first_ms, version.modified_ms);
+                        // The client of Oxia can also have sent it twice at once, if another server
+                        // leads now. Then it is there twice, or one can still come
+                        let was_only_once = was_only_once
+                            && (does_count
+                                || inner
+                                    .piece_keys(Some(&self.name), id)
+                                    .await
+                                    .is_ok_and(|found| found.len() == 1));
                         if was_only_once && !does_count {
                             // It never will, and no other one can come. So it is as if it weren't there
                             wrong = format!(
@@ -485,7 +495,7 @@ impl Journal {
             }
             if let Some(last) = last {
                 inner.client.add_late(late_owner, late).await;
-                return Ok(last);
+                return Ok(Some(last));
             }
             if is_sent {
                 if let Some(line) = inner.journals.lines.borrow_mut().get_mut(&self.name) {
@@ -498,7 +508,7 @@ impl Journal {
                 return Err(Error::Unavailable(failure));
             }
         }
-        Err(Error::Unavailable(if wrong.is_empty() { "nobody waits for it".to_owned() } else { wrong }))
+        Err(Error::Unavailable(wrong))
     }
 
     /// Reads the records from this number on, or from the next one that there is, up to the last one
