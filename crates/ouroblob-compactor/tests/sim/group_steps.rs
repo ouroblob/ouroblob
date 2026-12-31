@@ -1,12 +1,15 @@
 //! A new group protects its data at every moment, whatever happens between two steps.
 
 use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::future::poll_fn;
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
+use compio::runtime::spawn;
 use compio::time::sleep;
 use compio_sim::rand::below;
 use ouroblob_catalog::Catalog;
@@ -260,5 +263,39 @@ async fn test_no_chunk_moves_into_a_group_that_was_deleted_meanwhile() {
         }
     };
     futures_util::future::join(held(is_held.clone(), work), others).await;
+    scene.check(3).await;
+}
+
+/// Volumes have no names before they are closed, so a list from before lacks them.
+#[compio_sim::test]
+async fn test_a_group_that_is_made_during_a_look_has_lost_nothing() {
+    let scene = old_objects(150).await;
+    // Each look takes about as long as some groups
+    let after = Hook::new(|call, _| if call == "volume_list" { 2 * SECOND } else { Duration::ZERO });
+    let nodes = RemoteNodes { after, ..scene.client.nodes.clone() };
+    let often = CompactorOptions { repair_interval: SECOND, max_used: 0.0, ..options() };
+    let full = often.group_volume * 4;
+    let (_, compactor) = scene.compactor_with(often, nodes);
+    let seen = Rc::new(RefCell::new(BTreeMap::new()));
+    let watch = spawn({
+        let (scene, seen) = (scene.clone(), seen.clone());
+        async move {
+            loop {
+                let now = groups(&scene).await;
+                seen.borrow_mut().extend(now.into_iter().map(|group| (group.id, group)));
+                sleep(SECOND / 10).await;
+            }
+        }
+    });
+    rounds(&compactor, 300).await;
+    drop(watch);
+    // Only small ones join others
+    let left = groups(&scene).await;
+    let large =
+        |group: &&GroupRecord| group.data.iter().map(|volume| volume.length).sum::<u64>() > full * 3 / 4;
+    let seen = seen.take();
+    assert!(seen.values().filter(large).count() > 5);
+    let gone = seen.values().filter(large).filter(|group| !left.contains(group)).count();
+    assert_eq!(gone, 0, "{gone} groups were written anew");
     scene.check(3).await;
 }
