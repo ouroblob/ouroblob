@@ -48,6 +48,8 @@ pub(crate) struct Access<'a> {
     pub(crate) content: Content,
     /// Whether the signature is in the URL.
     pub(crate) is_presigned: bool,
+    /// What is wrong with the time of the request, if something is. It must be refused then.
+    pub(crate) wrong_time: Option<S3Error>,
 }
 
 impl Keys {
@@ -55,8 +57,8 @@ impl Keys {
         Self(keys.into_iter().map(|key| (key.access_key.clone(), key)).collect())
     }
 
-    /// Checks that a request is signed by one of the keys, not too long ago. `path` is
-    /// decoded.
+    /// Checks that a request is signed by one of the keys, and tells whether that was not too long
+    /// ago. `path` is decoded.
     pub(crate) fn check<'a>(
         &'a self,
         method: &Method,
@@ -122,15 +124,15 @@ impl Keys {
             return Err(denied("The credential has another date than the signature."));
         }
         let is_early = now + MAX_SKEW < signed_at;
-        match expires {
-            Some(_) if is_early => return Err(denied("The request is not valid yet.")),
-            Some(expires) if signed_at + expires < now => return Err(denied("The request has expired.")),
+        let wrong_time = match expires {
+            Some(_) if is_early => Some(denied("The request is not valid yet.")),
+            Some(expires) if signed_at + expires < now => Some(denied("The request has expired.")),
             None if is_early || signed_at + MAX_SKEW < now => {
                 let message = "The time of the request is too far from the time of the server.";
-                return Err(S3Error::new(Code::RequestTimeTooSkewed, message));
+                Some(S3Error::new(Code::RequestTimeTooSkewed, message))
             }
-            _ => {}
-        }
+            _ => None,
+        };
 
         // Nobody on the way can add a header that matters
         let signed_headers: Vec<_> = signed_headers.split(';').collect();
@@ -158,7 +160,7 @@ impl Keys {
             return Err(S3Error::new(Code::SignatureDoesNotMatch, message));
         }
         let content = Content::parse(content, ChunkSigner::new(signer, signature))?;
-        Ok(Access { key, region: region.to_owned(), content, is_presigned })
+        Ok(Access { key, region: region.to_owned(), content, is_presigned, wrong_time })
     }
 }
 
