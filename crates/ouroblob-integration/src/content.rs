@@ -33,10 +33,14 @@ impl Content {
 
     /// Returns some of its bytes.
     pub fn bytes(self, range: Range<u64>) -> Bytes {
-        let words = (range.start / 8..range.end.div_ceil(8))
-            .flat_map(|word| (self.seed ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15).to_le_bytes());
+        let words = range.start / 8..range.end.div_ceil(8);
         let skip = (range.start % 8) as usize;
-        let mut bytes: Vec<u8> = words.collect();
+        // Not byte by byte, as that takes more time than all else in some tests
+        let mut bytes = vec![0; (words.end - words.start) as usize * 8];
+        for (place, word) in bytes.as_chunks_mut().0.iter_mut().zip(words) {
+            let word = (self.seed ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            *place = word.to_le_bytes();
+        }
         bytes.truncate(skip + (range.end - range.start) as usize);
         Bytes::from(bytes).slice(skip..)
     }
