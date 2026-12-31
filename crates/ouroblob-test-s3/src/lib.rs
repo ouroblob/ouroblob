@@ -10,6 +10,7 @@ mod scenarios;
 pub use aws::ACCESS_KEY;
 pub use aws::Aws;
 pub use aws::SECRET_KEY;
+pub use clients::PASSING;
 pub use clients::Response;
 pub use clients::S3Clients;
 pub use clients::variable;

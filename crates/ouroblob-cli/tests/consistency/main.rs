@@ -149,6 +149,7 @@ impl Cluster {
             secret_key: SECRET_KEY.to_owned(),
             random: RefCell::new(fastrand::Rng::with_seed(seed)),
             versions: RefCell::default(),
+            has_tags: true,
         };
         Some((Self { nodes, gateways, _dir: dir }, clients))
     }
