@@ -16,6 +16,7 @@ You need [Rust](https://rustup.rs), [`just`](https://github.com/casey/just), and
 | `just random 60` | Random input for all parsers, 60 seconds for each test |
 | `just s3-tests` | The [S3 tests of Ceph](https://github.com/ceph/s3-tests), with three nodes. [expected.txt](../../tests/s3/expected.txt) says which don't pass, and why |
 | `just upgrade-test OLD` | Replaces an older program, whose path is `OLD`, by this one, part by part and under load. Nothing may be lost, and all answers must be right |
+| `just disk-test` | Disks with ext4 and XFS that fail, hang, fill up and are pulled out, below a cluster that clients use. It makes them out of files, with loop devices and device mapper, so it needs root or `sudo` without a password. It removes them at the end. `just disk-test hangs` runs one part of it |
 | `just perf` | Measures a cluster with `warp`. [RESULTS.md](../../tests/perf/RESULTS.md) has the last numbers |
 
 ## Simulated tests
