@@ -106,6 +106,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// to nothing. Returns whether it got to the end before more shelves than these were
     /// `lost`.
     pub(crate) async fn walk(&self, aim: Aim, lost: &BTreeSet<ShelfId>) -> Result<bool, Error> {
+        // If it fails now, this only repairs
+        let began = Instant::now();
+        _ = self.guards_check(began).await;
         // Deletes the records that nobody can find any more. If it fails, all others are still
         // looked at. It stops when more shelves are lost
         if aim == Aim::All {
@@ -384,7 +387,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         }
         // Notes what was found out about damaged volumes. A record that can't be read may list
         // anything
-        if aim != Aim::LastCopies && is_complete.get() {
+        if aim != Aim::LastCopies && is_complete.get() && self.guards_check(began).await.is_ok() {
             // Older versions don't know that state, and go on writing to nodes that they last heard
             // of long ago
             let format = async || self.cluster.config_get(CLUSTER_FORMAT).await.map_err(Error::Cluster);

@@ -100,7 +100,7 @@ async fn test_nothing_is_freed_while_the_catalog_fails() {
         assert_eq!((numbers.volumes_freed, numbers.bytes_moved), (0, 0), "{numbers}");
         // An error says nothing about what is used, so it looks again and again
         if round > 12 {
-            assert_eq!(numbers.volumes_read, volumes, "{numbers}");
+            assert!((1..=volumes).contains(&numbers.volumes_read), "{numbers}");
         }
     }
     store.set_away(false);

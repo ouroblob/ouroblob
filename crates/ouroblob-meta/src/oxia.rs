@@ -272,6 +272,20 @@ impl OxiaMeta {
     async fn next_shelf_id(&self) -> Result<ShelfId, Error> {
         loop {
             let last = self.get(key::SHELF_SEQUENCE).await?;
+            if last.is_none()
+                && (!self.scan(key::SHELVES, key::SHELVES_END, 1).await?.is_empty()
+                    || self
+                        .scan(key::GUARDS, key::GUARDS_END, usize::MAX)
+                        .await?
+                        .iter()
+                        .any(|guard| !value(guard).is_empty()))
+            {
+                // Unless others were just the first: they write it before anything of that
+                if self.get(key::SHELF_SEQUENCE).await?.is_none() {
+                    return Err(Error::SequenceLost);
+                }
+                continue;
+            }
             let next = encoding::next_shelf_id(key::SHELF_SEQUENCE, last.as_ref().map(value))?;
             let put = self.client.put(key::SHELF_SEQUENCE, encoding::encode_sequence(next));
             let put = match last {

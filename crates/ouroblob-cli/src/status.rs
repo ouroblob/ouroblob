@@ -15,6 +15,7 @@ use ouroblob_catalog::ArchiveRecord;
 use ouroblob_catalog::Archives;
 use ouroblob_catalog::Checks;
 use ouroblob_catalog::Groups;
+use ouroblob_catalog::Guards;
 use ouroblob_catalog::OxiaCatalog;
 use ouroblob_catalog::ShelfCheck;
 use ouroblob_meta::Cluster;
@@ -154,7 +155,7 @@ pub(crate) fn run(runtime: &Runtime, config: &Path, is_json: bool) -> Result<Str
 
 async fn look(
     meta: &(impl Meta + Cluster),
-    catalog: &(impl Groups + Checks + Archives),
+    catalog: &(impl Groups + Checks + Archives + Guards),
     now_ms: u64,
 ) -> Result<Status, Error> {
     let failed = |error| Error::from(ouroblob_node::Error::from(error));
@@ -183,6 +184,12 @@ async fn look(
     let owners: BTreeMap<_, _> = owners.into_iter().collect();
     let unread = |error| format!("the record of a shelf can't be read, so it isn't shown here: {error}");
     let mut problems: Vec<_> = damaged.iter().map(unread).collect();
+    if catalog.guards_lost().await.map_err(Error::Catalog)? > 0 {
+        problems.push(
+            "Oxia has lost records, so nothing is deleted: put back a backup of it. See skills/backup"
+                .to_owned(),
+        );
+    }
 
     let nodes = join_all(nodes.into_iter().map(async |node| {
         let address = node.record.data_address;

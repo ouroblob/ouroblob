@@ -104,6 +104,21 @@ async fn test_a_cluster_that_is_fine_has_no_problems() {
 }
 
 #[compio::test]
+async fn test_it_tells_that_the_store_has_lost_records() {
+    let store = MemoryStore::new();
+    let catalog = MemoryCatalog::new(store.connect());
+    let is_told =
+        async || look_at(&store).await.problems.iter().any(|problem| problem.contains("lost records"));
+    assert!(!is_told().await, "nobody has written the guards yet");
+    catalog.guards_check().await.expect("works");
+    assert!(!is_told().await);
+    store.lose_shard("bucket:photos", 4);
+    assert!(is_told().await);
+    catalog.guards_renew().await.expect("works");
+    assert!(!is_told().await);
+}
+
+#[compio::test]
 async fn test_what_is_wrong_is_a_problem() {
     let store = MemoryStore::new();
     let first = node(&store, 1, "a", "127.0.0.1:1").await;

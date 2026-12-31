@@ -39,6 +39,7 @@ pub use format::FORMAT;
 pub use format::keep_unknown;
 pub use format::read_record;
 pub use format::with_format;
+pub use key::GUARDS;
 pub use keys::Deleted;
 pub use keys::Expected;
 pub use keys::HIDDEN;
@@ -84,6 +85,7 @@ pub use record::ShelfStatus;
 pub use records::RecordVersion;
 pub use records::Records;
 pub use records::StoredRecord;
+pub use records::shelf_sequence_keep;
 pub use zones::Zones;
 
 #[cfg(all(test, not(compio_sim)))]

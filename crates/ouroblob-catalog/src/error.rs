@@ -88,6 +88,18 @@ pub enum Error {
         /// The most bytes, with the ids that are stored as well.
         most: usize,
     },
+    /// The store has lost some records, and nobody knows which. What nothing refers to may still be
+    /// needed, so it isn't deleted.
+    #[error(
+        "Oxia has lost records ({lost} of {of} guards are gone), so nothing is deleted. Put back a backup \
+         of it, or run `ouroblob accept-loss` to go on without them: see skills/backup"
+    )]
+    RecordsLost {
+        /// How many guards are gone.
+        lost: usize,
+        /// How many there should be.
+        of: usize,
+    },
     /// The text isn't the owner of a chunk, or this can't be done with the chunks of such an owner.
     #[error("{0:?} is not the owner of a chunk")]
     InvalidOwner(String),
