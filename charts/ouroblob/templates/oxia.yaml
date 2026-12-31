@@ -48,7 +48,7 @@ data:
   cluster.yaml: |
     namespaces:
       - {name: default, initialShardCount: {{ $shards }}, replicationFactor: 1}
-      - {name: users, initialShardCount: {{ $shards }}, replicationFactor: 1}
+      - {name: users, initialShardCount: {{ $shards }}, replicationFactor: 1, keySorting: natural}
     servers:
       - {public: "{{ $public }}", internal: "localhost:6649"}
     # What the parts of the cluster have in their config
