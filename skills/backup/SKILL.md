@@ -1,6 +1,6 @@
 ---
 name: backup
-description: Survive the loss of Oxia's data with daily snapshots of its disk, and go back to one step by step. Use when setting up an ouroblob cluster whose objects matter, or after Oxia has lost its data or got an older state.
+description: Survive the loss of Oxia's data with daily snapshots of its disk, and go back to one step by step. Use when setting up an ouroblob cluster whose objects matter, after Oxia has lost its data or got an older state, or when ouroblob says that Oxia has lost records.
 ---
 
 # A backup of Oxia
@@ -37,6 +37,24 @@ These steps are for one Oxia server. Snapshots of several servers aren't from th
 4. Read some objects that are older than the snapshot. If they can't be read, stop here: the snapshot may be too old. Nothing is deleted yet.
 5. Start the compactor, with the same `delete_delay`.
 6. If you have run `ouroblob finish-upgrade` since the snapshot, run it again.
+
+## Oxia has lost records
+
+If one of several shards of Oxia comes back empty, all that it had looks deleted. The compactor notices: it keeps 1024 small records with keys that begin with `guard:`, spread over all shards. While some of them are missing, **it deletes nothing**, in the archive neither. Its log and `ouroblob status` say `Oxia has lost records`. Clients go on, but don't find what was on that shard, which can be whole buckets.
+
+1. Find out why Oxia has lost it, and don't change anything there yet. If the data of the shard is still on one of its servers, bring that back. The compactor goes on by itself then.
+2. Otherwise [go back](#go-back) to a snapshot from before the loss. All has to come from it, not only that shard. The compactor goes on by itself then, too.
+3. **Only if there is no snapshot, or you want to keep what is newer:** accept the loss. Copy what you still need out of the cluster first, and then:
+
+   ```sh
+   ouroblob accept-loss /etc/ouroblob/compactor.toml   # any config with [oxia]
+   ```
+
+   **There is no way back after that.** The compactor deletes whatever nothing refers to any more: the data of the lost objects, and all objects of a lost bucket, also those whose own records are still there.
+
+Disks whose records are lost are refused, as after [a loss of everything](#what-is-lost).
+
+The guards are written when a compactor of 0.2.0 or newer runs for the first time. They can't show what was lost before that.
 
 ## What is lost
 
