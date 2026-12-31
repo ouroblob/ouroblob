@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -9,6 +10,7 @@ use std::rc::Rc;
 use std::task::Context;
 use std::task::Poll;
 use std::time::Duration;
+use std::time::Instant;
 use std::time::SystemTime;
 
 use bytes::BufMut;
@@ -26,19 +28,31 @@ use futures_util::future::select;
 use futures_util::stream;
 use futures_util::stream::FuturesOrdered;
 use futures_util::stream::LocalBoxStream;
+use ouroblob_catalog::ChunkOwner;
+use ouroblob_catalog::ValueOwner;
+use ouroblob_catalog::ValueRecord;
+use ouroblob_catalog::piece_index;
+use ouroblob_meta::Cluster;
 use ouroblob_meta::HIDDEN;
 use ouroblob_meta::KeyPlace;
+use ouroblob_meta::KeyPut;
 use ouroblob_meta::KeyRecord;
 use ouroblob_meta::Keys;
 use ouroblob_meta::Nearest;
+use ouroblob_types::MAX_WRITE_TIME;
+use ouroblob_types::Stopwatch;
 use ouroblob_types::Uuid;
 
 use crate::Error;
 use crate::Ouroblob;
 use crate::Record;
 use crate::Result;
+use crate::Value;
 use crate::object::time;
 use crate::ouroblob::Inner;
+use crate::value::Data;
+use crate::write::NewPiece;
+use crate::write::REPEATED_AFTER;
 
 /// Stands between the name of a journal and the numbers of its entries. For the next number, Oxia
 /// takes whatever key comes last there, so those of others must never get in between, such as
@@ -53,9 +67,28 @@ const MAX_RECORDS: usize = 1 << 16;
 /// The first byte of a bundle: how the rest is stored. The number of records follows, then the
 /// length of each, all with four bytes, the lowest first, and then the records.
 const FORMAT: u8 = 1;
-/// How long after a bundle the same one can still come again. Oxia takes no condition with a
-/// sequence, so a client that has lost an answer can't rule it out.
+/// The attribute of an entry that says when it was sent first, by the clock of Oxia, in
+/// milliseconds since 1970. All tries to write it have the same.
+const FIRST_TRY: &str = "first-try";
+/// The attribute of an entry that says how many records it has, for those who don't read its data.
+const RECORDS: &str = "records";
+/// An entry only counts if Oxia has it so soon after that. Oxia takes no condition with a sequence,
+/// so a client that gets no answer can't rule out that a write comes later, or another time.
+const COUNTS_MS: u64 = 5 * 60 * 1000;
+/// How long a second one of the same bundle is left out. Two that count are never further apart
+/// than [`COUNTS_MS`], and the rest is for clocks that jump.
 const TWICE_MS: u64 = 10 * 60 * 1000;
+/// So long after the first try, a bundle can't count any more, also if the clock of Oxia jumps back a
+/// bit.
+const SETTLED_MS: u64 = 6 * 60 * 1000;
+/// How often to look whether it is there until then.
+const LOOK_FOR_IT: Duration = Duration::from_secs(1);
+/// So much earlier than it is counts as the first try, as clocks don't all go at the same speed.
+const EARLY_MS: u64 = 10_000;
+/// How often to send a bundle if no answer comes. Each time takes up to 30 seconds.
+const TRIES: usize = 3;
+/// How often to write it anew if the clock of Oxia says that it doesn't count.
+const NEW_TRIES: usize = 3;
 /// How many entries are looked up at once.
 const PAGE: usize = 256;
 /// How many bundles are read at the same time.
@@ -64,12 +97,39 @@ const AHEAD: usize = 4;
 /// It can get lost while the connection to Oxia is made.
 const LOOK_AFTER: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(30)];
 
-/// The records that wait to be written, by the name of their journal. As long as there is an
-/// entry, a task writes them.
-pub(crate) type Journals = RefCell<BTreeMap<Rc<str>, VecDeque<Waiting>>>;
+/// What a client writes to its journals.
+#[derive(Default)]
+pub(crate) struct Journals {
+    /// By the names of the journals. Those with nothing to do have none.
+    lines: RefCell<BTreeMap<Rc<str>, Line>>,
+    /// What the clock of Oxia has said last, and when. It is told again with each answer, so it does
+    /// no harm if this machine sleeps.
+    clock: Cell<Option<(u64, Instant)>>,
+}
+
+/// What a client writes to one journal.
+#[derive(Default)]
+struct Line {
+    waiting: VecDeque<Waiting>,
+    /// Whether a task writes them.
+    is_writing: bool,
+    /// The first try of all that comes now is noted as no earlier than this: when a bundle that has
+    /// had no answer can't count any more. So whatever counts from now on comes behind that, or
+    /// that never counts, whichever clock is wrong.
+    floor_ms: u64,
+    doubt: Option<Doubt>,
+}
+
+/// The last bundle that has had no answer. It can still come.
+#[derive(Clone, Copy)]
+struct Doubt {
+    piece: Uuid,
+    /// The floor of before, which is enough again once it is there.
+    floor_ms: u64,
+}
 
 /// A record that waits to be written.
-pub(crate) struct Waiting {
+struct Waiting {
     record: Bytes,
     answer: oneshot::Sender<Result<Sequence>>,
 }
@@ -112,7 +172,10 @@ pub struct Entry {
 
 /// Records with growing numbers. There is no need to create it: it begins with its first record.
 ///
-/// All keys that begin with its name and `:journal-` belong to it.
+/// All keys that begin with its name and `:journal-` belong to it. Whoever deletes all of them, such as
+/// with [`Ouroblob::delete_range`], deletes the journal: the next record gets the number 1 again.
+/// Those who read it are told by [`Error::Restarted`], unless it has as many records as before by the
+/// time that they look.
 #[derive(Clone)]
 pub struct Journal {
     inner: Rc<Inner>,
@@ -172,10 +235,16 @@ impl Journal {
     /// for one before the next: those that wait anyway are stored together. If one fails, those
     /// that wait behind it fail, too. One that nobody waits for any more may be stored or not.
     ///
+    /// After [`Error::Unknown`], the record can still be stored for some minutes, but never twice.
+    /// To keep the order, what this client appends next waits until it is there, or can't come any
+    /// more. That takes about 6 minutes at most, unless the clocks of Oxia's servers differ. Another
+    /// client, with a connection of its own, doesn't wait for that, and there is no order between the
+    /// two.
+    ///
     /// # Errors
     ///
-    /// [`Error::TooLarge`], [`Error::Invalid`] for a name that can't be one, or when it can't be
-    /// stored.
+    /// [`Error::TooLarge`], [`Error::Invalid`] for a name that can't be one, [`Error::Unknown`] if
+    /// no answer came, or when it can't be stored.
     pub fn append(&self, record: impl Into<Bytes>) -> Append {
         let record = record.into();
         let (answer, stored) = oneshot::channel();
@@ -188,23 +257,39 @@ impl Journal {
             _ = answer.send(Err(error));
             return Append(stored);
         }
-        let mut journals = self.inner.journals.borrow_mut();
-        let waiting = journals.entry(self.name.clone()).or_insert_with(|| {
+        let mut lines = self.inner.journals.lines.borrow_mut();
+        let line = lines.entry(self.name.clone()).or_default();
+        line.waiting.push_back(Waiting { record, answer });
+        if !std::mem::replace(&mut line.is_writing, true) {
             spawn(self.clone().write()).detach();
-            VecDeque::new()
-        });
-        waiting.push_back(Waiting { record, answer });
+        }
         Append(stored)
     }
 
     /// Writes what waits, one bundle after the other, until there is nothing any more.
     async fn write(self) {
         loop {
+            // Whoever comes meanwhile waits, too
+            let is_wanted = || {
+                let mut lines = self.inner.journals.lines.borrow_mut();
+                let Some(line) = lines.get_mut(&self.name) else { return false };
+                line.waiting.retain(|waiting| !waiting.answer.is_canceled());
+                line.is_writing = !line.waiting.is_empty();
+                let is_writing = line.is_writing;
+                if !is_writing && line.floor_ms == 0 {
+                    lines.remove(&self.name);
+                }
+                is_writing
+            };
+            if !self.settle(is_wanted).await {
+                return;
+            }
             let (mut table, mut records, mut answers) = (Vec::new(), Vec::new(), Vec::new());
             let mut size = 1 + 4;
             {
-                let mut journals = self.inner.journals.borrow_mut();
-                let Some(waiting) = journals.get_mut(&self.name) else { return };
+                let mut lines = self.inner.journals.lines.borrow_mut();
+                let Some(line) = lines.get_mut(&self.name) else { return };
+                let waiting = &mut line.waiting;
                 while let Some(next) = waiting.front() {
                     let more = 4 + next.record.len();
                     let is_full = size + more > MAX_BUNDLE || answers.len() == MAX_RECORDS;
@@ -212,16 +297,10 @@ impl Journal {
                         break;
                     }
                     let Some(Waiting { record, answer }) = waiting.pop_front() else { break };
-                    if !answer.is_canceled() {
-                        size += more;
-                        table.put_u32_le(u32::try_from(record.len()).expect("it is at most 8 MiB"));
-                        records.push(record);
-                        answers.push(answer);
-                    }
-                }
-                if answers.is_empty() {
-                    journals.remove(&self.name);
-                    return;
+                    size += more;
+                    table.put_u32_le(u32::try_from(record.len()).expect("it is at most 8 MiB"));
+                    records.push(record);
+                    answers.push(answer);
                 }
             }
             let mut bundle = BytesMut::with_capacity(size);
@@ -231,15 +310,9 @@ impl Journal {
             records.drain(..).for_each(|record| bundle.put_slice(&record));
             // The number of the entry is that of its last record
             let count = answers.len() as u64;
-            let put = Ouroblob(self.inner.clone()).put(format!("{}{KIND}", self.name), bundle.freeze());
-            let put = put.sequence(&*self.name, [count]).or_twice().await;
-            let first = put.and_then(|put| {
-                let last = self.number(&put.key).and_then(|last| last.checked_sub(count - 1));
-                last.ok_or_else(|| Error::Unknown(format!("it is stored as {:?}, without a number", put.key)))
-            });
-            let error = match first {
-                Ok(first) => {
-                    for (number, answer) in (first..).zip(answers) {
+            let error = match self.bundle_write(bundle.freeze(), &answers).await {
+                Ok(last) => {
+                    for (number, answer) in (last + 1 - count..).zip(answers) {
                         _ = answer.send(Ok(Sequence(number)));
                     }
                     continue;
@@ -247,7 +320,17 @@ impl Journal {
                 Err(error) => error,
             };
             // Or they could be stored without what comes before them
-            let behind = self.inner.journals.borrow_mut().remove(&self.name).unwrap_or_default();
+            let mut behind = VecDeque::new();
+            {
+                let mut lines = self.inner.journals.lines.borrow_mut();
+                if let Some(line) = lines.get_mut(&self.name) {
+                    behind = std::mem::take(&mut line.waiting);
+                    line.is_writing = false;
+                    if line.floor_ms == 0 {
+                        lines.remove(&self.name);
+                    }
+                }
+            }
             for Waiting { answer, .. } in behind {
                 let reason = format!("a record before it could not be stored: {error}");
                 _ = answer.send(Err(Error::Unavailable(reason)));
@@ -265,10 +348,163 @@ impl Journal {
         }
     }
 
+    /// Waits until a bundle can count that comes behind all others, or returns false once nobody
+    /// wants that any more.
+    async fn settle(&self, is_wanted: impl Fn() -> bool) -> bool {
+        let Journals { lines, .. } = &self.inner.journals;
+        loop {
+            let line = lines.borrow().get(&self.name).map(|line| (line.floor_ms, line.doubt));
+            let Some((floor_ms, doubt)) = line else { return is_wanted() };
+            // If the clock is wrong, it only comes too early or too late
+            if floor_ms == 0 || self.now_ms().is_none_or(|now_ms| now_ms >= floor_ms) {
+                return is_wanted();
+            }
+            if let Some(doubt) = doubt
+                && let Ok(found) = self.inner.piece_keys(Some(&self.name), doubt.piece).await
+                && found.iter().any(does_count)
+            {
+                if let Some(line) = lines.borrow_mut().get_mut(&self.name) {
+                    (line.floor_ms, line.doubt) = (doubt.floor_ms, None);
+                }
+                continue;
+            }
+            if !is_wanted() {
+                return false;
+            }
+            sleep(LOOK_FOR_IT).await;
+        }
+    }
+
+    /// Returns what the clock of Oxia is likely to say, or a bit less, if it has ever said
+    /// something. This stands still while the machine sleeps, and doesn't jump if somebody sets its
+    /// clock: what is too early costs another try, and what is too late a long wait.
+    fn now_ms(&self) -> Option<u64> {
+        let (said_ms, at) = self.inner.journals.clock.get()?;
+        Some((said_ms + at.elapsed().as_millis() as u64).saturating_sub(EARLY_MS))
+    }
+
+    /// Writes a bundle with a record for each of the `answers`, and returns the number of the last
+    /// one.
+    async fn bundle_write(
+        &self,
+        bundle: Bytes,
+        answers: &[oneshot::Sender<Result<Sequence>>],
+    ) -> Result<u64> {
+        let count = answers.len() as u64;
+        let (inner, clock) = (&self.inner, &self.inner.journals.clock);
+        let key = format!("{}{KIND}", self.name);
+        let mut wrong = String::new();
+        for _ in 0..NEW_TRIES {
+            // The last answer may have shown that it is too early
+            if !self.settle(|| answers.iter().any(|answer| !answer.is_canceled())).await {
+                break;
+            }
+            let id = Uuid::new_v4();
+            let (namespace, pieces) = (inner.namespace, vec![id]);
+            let partition = Some(&*self.name);
+            let owner = ValueOwner { namespace, pieces, partition, key: &key, is_numbered: true };
+            let owner = ChunkOwner::value(&owner)?;
+            let written = inner.piece_write(&owner, id, Value(Data::Whole(bundle.clone()))).await?;
+            let NewPiece { piece, started, late_owner, late } = written;
+            // The data can take long, so this is asked only now
+            if clock.get().is_none() {
+                clock.set(Some((inner.meta.store_time().await?, Instant::now())));
+            }
+            let since = Instant::now();
+            let floor_ms = inner.journals.lines.borrow().get(&self.name).map_or(0, |line| line.floor_ms);
+            let first_ms = self.now_ms().unwrap_or_default().max(floor_ms);
+            let indexes = vec![piece_index(id)];
+            let attributes = [(FIRST_TRY, first_ms), (RECORDS, count)]
+                .map(|(name, value)| (name.to_owned(), value.to_string()))
+                .into();
+            let partition = Some(self.name.to_string());
+            let record = ValueRecord {
+                attributes,
+                pieces: vec![piece],
+                indexes: indexes.clone(),
+                partition: partition.clone(),
+            };
+            let put = KeyPut {
+                key: key.clone(),
+                value: record.encode(&[]).into(),
+                partition,
+                steps: vec![count],
+                indexes,
+                ..KeyPut::default()
+            };
+
+            let mut failure = "it took too long to store the data".to_owned();
+            let (mut is_sent, mut last) = (false, None);
+            for _ in 0..TRIES {
+                // Later than that, it can't count, or its data may be deleted
+                if started.elapsed() >= MAX_WRITE_TIME || since.elapsed() >= Duration::from_millis(COUNTS_MS)
+                {
+                    break;
+                }
+                let asked = Stopwatch::start();
+                let done = inner.keys.put(put.clone()).await;
+                let was_only_once =
+                    !std::mem::replace(&mut is_sent, true) && asked.elapsed() < REPEATED_AFTER;
+                match done {
+                    Ok(Some((key, version))) => {
+                        clock.set(Some((version.modified_ms, Instant::now())));
+                        let number = self.number(&key).filter(|number| *number >= count);
+                        let does_count = is_in_time(first_ms, version.modified_ms);
+                        if was_only_once && !does_count {
+                            // It never will, and no other one can come. So it is as if it weren't there
+                            wrong = format!(
+                                "the clock of Oxia has jumped: it says {} ms, and the bundle was sent after {first_ms} ms",
+                                version.modified_ms
+                            );
+                            is_sent = false;
+                            break;
+                        }
+                        last = number.filter(|_| does_count);
+                        if was_only_once {
+                            break;
+                        }
+                        failure = "it came too late".to_owned();
+                    }
+                    Ok(None) => failure = "Oxia has asked for a condition".to_owned(),
+                    Err(error) => failure = error.to_string(),
+                }
+                // Readers show the first one that counts
+                match inner.piece_keys(Some(&self.name), id).await {
+                    Ok(found) => {
+                        let mut found = found.into_iter().filter(does_count);
+                        last = found.find_map(|found| self.number(&found.key)).or(last);
+                    }
+                    // The answer can be that of another one than the first
+                    Err(error) => (last, failure) = (None, error.to_string()),
+                }
+                if last.is_some() {
+                    break;
+                }
+            }
+            if let Some(last) = last {
+                inner.client.add_late(late_owner, late).await;
+                return Ok(last);
+            }
+            if is_sent {
+                if let Some(line) = inner.journals.lines.borrow_mut().get_mut(&self.name) {
+                    line.doubt = Some(Doubt { piece: id, floor_ms });
+                    line.floor_ms = first_ms + SETTLED_MS;
+                }
+                return Err(Error::Unknown(failure));
+            }
+            if wrong.is_empty() {
+                return Err(Error::Unavailable(failure));
+            }
+        }
+        Err(Error::Unavailable(if wrong.is_empty() { "nobody waits for it".to_owned() } else { wrong }))
+    }
+
     /// Reads the records from this number on, or from the next one that there is, up to the last one
     /// that is there when this begins.
     ///
     /// Yields [`Error::Trimmed`] if some of them are gone, unless it begins with
+    /// [`Sequence::START`], and [`Error::Lost`] if the data of one can't be found although it wasn't
+    /// trimmed. Both say where to go on. [`Error::Restarted`] means to begin with
     /// [`Sequence::START`].
     pub fn read(&self, from: Sequence) -> Entries {
         self.entries(from, false)
@@ -296,6 +532,7 @@ impl Journal {
             entries: VecDeque::new(),
             lost: None,
             updates: None,
+            has_waited: false,
             look_after: LOOK_AFTER[0],
         };
         Entries(
@@ -413,6 +650,8 @@ struct Reader {
     /// The entry whose data was gone.
     lost: Option<u64>,
     updates: Option<LocalBoxStream<'static, String>>,
+    /// Whether it has waited for more since it has found something.
+    has_waited: bool,
     look_after: Duration,
 }
 
@@ -420,9 +659,11 @@ struct Reader {
 struct Read {
     /// The number of its last record.
     number: u64,
+    /// That of its first one, unless somebody else has made this entry.
+    first: Option<u64>,
     ms: u64,
-    piece: Uuid,
-    bundle: Result<Bytes>,
+    /// Its piece, and what that has, or nothing if the entry doesn't count.
+    piece: Option<(Uuid, Result<Bytes>)>,
 }
 
 impl Reader {
@@ -438,19 +679,32 @@ impl Reader {
             {
                 let inner = journal.inner.clone();
                 let read = async move {
-                    let (key, ms) = (found.key.clone(), found.version.modified_ms);
+                    let (ms, does_count) = (found.version.modified_ms, does_count(&found));
                     let (record, value) = Record::read(found)?;
-                    let [piece] = &value.pieces[..] else {
-                        return Err(Error::Unreadable(format!("{key:?} is no entry of a journal")));
+                    let count = value.attributes.get(RECORDS).and_then(|count| count.parse().ok());
+                    let first = count.and_then(|count| (number + 1).checked_sub(count));
+                    // Its data may be deleted already
+                    let id = value.pieces.first().map(|piece| piece.id).filter(|_| does_count);
+                    let piece = match id {
+                        Some(id) => Some((id, inner.value_read(value, 0..record.size).bytes().await)),
+                        None => None,
                     };
-                    let piece = piece.id;
-                    let bundle = inner.value_read(value, 0..record.size).bytes().await;
-                    Ok(Read { number, ms, piece, bundle })
+                    Ok(Read { number, first, ms, piece })
                 };
                 self.reads.push_back(read.boxed_local());
             }
             if let Some(read) = self.reads.next().await {
-                let Read { number, ms, piece, bundle } = read?;
+                let Read { number, first, ms, piece } = read?;
+                if let Some(first) = first
+                    && self.next > 0
+                    && first > self.next
+                {
+                    return Err(Error::Trimmed { first: Sequence(first) });
+                }
+                let Some((piece, bundle)) = piece else {
+                    self.next = number + 1;
+                    continue;
+                };
                 let bundle = match bundle {
                     Err(Error::Gone) if self.lost != Some(number) => {
                         // Most likely it was trimmed, and then there is another first one now
@@ -465,17 +719,17 @@ impl Reader {
                     self.next = number + 1;
                     continue;
                 }
-                let bundle = bundle?;
+                let bundle = match bundle {
+                    Err(Error::Gone) => return Err(Error::Lost { next: Sequence(number + 1) }),
+                    bundle => bundle?,
+                };
                 let records = records(&bundle);
                 let first =
-                    records.as_ref().and_then(|records| (number + 1).checked_sub(records.len() as u64));
-                let (Some(records), Some(first)) = (records, first) else {
+                    first.zip(records).filter(|(first, records)| first + records.len() as u64 == number + 1);
+                let Some((first, records)) = first else {
                     let key = journal.key(number);
                     return Err(Error::Unreadable(format!("{key:?} is no entry of a journal")));
                 };
-                if self.next > 0 && first > self.next {
-                    return Err(Error::Trimmed { first: Sequence(first) });
-                }
                 let entries = (first..).zip(records).filter(|(number, _)| *number >= self.next);
                 let time = time(ms);
                 self.entries.extend(entries.map(|(number, value)| Entry {
@@ -507,6 +761,9 @@ impl Reader {
                             return Ok(None);
                         }
                     }
+                    if self.next > last.map_or(1, |(last, _)| last + 1) {
+                        return Err(Error::Restarted);
+                    }
                     if self.next > 0
                         && let Some(last) = last
                     {
@@ -517,7 +774,7 @@ impl Reader {
                         let mut found = keys.scan(&start, &end, &journal.place()).await?;
                         while let Some(found) = found.next().await {
                             let found = found?;
-                            if journal.number(&found.key).is_some() {
+                            if journal.number(&found.key).is_some() && does_count(&found) {
                                 let ms = found.version.modified_ms;
                                 let (_, value) = Record::read(found)?;
                                 value.pieces.iter().for_each(|piece| _ = self.see(ms, piece.id));
@@ -543,6 +800,7 @@ impl Reader {
                 }
             }
             if !self.page.is_empty() {
+                self.has_waited = false;
                 self.look_after = LOOK_AFTER[0];
                 continue;
             }
@@ -550,10 +808,19 @@ impl Reader {
                 // The last one was there, so all that was left to read has been trimmed since. The
                 // next one tells
                 let next = journal.nearest(self.look_from, Nearest::AtOrAfter).await?;
-                let Some((next, _)) = next else { return Ok(None) };
+                let Some((next, _)) = next else {
+                    return if self.next > 0 { Err(Error::Restarted) } else { Ok(None) };
+                };
                 self.until = Some(next);
                 continue;
             };
+            if std::mem::replace(&mut self.has_waited, true) && self.next > 1 {
+                // The last entry always stays, unless somebody deletes the journal
+                let last = journal.nearest(u64::MAX, Nearest::AtOrBefore).await?;
+                if last.is_none_or(|(last, _)| last + 1 < self.next) {
+                    return Err(Error::Restarted);
+                }
+            }
             match select(updates.next(), pin!(sleep(self.look_after))).await {
                 Either::Left((Some(_), _)) => self.look_after = LOOK_AFTER[0],
                 Either::Left((None, look)) => {
@@ -576,6 +843,19 @@ impl Reader {
         self.seen.push_back((ms, piece));
         self.seen_last.insert(piece, ms).is_some()
     }
+}
+
+/// Whether Oxia has had an entry soon enough after its first try. All see the same: Oxia notes its
+/// time together with the number.
+fn does_count(found: &KeyRecord) -> bool {
+    let value = ValueRecord::decode(&found.key, &found.value).ok();
+    let first_ms = value.and_then(|value| value.attributes.get(FIRST_TRY)?.parse().ok());
+    // Another version may count in another way, but then it can't be read here either
+    first_ms.is_some_and(|first_ms| is_in_time(first_ms, found.version.modified_ms))
+}
+
+fn is_in_time(first_ms: u64, stored_ms: u64) -> bool {
+    stored_ms.checked_sub(first_ms).is_some_and(|after| after <= COUNTS_MS)
 }
 
 /// Returns the records of a bundle, unless it is none.

@@ -90,6 +90,8 @@ async fn add(ouroblob: &Ouroblob, line: &str) -> Result<()> {
 | `Unavailable` | Nothing has changed | Try again later |
 | **`Unknown`** | **The answer was lost: it may be done or not, or be done a moment later** | See below |
 | `Trimmed` | These records of a journal were freed | Go on from `first` |
+| `Lost` | The data of some records of a journal is lost | Go on from `next`, and look at [backup](../backup/SKILL.md) |
+| `Restarted` | The journal ends before this number, most likely as somebody has deleted it | Begin with `Sequence::START` |
 | `Gone` | The version that was read is gone | Read it again |
 | `Invalid`, `NotSupported` | It can't be done like this | Change the call, or the cluster |
 | `Unreadable` | The record is damaged, from a newer version, or not from ouroblob. From `connect`: Oxia has lost keys | Look at it, and at [backup](../backup/SKILL.md) |
@@ -202,9 +204,11 @@ async fn log(ouroblob: &Ouroblob) -> Result<()> {
 ```
 
 - **There are gaps** in the numbers. Whoever sees a record sees all before it.
-- **After `Unknown`,** the record may be there. If you append it again, it can be there twice.
+- **After `Unknown`,** the record may be there, or come within some minutes. If you append it again, it can be there twice. To keep the order, what this client appends next waits until that is settled, about 6 minutes at most. If you don't need the order, take another client.
+- **The clocks of Oxia's servers** should be right to a minute. If they aren't, `append` takes longer or fails, but nothing is lost or comes twice.
 - **`Trimmed { first }`:** the records before `first` are gone. Go on from there.
-- All keys that begin with the name and `:journal-` belong to it. Whoever writes or deletes one breaks it, also with a `delete_range` over everything.
+- All keys that begin with the name and `:journal-` belong to it. Whoever writes or deletes one breaks it.
+- **A `delete_range` over everything deletes journals, too.** The numbers begin at 1 again. Whoever reads gets `Restarted`, unless there are as many records as before by then: nobody can tell that.
 
 ## Limits
 

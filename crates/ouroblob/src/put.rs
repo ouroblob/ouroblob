@@ -53,8 +53,6 @@ struct Request {
     indexes: Vec<(String, String)>,
     partition: Option<String>,
     steps: Option<Vec<u64>>,
-    /// Whether to write a key with numbers again if no answer comes.
-    can_be_twice: bool,
     is_ephemeral: bool,
     expected: Expected,
 }
@@ -69,7 +67,6 @@ impl Put {
             indexes: Vec::new(),
             partition: None,
             steps: None,
-            can_be_twice: false,
             is_ephemeral: false,
             expected: Expected::Any,
         };
@@ -125,15 +122,6 @@ impl Put<If> {
     }
 }
 
-impl Put<Numbered> {
-    /// Writes the key again if no answer comes, although it can be there twice then, with the same
-    /// piece. It returns the first of the two.
-    pub(crate) fn or_twice(mut self) -> Self {
-        self.0.can_be_twice = true;
-        self
-    }
-}
-
 impl<C> Put<C> {
     /// Says something about the value. The same name again replaces what it said.
     pub fn attribute(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
@@ -166,18 +154,8 @@ impl<C> IntoFuture for Put<C> {
 
 impl Request {
     async fn run(self) -> Result<PutResult> {
-        let Self {
-            ouroblob,
-            key,
-            value,
-            attributes,
-            mut indexes,
-            partition,
-            steps,
-            is_ephemeral,
-            expected,
-            can_be_twice,
-        } = self;
+        let Self { ouroblob, key, value, attributes, mut indexes, partition, steps, is_ephemeral, expected } =
+            self;
         let inner = &*ouroblob.0;
         check_key(&key)?;
         indexes.iter().try_for_each(|(name, _)| check_index(name))?;
@@ -225,7 +203,7 @@ impl Request {
         };
         let result = loop {
             if is_numbered {
-                break inner.numbered_write(&put, id, started, can_be_twice).await?;
+                break inner.numbered_write(&put, id, started).await?;
             }
             let version = before.as_ref().map(|before| &before.version);
             put.expected = match version {
