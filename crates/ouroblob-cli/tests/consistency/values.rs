@@ -431,20 +431,26 @@ impl Oxia {
         match self {
             Self::One(server) => {
                 sleep(Duration::from_millis(5000 + below(40_000))).await;
+                tracing::warn!("Oxia is killed");
                 server.kill();
                 sleep(Duration::from_millis(below(5000))).await;
                 server.restart();
+                tracing::warn!("Oxia is started again");
             }
             Self::Three(cluster) => {
                 sleep(Duration::from_millis(3000 + below(10_000))).await;
                 let server = below(cluster.addresses().len() as u64) as usize;
+                let signal = |signal: &str| {
+                    tracing::warn!("server {server} of Oxia gets {signal}");
+                    cluster.signal(server, signal);
+                };
                 match below(4) {
-                    0 | 1 => cluster.signal(server, "KILL"),
-                    2 => cluster.signal(server, "TERM"),
+                    0 | 1 => signal("KILL"),
+                    2 => signal("TERM"),
                     _ => {
-                        cluster.signal(server, "STOP");
+                        signal("STOP");
                         sleep(Duration::from_millis(below(10_000))).await;
-                        cluster.signal(server, "CONT");
+                        signal("CONT");
                     }
                 }
             }
@@ -570,6 +576,9 @@ async fn run(oxia: Oxia) {
     let time = Duration::from_secs(number("OUROBLOB_CONSISTENCY_SECONDS", 60));
     let seed = number("OUROBLOB_CONSISTENCY_SEED", fastrand::u64(..));
     eprintln!("the seed is {seed}, but the processes go their own ways");
+    // The client of Oxia says when it loses a connection, and when it gives up
+    _ = tracing_subscriber::fmt().with_max_level(tracing::Level::WARN).with_test_writer().try_init();
+    tracing::warn!("by the clock of all events, it is {:?}", now());
     let random = RefCell::new(fastrand::Rng::with_seed(seed));
     let below = |limit: u64| random.borrow_mut().u64(..limit.max(1));
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temporary directory");
@@ -594,6 +603,10 @@ async fn run(oxia: Oxia) {
     // This client lives through all of it
     let ouroblob = until(connect(oxia.address(below), "the test"), keep()).await;
 
+    let is_in = |key: &str, start: &str, end: &str| {
+        let order = KeyOrder::Hierarchical;
+        order.compare(key, start).is_ge() && (end.is_empty() || order.compare(key, end).is_lt())
+    };
     let (end, clients) = (Instant::now() + time, Cell::new(0));
     let (mut round, mut answers, mut twice, mut soon, mut kills) = (0, 0, 0, 0, 0);
     while Instant::now() < end {
@@ -664,7 +677,7 @@ async fn run(oxia: Oxia) {
                 oxia.disturb(below).await;
             }
         };
-        let (watched, notes) = (RefCell::default(), RefCell::new(Vec::new()));
+        let (watched, notes) = (RefCell::new(Vec::<Watched>::new()), RefCell::new(Vec::new()));
         let write = |line| {
             if let Line::Ends(_, told) = line {
                 notes.borrow_mut().extend(told);
@@ -705,8 +718,23 @@ async fn run(oxia: Oxia) {
                 assert!(Instant::now() < end, "the journal can't be read");
                 sleep(Duration::from_millis(500)).await;
             }
-            // For the changes that come last
+            // For the changes that come last. The client of Oxia tries again after up to 30 seconds, so
+            // they can be late, but they must come
             sleep(Duration::from_secs(5)).await;
+            let mut keys = Vec::new();
+            for told in told.borrow().iter().chain(&*notes.borrow()) {
+                if let Told::Key(event) = told {
+                    keys.push(event.clone());
+                }
+            }
+            let (last, waits) = (last(&keys, &prefix), Instant::now());
+            let is_wrong = |watched: &Watched| check_watch(watched, &last, is_in).is_err();
+            while watched.borrow().iter().any(is_wrong) && waits.elapsed() < PATIENCE {
+                sleep(Duration::from_millis(100)).await;
+            }
+            if waits.elapsed() >= Duration::from_millis(100) {
+                tracing::warn!("a watcher was wrong for {:?} longer than 5 seconds", waits.elapsed());
+            }
         };
         let watch =
             join(watch(&ouroblob, &prefix, true, &watched), watch(&ouroblob, &prefix, false, &watched));
@@ -734,10 +762,6 @@ async fn run(oxia: Oxia) {
         }
         check_journal(&journal).unwrap_or_else(|wrong| panic!("seed {seed}, round {round}: {wrong}"));
         for watched in &*watched.borrow() {
-            let is_in = |key: &str, start: &str, end: &str| {
-                let order = KeyOrder::Hierarchical;
-                order.compare(key, start).is_ge() && (end.is_empty() || order.compare(key, end).is_lt())
-            };
             check_watch(watched, &last, is_in)
                 .unwrap_or_else(|wrong| panic!("seed {seed}, round {round}: {wrong}\n{:#?}", watched.heard));
         }
