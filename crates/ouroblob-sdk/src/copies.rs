@@ -108,6 +108,8 @@ impl<K: Cluster> Copies<K> {
         let confirmed = || offsets.borrow().len();
         // The nodes that were tried, those that have it, and the streams that haven't answered yet
         let (mut used, mut stored_on, mut waiting) = (Vec::new(), Vec::new(), Vec::<(u64, NodeId)>::new());
+        // Also if nobody waits for this one any more. Those who wait for the nodes go first
+        let _let_go = LetGo(self);
         let mut writes = FuturesUnordered::new();
         let mut reason = None;
         let mut stored = Some(stored);
@@ -289,8 +291,15 @@ impl<K: Cluster> Copies<K> {
             };
             stored(Err(error));
         }
-        drop(writes);
-        self.let_go();
+    }
+}
+
+/// Lets go of the chunks that nobody waits for any more, once it is dropped.
+struct LetGo<'a, K: Cluster>(&'a Copies<K>);
+
+impl<K: Cluster> Drop for LetGo<'_, K> {
+    fn drop(&mut self) {
+        self.0.let_go();
     }
 }
 

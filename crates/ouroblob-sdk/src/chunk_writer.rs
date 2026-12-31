@@ -133,6 +133,7 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
                         // The compactor makes it
                         let (index, late) = self.copying.remove(0);
                         self.written[index] = late.chunk();
+                        late.give_up().await;
                     }
                     self.note_copies();
                 };
@@ -229,6 +230,7 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
         let offsets = Rc::<RefCell<Vec<Offset>>>::default();
         let (sender, stored) = oneshot::channel();
         let (copies, shared, budget) = (self.copies.clone(), offsets.clone(), self.budget.clone());
+        let (go_on, given_up) = oneshot::channel();
         let wanted = Rc::<Cell<bool>>::default();
         let is_wanted = wanted.clone();
         // It goes on while the caller gets more data
@@ -243,10 +245,13 @@ impl<K: Cluster + 'static> ChunkWriter<K> {
                 // It is fine if nobody waits for it any more
                 _ = sender.send(result);
             };
-            copies.write(request, &shared, tell, || is_wanted.get() || is_used_up(&budget)).await;
+            let is_wanted = || is_wanted.get() || is_used_up(&budget);
+            let write = pin!(copies.write(request, &shared, tell, is_wanted));
+            select(write, given_up).await;
         });
         let extra = Vec::new();
-        self.writing.push_back(ChunkWrite { length, crc32c, offsets, stored, wanted, extra, task });
+        let write = ChunkWrite { length, crc32c, offsets, stored, wanted, extra, go_on, task };
+        self.writing.push_back(write);
         Ok(())
     }
 
@@ -326,6 +331,8 @@ struct ChunkWrite {
     wanted: Rc<Cell<bool>>,
     /// For what its writer has taken beyond the budget, as this one takes long.
     extra: Vec<Buffers>,
+    /// When it is dropped, the task lets go of all it has, and ends.
+    go_on: oneshot::Sender<()>,
     task: JoinHandle<()>,
 }
 
@@ -333,6 +340,13 @@ impl ChunkWrite {
     /// Returns the chunk with the copies that are confirmed so far.
     fn chunk(&self) -> Chunk {
         Chunk { length: self.length, crc32c: self.crc32c, offsets: self.offsets.borrow().clone() }
+    }
+
+    /// Makes no more copies. After that, its memory is free. Cancelling the task would free it
+    /// only some time later.
+    async fn give_up(self) {
+        drop(self.go_on);
+        _ = self.task.await;
     }
 
     /// Waits until no more copies will come.
