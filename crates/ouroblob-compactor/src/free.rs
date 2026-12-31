@@ -1,5 +1,6 @@
 //! How the space of volumes is freed that hold little or nothing that is used.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::pin::pin;
 use std::time::Duration;
@@ -42,6 +43,9 @@ const PAUSE_LIMIT: Duration = Duration::from_secs(5);
 const MOVES: usize = 8;
 /// On how many shelves something is done at the same time.
 const SHELVES: usize = 32;
+
+/// How many bytes have come to which shelves.
+pub(crate) type Landed = RefCell<BTreeMap<ShelfId, u64>>;
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Looks which nodes and shelves there are now, and frees the space of what nothing has
@@ -146,8 +150,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
 
     /// Moves what is used out of an old volume that is in no group: anywhere, but best to the
     /// same node, or only to one of these nodes, and best to the first. What can't go to any of
-    /// them stays then.
-    pub(crate) async fn volume_empty(&self, volume: &VolumeInfo, only: Option<&[NodeId]>) {
+    /// them stays then. It notes how many bytes they have put on which shelves, and stops if most
+    /// come to the same one again.
+    pub(crate) async fn volume_empty(&self, volume: &VolumeInfo, only: Option<(&[NodeId], &Landed)>) {
         // Its chunks would be safe, but not those of the others
         match self.volume_is_grouped(volume.key).await {
             Ok(true) => return,
@@ -160,6 +165,12 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             let UsedChunk { listed, owner, mut chunk } = used?;
             let _slot = self.chunk_slots.take().await;
             let from = listed.offset;
+            if let Some((_, landed)) = only {
+                let landed = landed.borrow();
+                if landed.get(&from.shelf).is_some_and(|same| 2 * same > landed.values().sum()) {
+                    return Ok(());
+                }
+            }
             let others: Vec<_> = chunk.offsets.iter().copied().filter(|offset| *offset != from).collect();
             // In a zone with at most as many of the others as where it is now
             let (view, places) = (self.view(), self.places_of(&others));
@@ -168,7 +179,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             let nodes = self.good_nodes();
             // One that holds little is freed for that. Others move only to be somewhere else
             places.frees_space = only.is_none();
-            if let Some(only) = only {
+            if let Some((only, _)) = only {
                 places.preferred = only.first().copied();
                 places.nodes.extend(nodes.iter().map(|node| node.id).filter(|id| !only.contains(id)));
             }
@@ -181,8 +192,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             let written = self.copies_write((listed.owner, data), 1, places, others).await.pop();
             let to = written.ok_or(Error::NoRoom)?;
             // The node may have picked the same disk again
-            if only.is_some() && to.shelf == from.shelf {
-                return Ok(());
+            if let Some((_, landed)) = only {
+                *landed.borrow_mut().entry(to.shelf).or_default() += chunk.length;
+                if to.shelf == from.shelf {
+                    return Ok(());
+                }
             }
             loop {
                 let new = |offset: &Offset| if *offset == from { to } else { *offset };
@@ -324,18 +338,24 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         false
     }
 
-    /// Notes that a volume must stay, since nobody can tell what is used in it.
+    /// Notes that a volume must stay for now. If nobody can tell what is used in it, all of it
+    /// counts as used.
     pub(crate) fn note_unknown(&self, volume: &VolumeInfo, error: &Error) {
+        self.note_problem();
         match error {
             Error::Damaged { .. } => self.known.set(volume.key, Known::damaged()),
             // It may work already in the next round
             Error::Catalog(_) | Error::Cluster(_) | Error::Node(_) | Error::Away(_) | Error::Group(_) => {}
+            // These say nothing about what is in it
+            Error::NoRoom | Error::TooSlow | Error::SamePlace { .. } | Error::Leaving { .. } => {
+                tracing::warn!(volume = %volume.key, %error, "what is used in a volume can't move for now");
+                return;
+            }
             _ => {
                 let usage = Usage::unknown(volume.length);
                 self.known.set(volume.key, Known::Used { at: Instant::now(), usage });
             }
         }
-        self.note_problem();
         tracing::warn!(volume = %volume.key, %error, "a volume stays, as nobody can tell what is used");
     }
 }

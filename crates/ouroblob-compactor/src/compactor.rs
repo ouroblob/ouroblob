@@ -28,6 +28,7 @@ use ouroblob_metrics::Page;
 use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
+use ouroblob_types::ShelfId;
 
 use crate::Error;
 use crate::Nodes;
@@ -111,6 +112,8 @@ pub struct Compactor<C, M, N> {
     pub(crate) keeps_copies: Cell<bool>,
     /// The volumes that were moved to emptier disks as far as possible, and when.
     pub(crate) leveled: RefCell<HashMap<VolumeKey, Instant>>,
+    /// Shelves of nodes that have put what was meant for them on a fuller one, and when.
+    pub(crate) missed: RefCell<HashMap<ShelfId, Instant>>,
     /// What was done in this round, and since it has started.
     numbers: Cell<Numbers>,
     totals: Cell<Numbers>,
@@ -167,6 +170,7 @@ impl<C, M, N> Compactor<C, M, N> {
             archive: None,
             keeps_copies: Cell::default(),
             leveled: RefCell::default(),
+            missed: RefCell::default(),
             numbers: Cell::default(),
             totals: Cell::default(),
             found: Cell::default(),

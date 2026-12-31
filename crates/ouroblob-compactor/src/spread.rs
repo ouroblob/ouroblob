@@ -21,6 +21,8 @@ use ouroblob_group::Scheme;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Meta;
 use ouroblob_meta::Node;
+use ouroblob_meta::ShelfStatus;
+use ouroblob_meta::now_ms;
 use ouroblob_types::Disk;
 use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
@@ -201,6 +203,8 @@ struct Level {
     zone: String,
     used: u64,
     size: u64,
+    /// Whether it can take data.
+    is_open: bool,
 }
 
 impl Level {
@@ -237,7 +241,8 @@ fn plan(mut levels: BTreeMap<ShelfId, Level>, units: &[Vec<(ShelfId, u64)>], mos
     // The shelves that nothing more can leave
     let mut stuck = BTreeSet::new();
     while moves.len() < MAX_PLANNED {
-        let Some(least) = levels.values().map(Level::part).min_by(f64::total_cmp) else { break };
+        let open = levels.values().filter(|level| level.is_open);
+        let Some(least) = open.map(Level::part).min_by(f64::total_cmp) else { break };
         let fullest = levels.iter().filter(|(shelf, _)| !stuck.contains(*shelf));
         let fullest = fullest.map(|(shelf, level)| (*shelf, level.part()));
         let Some((from, part)) = fullest.max_by(|(_, a), (_, b)| a.total_cmp(b)) else { break };
@@ -267,7 +272,8 @@ fn plan(mut levels: BTreeMap<ShelfId, Level>, units: &[Vec<(ShelfId, u64)>], mos
                 let is_better = |new: &Level| {
                     let left = level.used.saturating_sub(bytes) as f64 / level.size as f64;
                     let filled = (new.used + bytes) as f64 / new.size as f64;
-                    level.part() - new.part() > most
+                    new.is_open
+                        && level.part() - new.part() > most
                         && left >= filled
                         && others.iter().all(|other| other.node != new.node)
                         && crowd(&new.zone) <= crowd(&level.zone)
@@ -303,14 +309,22 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     pub(crate) async fn disks_level(&self, scheme: Option<Scheme>) {
         let (start, most) = (Instant::now(), self.options.max_difference);
         let view = self.view();
-        let disks: BTreeMap<_, _> = match self.cluster.shelf_records().await {
-            Ok(records) => records.found.into_iter().map(|(record, _)| (record.id, record.shelf)).collect(),
+        let find = async {
+            let records = self.cluster.shelf_records().await?;
+            let disks = records.found.into_iter().map(|(record, _)| (record.id, record.shelf.disk));
+            // Its size in the record is that of the day when it was first seen
+            let stats = self.cluster.shelf_stats_list().await?;
+            Ok::<_, ouroblob_meta::Error>((disks.collect(), stats.into_iter().collect()))
+        };
+        let (disks, stats): (BTreeMap<_, _>, BTreeMap<_, _>) = match find.await {
+            Ok(found) => found,
             Err(error) => {
                 self.note_problem();
                 tracing::warn!(%error, "can't find out how large the disks are");
                 return;
             }
         };
+        self.missed.borrow_mut().retain(|_, at| at.elapsed() < self.options.look_again);
         let is_unused = |volume: VolumeKey| {
             matches!(
                 self.known.get(volume),
@@ -321,7 +335,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         // there never gets to them
         let has_ssd = |node: NodeId| {
             let mut shelves = view.shelves.iter().filter(|(_, owner)| **owner == node);
-            shelves.any(|(shelf, _)| disks.get(shelf).is_some_and(|disk| disk.disk == Disk::Ssd))
+            shelves.any(|(shelf, _)| disks.get(shelf) == Some(&Disk::Ssd))
         };
         // One that should become empty counts neither as full nor as empty
         let mut levels = BTreeMap::new();
@@ -338,8 +352,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 else {
                     continue;
                 };
-                let Some(disk) = disks.get(shelf).filter(|disk| disk.capacity_bytes > 0) else { continue };
-                if view.leaving.contains_key(shelf) || (disk.disk == Disk::Hdd && has_ssd(*node)) {
+                let Some(stats) = stats.get(shelf).filter(|stats| stats.total_bytes > 0) else { continue };
+                let is_hdd = disks.get(shelf) == Some(&Disk::Hdd);
+                if view.leaving.contains_key(shelf) || (is_hdd && has_ssd(*node)) {
                     continue;
                 }
                 let used = volumes.values().map(|volume| match survey.grouped.get(&volume.key) {
@@ -351,9 +366,14 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                         _ => volume.length,
                     },
                 });
-                let zone = view.zones.get(*shelf).unwrap_or_default().to_owned();
-                levels
-                    .insert(*shelf, Level { node: *node, zone, used: used.sum(), size: disk.capacity_bytes });
+                let level = Level {
+                    node: *node,
+                    zone: view.zones.get(*shelf).unwrap_or_default().to_owned(),
+                    used: used.sum(),
+                    size: stats.total_bytes,
+                    is_open: stats.status == ShelfStatus::Online && !self.missed.borrow().contains_key(shelf),
+                };
+                levels.insert(*shelf, level);
             }
         }
 
@@ -388,7 +408,21 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
         }
 
+        // The node picks the disk. If it isn't one that is emptier than the old one, its others are
+        // left alone for a while, or data would go there again and again
+        let is_better = |new: ShelfId, old: ShelfId| {
+            let levels = levels.get(&new).zip(levels.get(&old));
+            levels.is_some_and(|(new, old)| old.part() - new.part() > most)
+        };
+        let note_missed = |shelf: ShelfId| {
+            let node = self.view().shelves.get(&shelf).copied();
+            let others = levels.iter().filter(|(_, level)| Some(level.node) == node);
+            self.missed.borrow_mut().extend(others.map(|(shelf, _)| (*shelf, Instant::now())));
+        };
         for (unit, places) in plan(levels.clone(), &volumes, most) {
+            if places.iter().any(|(_, new)| self.missed.borrow().contains_key(new)) {
+                continue;
+            }
             self.step().await;
             if start.elapsed() >= self.options.interval {
                 return;
@@ -405,7 +439,13 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     emptier
                         .extend(levels.values().filter(|new| full - new.part() > most).map(|new| new.node));
                     self.leveled.borrow_mut().insert(volume.key, Instant::now());
-                    self.volume_empty(volume, Some(&emptier)).await;
+                    let landed = RefCell::default();
+                    self.volume_empty(volume, Some((&emptier, &landed))).await;
+                    let landed: BTreeMap<_, u64> = landed.into_inner();
+                    let missed = || landed.iter().filter(|(new, _)| !is_better(**new, *from));
+                    if 2 * missed().map(|(_, bytes)| bytes).sum::<u64>() > landed.values().sum() {
+                        missed().for_each(|(new, _)| note_missed(*new));
+                    }
                 }
                 Unit::Group(group) => {
                     let _slot = self.group_slots.take().await;
@@ -436,7 +476,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     if nodes.len() < scheme.volumes() {
                         continue;
                     }
-                    let mut is_whole = true;
+                    let (mut is_whole, began_ms) = (true, now_ms());
                     while !sources.is_empty() {
                         let writer = self.group_begin_at(scheme, limit, nodes.clone(), false);
                         match self.group_make(writer, &mut sources, &RefCell::default()).await {
@@ -446,6 +486,23 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                                 self.note_problem();
                                 tracing::warn!(group = %group.id, %error, "can't move a group to emptier disks");
                                 break;
+                            }
+                        }
+                    }
+                    let made: Vec<_> = {
+                        let survey = self.survey.borrow();
+                        let made = survey.groups.values().filter(|made| made.created_ms >= began_ms);
+                        made.cloned().collect()
+                    };
+                    for made in made {
+                        let shelves: Vec<_> = made.volumes().map(|volume| volume.shelf).collect();
+                        if !shelves.iter().map(|shelf| view.shelves.get(shelf)).eq(nodes.iter().map(Some)) {
+                            continue;
+                        }
+                        for (new, old) in shelves.into_iter().zip(group.volumes().map(|volume| volume.shelf))
+                        {
+                            if places.iter().any(|(moved, _)| *moved == old) && !is_better(new, old) {
+                                note_missed(new);
                             }
                         }
                     }

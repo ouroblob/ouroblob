@@ -7,7 +7,7 @@ fn shelves(used: &[u64], zones: &[&str]) -> BTreeMap<ShelfId, Level> {
     let level = |(index, used): (usize, &u64)| {
         let id = index as u64 + 1;
         let zone = zones.get(index).copied().unwrap_or_default().to_owned();
-        (ShelfId::new(id), Level { node: NodeId::new(id), zone, used: *used, size: SIZE })
+        (ShelfId::new(id), Level { node: NodeId::new(id), zone, used: *used, size: SIZE, is_open: true })
     };
     used.iter().enumerate().map(level).collect()
 }
@@ -89,4 +89,17 @@ fn test_a_group_moves_of_which_most_volumes_get_to_better_places() {
     let moves = numbers(plan(levels, &units(&[&[1, 3, 4], &[1, 2, 3]]), 0.1));
     assert_eq!(moves[0].0, 1, "{moves:?}");
     assert_eq!(moves[0].1.len(), 2, "{moves:?}");
+}
+
+#[test]
+fn test_nothing_moves_to_a_disk_that_takes_no_data() {
+    let mut levels = shelves(&[600, 300, 0], &[]);
+    levels.entry(ShelfId::new(3)).and_modify(|level| level.is_open = false);
+    assert_eq!(numbers(plan(levels.clone(), &units(&[&[1]]), 0.1)), [(0, vec![(1, 2)])]);
+    levels.entry(ShelfId::new(2)).and_modify(|level| level.is_open = false);
+    assert_eq!(plan(levels.clone(), &units(&[&[1]]), 0.1), []);
+    // But a full one gets emptier
+    levels.entry(ShelfId::new(1)).and_modify(|level| level.is_open = false);
+    levels.entry(ShelfId::new(3)).and_modify(|level| level.is_open = true);
+    assert_eq!(numbers(plan(levels, &units(&[&[1]]), 0.1)), [(0, vec![(1, 3)])]);
 }
