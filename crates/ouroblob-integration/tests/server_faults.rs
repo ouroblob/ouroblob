@@ -22,6 +22,7 @@ use compio_sim::net;
 use compio_sim::net::Group;
 use compio_sim::rand::below;
 use compio_sim::runner::Config;
+use futures_channel::mpsc;
 use futures_util::future::join;
 use futures_util::future::join_all;
 use futures_util::stream;
@@ -473,4 +474,32 @@ async fn test_a_volume_that_could_not_be_put_on_disk_takes_no_more() {
     // The compactor can tell that something may be missing
     let volumes = node.beside(async move { shelf.volume_list().await.expect("lists them") }).await;
     assert!(volumes.iter().all(|volume| !volume.closed && !volume.in_use), "{volumes:?}");
+}
+
+#[compio_sim::test]
+async fn test_room_that_a_client_does_not_use_comes_back() {
+    let node = ServerProcess::spawn(MemoryStore::new(), 1);
+    // All over one connection, so in one slot, which has less room than this
+    let client = node.client().await;
+    let announce = async || {
+        let (sender, requests) = mpsc::unbounded();
+        let announced = WriteRequest { announced: 8 << 20, ..WriteRequest::default() };
+        sender.unbounded_send(announced).expect("it listens");
+        (sender, client.write(requests).await.expect("starts it").into_inner())
+    };
+    // They get room as long as there is some, and never use it
+    let mut hanging = Vec::new();
+    let start = Instant::now();
+    let mut last = loop {
+        let mut client = announce().await;
+        if timeout(Duration::from_secs(1), client.1.message()).await.is_err() {
+            break client;
+        }
+        hanging.push(client);
+    };
+    assert!(hanging.len() > 1);
+    while !last.1.message().await.expect("it is not refused").expect("an answer").go {}
+    assert!(start.elapsed() < Duration::from_secs(25), "it took {:?}", start.elapsed());
+    let status = hanging[0].1.message().await.expect_err("it had time enough");
+    assert_eq!(status.code(), Code::Aborted);
 }
