@@ -29,6 +29,8 @@ use ouroblob_meta::ShelfStatus;
 use ouroblob_shelf::Shelf;
 use ouroblob_shelf::ShelfOptions;
 use ouroblob_shelf::Volume;
+use ouroblob_shelf::VolumeBuilder;
+use ouroblob_shelf::VolumeParser;
 use ouroblob_types::Disk;
 use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
@@ -331,6 +333,28 @@ impl Node {
         let BufResult(read, byte) = file.read_exact_at(vec![0], position).await;
         read.expect("it is there");
         file.write_all_at(vec![!byte[0]], position).await.0.expect("writes it");
+    }
+
+    /// Writes a volume anew with the number that it had, as happens after the disk was put back
+    /// to an older state. All chunks get other data, and only so many are left.
+    pub async fn replace(&self, volume: VolumeId, chunks: usize) {
+        let path = format!("{}/volumes/{volume}.vol", self.dir());
+        let old = compio::fs::read(&path).await.expect("it is there");
+        let (shelf, uuid) = (self.shelf_id(), Uuid::from_u128(self.id.get().into()));
+        let mut parser = VolumeParser::new(shelf, volume, old.len() as u64);
+        parser.push(&old);
+        let (mut builder, header) = VolumeBuilder::new(shelf, uuid, volume);
+        let mut new = header.to_vec();
+        for _ in 0..chunks {
+            let Some(chunk) = parser.next_chunk().expect("it is whole") else { break };
+            let mut data = chunk.data.expect("the parser has it").to_vec();
+            data.iter_mut().for_each(|byte| *byte = !*byte);
+            let crc = crc32c::crc32c(&data);
+            let (_, bytes) = builder.chunk(chunk.owner, data.into(), crc).expect("it is as before");
+            bytes.iter().for_each(|bytes| new.extend_from_slice(bytes));
+        }
+        builder.finish().0.iter().for_each(|bytes| new.extend_from_slice(bytes));
+        compio::fs::write(path, new).await.0.expect("writes it");
     }
 
     /// Changes the first chunk of a volume as if a newer version had written it: it is whole,
