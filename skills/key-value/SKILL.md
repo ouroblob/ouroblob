@@ -15,10 +15,13 @@ The crate `ouroblob` stores values from a few bytes to terabytes under keys. It 
 - **The runtime is compio** 0.19. A client stays on the thread that made it. For several threads, give each a clone of the same `Builder`: they share what they remember.
 - **An open network only:** the client has no TLS, no token for Oxia and no secret of the cluster yet. So it can't use nodes or an Oxia that ask for them. It also can't restore data by itself when all its copies are lost, and has to wait until the compactor has done it.
 
-```rust
+Besides `ouroblob`, a program needs `compio` with the feature `macros`, and mostly `bytes` and `futures-util`.
+
+```rust,no_run
 use ouroblob::Ouroblob;
 
-async fn hello() -> ouroblob::Result<()> {
+#[compio::main]
+async fn main() -> ouroblob::Result<()> {
     let builder = Ouroblob::builder().cluster("ouroblob").namespace("default");
     let ouroblob = builder.connect("oxia:6648").await?;
     ouroblob.put("greetings/en", "hello").attribute("language", "English").await?;
@@ -51,7 +54,7 @@ async fn copy(ouroblob: &Ouroblob, data: impl Stream<Item = std::io::Result<Byte
 }
 ```
 
-- **All or nothing:** a value is there once all of it is stored. If the put fails, or is dropped, the old one stays.
+- **All or nothing:** a value is there once all of it is stored. If the put fails, the old one stays. If its future is dropped, nobody knows, as after `Unknown`.
 - **A reader keeps its version,** also if the key is written or deleted meanwhile. After an hour or more it can end with `Gone`.
 - **Others see a new value** some milliseconds later, or up to 10 seconds if their connection to Oxia hangs. `.fresh()` asks Oxia in any case. Your own writes you always see.
 - **`head`** returns the record without data. **`update`** changes attributes without writing the data again.
@@ -94,35 +97,39 @@ async fn add(ouroblob: &Ouroblob, line: &str) -> Result<()> {
 | `Restarted` | The journal ends before this number, most likely as somebody has deleted it | Begin with `Sequence::START` |
 | `Gone` | The version that was read is gone | Read it again |
 | `Invalid`, `NotSupported` | It can't be done like this | Change the call, or the cluster |
-| `Unreadable` | The record is damaged, from a newer version, or not from ouroblob. From `connect`: Oxia has lost keys | Look at it, and at [backup](../backup/SKILL.md) |
+| `Unreadable { key, .. }` | The record is damaged, from a newer version, or not from ouroblob. From `connect`: Oxia has lost keys | Look at it, and at [backup](../backup/SKILL.md) |
 
 After `Unknown`, don't just do the same again: it could replace what others have written since. **Look first.** An attribute with an id of your own shows whether it was you:
 
 ```rust
 use ouroblob::{Error, Ouroblob, Result};
 
+/// Returns whether it was this call that has put it.
 async fn put_once(ouroblob: &Ouroblob, key: &str, value: &str, id: &str) -> Result<bool> {
-    match ouroblob.put(key, value).attribute("id", id).if_absent().await {
-        Ok(_) => Ok(true),
-        Err(Error::Conflict { .. }) => Ok(false),
-        Err(Error::Unknown(_)) => {
-            let found = ouroblob.head(key).fresh().await?;
-            // If there is nothing, it can still come: try again, with if_absent
-            Ok(found.is_some_and(|found| found.attributes.get("id").is_some_and(|other| other == id)))
+    loop {
+        let found = match ouroblob.put(key, value).attribute("id", id).if_absent().await {
+            Ok(_) => return Ok(true),
+            // Also this can be ours, from an earlier turn
+            Err(Error::Conflict { .. } | Error::Unknown(_)) => ouroblob.head(key).fresh().await?,
+            Err(error) => return Err(error),
+        };
+        // If nothing is there, it can still come. As it needs an absent key, only one of them can
+        if let Some(found) = found {
+            return Ok(found.attributes.get("id").is_some_and(|other| other == id));
         }
-        Err(error) => Err(error),
     }
 }
 ```
 
-**When a connection to Oxia breaks,** its client sends a write again by itself, for up to 30 seconds. `if_version` rules out any harm. Without it, two things can happen in that time:
+**When a connection to Oxia breaks,** its client sends a write again by itself, for up to 30 seconds. Without `if_version`, the first two of these can happen in that time, and the last one in very rare cases:
 
 - A key that was put for the first time, and that others have deleted at once, can come back.
 - A `delete` or `delete_range` can also delete what others have written since it began.
+- A `Conflict` can be wrong if the leader of a shard changes at that moment, our write was done, and others have deleted the key or written it more than eight times since, all within 100 ms.
 
 ## Lists, and the order of keys
 
-`list(start, end)` returns the keys from `start` to before `end`, `scan` also the values. An empty `end` is none.
+`list(start, end)` returns the keys from `start` to before `end`, `scan` also the values. An empty `end` is none. If a `scan` ends with `Unreadable`, another one can go on behind its `key`.
 
 **The order is Oxia's, and by default it isn't that of the bytes:** keys with fewer `/` come first. So `b` comes before `a/1`. The range from `a/` to `a0`, which has all of a folder in the order of the bytes, is empty there: the keys right in the folder are from `a/` to `a//`, and `a/b/c` is somewhere else. For most programs, make the namespace with `keySorting: natural`. It can't be changed later. `delete_range` goes by the same order, so be sure of it before you delete.
 
@@ -154,7 +161,7 @@ async fn folder(ouroblob: &Ouroblob) -> Result<()> {
 - **`partition(p)`** keeps keys together on one shard of Oxia. Every later call for the key has to name the partition, or it finds nothing. For `list`, `scan` and `delete_range` it only chooses the shard: they also take in other keys there.
 - **`index(name, key)`** lets a value be found by a second key: `get(key).by_index(name)`, `list(start, end).by_index(name)`.
 - **`ephemeral()`** lets the key go away when the client is closed, or isn't heard of for 15 seconds (`session_timeout`).
-- **`sequence(partition, steps)`** adds numbers to the key. No other key may start with this key, `-` and a digit, or the numbers are wrong and values can be replaced: `log-1` next to `log` is such a one. For a log, take a journal.
+- **`sequence(partition, steps)`** adds numbers to the key. No other key may start with this key, `-` and a digit, or the numbers are wrong and values can be replaced: `log-1` next to `log` is such a one. If a connection breaks, a value can be there under two numbers. For a log, take a journal, which has neither problem.
 
 ## Watch
 
@@ -179,8 +186,10 @@ async fn follow(ouroblob: &Ouroblob) -> Result<()> {
 ```
 
 - The changes of one key come in order. Of many quick ones, only the last is sure to come, and one can come twice.
+- **After a `DeleteRange`,** a `Put` follows for each watched key that is still there in that range, once for each shard. Don't delete wide ranges often where somebody watches many keys.
 - **`Missed`** comes when the client was away for longer than Oxia keeps the changes, an hour by default.
 - Each watcher gets every change of the whole namespace from Oxia, and chooses then. Keep them few in a busy one.
+- The stream ends when the client is closed.
 - With the default order, `with_current` for a prefix reads all keys that come after it.
 
 ## Journals
@@ -216,6 +225,7 @@ async fn log(ouroblob: &Ouroblob) -> Result<()> {
 | | |
 |---|---|
 | Key with its partition | about 4000 bytes |
+| Attributes and indexes of a value | 1 MiB, better a few KB |
 | Time for one put | 12 hours |
 | `value.bytes()` | 64 MiB. `bytes_up_to` takes more, and the stream any size |
 | Record of a journal | 8 MiB |
