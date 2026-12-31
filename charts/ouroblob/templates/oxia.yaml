@@ -28,7 +28,50 @@ spec:
             matchLabels: {{- include "ouroblob.releaseSelector" . | nindent 14 }}
       ports:
         - {port: 6648}
+    {{- if .Values.oxia.openPort }}
+    # Clients with the SDK
+    - ports:
+        - {port: 6648}
+    {{- end }}
 ---
+{{- if .Values.oxia.usersNamespace }}
+{{- $shards := int64 .Values.oxia.shards }}
+{{- $size := add1 (div 4294967295 $shards) }}
+{{- $public := printf "%s.%s.svc:6648" $name .Release.Namespace }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels: {{- include "ouroblob.labels" $part | nindent 4 }}
+data:
+  # Whatever is taken out of the namespaces is deleted by Oxia, with all that is in it
+  cluster.yaml: |
+    namespaces:
+      - {name: default, initialShardCount: {{ $shards }}, replicationFactor: 1}
+      - {name: users, initialShardCount: {{ $shards }}, replicationFactor: 1}
+    servers:
+      - {public: "{{ $public }}", internal: "localhost:6649"}
+    # What the parts of the cluster have in their config
+    allowExtraAuthorities: ["{{ $name }}:6648"]
+  # What the coordinator would know if it had made the shards that are there already. Their term is
+  # the number of starts, and is not known here, so it goes on with one that is surely higher.
+  status.yaml: |
+    namespaces:
+      default:
+        replicationFactor: 1
+        shards:
+        {{- range $shard := until (int $shards) }}
+          {{- $min := mul $shard $size }}
+          {{- $max := eq (add1 $shard) $shards | ternary 4294967295 (sub (add $min $size) 1) }}
+          {{ $shard }}:
+            status: 0
+            term: 1000000
+            ensemble: [{name: "localhost:6649", public: "{{ $public }}", internal: "localhost:6649"}]
+            int32HashRange: {min: {{ $min }}, max: {{ $max }}}
+        {{- end }}
+    shardIdGenerator: {{ $shards }}
+---
+{{- end }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -49,10 +92,47 @@ spec:
       enableServiceLinks: false
       securityContext: {{- include "ouroblob.podSecurity" . | nindent 8 }}
       {{- include "ouroblob.place" $part | trim | nindent 6 }}
+      {{- if .Values.oxia.usersNamespace }}
+      initContainers:
+        # The first time after it ran without a coordinator, which must not take the shards for new
+        - name: keep-shards
+          image: {{ .Values.oxia.image }}
+          command:
+            - sh
+            - -c
+            - "if [ -d /data/db/default ] && [ ! -e /data/cluster-status.yaml ]; then cp /config/status.yaml /data/new-status.yaml && mv /data/new-status.yaml /data/cluster-status.yaml; fi"
+          resources: {{- toYaml .Values.oxia.resources | nindent 12 }}
+          securityContext: {{- include "ouroblob.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: config, mountPath: /config}
+      {{- end }}
       containers:
+        {{- if .Values.oxia.usersNamespace }}
+        - name: coordinator
+          image: {{ .Values.oxia.image }}
+          command:
+            - oxia
+            - coordinator
+            - --conf=/config/cluster.yaml
+            - --file-clusters-status-path=/data/cluster-status.yaml
+            - --public-addr=127.0.0.1:6651
+            - --internal-addr=127.0.0.1:6652
+            - --metrics-addr=127.0.0.1:8081
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+          securityContext: {{- include "ouroblob.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: config, mountPath: /config}
+        {{- end }}
         - name: oxia
           image: {{ .Values.oxia.image }}
+          {{- if .Values.oxia.usersNamespace }}
+          command: [oxia, server, --data-dir=/data/db, --wal-dir=/data/wal]
+          {{- else }}
           command: [oxia, standalone, --shards={{ .Values.oxia.shards }}, --data-dir=/data/db, --wal-dir=/data/wal]
+          {{- end }}
           ports:
             - {name: oxia, containerPort: 6648}
             - {name: metrics, containerPort: 8080}
@@ -70,11 +150,18 @@ spec:
           securityContext: {{- include "ouroblob.containerSecurity" . | nindent 12 }}
           volumeMounts:
             - {name: data, mountPath: /data}
-  {{- if .Values.oxia.emptyDir }}
+      {{- if or .Values.oxia.emptyDir .Values.oxia.usersNamespace }}
       volumes:
+        {{- if .Values.oxia.usersNamespace }}
+        - name: config
+          configMap: {name: {{ $name }}}
+        {{- end }}
+        {{- if .Values.oxia.emptyDir }}
         - name: data
           emptyDir: {sizeLimit: {{ .Values.oxia.size }}}
-  {{- else }}
+        {{- end }}
+      {{- end }}
+  {{- if not .Values.oxia.emptyDir }}
   volumeClaimTemplates:
     - metadata:
         name: data
