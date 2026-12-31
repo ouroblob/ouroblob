@@ -194,12 +194,30 @@ impl Keys for MemoryKeys {
             if !is_allowed {
                 return Err(Error::Store("steps need a partition, no condition, and more than 0".into()));
             }
-            let same = state.records.keys().filter(|(_, other)| *other == shard);
-            let last = same.filter_map(|(key, _)| numbers(&put.key, key)).max().unwrap_or_default();
-            for (index, step) in put.steps.iter().enumerate() {
-                let next = last.get(index).copied().unwrap_or_default() + step;
-                put.key += &format!("-{next:020}");
+            // Whatever comes last before the highest number counts, also what was written without
+            // steps, and a number without a step stays
+            let (order, end) = (self.namespace.order, format!("{}-{:020}", put.key, u64::MAX));
+            let before = state
+                .records
+                .keys()
+                .filter(|(key, other)| *other == shard && order.compare(key, &end).is_lt());
+            let last = before.map(|(key, _)| key.as_str()).max_by(|a, b| order.compare(a, b));
+            let last = last.and_then(|last| last.strip_prefix(&put.key)?.strip_prefix('-'));
+            let last: Vec<_> = last.map(|last| last.split('-').collect()).unwrap_or_default();
+            let mut made = put.key.clone();
+            for index in 0..last.len().max(put.steps.len()) {
+                let digits = |text: &str| text.chars().take(20).take_while(char::is_ascii_digit).count();
+                let old = last.get(index).map_or(Ok(0), |text| text[..digits(text)].parse::<u64>());
+                let step = put.steps.get(index).copied().unwrap_or_default();
+                let next = old.ok().and_then(|old| old.checked_add(step)).filter(|next| *next < u64::MAX);
+                let Some(next) = next else {
+                    return Err(Error::Store(
+                        "the last key has something else than numbers, or no more".into(),
+                    ));
+                };
+                made += &format!("-{next:020}");
             }
+            put.key = made;
         }
         let place = (put.key.clone(), shard);
         let old = state.records.get(&place).map(|record| record.version.clone());
