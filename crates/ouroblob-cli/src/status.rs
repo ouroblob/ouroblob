@@ -190,23 +190,29 @@ async fn look(
             "Oxia has lost records, so nothing is deleted: put back a backup of it. See skills/backup"
                 .to_owned(),
         );
-    } else {
-        let mut lost = Vec::new();
-        for namespace in catalog.value_namespaces().await.map_err(Error::Catalog)? {
-            if !catalog.values_are_whole(&[namespace].into()).await.map_err(Error::Catalog)? {
-                lost.push(namespace.to_string());
-            }
+    }
+    let (mut lost, mut unread) = (Vec::new(), Vec::new());
+    for namespace in catalog.value_namespaces().await.map_err(Error::Catalog)? {
+        match catalog.values_are_whole(&[namespace].into()).await {
+            Ok(true) => {}
+            Ok(false) => lost.push(namespace.to_string()),
+            Err(error) => unread.push(format!("{namespace}: {error}")),
         }
-        if !lost.is_empty() {
-            problems.push(format!(
-            "Oxia may have lost keys of users, or records of ours that lead to their data, in the namespaces \
-             with these ids: {}. So no data of values is deleted, and its space doesn't come back. Find out \
-             why, and bring back the shard or a backup of all namespaces from the same moment, or run \
-             `ouroblob accept-loss` to go on without them: see \
+    }
+    if !lost.is_empty() {
+        problems.push(format!(
+            "Oxia may have lost keys of users in the namespaces with these ids: {}. So no data of values is \
+             deleted, and its space doesn't come back. Find out why, and bring back the shard or a backup of \
+             all namespaces from the same moment, or run `ouroblob accept-loss` to go on without them: see \
              skills/backup",
             lost.join(", ")
         ));
-        }
+    }
+    if !unread.is_empty() {
+        problems.push(format!(
+            "nobody can tell whether keys of users are lost, so no data of values is deleted: {}",
+            unread.join("; ")
+        ));
     }
 
     let nodes = join_all(nodes.into_iter().map(async |node| {
