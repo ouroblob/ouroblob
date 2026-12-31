@@ -243,7 +243,7 @@ async fn log(ouroblob: &Ouroblob) -> Result<()> {
 
 What it refuses, and what to do then:
 
-- **A program uses the namespace.** Stop it. One that has crashed counts for some seconds more. A program that has lost Oxia for longer than a minute isn't seen, but closes its client within about 10 seconds once it is back, and says so in its log. What it writes in these seconds goes with the namespace.
+- **A program uses the namespace.** Stop it. One that has crashed counts for some seconds more. A program that has lost Oxia for longer than a minute isn't seen, nor one whose machine or VM is suspended. It closes its client within about 10 seconds once it is back, and says so in its log. **What it writes in these seconds is confirmed, but goes with the namespace.** So stop programs before you suspend their machine, or wake them up before you give up their namespace.
 - **It still has keys.** Look whether somebody needs them, or add `--delete-keys`.
 - **Oxia has lost some of it,** so an empty namespace may not be empty. Bring that [back](../backup/SKILL.md#oxia-has-lost-records), or add `--delete-keys`.
 - **Oxia doesn't have it,** as somebody has taken it out of the config already. Better put it back. Otherwise add `--delete-keys`: then Oxia is asked for three minutes, and if it always says so, the namespace is given up without a look for keys and programs.
