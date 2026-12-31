@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::hash::BuildHasher;
 use std::hash::RandomState;
 use std::rc::Rc;
@@ -42,11 +42,11 @@ pub(crate) struct Nodes<K> {
     listed: Cell<Option<Instant>>,
     /// Why the list can't be read, since it was read last.
     problem: RefCell<Option<String>>,
-    connections: RefCell<HashMap<String, Connection>>,
+    connections: RefCell<BTreeMap<String, Connection>>,
     /// Those that are only used to restore chunks.
-    replicas: RefCell<HashMap<String, ReplicaClient<Channel>>>,
+    replicas: RefCell<BTreeMap<String, ReplicaClient<Channel>>>,
     /// Those that have failed or were late a moment ago.
-    failures: RefCell<HashMap<NodeId, Failure>>,
+    failures: RefCell<BTreeMap<NodeId, Failure>>,
     rng: RefCell<fastrand::Rng>,
 }
 
