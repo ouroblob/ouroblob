@@ -11,6 +11,7 @@ pub use aws::Aws;
 pub use aws::SECRET_KEY;
 pub use clients::Response;
 pub use clients::S3Clients;
+pub use clients::variable;
 pub use more_scenarios::checksums;
 pub use more_scenarios::many_files;
 pub use more_scenarios::uploads;
