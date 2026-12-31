@@ -47,6 +47,15 @@ pub(crate) struct Leaving {
     pub(crate) since: Instant,
 }
 
+impl ClusterView {
+    /// Whether there are several zones, also if no node of one runs now. With a single one,
+    /// nothing outlives it, and everybody knows.
+    pub(crate) fn has_zones(&self) -> bool {
+        let first = self.zones.iter().next().map(|(_, zone)| zone);
+        self.zones.iter().any(|(_, zone)| Some(zone) != first)
+    }
+}
+
 impl<C, M, N> Compactor<C, M, N> {
     /// Returns the nodes and shelves as they were a moment ago.
     pub(crate) fn view(&self) -> Rc<ClusterView> {

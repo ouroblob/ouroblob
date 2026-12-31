@@ -35,6 +35,7 @@ use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
 use crate::VolumeList;
+use crate::compactor::Risks;
 use crate::free::PAUSE_EVERY;
 use crate::spread::MAX_MISPLACED;
 use crate::spread::Misplaced;
@@ -80,6 +81,9 @@ struct Walk<'a> {
     unread: &'a Cell<u64>,
     /// How many have copies that should be in another zone.
     misplaced: &'a Cell<u64>,
+    /// How many would be gone if one zone was lost, though there are several.
+    in_one_zone: &'a Cell<u64>,
+    has_zones: bool,
     /// The zones that have nodes.
     zones: &'a BTreeSet<String>,
     bucket: &'a str,
@@ -126,7 +130,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         }
         let (is_complete, short) = (Cell::new(true), Cell::new(0));
         let (failed, unread) = (Cell::new(0), Cell::new(0));
-        let misplaced = Cell::new(0);
+        let (misplaced, in_one_zone) = (Cell::new(0), Cell::new(0));
+        let has_zones = self.view().has_zones();
         let zones = self.view().nodes.iter().map(|node| node.record.zone.clone()).collect();
         if aim == Aim::All {
             self.misplaced.take();
@@ -172,6 +177,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 failed: &failed,
                 unread: &unread,
                 misplaced: &misplaced,
+                in_one_zone: &in_one_zone,
+                has_zones,
                 zones: &zones,
                 bucket: &bucket,
                 replicas: record.replicas as usize,
@@ -290,6 +297,17 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 records_unread: unread.get(),
             };
             self.found.set(Some(stats));
+            // The same for the groups, whose volumes were just listed
+            let view = self.view();
+            let mut risks = Risks { chunks_in_one_zone: in_one_zone.get(), ..Risks::default() };
+            for group in self.survey.borrow().groups.values() {
+                let shelves = || group.volumes().map(|volume| volume.shelf);
+                let away = shelves().filter(|shelf| !view.shelves.contains_key(shelf)).count();
+                risks.groups_unreadable += u64::from(away > group.parity.len());
+                let is_safe = !has_zones || view.zones.is_safe(shelves(), group.data.len());
+                risks.groups_unsafe += u64::from(!is_safe);
+            }
+            self.risks.set(Some(risks));
             // Only people look at it, and the next one tells it again
             if let Err(error) = self.cluster.compactor_report(stats).await {
                 tracing::debug!(%error, "can't tell how the copies are");
@@ -440,6 +458,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             {
                 // All are there. But some may be in a zone with two more than another one has
                 let view = self.view();
+                let shelves = chunk.offsets.iter().map(|offset| offset.shelf);
+                if walk.has_zones && walk.replicas > 1 && !view.zones.is_safe(shelves, 1) {
+                    walk.in_one_zone.set(walk.in_one_zone.get() + 1);
+                }
                 let in_zone = |zone: &str| {
                     chunk.offsets.iter().filter(|offset| view.zones.get(offset.shelf) == Some(zone)).count()
                 };
