@@ -340,7 +340,10 @@ impl Cluster {
             assert!(Instant::now() < end, "{name} can't be written");
             sleep(Duration::from_millis(100)).await;
         }
-        assert_eq!(aging::make_old(&self.meta, &["object"], name).await, 1, "{name}");
+        // Its last copy may have come just then, which changes the record
+        while aging::make_old(&self.meta, &["object"], name).await == 0 {
+            assert!(Instant::now() < end, "{name} can't be made old");
+        }
     }
 
     /// Asks for something about the bucket, with this in the query, until there is an answer
@@ -531,8 +534,9 @@ async fn test_an_upgrade_without_a_stop() {
     let names = ["ancient-by-new", "ancient-by-old"];
     let left = async || {
         let objects = cluster.ask("GET", ("prefix", "ancient-"), "").await.1;
-        // More than one, if the first answer got lost
+        // More than one, if the first answer got lost. The clients have left others
         let mut uploads = cluster.ask("GET", ("uploads", ""), "").await.1;
+        uploads.retain(|name| name.starts_with("ancient-"));
         uploads.dedup();
         (objects, uploads)
     };
