@@ -39,6 +39,7 @@ async fn test_a_large_object_is_written_in_parts() {
         let asked = server.take_asked();
         let parts = asked.iter().filter(|asked| asked.method == "PUT").count();
         assert_eq!(parts, length.div_ceil(PART).max(1));
+        server.set("a", None);
     }
     assert_eq!(server.uploads(), 0);
     assert!(server.most_at_once() <= AT_ONCE);
@@ -97,4 +98,24 @@ async fn test_an_upload_that_fails_can_be_aborted() {
     assert_eq!(server.uploads(), 1);
     upload.abort().await.expect("aborts");
     assert_eq!((server.uploads(), server.names().len()), (0, 0));
+}
+
+#[compio::test]
+async fn test_an_upload_replaces_nothing_if_the_server_knows_how() {
+    let (server, bucket) = start().await;
+    server.set("a", Some("other".into()));
+    let result = write(&bucket, "a", &data(6)).await;
+    assert!(matches!(result, Err(Error::Refused { status: 412, .. })), "{result:?}");
+    assert_eq!(server.get("a").expect("it is there"), "other");
+    // One that doesn't says so the first time, or doesn't look at it
+    let mut is_first = true;
+    server.fail(move |asked| {
+        let is_end = asked.method == "POST" && asked.query.starts_with("uploadId");
+        if is_end && std::mem::replace(&mut is_first, false) {
+            return Fault::Refuse(501, "NotImplemented");
+        }
+        Fault::None
+    });
+    assert_eq!(write(&bucket, "b", &data(6)).await, Ok(6));
+    assert_eq!(server.get("b"), Some(data(6)));
 }

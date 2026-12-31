@@ -17,6 +17,8 @@ use crate::Error;
 const GAP: u64 = 256 << 10;
 /// Of how many chunks it remembers the heads. Large ones are read in several parts.
 const HEADS: usize = 256;
+/// The most that is read of what the owner has written.
+const MARK: u64 = 100;
 
 /// A shelf whose volumes are objects in a bucket, with the same bytes as on a disk. Clones
 /// share the connections.
@@ -40,6 +42,71 @@ impl Archive {
     /// Returns the name of the object that is a volume.
     pub fn volume_name(&self, volume: VolumeId) -> String {
         format!("{}{:020}", self.prefix, volume.get())
+    }
+
+    /// Returns what the names of all its objects start with, and those of no other archive.
+    pub fn prefix(&self) -> &str {
+        &self.prefix
+    }
+
+    /// Returns which volume an object with this name is, if it is one.
+    pub fn parse_volume(&self, name: &str) -> Option<VolumeId> {
+        let volume = VolumeId::new(name.strip_prefix(&self.prefix)?.parse().ok()?);
+        (self.volume_name(volume) == name).then_some(volume)
+    }
+
+    /// Returns what the last one who has taken over the archive has written there, if anybody
+    /// has.
+    ///
+    /// # Errors
+    ///
+    /// When it can't be read. It may be there all the same.
+    pub async fn mark_read(&self) -> Result<Option<Uuid>, Error> {
+        let name = self.mark_name();
+        let text = match self.bucket.read(&name, 0..MARK).await {
+            Err(Error::NotFound(_)) => return Ok(None),
+            text => text?,
+        };
+        let mark = str::from_utf8(&text).ok().and_then(|text| text.trim().parse().ok());
+        mark.map(Some).ok_or(Error::Damaged(name))
+    }
+
+    /// Takes over the archive, by writing this there.
+    ///
+    /// # Errors
+    ///
+    /// When it can't be written. It may be there all the same, also later.
+    pub async fn mark_write(&self, mark: Uuid) -> Result<(), Error> {
+        self.bucket.write(&self.mark_name(), format!("{mark}\n").into()).await
+    }
+
+    /// Whether a cluster has said that it only reads the archive since another one has taken it
+    /// over. Until somebody deletes that by hand, nothing else there may be deleted.
+    ///
+    /// # Errors
+    ///
+    /// When nobody can tell.
+    pub async fn is_shared(&self) -> Result<bool, Error> {
+        // It is hardly ever there. A list says so at once, and never because of another 404
+        Ok(!self.bucket.list(&self.shared_name(), "").await?.objects.is_empty())
+    }
+
+    /// Says that there is a cluster that only reads the archive.
+    ///
+    /// # Errors
+    ///
+    /// When it can't be written. It may be there all the same, also later.
+    pub async fn share(&self) -> Result<(), Error> {
+        let text = "Another cluster needs what is here: see skills/archive before you delete this.\n";
+        self.bucket.write(&self.shared_name(), text.into()).await
+    }
+
+    fn shared_name(&self) -> String {
+        format!("{}shared", self.prefix)
+    }
+
+    fn mark_name(&self) -> String {
+        format!("{}owner", self.prefix)
     }
 
     /// Reads a range of the data of a chunk, which has so many bytes in all and this CRC32C.
