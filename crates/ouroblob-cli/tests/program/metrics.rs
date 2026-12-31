@@ -6,6 +6,13 @@ use std::net::TcpListener;
 use std::net::TcpStream;
 
 use ouroblob_test_oxia::address;
+use rcgen::BasicConstraints;
+use rcgen::CertificateParams;
+use rcgen::CertifiedIssuer;
+use rcgen::IsCa;
+use rcgen::KeyPair;
+use rcgen::date_time_ymd;
+use rustix::process::Signal;
 
 use crate::client::free_address;
 use crate::process::Node;
@@ -84,4 +91,49 @@ fn test_metrics_that_nobody_can_ask_for_are_an_error() {
     let mut node = Node::start(&config);
     node.wait_for(&format!("can't listen at {listen} for the metrics"));
     assert_eq!(node.exit().code(), Some(1));
+}
+
+#[test]
+fn test_a_node_tells_what_is_wrong_with_certificates() {
+    let ca = |name: &str| {
+        let mut params = CertificateParams::new([name.to_owned()]).expect("a name");
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        CertifiedIssuer::self_signed(params, KeyPair::generate().expect("a key")).expect("signs it")
+    };
+    let (ours, other) = (ca("ours"), ca("other"));
+    let section = |signer: &CertifiedIssuer<'_, KeyPair>, year: i32| {
+        let key = KeyPair::generate().expect("a key");
+        let mut params = CertificateParams::new(["127.0.0.1".to_owned()]).expect("an address");
+        params.not_after = date_time_ymd(year, 1, 1);
+        let certificate = params.signed_by(&key, signer).expect("signs it").pem();
+        let (ca, key) = (ours.pem(), key.serialize_pem());
+        format!("[cluster.tls]\nca = '''{ca}'''\ncertificate = '''{certificate}'''\nkey = '''{key}'''\n")
+    };
+    let (listen, metrics) = (free_address(), free_address());
+    let config = format!(
+        "id = 10\ndir = \"/missing\"\noxia = {{ address = \"{}\", namespace = \"default\" }}\n\
+         metrics.listen = \"{metrics}\"\nserver.listen = \"{listen}\"\n",
+        address()
+    );
+    let node = Node::start(&(config.clone() + &section(&ours, 2100)));
+    node.wait_for("the node runs");
+    let ends = "ouroblob_certificate_ends_timestamp_seconds{certificate=\"cluster\"} 4102444800";
+    let shows = || get(&metrics, "/metrics").1.lines().any(|line| line == ends);
+    assert!(shows());
+    for wrong in [section(&other, 2100), section(&ours, 2020)] {
+        node.rewrite(&(config.clone() + &wrong));
+        node.signal(Signal::HUP);
+        let told = node.wait_for("nobody would trust the certificate");
+        assert!(told.contains(" ERROR "), "{told}");
+        assert!(shows(), "the last one stays");
+    }
+    let mut plain = TcpStream::connect(&listen).expect("connects");
+    plain.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n").expect("sends it");
+    let refused = node.wait_for("refused a connection");
+    assert!(refused.contains(" WARN ") && refused.contains("it doesn't use TLS"), "{refused}");
+
+    drop(node);
+    let mut late = Node::start(&(config + &section(&ours, 2020)));
+    late.wait_for("nobody would trust the certificate");
+    assert!(!late.exit().success());
 }
