@@ -91,7 +91,7 @@ The disk alone, with `fio`, one run of 10 seconds for each:
 
 Clients can send much more than these disks can write. Before, the memory of the nodes filled up with some 10 GiB, and then no node confirmed anything for up to 27 seconds. The gateways gave up after 10 seconds and refused requests. Now a node takes only as much as its disk can write soon, and lets the others wait for their turn.
 
-Runs of 60 seconds with sync off, which began with nothing left to write. "Before" is commit `8f8766c`, "Now" is `0a949c4`: after that, only tests changed in this code before 0.1.0.
+Runs of 60 seconds with sync off, which began with nothing left to write. "Before" is commit `8f8766c`, "Now" is `0a949c4`. **0.1.0 does more, which wasn't measured again:** when the memory of a gateway is used up, clients now wait until the third copies are written, too. Before, a gateway left them to the compactor. So large writes under such a load may take longer than here, and more objects have three copies at once.
 
 | PUT | At once | | Before | Now |
 |---|--:|---|--:|--:|
