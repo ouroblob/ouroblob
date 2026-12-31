@@ -155,6 +155,7 @@ impl Cluster {
             bucket: bucket.to_owned(),
             access_key: ACCESS_KEY.to_owned(),
             secret_key: SECRET_KEY.to_owned(),
+            tls: None,
             random: RefCell::new(fastrand::Rng::with_seed(seed)),
             versions: RefCell::default(),
             has_tags: true,

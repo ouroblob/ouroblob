@@ -3,21 +3,33 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::convert::Infallible;
+use std::fmt;
 use std::fmt::Debug;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::ops::Range;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
 use bytes::Bytes;
 use compio::io::AsyncRead;
 use compio::io::AsyncWriteExt;
+use compio::io::compat::AsyncStream;
 use compio::net::TcpStream;
 use compio::net::ToSocketAddrsAsync;
 use compio::time::sleep;
 use compio::time::timeout;
+use futures_rustls::TlsConnector;
+use futures_rustls::rustls;
+use futures_rustls::rustls::ClientConfig;
+use futures_rustls::rustls::RootCertStore;
+use futures_rustls::rustls::pki_types::CertificateDer;
+use futures_rustls::rustls::pki_types::ServerName;
+use futures_rustls::rustls::pki_types::pem::PemObject;
+use futures_util::AsyncReadExt as _;
+use futures_util::AsyncWriteExt as _;
 use hmac::Hmac;
 use hmac::Mac;
 use md5::Digest;
@@ -43,7 +55,6 @@ const NOTE: (&str, &str) = ("note", "new");
 const LOOK_UP: Duration = Duration::from_secs(1);
 
 /// Clients that speak S3 with some gateways, over a new connection for each request.
-#[derive(Debug)]
 pub struct S3Clients {
     /// Where each gateway listens now. One that is started again can have another address.
     pub gateways: RefCell<Vec<Option<SocketAddr>>>,
@@ -53,6 +64,8 @@ pub struct S3Clients {
     pub access_key: String,
     /// The secret of the key.
     pub secret_key: String,
+    /// How to encrypt connections, and the name that is in the certificate of each gateway.
+    pub tls: Option<(TlsConnector, ServerName<'static>)>,
     /// Makes all choices.
     pub random: RefCell<fastrand::Rng>,
     /// Which version has an etag, of all that were ever sent.
@@ -60,6 +73,12 @@ pub struct S3Clients {
     /// Whether objects get tags, and the bucket gets rules for them. Without that, they can use
     /// gateways of 0.1.0 too, and a cluster whose upgrade isn't finished.
     pub has_tags: bool,
+}
+
+impl Debug for S3Clients {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("S3Clients").field("gateways", &self.gateways).finish_non_exhaustive()
+    }
 }
 
 /// An answer that has come to its end.
@@ -126,23 +145,48 @@ pub(crate) fn encode(text: &str, kept: &str) -> String {
 }
 
 impl S3Clients {
+    /// Returns how to encrypt connections to a server with that name, whose certificate one of
+    /// those in `ca` has signed, or is.
+    ///
+    /// # Panics
+    ///
+    /// When one of them is wrong.
+    pub fn trust(ca: &str, name: &str) -> (TlsConnector, ServerName<'static>) {
+        let mut roots = RootCertStore::empty();
+        for certificate in CertificateDer::pem_slice_iter(ca.as_bytes()) {
+            roots.add(certificate.expect("PEM")).expect("a certificate");
+        }
+        #[allow(deprecated, reason = "as in the gateway")]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions();
+        let config = config.expect("they fit").with_root_certificates(roots).with_no_client_auth();
+        let name = name.to_owned().try_into().expect("the name of a server");
+        (TlsConnector::from(Arc::new(config)), name)
+    }
+
     /// Makes clients for a cluster that runs already, as the environment says, and returns the
-    /// endpoints to [`follow`](Self::follow).
+    /// endpoints to [`follow`](Self::follow). If one begins with `https://`, all connections are
+    /// encrypted, `OUROBLOB_CA` has the certificates to trust, and all gateways have the name in
+    /// the first endpoint.
     ///
     /// # Panics
     ///
     /// When a variable is missing or wrong.
     pub fn from_environment(bucket: &str, seed: u64) -> (Self, Vec<String>) {
         let endpoints: String = variable("OUROBLOB_ENDPOINTS", None);
-        let endpoints: Vec<_> = endpoints
-            .split(',')
-            .map(|endpoint| endpoint.trim().trim_start_matches("http://").trim_end_matches('/').to_owned())
-            .collect();
+        let is_encrypted = endpoints.contains("https://");
+        let plain = |endpoint: &str| {
+            let endpoint = endpoint.trim().trim_end_matches('/');
+            endpoint.trim_start_matches("https://").trim_start_matches("http://").to_owned()
+        };
+        let endpoints: Vec<_> = endpoints.split(',').map(plain).collect();
+        let name = endpoints[0].rsplit_once(':').map_or("", |(name, _)| name);
         let clients = Self {
             gateways: RefCell::new(vec![None; variable("OUROBLOB_GATEWAYS", Some(endpoints.len()))]),
             bucket: bucket.to_owned(),
             access_key: variable("AWS_ACCESS_KEY_ID", None),
             secret_key: variable("AWS_SECRET_ACCESS_KEY", None),
+            tls: is_encrypted.then(|| Self::trust(&variable::<String>("OUROBLOB_CA", None), name)),
             random: RefCell::new(fastrand::Rng::with_seed(seed)),
             versions: RefCell::default(),
             has_tags: variable("OUROBLOB_TAGS", Some(1_u8)) > 0,
@@ -315,6 +359,21 @@ impl S3Clients {
 
         let exchange = async {
             let mut stream = TcpStream::connect(address).await.ok()?;
+            if let Some((tls, name)) = &self.tls {
+                let stream = Box::pin(AsyncStream::new(stream));
+                let mut stream = tls.connect(name.clone(), stream).await.ok()?;
+                stream.write_all(&request).await.ok()?;
+                stream.flush().await.ok()?;
+                // `read_to_end` would clear all of its buffer again and again, which takes seconds
+                let (mut answer, mut buffer) = (Vec::new(), vec![0; 256 << 10]);
+                loop {
+                    // It fails if the server doesn't say that this is the end
+                    match stream.read(&mut buffer).await.ok()? {
+                        0 => return Some(answer),
+                        read => answer.extend_from_slice(&buffer[..read]),
+                    }
+                }
+            }
             stream.write_all(Bytes::from(request)).await.0.ok()?;
             let (mut answer, mut buffer) = (Vec::new(), Vec::with_capacity(256 << 10));
             loop {

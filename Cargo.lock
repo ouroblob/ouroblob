@@ -2720,6 +2720,7 @@ dependencies = [
  "bytes",
  "compio",
  "fastrand",
+ "futures-rustls",
  "futures-util",
  "hmac",
  "md-5",
