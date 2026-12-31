@@ -13,6 +13,7 @@ use bytes::Bytes;
 use compio::time::sleep;
 use compio_sim::fs::Disk;
 use compio_sim::fs::DiskFaults;
+use compio_sim::rand::below;
 use futures_util::future::Either;
 use futures_util::future::join;
 use futures_util::future::join_all;
@@ -265,9 +266,46 @@ impl Drop for Counted {
 async fn test_a_node_without_room_stops_nobody_and_keeps_no_data() {
     let scene = ObjectScene::start(3, 3).await;
     write(&scene, Content { seed: 1, size: 1000 }).await;
-    // Its last copy would hang too, and the node would seem to go on once that has failed
     scene.client.until_copied().await;
     slow_down(&scene.nodes[0], Duration::from_secs(60 * 60));
+    upload_without_room(&scene).await;
+}
+
+#[compio_sim::test]
+async fn test_a_node_that_hangs_with_an_older_copy_is_not_waited_for_twice() {
+    let scene = ObjectScene::start(3, 3).await;
+    write(&scene, Content { seed: 1, size: 1000 }).await;
+    scene.client.until_copied().await;
+    slow_down(&scene.nodes[0], Duration::from_secs(60 * 60));
+    // Its last copy hangs, too. Once the client gives it up, there is room for the next one
+    write(&scene, Content { seed: 2, size: 1000 }).await;
+    sleep(Duration::from_millis(below(9000))).await;
+    upload_without_room(&scene).await;
+}
+
+#[compio_sim::test]
+async fn test_a_node_that_is_only_slow_gets_all_copies() {
+    let scene = ObjectScene::start(3, 3).await;
+    write(&scene, Content { seed: 1, size: 1000 }).await;
+    scene.client.until_copied().await;
+    // A sync and then a write are done in less than the 10 seconds after which it would count as
+    // one that hangs
+    slow_down(&scene.nodes[0], Duration::from_secs(4));
+    let client = scene.client.clone().with_buffers(BufferBudget::new(32 * MIB));
+    let content = Content { seed: 2, size: 80 * MIB };
+    let writer = client.object_writer(BUCKET, "large", WriterOptions::default()).await;
+    let mut writer = writer.expect("the bucket is there");
+    for piece in content.pieces(0..content.size) {
+        writer.write(piece).await.expect("the nodes work");
+    }
+    writer.close("etag", None).await.expect("the nodes work");
+    client.until_copied().await;
+    let copies = copies(&scene, "large").await;
+    assert!(copies.iter().all(|copies| *copies == 3), "{copies:?}");
+}
+
+/// Uploads much, with little memory, while the disk of one node hangs.
+async fn upload_without_room(scene: &ObjectScene) {
     let budget = BufferBudget::new(64 * MIB);
     let client = scene.client.clone().with_buffers(budget.clone());
     let writer = client.object_writer(BUCKET, "large", WriterOptions::default()).await;
@@ -285,7 +323,7 @@ async fn test_a_node_without_room_stops_nobody_and_keeps_no_data() {
         assert!(held.load(Relaxed) <= budget.used() + 8 * MIB);
     }
     writer.close("etag", None).await.expect("two nodes work");
-    let copies = copies(&scene, "large").await;
+    let copies = copies(scene, "large").await;
     let complete = copies.iter().filter(|copies| **copies == 3).count();
     let (took, peak, chunks) = (start.elapsed(), peak / MIB, copies.len());
     println!("{took:?} for 160 MiB, {longest:?} at most for 8, {peak} MiB at most, {complete} of {chunks}");
