@@ -198,6 +198,42 @@ impl S3Clients {
         version.ok_or_else(|| Answer::Damaged(format!("nobody has written what has the etag {etag}")))
     }
 
+    /// Returns what it means that an upload can't be completed with its parts, although each was
+    /// confirmed. That is right only if another one with the same number was still `open`: it may
+    /// have come after that.
+    async fn changed_part(
+        &self,
+        gateway: usize,
+        name: &str,
+        upload: &[(&str, &str)],
+        (parts, open): (&str, &[&str]),
+    ) -> Answer {
+        let other = hex(Md5::digest(b"something else"));
+        let listed = self.send(gateway, "GET", name, upload, &[], Vec::new()).await;
+        let Some(listed) = listed.filter(|listed| listed.status == 200) else {
+            // Nobody knows which one it is
+            return if open.is_empty() {
+                Answer::Damaged("a part is another one than was confirmed".to_owned())
+            } else {
+                Answer::Unknown
+            };
+        };
+        let (numbers, etags) = (listed.texts("PartNumber"), listed.texts("ETag"));
+        let changed: Vec<_> = numbers
+            .iter()
+            .zip(etags.iter().map(|etag| etag.trim_matches('"')))
+            .filter(|(_, etag)| !parts.contains(etag))
+            .collect();
+        let is_open = |(number, etag): &(&String, &str)| *etag == other && open.contains(&number.as_str());
+        if numbers.len() == 2 && !changed.is_empty() && changed.iter().all(is_open) {
+            return Answer::Unknown;
+        }
+        Answer::Damaged(format!(
+            "the parts of an upload aren't those that were confirmed: {parts}, and others could only \
+             come for {open:?}, but there are {numbers:?} {etags:?}"
+        ))
+    }
+
     fn condition(&self, condition: Condition) -> Vec<(&'static str, String)> {
         match condition {
             Condition::None => Vec::new(),
@@ -230,14 +266,19 @@ impl Target for S3Clients {
 
         let response = self.send(gateway, "POST", name, &[("uploads", "")], &[], Vec::new()).await?;
         let id = response.texts("UploadId").pop()?;
-        let mut parts = String::new();
+        // The parts, and the numbers for which another one may still come, as nobody has
+        // confirmed it
+        let (mut parts, mut open) = (String::new(), Vec::new());
         for (number, range) in [("1", 0..middle), ("2", middle..content.size)] {
             let query = [("partNumber", number), ("uploadId", &id)];
             let data = content.bytes(range);
             let etag = hex(Md5::digest(&data));
             if self.below(5) == 0 {
                 // It is replaced by the right one
-                self.send(gateway, "PUT", name, &query, &[], b"something else".to_vec()).await;
+                let other = self.send(gateway, "PUT", name, &query, &[], b"something else".to_vec()).await;
+                if other.is_none_or(|other| other.status != 200) {
+                    open.push(number);
+                }
             }
             // Through any gateway
             let any = self.below(self.gateways.borrow().len() as u64) as usize;
@@ -264,6 +305,10 @@ impl Target for S3Clients {
                 Answer::Unknown => sleep(Duration::from_millis(self.below(1000))).await,
                 // The first try may have been done, and why the next one was refused
                 Answer::Refused if attempt > 0 => break,
+                Answer::Damaged(what) if what == "400 InvalidPart" => {
+                    answer = self.changed_part(gateway, name, &upload, (&parts, &open)).await;
+                    break;
+                }
                 other => {
                     answer = other;
                     break;
