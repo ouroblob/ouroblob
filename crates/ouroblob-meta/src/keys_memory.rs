@@ -290,6 +290,9 @@ impl MemoryKeys {
     }
 
     fn put_now(&self, state: &mut State, mut put: KeyPut) -> Result<Option<(String, KeyVersion)>, Error> {
+        if put.is_ephemeral && self.is_closed.load(Relaxed) {
+            return Err(Error::Store("the session has ended".into()));
+        }
         let shard = shard_of(put.partition.as_deref().unwrap_or(&put.key));
         if !put.steps.is_empty() {
             let is_allowed = put.partition.is_some() && put.expected == Expected::Any && put.steps[0] > 0;
@@ -385,7 +388,13 @@ impl MemoryKeys {
             Ok(done) => Ok(done),
             Err((answer, KeyFault::Slow(_) | KeyFault::Repeated(_))) => {
                 sleep(answer).await;
-                run(&mut *self.reach()?)
+                // It was sent, so it is done although the client is closed, which only hears nothing
+                let done = run(&mut *self.namespace.reach()?);
+                if self.is_closed.load(Relaxed) {
+                    Err(Error::Unreachable("no answer came".into()))
+                } else {
+                    done
+                }
             }
             Err((answer, fault)) => {
                 if let KeyFault::Late { done, .. } = fault {
