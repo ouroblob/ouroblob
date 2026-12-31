@@ -11,6 +11,7 @@ use compio::runtime::JoinHandle;
 use compio::runtime::spawn;
 use compio::time::sleep;
 use compio_sim::fs::Disk;
+use compio_sim::fs::DiskFaults;
 use compio_sim::fs::OpFilter;
 use compio_sim::net;
 use compio_sim::net::Group;
@@ -22,10 +23,12 @@ use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
 use ouroblob_integration::StorageNode;
+use ouroblob_sdk::BufferBudget;
 use ouroblob_sdk::Error;
 use ouroblob_sdk::WriterOptions;
 
 const EIO: i32 = 5;
+const MINUTE: Duration = Duration::from_secs(60);
 
 async fn sleep_up_to(ms: u64) {
     sleep(Duration::from_millis(below(ms))).await;
@@ -171,4 +174,38 @@ async fn test_nothing_is_written_to_nodes_that_nobody_has_heard_of_for_a_minute(
     scene.until_ready().await;
     scene.write(Content::small()).await.expect("works again");
     scene.check().await;
+}
+
+#[test]
+fn test_an_object_can_take_longer_than_a_connection() {
+    let limit = |builder: &mut compio_sim::Builder| {
+        builder.time_limit(MINUTE * 120);
+    };
+    compio_sim::runner::Config::from_env()
+        .configure(limit)
+        .run("test_an_object_can_take_longer_than_a_connection", write_for_long);
+}
+
+async fn write_for_long() {
+    let scene = ObjectScene::start_with(1, 1, false).await;
+    // The node ends a connection after 54 to 66 minutes, and 10 minutes later all that is still
+    // going on there. The client ends one that isn't used
+    for _ in 0..53 {
+        scene.write(Content { seed: 1, size: 1 }).await.expect("works");
+        sleep(MINUTE).await;
+    }
+    let client = scene.client.clone().with_buffers(BufferBudget::new(1 << 20));
+    let mut writer = client.object_writer(BUCKET, "slow", WriterOptions::default()).await.expect("begins");
+    let piece = || Bytes::from(vec![7; 1 << 20]);
+    writer.write(piece()).await.expect("nothing fails");
+    sleep(MINUTE * 13).await;
+    // Nearly always, a chunk is on its way, for a time in which the node often does that. More
+    // would only take memory, as the disk is there
+    Disk::from_machine(scene.nodes[0].machine())
+        .set_faults(DiskFaults::new().slow(1.0, Duration::from_secs(2)));
+    let start = Instant::now();
+    while start.elapsed() < MINUTE * 7 {
+        writer.write(piece()).await.expect("nothing fails");
+    }
+    writer.close("etag", None).await.expect("nothing fails");
 }
