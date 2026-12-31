@@ -8,7 +8,9 @@
 # HOURS       how long there are faults (26). Data must be a day old before the compactor frees
 #             its space, so a shorter one doesn't see that. MINUTES is the same for a try
 # UPGRADE     the image to go to after half of the time. Without one, all pods start again
-# NODES, GATEWAYS   how many there are (4 and 3). Later there is one more node
+# NODES, GATEWAYS   how many there are (4 and 3, or 6 with ZONES). Later there is one more node
+# ZONES       in how many zones they seem to be, such as 3, although the machines may all be in
+#             one. Sometimes one of them is lost for a while. Without it, there are none
 # STORAGE_CLASS     that of all volumes, instead of the default
 # DISK_SIZE   of each node (150Gi)
 # ARCH        of the machines (amd64)
@@ -21,7 +23,7 @@ tests=${3:?the image of the tests}
 shift 3
 cd "$(dirname "$0")"
 release=ouroblob-day
-seconds=$((26 * 3600)) nodes=4 gateways=3 arch=amd64 class= size= faults= clients=
+seconds=$((26 * 3600)) nodes= zones=0 gateways=3 arch=amd64 class= size= faults= clients=
 for variable in "$@"; do
     value=${variable#*=}
     case $variable in
@@ -29,26 +31,54 @@ for variable in "$@"; do
     MINUTES=*) seconds=$((value * 60)) ;;
     NODES=*) nodes=$value ;;
     GATEWAYS=*) gateways=$value ;;
+    ZONES=*) zones=$value ;;
     STORAGE_CLASS=*) class=$value ;;
     DISK_SIZE=*) size=$value ;;
     ARCH=*) arch=$value ;;
     DAY_*=*) clients="$clients
             - {name: OUROBLOB_${variable%%=*}, value: \"$value\"}" ;;
-    UPGRADE=* | PAUSE=* | LONGEST=* | RECOVER=* | SETTLE=* | CHECK=* | TELL=*) faults="$faults
+    UPGRADE=* | PAUSE=* | LONGEST=* | RECOVER=* | SETTLE=* | CHECK=* | TELL=*)
+        faults="$faults
             - {name: ${variable%%=*}, value: \"$value\"}" ;;
     *) echo "$0: no variable: $variable" >&2 && exit 2 ;;
     esac
 done
 case ${image##*/} in *:*) ;; *) echo "$0: $image has no tag" >&2 && exit 2 ;; esac
+[ "$zones" != 1 ] || { echo "$0: one zone is none" >&2 && exit 2; }
+# Two in each zone, as groups need
+nodes=${nodes:-$((zones > 0 ? 6 : 4))}
 
-helm template "$release" ../../charts/ouroblob --namespace "$namespace" --values day-values.yaml \
-    --set image.repository="${image%:*}" --set-string image.tag="${image##*:}" \
-    --set node.replicas="$nodes" --set gateway.replicas="$gateways" \
-    --set node.storageClass="$class" --set oxia.storageClass="$class" ${size:+--set node.diskSize="$size"} \
-    --set-string "node.nodeSelector.kubernetes\.io/arch=$arch" \
-    --set-string "gateway.nodeSelector.kubernetes\.io/arch=$arch" \
-    --set-string "compactor.nodeSelector.kubernetes\.io/arch=$arch" \
-    --set-string "oxia.nodeSelector.kubernetes\.io/arch=$arch"
+# Has all pods but that of Oxia wait until day-faults.sh gives them a zone, as a label that is not
+# that of real zones
+in_zones() {
+    [ "$zones" -gt 0 ] || { cat && return; }
+    awk '
+        /^---/ { part = "" }
+        /^    app.kubernetes.io\/component: / { part = $2 }
+        /^      containers:/ && part ~ /^(node|gateway|compactor)$/ {
+            print "      schedulingGates: [{name: ouroblob-day/zone}]"
+        }
+        { sub(/labels\[.topology.kubernetes.io\/zone.\]/, "labels[\x27ouroblob-day/zone\x27]"); print }'
+}
+
+# Prints what a chart makes. Usage: render CHART IMAGE NODES [ARGUMENT...]
+render() {
+    chart=$1 of=$2 count=$3
+    shift 3
+    helm template "$release" "$chart" --namespace "$namespace" --values day-values.yaml \
+        --set image.repository="${of%:*}" --set-string image.tag="${of##*:}" \
+        --set node.replicas="$count" --set gateway.replicas="$gateways" \
+        --set node.storageClass="$class" --set oxia.storageClass="$class" ${size:+--set node.diskSize="$size"} \
+        --set-string "node.nodeSelector.kubernetes\.io/arch=$arch" \
+        --set-string "gateway.nodeSelector.kubernetes\.io/arch=$arch" \
+        --set-string "compactor.nodeSelector.kubernetes\.io/arch=$arch" \
+        --set-string "oxia.nodeSelector.kubernetes\.io/arch=$arch" "$@" > "$work/rendered"
+    in_zones < "$work/rendered"
+}
+
+work=$(mktemp -d)
+trap 'rm -r "$work"' EXIT
+render ../../charts/ouroblob "$image" "$nodes"
 
 labels='{app.kubernetes.io/part-of: ouroblob-day, sidecar.istio.io/inject: "false"}'
 
@@ -113,6 +143,7 @@ job "$release-consistency" consistency '"1"' 2Gi 'automountServiceAccountToken: 
 job "$release" day-faults 100m 256Mi "serviceAccountName: $release" "
             - {name: RELEASE, value: \"$release\"}
             - {name: IMAGE, value: \"$tests\"}
+            - {name: ZONES, value: \"$zones\"}
             - {name: TIME, value: \"$seconds\"}$faults"
 cat << YAML
 ---

@@ -13,12 +13,13 @@
 #              (14400). It looks every hour. 0 doesn't wait for it
 # CHECK        in how many seconds the clients have to check everything at the end (14400)
 # TELL         how many seconds are between two lines of state (3600)
+# ZONES        how many zones there seem to be (0). New pods wait until they get theirs here
 # UPGRADE      the image of ouroblob to go to after half of the time. Without one, all pods are
 #              only started again, one after the other
 set -u
 release=${RELEASE:?} image=${IMAGE:?} time=${TIME:?}
 pause=${PAUSE:-300} longest=${LONGEST:-1200} recover=${RECOVER:-1800} settle=${SETTLE:-14400}
-check=${CHECK:-14400} tell=${TELL:-3600} upgrade=${UPGRADE:-}
+check=${CHECK:-14400} tell=${TELL:-3600} upgrade=${UPGRADE:-} zones=${ZONES:-0}
 namespace=${NAMESPACE:-$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace)}
 nodes=statefulset/$release-node
 helper=$release-disk
@@ -111,6 +112,33 @@ rest() {
         [ "$left" -gt 0 ] || return 0
         sleep $((left < 15 ? left : 15))
     done
+}
+
+# Gives a zone to each pod that waits for one, and so lets it start. The disks of a node are in a
+# zone, so it always gets the same, and waits while that is lost. The others can be anywhere.
+give_zones() {
+    local lost pod part gate zone fewest count other
+    k get pod -l "app.kubernetes.io/instance=$release" -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.labels.app\.kubernetes\.io/component}{" "}{.spec.schedulingGates[*].name}{"\n"}{end}' > "$work/waiting" 2> /dev/null || return 0
+    lost=$(cat "$work/lost" 2> /dev/null)
+    while read -r pod part gate; do
+        [ -n "$gate" ] || continue
+        if [ "$part" = node ]; then
+            zone=$((${pod##*-} % zones))
+            [ "$zone" != "$lost" ] || continue
+        else
+            fewest= zone=
+            for other in $(seq 0 $((zones - 1))); do
+                [ "$other" != "$lost" ] || continue
+                count=$(k get pod -o name -l "app.kubernetes.io/instance=$release,app.kubernetes.io/component=$part,ouroblob-day/zone=zone-$other" | wc -l)
+                if [ -z "$fewest" ] || [ "$count" -lt "$fewest" ]; then
+                    fewest=$count zone=$other
+                fi
+            done
+        fi
+        k patch pod "$pod" --type=json -p "[
+            {\"op\": \"add\", \"path\": \"/metadata/labels/ouroblob-day~1zone\", \"value\": \"zone-$zone\"},
+            {\"op\": \"remove\", \"path\": \"/spec/schedulingGates\"}]" > /dev/null 2>&1
+    done < "$work/waiting"
 }
 
 wait_until_ready() {
@@ -221,7 +249,7 @@ kill_pod() {
 }
 
 fault() {
-    local what pod node seconds
+    local what pod node zone seconds
     what=$1
     case $what in
     kill-*) kill_pod "${what#kill-}" --force --grace-period=0 ;;
@@ -233,6 +261,16 @@ fault() {
         say "fault: the disk of $pod is ${what%-disk} for $seconds s"
         disturb_disk "${what%-disk}" "$pod" "$seconds" || disturb_disk clean "$pod" 0 ||
             bad "the disk of $pod could not be cleaned up"
+        ;;
+    lose-zone)
+        zone=$(random 0 $((zones - 1)))
+        seconds=$(random $((longest / 4 + 1)) "$longest")
+        echo "$zone" > "$work/lost"
+        say "fault: zone-$zone is lost for $seconds s, with $(k get pod -o name -l "ouroblob-day/zone=zone-$zone" | sed "s#^pod/$release-##" | paste -sd ' ')"
+        k delete pod -l "app.kubernetes.io/instance=$release,ouroblob-day/zone=zone-$zone" --force --grace-period=0 --wait=false > /dev/null 2>&1
+        rest "$seconds"
+        rm "$work/lost"
+        say "zone-$zone is back"
         ;;
     drain)
         pod=$(pods node | shuf -n 1)
@@ -320,7 +358,17 @@ wait_for_clients() {
 }
 
 # Also if somebody stops this pod
-trap 'undrain; k delete pod "$helper" --ignore-not-found --wait=false; exit 1' TERM INT
+trap 'undrain; kill $giver 2> /dev/null; k delete pod "$helper" --ignore-not-found --wait=false; exit 1' TERM INT
+
+giver=
+if [ "$zones" -gt 0 ]; then
+    # All the time, as every fault makes new pods
+    while :; do
+        give_zones
+        sleep 2
+    done &
+    giver=$!
+fi
 
 say "waits until everything runs"
 wait_until_ready "the start"
@@ -337,7 +385,7 @@ while :; do
         change_image
         changes_at=0
     else
-        fault "$(shuf -n 1 << 'KINDS'
+        fault "$(grep . << KINDS | shuf -n 1
 kill-node
 kill-node
 kill-node
@@ -351,6 +399,7 @@ stop-oxia
 slow-disk
 full-disk
 drain
+$([ "$zones" = 0 ] || printf 'lose-zone\nlose-zone')
 KINDS
         )"
     fi
@@ -368,6 +417,7 @@ wait_for_clients "$release-load"
 wait_for_clients "$release-consistency"
 look_for_ends
 state
+[ -z "$giver" ] || kill "$giver"
 
 took="$(wc -l < "$work/faults") faults in $((($(date +%s) - start) / 60)) minutes"
 if [ -s "$work/bad" ]; then
