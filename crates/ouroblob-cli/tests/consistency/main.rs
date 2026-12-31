@@ -25,6 +25,8 @@ use ouroblob_test_history::Target;
 use ouroblob_test_history::Workload;
 use ouroblob_test_history::check;
 use ouroblob_test_s3::ACCESS_KEY;
+use ouroblob_test_s3::Day;
+use ouroblob_test_s3::DayOptions;
 use ouroblob_test_s3::S3Clients;
 use ouroblob_test_s3::SECRET_KEY;
 use rustix::process::Signal;
@@ -95,6 +97,63 @@ fn number(name: &str, default: u64) -> u64 {
     std::env::var(name).map_or(default, |value| value.parse().expect("a number"))
 }
 
+/// Real processes, and all that is between them.
+struct Cluster {
+    nodes: Vec<Restarted>,
+    gateways: Vec<Restarted>,
+    _dir: tempfile::TempDir,
+}
+
+impl Cluster {
+    /// Starts it, and makes clients of it. Returns nothing if it can't run here.
+    async fn start(bucket: &str, seed: u64) -> Option<(Self, S3Clients)> {
+        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temporary directory");
+        if let Err(error) = FileSystem::disk(&Directory::open(dir.path()).await.expect("opens it")).await {
+            eprintln!("skipped: {error}");
+            return None;
+        }
+        let oxia = || Proxy::start(ouroblob_test_oxia::address().to_owned());
+        let section =
+            |oxia: &Proxy| format!("[oxia]\naddress = \"{}\"\nnamespace = \"default\"\n", oxia.address);
+        let start_node = |id| {
+            let shelves = dir.path().join(format!("node{id}"));
+            fs::create_dir_all(shelves.join("disk1")).expect("creates it");
+            let (listen, oxia) = (free_address(), oxia());
+            let data = Proxy::start(listen.clone());
+            let config = format!(
+                "id = {id}\ndir = {shelves:?}\nallow_unmounted = true\n\
+             server = {{ listen = \"{listen}\", advertise = \"{}\", slots = 2 }}\n{}",
+                data.address,
+                section(&oxia)
+            );
+            Restarted::new(oxia, Some(data), move || Node::start(&config))
+        };
+        let nodes: Vec<_> = (1..=NODES).map(start_node).collect();
+        let addresses: Vec<_> = (0..GATEWAYS).map(|_| free_address()).collect();
+        let start_gateway = |address: &String| {
+            let oxia = oxia();
+            let config = format!(
+                "{}[gateway]\nlisten = \"{address}\"\nthreads = 2\n\
+             [[gateway.keys]]\naccess_key = \"{ACCESS_KEY}\"\nsecret_key = \"{SECRET_KEY}\"\n",
+                section(&oxia)
+            );
+            Restarted::new(oxia, None, move || Node::start_gateway(&config))
+        };
+        let gateways: Vec<_> = addresses.iter().map(start_gateway).collect();
+
+        let gateway_address = |address: &String| Some(address.parse().expect("an address"));
+        let clients = S3Clients {
+            gateways: RefCell::new(addresses.iter().map(gateway_address).collect()),
+            bucket: bucket.to_owned(),
+            access_key: ACCESS_KEY.to_owned(),
+            secret_key: SECRET_KEY.to_owned(),
+            random: RefCell::new(fastrand::Rng::with_seed(seed)),
+            versions: RefCell::default(),
+        };
+        Some((Self { nodes, gateways, _dir: dir }, clients))
+    }
+}
+
 #[compio::test]
 #[ignore = "it takes as long as one wants: `just consistency`"]
 async fn test_all_answers_can_be_true() {
@@ -105,55 +164,11 @@ async fn test_all_answers_can_be_true() {
     let seed = number("OUROBLOB_CONSISTENCY_SEED", fastrand::u64(..));
     eprintln!("the seed is {seed}, but the processes go their own ways");
 
-    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temporary directory");
-    if let Err(error) = FileSystem::disk(&Directory::open(dir.path()).await.expect("opens it")).await {
-        eprintln!("skipped: {error}");
-        return;
-    }
-    let oxia = || Proxy::start(ouroblob_test_oxia::address().to_owned());
-    let section = |oxia: &Proxy| format!("[oxia]\naddress = \"{}\"\nnamespace = \"default\"\n", oxia.address);
-    let start_node = |id| {
-        let shelves = dir.path().join(format!("node{id}"));
-        fs::create_dir_all(shelves.join("disk1")).expect("creates it");
-        let (listen, oxia) = (free_address(), oxia());
-        let data = Proxy::start(listen.clone());
-        let config = format!(
-            "id = {id}\ndir = {shelves:?}\nallow_unmounted = true\n\
-             server = {{ listen = \"{listen}\", advertise = \"{}\", slots = 2 }}\n{}",
-            data.address,
-            section(&oxia)
-        );
-        Restarted::new(oxia, Some(data), move || Node::start(&config))
-    };
-    let nodes: Vec<_> = (1..=NODES).map(start_node).collect();
-    let addresses: Vec<_> = (0..GATEWAYS).map(|_| free_address()).collect();
-    let start_gateway = |address: &String| {
-        let oxia = oxia();
-        let config = format!(
-            "{}[gateway]\nlisten = \"{address}\"\nthreads = 2\n\
-             [[gateway.keys]]\naccess_key = \"{ACCESS_KEY}\"\nsecret_key = \"{SECRET_KEY}\"\n",
-            section(&oxia)
-        );
-        Restarted::new(oxia, None, move || Node::start_gateway(&config))
-    };
-    let gateways: Vec<_> = addresses.iter().map(start_gateway).collect();
-
-    let gateway_address = |address: &String| Some(address.parse().expect("an address"));
-    let clients = S3Clients {
-        gateways: RefCell::new(addresses.iter().map(gateway_address).collect()),
-        bucket: "consistency".to_owned(),
-        access_key: ACCESS_KEY.to_owned(),
-        secret_key: SECRET_KEY.to_owned(),
-        random: RefCell::new(fastrand::Rng::with_seed(seed)),
-        versions: RefCell::default(),
-    };
+    let Some((cluster, clients)) = Cluster::start("consistency", seed).await else { return };
+    let Cluster { nodes, gateways, .. } = &cluster;
     let workload = Workload::new(clients, "");
     let clients = workload.target();
-    let end = Instant::now() + Duration::from_secs(60);
-    while clients.send(0, "PUT", "", &[], &[], Vec::new()).await.is_none_or(|made| made.status != 200) {
-        assert!(Instant::now() < end, "no bucket can be made");
-        sleep(Duration::from_millis(200)).await;
-    }
+    assert!(clients.make_bucket(Duration::from_secs(60)).await, "no bucket can be made");
 
     let end = Instant::now() + time;
     let round = Round {
@@ -177,13 +192,13 @@ async fn test_all_answers_can_be_true() {
         let disturb_oxia = async {
             while !is_over.get() {
                 sleep(Duration::from_millis(clients.below(60_000))).await;
-                let all = || nodes.iter().chain(&gateways).map(|process| &process.oxia);
+                let all = || nodes.iter().chain(gateways).map(|process| &process.oxia);
                 all().for_each(|oxia| oxia.set(Network::Cut));
                 sleep(Duration::from_millis(clients.below(5000))).await;
                 all().for_each(|oxia| oxia.set(Network::Works));
             }
         };
-        let disturb = join3(disturb_any(&nodes, 10_000), disturb_any(&gateways, 5000), disturb_oxia);
+        let disturb = join3(disturb_any(nodes, 10_000), disturb_any(gateways, 5000), disturb_oxia);
         let (_, events) = join(disturb, workload.round(round, async { is_over.set(true) })).await;
         rounds += 1;
         requests += events.len();
@@ -195,4 +210,49 @@ async fn test_all_answers_can_be_true() {
             "{rounds} rounds, {requests} answers about objects, of which {answered} are known: all right"
         );
     }
+}
+
+/// What `ouroblob-day` does in a cluster, for a moment.
+#[compio::test]
+async fn test_objects_outlive_faults_and_lost_ones_are_noticed() {
+    let seed = fastrand::u64(..);
+    eprintln!("the seed is {seed}, but the processes go their own ways");
+    let Some((cluster, clients)) = Cluster::start("day", seed).await else { return };
+    assert!(clients.make_bucket(Duration::from_secs(60)).await, "no bucket can be made");
+    let options = DayOptions {
+        clients: 4,
+        keep: 200 << 20,
+        rate: 20 << 20,
+        largest: 40 << 20,
+        pause: Duration::from_millis(50),
+        patience: Duration::from_secs(120),
+    };
+    let day = Day::new(&clients, options, "some/");
+    let disturb = async {
+        for some in [&cluster.nodes, &cluster.gateways] {
+            some[clients.below(some.len() as u64) as usize].disturb(&clients).await;
+        }
+    };
+    join(disturb, day.work(Duration::from_secs(12))).await;
+    // Only what is old enough is copied
+    let end = Instant::now() + Duration::from_secs(120);
+    while day.numbers().copies == 0 && Instant::now() < end {
+        day.work(Duration::from_secs(5)).await;
+    }
+    day.check_all().await;
+    let numbers = day.numbers();
+    eprintln!("{numbers}");
+    assert_eq!(day.wrong(), Vec::<String>::new());
+    assert!(
+        numbers.written > 20 && numbers.reads > 20 && numbers.lists > 0 && numbers.copies > 0,
+        "{numbers}"
+    );
+
+    // One that is gone without its knowledge
+    for number in 1..100 {
+        clients.send(0, "DELETE", &format!("some/0/{number} ü+&"), &[], &[], Vec::new()).await;
+    }
+    day.check_all().await;
+    let wrong = day.wrong().join("\n");
+    assert!(wrong.contains("404 NoSuchKey") && wrong.contains("are not in it"), "{wrong}");
 }
