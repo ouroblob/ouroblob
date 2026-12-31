@@ -29,6 +29,7 @@ export PATH=$PWD/target/release:$PATH
 Each object has copies on three nodes. Here a folder stands for the disk of each:
 
 ```sh
+export CLUSTER_SECRET=$(openssl rand -hex 32)    # what the parts know each other by
 for id in 1 2 3; do
 mkdir -p ~/ouroblob/node$id/disk1
 cat > node$id.toml <<EOF
@@ -36,6 +37,8 @@ id = $id                              # no other node may have the same
 dir = "$HOME/ouroblob/node$id"        # has a folder for each disk
 allow_unmounted = true                # only to try it: a disk must be mounted there otherwise
 server.listen = "127.0.0.1:700$id"
+server.internal_listen = "127.0.0.1:701$id"   # for the compactor
+cluster.secret = "$CLUSTER_SECRET"
 oxia = { address = "localhost:6648", namespace = "default" }
 EOF
 ouroblob node node$id.toml &
@@ -45,8 +48,9 @@ done
 ## 3. A gateway
 
 ```sh
-cat > gateway.toml <<'EOF'
+cat > gateway.toml <<EOF
 oxia = { address = "localhost:6648", namespace = "default" }
+cluster.secret = "$CLUSTER_SECRET"
 
 [gateway]
 listen = "127.0.0.1:9000"
@@ -66,11 +70,25 @@ aws s3 mb s3://bucket
 aws s3 cp node1.toml s3://bucket
 ```
 
-## Start over
+## 5. A compactor
 
-Delete both the folders and Oxia. If only one of them is gone, a node can refuse its disk:
+It gives the space of deleted objects back, and repairs what is lost:
 
 ```sh
+cat > compactor.toml <<EOF
+oxia = { address = "localhost:6648", namespace = "default" }
+cluster.secret = "$CLUSTER_SECRET"
+EOF
+ouroblob compactor compactor.toml &
+ouroblob status compactor.toml    # after some seconds: all disks, and what is wrong
+```
+
+## Start over
+
+Stop all programs, and delete both the folders and Oxia. If only one of them is gone, a node can refuse its disk:
+
+```sh
+kill $(jobs -p)
 rm -r ~/ouroblob
 docker rm -f oxia
 ```
