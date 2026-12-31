@@ -71,6 +71,21 @@ fn test_deletes() {
 }
 
 #[test]
+fn test_a_value_goes_with_its_session() {
+    let end = event(3, KeyRequest::EndSession(1), KeyAnswer::Unknown);
+    let gone = event(5, KeyRequest::GetFresh, KeyAnswer::Found(None));
+    assert_right(&[put(1, 1, 10, 0), end.clone(), gone.clone()]);
+    assert_right(&[
+        put(1, 1, 10, 0),
+        end.clone(),
+        found(5, 1, 10, 0),
+        event(7, KeyRequest::GetFresh, KeyAnswer::Found(None)),
+    ]);
+    // It takes no other one with it
+    assert_wrong(&[put(1, 1, 10, 0), put(2, 2, 11, 1), end, gone], "no order");
+}
+
+#[test]
 fn test_what_has_failed() {
     let write = |answer| event(1, KeyRequest::Put(1, KeyCondition::None), answer);
     assert_right(&[write(KeyAnswer::Unknown), found(3, 1, 10, 0)]);
