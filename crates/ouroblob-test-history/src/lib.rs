@@ -4,6 +4,7 @@
 mod check;
 mod content;
 mod event;
+mod journal;
 mod key;
 mod workload;
 
@@ -14,6 +15,10 @@ pub use event::Answer;
 pub use event::Condition;
 pub use event::Event;
 pub use event::Request;
+pub use journal::JournalAnswer;
+pub use journal::JournalCall;
+pub use journal::JournalEvent;
+pub use journal::check_journal;
 pub use key::KeyAnswer;
 pub use key::KeyCondition;
 pub use key::KeyEvent;
