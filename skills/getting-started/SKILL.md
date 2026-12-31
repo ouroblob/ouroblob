@@ -5,8 +5,6 @@ description: Run a small ouroblob cluster on one machine and store a first objec
 
 # Getting started
 
-> **This is for 0.2.0, which isn't published yet.** For 0.1.0, see [the guides at the tag v0.1.0](https://github.com/ouroblob/ouroblob/tree/v0.1.0/skills).
-
 You need Docker for [Oxia](https://github.com/oxia-db/oxia), which keeps the state of the cluster.
 
 ## 1. Oxia and the program

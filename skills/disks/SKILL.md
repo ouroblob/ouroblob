@@ -5,8 +5,6 @@ description: Configure an ouroblob node and its disks, move a disk to another no
 
 # Nodes and their disks
 
-> **This is for 0.2.0, which isn't published yet.** For 0.1.0, see [the guides at the tag v0.1.0](https://github.com/ouroblob/ouroblob/tree/v0.1.0/skills).
-
 Mount each disk, with ext4 or XFS, in a folder of its own, such as `/ouroblob/disk1` and `/ouroblob/disk2`. The node finds them by itself, also those that are mounted later.
 
 ```toml

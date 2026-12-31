@@ -5,8 +5,6 @@ description: Run the ouroblob compactor, which frees the space of deleted object
 
 # The compactor
 
-> **This is for 0.2.0, which isn't published yet.** For 0.1.0, see [the guides at the tag v0.1.0](https://github.com/ouroblob/ouroblob/tree/v0.1.0/skills).
-
 Deleting an object leaves its data on the disks. A compactor
 
 - frees that space,

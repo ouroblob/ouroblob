@@ -200,9 +200,11 @@ async fn write_for_long() {
     writer.write(piece()).await.expect("nothing fails");
     sleep(MINUTE * 13).await;
     // Nearly always, a chunk is on its way, for a time in which the node often does that. More
-    // would only take memory, as the disk is there
+    // would only take memory, as the disk is there. A slot that has had nothing to do makes a new
+    // volume first, in some steps. All of them together must take less than the 10 seconds after
+    // which the client gives up, as there is no other node
     Disk::from_machine(scene.nodes[0].machine())
-        .set_faults(DiskFaults::new().slow(1.0, Duration::from_secs(2)));
+        .set_faults(DiskFaults::new().slow(1.0, Duration::from_secs(1)));
     let start = Instant::now();
     while start.elapsed() < MINUTE * 7 {
         writer.write(piece()).await.expect("nothing fails");
