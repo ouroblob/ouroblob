@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use compio::time::sleep;
 use futures_util::future::join;
 use ouroblob_meta::CLUSTER_FORMAT;
@@ -236,4 +237,18 @@ async fn test_a_shelf_that_is_away_is_not_drained_while_a_client_may_still_write
         assert_eq!(node.state().await, ShelfState::Draining);
     };
     join(rounds(&compactor, 60), put).await;
+}
+
+/// A newer version may know whose it is.
+#[compio_sim::test]
+async fn test_a_shelf_with_a_chunk_that_nobody_here_knows_is_not_drained() {
+    let scene = Scene::new(4).await;
+    let node = &scene.nodes()[0];
+    let data = Bytes::from_static(b"a chunk");
+    node.write(Bytes::from_static(b"something:new"), data, true).await.expect("works");
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    node.change_state(ShelfState::Draining).await;
+    let numbers = rounds(&compactor, 300).await;
+    assert_eq!(node.state().await, ShelfState::Draining);
+    assert!(numbers.iter().any(|numbers| numbers.problems > 0), "nobody is told");
 }
