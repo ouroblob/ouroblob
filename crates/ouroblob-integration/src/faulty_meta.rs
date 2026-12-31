@@ -15,6 +15,7 @@ use ouroblob_meta::NodeRecord;
 use ouroblob_meta::NodeStats;
 use ouroblob_meta::RecordVersion;
 use ouroblob_meta::ShelfRecord;
+use ouroblob_meta::ShelfRecords;
 use ouroblob_meta::ShelfState;
 use ouroblob_meta::ShelfStats;
 use ouroblob_types::NodeId;
@@ -113,7 +114,7 @@ impl Meta for FaultyMeta {
         self.run(self.meta.shelf_find_fresh(uuid)).await
     }
 
-    async fn shelf_records(&self) -> Result<Vec<(ShelfRecord, RecordVersion)>, Error> {
+    async fn shelf_records(&self) -> Result<ShelfRecords, Error> {
         self.run(self.meta.shelf_records()).await
     }
 

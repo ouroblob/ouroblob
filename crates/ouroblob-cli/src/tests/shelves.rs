@@ -30,7 +30,7 @@ async fn node(store: &MemoryStore) -> MemoryMeta {
 }
 
 async fn states(meta: &MemoryMeta) -> Vec<ShelfState> {
-    meta.shelf_records().await.expect("works").iter().map(|(shelf, _)| shelf.state).collect()
+    meta.shelf_records().await.expect("works").found.iter().map(|(shelf, _)| shelf.state).collect()
 }
 
 #[compio::test]

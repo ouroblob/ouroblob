@@ -11,6 +11,7 @@ use ouroblob_meta::Meta;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::RecordVersion;
 use ouroblob_meta::ShelfRecord;
+use ouroblob_meta::ShelfRecords;
 use ouroblob_meta::ShelfState;
 use ouroblob_types::NodeId;
 use ouroblob_types::ShelfId;
@@ -59,7 +60,7 @@ pub(crate) fn run(runtime: &Runtime, config: &Path, task: Task) -> Result<String
 }
 
 async fn work(meta: &(impl Meta + Cluster), task: Task) -> Result<String, Error> {
-    let mut shelves = meta.shelf_records().await?;
+    let ShelfRecords { found: mut shelves, damaged } = meta.shelf_records().await?;
     // An archive is no disk
     shelves.retain(|(record, _)| record.shelf.filesystem != ARCHIVE_FILESYSTEM);
     let owners: HashMap<_, _> = meta.shelf_list().await?.into_iter().collect();
@@ -134,6 +135,9 @@ async fn work(meta: &(impl Meta + Cluster), task: Task) -> Result<String, Error>
             }
             tell(format!("shelf {id} is forgotten, and no node uses its disk any more"));
         }
+    }
+    for error in damaged {
+        tell(format!("the record of one more shelf can't be read, so nothing was done with it: {error}"));
     }
     Ok(told)
 }

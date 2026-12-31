@@ -33,6 +33,7 @@ use crate::NodeStats;
 use crate::RecordVersion;
 use crate::Records;
 use crate::ShelfRecord;
+use crate::ShelfRecords;
 use crate::ShelfState;
 use crate::ShelfStats;
 use crate::StoredRecord;
@@ -351,15 +352,15 @@ impl Meta for OxiaMeta {
         found.map(|found| encoding::decode_shelf(&key, uuid, value(&found))).transpose()
     }
 
-    async fn shelf_records(&self) -> Result<Vec<(ShelfRecord, RecordVersion)>, Error> {
-        let mut shelves = Vec::new();
+    async fn shelf_records(&self) -> Result<ShelfRecords, Error> {
+        let mut shelves = ShelfRecords::default();
         for found in self.scan(key::SHELVES, key::SHELVES_END, usize::MAX).await? {
-            let no_id = || encoding::invalid(&found.key, "it is not the key of a shelf");
-            let uuid = key::registered_shelf(&found.key).ok_or_else(no_id)?;
-            let shelf = encoding::decode_shelf(&found.key, uuid, value(&found))?;
-            shelves.push((shelf, RecordVersion(found.version.version_id)));
+            match encoding::decode_shelf_record(&found.key, value(&found)) {
+                Ok(shelf) => shelves.found.push((shelf, RecordVersion(found.version.version_id))),
+                Err(error) => shelves.damaged.push(error),
+            }
         }
-        shelves.sort_by_key(|(shelf, _)| shelf.id);
+        shelves.found.sort_by_key(|(shelf, _)| shelf.id);
         Ok(shelves)
     }
 

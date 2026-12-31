@@ -154,8 +154,9 @@ async fn look(
 ) -> Result<Status, Error> {
     let failed = |error| Error::from(ouroblob_node::Error::from(error));
     let records = meta.shelf_records().await.map_err(failed)?;
+    let damaged = records.damaged;
     // An archive is no disk
-    let records = records.into_iter().map(|(record, _)| record);
+    let records = records.found.into_iter().map(|(record, _)| record);
     let records: Vec<_> = records.filter(|record| record.shelf.filesystem != ARCHIVE_FILESYSTEM).collect();
     let nodes = meta.node_list().await.map_err(failed)?;
     let owners = meta.shelf_list().await.map_err(failed)?;
@@ -166,7 +167,8 @@ async fn look(
     let archives = catalog.archive_list().await.map_err(Error::Catalog)?;
     let zones = Zones::new(&records, &nodes, &owners, &Zones::default());
     let owners: BTreeMap<_, _> = owners.into_iter().collect();
-    let mut problems = Vec::new();
+    let unread = |error| format!("the record of a shelf can't be read, so it isn't shown here: {error}");
+    let mut problems: Vec<_> = damaged.iter().map(unread).collect();
 
     let nodes = join_all(nodes.into_iter().map(async |node| {
         let address = node.record.data_address;
