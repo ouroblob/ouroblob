@@ -19,3 +19,13 @@ pub const MAX_MESSAGE: usize = MAX_CHUNK + (64 << 10);
 /// The largest frame of HTTP/2 that both ask for. With the 16 KiB of the default, large
 /// messages take many more steps. Larger ones make others wait longer.
 pub const MAX_FRAME: u32 = 256 << 10;
+
+/// The most data that a request of `Exchange` can have, or ask for.
+pub const MAX_SMALL: usize = 64 << 10;
+
+/// About the most bytes that one message of `Exchange` has. Whoever sends one takes what is
+/// waiting until it has so many, and never waits for more.
+pub const MAX_BATCH: usize = 256 << 10;
+
+/// How much a client may have open in a stream of `Exchange` until the node says something else.
+pub const FIRST_LIMITS: Limits = Limits { requests: 256, bytes: 8 << 20 };
