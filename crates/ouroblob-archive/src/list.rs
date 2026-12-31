@@ -30,6 +30,15 @@ pub struct ListedObject {
     pub written: SystemTime,
 }
 
+/// Some of the uploads in a bucket.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadList {
+    /// The uploads, in the order of their names.
+    pub uploads: Vec<ListedUpload>,
+    /// Whether there are more after them.
+    pub has_more: bool,
+}
+
 /// An upload that is neither finished nor aborted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListedUpload {
@@ -63,10 +72,6 @@ struct UploadsBody {
     #[serde(default)]
     upload: Vec<UploadBody>,
     is_truncated: bool,
-    #[serde(default)]
-    next_key_marker: String,
-    #[serde(default)]
-    next_upload_id_marker: String,
 }
 
 #[derive(Deserialize)]
@@ -96,37 +101,40 @@ impl Bucket {
             Ok(ListedObject { name: object.key, length: object.size, written })
         };
         let objects: Vec<_> = body.contents.into_iter().map(object).collect::<Result<_, _>>()?;
-        // Whoever goes on after the last one must not start again
-        if body.is_truncated && objects.last().is_none_or(|last| &*last.name <= after) {
-            return Err(Error::Unavailable("the server lists the same objects again".to_owned()));
+        // Whoever deletes what nobody knows must get nothing that belongs to others. And whoever
+        // goes on after the last one must not start again
+        let mut last = after;
+        for ListedObject { name, .. } in &objects {
+            if !name.starts_with(prefix) || &**name <= last {
+                return Err(not_asked_for());
+            }
+            last = name;
+        }
+        if body.is_truncated && objects.is_empty() {
+            return Err(not_asked_for());
         }
         Ok(ObjectList { objects, has_more: body.is_truncated })
     }
 
-    /// Lists the uploads whose names start with `prefix`, and that are neither finished nor
-    /// aborted: at least some of them, if there are any.
+    /// Lists up to 1000 uploads whose names start with `prefix`, and that are neither finished
+    /// nor aborted. Once these are, it lists those after them.
     ///
     /// # Errors
     ///
     /// When the server refuses it or can't be used.
-    pub async fn uploads(&self, prefix: &str) -> Result<Vec<ListedUpload>, Error> {
-        let (mut uploads, mut name, mut id) = (Vec::new(), String::new(), String::new());
-        loop {
-            let query: &[_] =
-                &[("uploads", ""), ("prefix", prefix), ("key-marker", &name), ("upload-id-marker", &id)];
-            let query = if name.is_empty() { &query[..2] } else { query };
-            let answer = self.send(Call { query, limit: MAX_TEXT, ..Call::default() }).await?;
-            let body: UploadsBody = parse(&answer.body)?;
-            for upload in body.upload {
-                let started = parse_time(&upload.initiated)?;
-                uploads.push(ListedUpload { name: upload.key, id: upload.upload_id, started });
-            }
-            let next = (body.next_key_marker, body.next_upload_id_marker);
-            if !body.is_truncated || next.0.is_empty() || (&next.0, &next.1) == (&name, &id) {
-                return Ok(uploads);
-            }
-            (name, id) = next;
+    pub async fn uploads(&self, prefix: &str) -> Result<UploadList, Error> {
+        let query = &[("uploads", ""), ("prefix", prefix)];
+        let answer = self.send(Call { query, limit: MAX_TEXT, ..Call::default() }).await?;
+        let body: UploadsBody = parse(&answer.body)?;
+        let upload = |upload: UploadBody| {
+            let started = parse_time(&upload.initiated)?;
+            Ok(ListedUpload { name: upload.key, id: upload.upload_id, started })
+        };
+        let uploads: Vec<_> = body.upload.into_iter().map(upload).collect::<Result<_, _>>()?;
+        if uploads.iter().any(|upload| !upload.name.starts_with(prefix)) {
+            return Err(not_asked_for());
         }
+        Ok(UploadList { uploads, has_more: body.is_truncated })
     }
 
     /// Deletes the parts of an upload. One that is gone already is fine.
@@ -143,6 +151,10 @@ impl Bucket {
             Err(error) => Err(error),
         }
     }
+}
+
+fn not_asked_for() -> Error {
+    Error::Unavailable("the server lists something else than it was asked for".to_owned())
 }
 
 /// Reads a time such as `2013-05-24T00:00:00.000Z`.

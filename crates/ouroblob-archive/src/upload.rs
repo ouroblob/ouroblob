@@ -10,7 +10,9 @@ use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use hyper::Method;
 use hyper::header::ETAG;
+use quick_xml::Reader;
 use quick_xml::escape::escape;
+use quick_xml::events::Event;
 use serde::Deserialize;
 
 use crate::Bucket;
@@ -147,8 +149,10 @@ impl Upload {
         body += "</CompleteMultipartUpload>";
         let (query, body) = (&[("uploadId", &*self.id)], &[body.into()]);
         let call = Call { method: Method::POST, name: &self.name, query, body, ..Call::default() };
-        let result = match self.bucket.send(Call { limit: MAX_TEXT, ..call }).await {
-            Ok(_) => return Ok(self.length),
+        let result = match self.bucket.send(Call { limit: MAX_TEXT, takes_long: true, ..call }).await {
+            // Anything can answer with 200, such as a proxy
+            Ok(answer) if is_completed(&answer.body) => return Ok(self.length),
+            Ok(_) => Err(Error::Unavailable("the server doesn't say that the object is there".to_owned())),
             Err(error) => Err(error),
         };
         // If the answer was lost, the upload is gone, and the object is there
@@ -168,6 +172,21 @@ impl Upload {
         // What is still sent could stay otherwise
         drop(sending);
         bucket.upload_abort(&name, &id).await
+    }
+}
+
+/// Whether the server says that it has made an object of the parts.
+fn is_completed(body: &[u8]) -> bool {
+    let mut reader = Reader::from_reader(body);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(root) | Event::Empty(root)) => {
+                return root.local_name().as_ref() == b"CompleteMultipartUploadResult";
+            }
+            // What can come before it
+            Ok(Event::Decl(_) | Event::Text(_) | Event::Comment(_)) => {}
+            _ => return false,
+        }
     }
 }
 

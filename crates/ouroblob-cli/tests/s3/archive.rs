@@ -129,12 +129,12 @@ async fn check(options: BucketOptions) {
     let mut upload = bucket.upload("v/4").await.expect("starts");
     upload.write(data(9 << 20)).await.expect("writes");
     drop(upload);
-    let uploads = bucket.uploads("v/4").await.expect("lists");
+    let uploads = bucket.uploads("v/4").await.expect("lists").uploads;
     assert_eq!(uploads.len(), 1);
     for _ in 0..2 {
         bucket.upload_abort("v/4", &uploads[0].id).await.expect("aborts it, or it is gone");
     }
-    assert_eq!(bucket.uploads("v/4").await, Ok(Vec::new()));
+    assert_eq!(bucket.uploads("v/4").await.expect("lists").uploads, []);
 
     for (name, _) in all {
         bucket.delete(&name).await.expect("deletes");

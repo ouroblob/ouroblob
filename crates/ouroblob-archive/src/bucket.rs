@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::fmt;
 use std::future::poll_fn;
 use std::hash::BuildHasher;
@@ -57,6 +58,12 @@ const MIN_RATE: u64 = 64 << 10;
 /// How long to wait before a request is sent again, at most: twice as long each time.
 const FIRST_PAUSE: Duration = Duration::from_millis(100);
 const MAX_PAUSE: Duration = Duration::from_secs(5);
+/// How long the server may take for what is known to take long.
+const LONG: Duration = Duration::from_secs(10 * 60);
+/// After how many times the patience without any answer nobody waits for the server any more.
+const SILENT_AFTER: u32 = 3;
+/// How much of what the server says goes into an error.
+const MAX_MESSAGE: usize = 300;
 /// Where Linux has the certificates that it trusts, in the order in which they are tried.
 const SYSTEM_CERTIFICATES: [&str; 4] = [
     "/etc/ssl/certs/ca-certificates.crt",
@@ -92,6 +99,9 @@ pub struct BucketOptions {
     pub patience: Duration,
     /// How often a request is sent at most, if it fails.
     pub attempts: u32,
+    /// How long a request takes at most in all, with all attempts, and with waiting until
+    /// others are done. One that writes a lot has more time.
+    pub within: Duration,
 }
 
 impl BucketOptions {
@@ -113,6 +123,7 @@ impl BucketOptions {
             connections: 16,
             patience: Duration::from_secs(20),
             attempts: 5,
+            within: Duration::from_secs(120),
         }
     }
 }
@@ -133,15 +144,23 @@ impl fmt::Debug for BucketOptions {
 /// It stays on the thread that made it. A request that fails is sent again a few times,
 /// and so is one without an answer. So the server can do it more than once, and also after
 /// an error was returned here: whoever writes must take a new name for everything.
+///
+/// Once the server has not answered at all for a while, requests fail at once, and it is tried
+/// again only now and then.
 #[derive(Clone)]
 pub struct Bucket(Rc<Inner>);
 
 struct Inner {
     options: BucketOptions,
+    /// The address of the server, always written in the same way.
+    endpoint: String,
     /// What requests say as their host, and what their paths start with.
     host: HeaderValue,
     path: String,
     connections: Rc<Connections>,
+    /// Since when there was no answer, and until when nobody asks for one.
+    silent_since: Cell<Option<Instant>>,
+    silent_until: Cell<Option<Instant>>,
 }
 
 impl fmt::Debug for Bucket {
@@ -164,6 +183,8 @@ pub(crate) struct Call<'a> {
     /// Whether to ask again if the object isn't there. Some servers need a while until all
     /// of them know it.
     pub(crate) must_exist: bool,
+    /// Whether the server may take minutes for it.
+    pub(crate) takes_long: bool,
 }
 
 pub(crate) struct Answer {
@@ -181,8 +202,8 @@ struct Failure {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 struct ErrorBody {
-    pub(crate) code: String,
-    pub(crate) message: String,
+    code: String,
+    message: String,
 }
 
 impl Bucket {
@@ -192,7 +213,9 @@ impl Bucket {
     ///
     /// When the options make no sense.
     pub async fn new(options: BucketOptions) -> Result<Self, Error> {
-        let wrong = |reason: &str| Error::Options(format!("{reason}: {}", options.endpoint));
+        // There can be a key before an `@`
+        let shown = if options.endpoint.contains('@') { "it has an `@`" } else { &options.endpoint };
+        let wrong = |reason: &str| Error::Options(format!("{reason}: {shown}"));
         let uri: Uri = options.endpoint.parse().map_err(|_| wrong("the endpoint is not a URL"))?;
         let is_encrypted = match uri.scheme_str() {
             Some("http") => false,
@@ -218,12 +241,12 @@ impl Bucket {
         };
         let port = authority.port_u16();
         let default = if is_encrypted { 443 } else { 80 };
-        let host = format!("{prefix}{}", authority.host());
-        let header = match port.filter(|port| *port != default) {
-            Some(port) => format!("{host}:{port}"),
-            None => host.clone(),
-        };
-        let header = HeaderValue::try_from(header).map_err(|_| wrong("the endpoint has no valid host"))?;
+        let suffix = port.filter(|port| *port != default).map(|port| format!(":{port}")).unwrap_or_default();
+        let server = authority.host().to_ascii_lowercase();
+        let endpoint = format!("{}://{server}{suffix}", if is_encrypted { "https" } else { "http" });
+        let host = format!("{prefix}{server}");
+        let header = HeaderValue::try_from(format!("{host}{suffix}"))
+            .map_err(|_| wrong("the endpoint has no valid host"))?;
         // An address of version 6 is in brackets
         let host = host.trim_start_matches('[').trim_end_matches(']').to_owned();
         let tls = match is_encrypted {
@@ -235,7 +258,20 @@ impl Bucket {
             }
         };
         let connections = Connections::new(host, port.unwrap_or(default), tls, options.connections);
-        Ok(Self(Rc::new(Inner { host: header, path, connections: Rc::new(connections), options })))
+        Ok(Self(Rc::new(Inner {
+            endpoint,
+            host: header,
+            path,
+            connections: Rc::new(connections),
+            silent_since: Cell::default(),
+            silent_until: Cell::default(),
+            options,
+        })))
+    }
+
+    /// Returns the address of the server, always written in the same way.
+    pub fn endpoint(&self) -> &str {
+        &self.0.endpoint
     }
 
     /// Reads a range of an object, or less if it ends before.
@@ -303,33 +339,49 @@ impl Bucket {
     /// Sends a request until it has an answer that is no error, or another attempt can't
     /// help.
     pub(crate) async fn send(&self, call: Call<'_>) -> Result<Answer, Error> {
-        let Inner { options, connections, .. } = &*self.0;
-        let _permit = connections.permit().await;
+        let Inner { options, connections, silent_until, .. } = &*self.0;
         // It covers the body, so damage on the way is noticed there
         let mut hash = Sha256::new();
         call.body.iter().for_each(|piece| hash.update(piece));
         let content = hex(hash.finalize());
-        let mut pause = FIRST_PAUSE;
-        let mut attempt = 1;
-        loop {
-            let failure = match self.attempt(&call, &content).await {
-                Ok(answer) => return Ok(answer),
-                Err(failure) => failure,
-            };
-            if failure.is_final || attempt == options.attempts {
-                return Err(failure.error);
+        let silent = || Error::Unavailable("the server doesn't answer".to_owned());
+        let last = RefCell::new(None);
+        let attempts = async {
+            let (mut pause, mut attempt) = (FIRST_PAUSE, 1);
+            loop {
+                // After that, one more without an answer is enough
+                if silent_until.get().is_some_and(|until| Instant::now() < until) {
+                    return Err(silent());
+                }
+                let Some(permit) = connections.permit().await else { return Err(silent()) };
+                let failure = match self.attempt(&call, &content).await {
+                    Ok(answer) => return Ok(answer),
+                    Err(failure) => failure,
+                };
+                drop(permit);
+                let is_silent = silent_until.get().is_some_and(|until| Instant::now() < until);
+                if failure.is_final || attempt == options.attempts || is_silent {
+                    return Err(failure.error);
+                }
+                last.replace(Some(failure.error));
+                attempt += 1;
+                // Not all clients at the same time
+                let seed = RandomState::new().hash_one(attempt);
+                sleep(pause.mul_f64(0.5 + fastrand::Rng::with_seed(seed).f64())).await;
+                pause = (pause * 2).min(MAX_PAUSE);
             }
-            attempt += 1;
-            // Not all clients at the same time
-            sleep(pause.mul_f64(0.5 + fastrand::Rng::with_seed(RandomState::new().hash_one(attempt)).f64()))
-                .await;
-            pause = (pause * 2).min(MAX_PAUSE);
+        };
+        let size: usize = call.body.iter().map(Bytes::len).sum();
+        let extra = if call.takes_long { LONG } else { Duration::from_secs(size as u64 / MIN_RATE) };
+        match timeout(options.within + extra, attempts).await {
+            Ok(result) => result,
+            Err(_) => Err(last.take().unwrap_or_else(silent)),
         }
     }
 
     /// Sends a request once, and reads all of the answer.
     async fn attempt(&self, call: &Call<'_>, content: &str) -> Result<Answer, Failure> {
-        let Inner { options, host, path, connections } = &*self.0;
+        let Inner { options, host, path, connections, silent_since, silent_until, .. } = &*self.0;
         let again = |reason: String| Failure { error: Error::Unavailable(reason), is_final: false };
 
         // Make the request, and sign it
@@ -394,24 +446,46 @@ impl Bucket {
             connections.keep(connection);
             Ok((head.status, head.headers, Bytes::from(data)))
         };
+        let (patience, extra) = match call.takes_long {
+            true => (options.patience * 3, LONG),
+            false => (options.patience, Duration::ZERO),
+        };
         let stuck = async {
-            while let Some(left) = options.patience.checked_sub(progress.get().elapsed()) {
+            while let Some(left) = patience.checked_sub(progress.get().elapsed()) {
                 sleep(left.max(Duration::from_millis(1))).await;
             }
         };
-        let too_long = options.patience + Duration::from_secs(size / MIN_RATE);
+        let too_long = patience + extra + Duration::from_secs(size / MIN_RATE);
+        let start = Instant::now();
         let (exchange, stuck) = (pin!(exchange), pin!(stuck));
         let done = timeout(too_long, select(exchange, stuck)).await;
+        let done = match done {
+            Ok(Either::Left((result, _))) => result,
+            Ok(Either::Right(_)) | Err(_) => Err("the server doesn't answer".to_owned()),
+        };
         let (status, headers, body) = match done {
-            Ok(Either::Left((result, _))) => result.map_err(again)?,
-            Ok(Either::Right(_)) | Err(_) => return Err(again("the server doesn't answer".to_owned())),
+            Ok(answer) => {
+                silent_since.set(None);
+                silent_until.set(None);
+                answer
+            }
+            Err(reason) => {
+                let since = silent_since.get().unwrap_or(start);
+                silent_since.set(Some(since));
+                if since.elapsed() >= options.patience * SILENT_AFTER && !call.takes_long {
+                    silent_until.set(Some(Instant::now() + options.patience));
+                    connections.refuse_waiting();
+                }
+                return Err(again(reason));
+            }
         };
 
         // Understand it
         if !status.is_success() {
-            let ErrorBody { code, message } = parse(&body).unwrap_or_default();
-            let is_missing = status == StatusCode::NOT_FOUND && matches!(&*code, "" | "NoSuchKey");
-            if is_missing {
+            let ErrorBody { code, message } = error_of(&body);
+            // The answer to HEAD has no code. Any other without one is not from an S3 server
+            let is_named = code == "NoSuchKey" || code.is_empty() && call.method == Method::HEAD;
+            if status == StatusCode::NOT_FOUND && is_named {
                 let error = Error::NotFound(call.name.to_owned());
                 return Err(Failure { error, is_final: !call.must_exist });
             }
@@ -420,7 +494,8 @@ impl Bucket {
                 &*code,
                 "RequestTimeout" | "BadDigest" | "IncompleteBody" | "XAmzContentSHA256Mismatch"
             );
-            let is_busy = matches!(status, StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS);
+            let is_busy = matches!(status, StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS)
+                || status == StatusCode::NOT_FOUND && code.is_empty();
             if status.is_server_error() && status != StatusCode::NOT_IMPLEMENTED || is_busy || is_damaged {
                 return Err(again(format!("{status} {code}: {message}")));
             }
@@ -428,10 +503,8 @@ impl Bucket {
             return Err(Failure { error, is_final: true });
         }
         // It can find an error once it has begun to answer
-        if call.method == Method::POST
-            && let Ok(ErrorBody { code, message }) = parse(&body)
-            && !code.is_empty()
-        {
+        let ErrorBody { code, message } = error_of(&body);
+        if call.method == Method::POST && !code.is_empty() {
             return Err(again(format!("{code}: {message}")));
         }
         if let Some(range) = &call.range {
@@ -453,6 +526,17 @@ impl Bucket {
         }
         Ok(Answer { headers, body })
     }
+}
+
+/// Reads what the server says about an error, if it says something. It is short, and in one
+/// line.
+fn error_of(body: &Bytes) -> ErrorBody {
+    let ErrorBody { code, message } = parse(body).unwrap_or_default();
+    let short = |text: String| {
+        let text = text.chars().map(|letter| if letter.is_control() { ' ' } else { letter });
+        text.take(MAX_MESSAGE).collect::<String>()
+    };
+    ErrorBody { code: short(code), message: short(message) }
 }
 
 /// Reads an answer in XML.
