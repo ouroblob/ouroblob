@@ -136,7 +136,9 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let full = self.options.group_volume * scheme.data() as u64;
         let (left, taken) = (RefCell::new(sources), RefCell::default());
         let make = async || {
+            let mut attempt = 1;
             loop {
+                // Also after one that has failed, as its node may be lost
                 self.step().await;
                 let _slot = self.group_slots.take().await;
                 let mut sources = VecDeque::new();
@@ -152,23 +154,22 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                         sources.push_back(source);
                     }
                 }
-                let mut attempt = 1;
                 let frees_space = sources.iter().all(|source| source.frees_space);
-                let result = loop {
-                    let limit = self.options.group_volume;
-                    let Some(writer) = self.group_begin(scheme, limit, must_outlive, frees_space) else {
-                        if must_outlive && self.group_begin(scheme, limit, false, frees_space).is_some() {
-                            self.note_problem();
-                            tracing::warn!("a zone is away or has no room, so new groups wait for it");
-                        }
-                        return Ok(());
-                    };
-                    match self.group_make(writer, &mut sources, &taken).await {
-                        Err(error) if attempt < ATTEMPTS && error.is_of_node() => attempt += 1,
-                        result => break result,
+                let limit = self.options.group_volume;
+                let Some(writer) = self.group_begin(scheme, limit, must_outlive, frees_space) else {
+                    if must_outlive && self.group_begin(scheme, limit, false, frees_space).is_some() {
+                        self.note_problem();
+                        tracing::warn!("a zone is away or has no room, so new groups wait for it");
                     }
+                    return Ok(());
                 };
-                result?;
+                match self.group_make(writer, &mut sources, &taken).await {
+                    Err(error) if attempt < ATTEMPTS && error.is_of_node() => attempt += 1,
+                    result => {
+                        result?;
+                        attempt = 1;
+                    }
+                }
                 let mut left = left.borrow_mut();
                 sources.into_iter().rev().for_each(|source| left.push_front(source));
             }
