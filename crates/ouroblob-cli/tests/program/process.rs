@@ -56,7 +56,8 @@ impl Node {
         Self::run(program, "node", config)
     }
 
-    fn run(mut program: Command, what: &str, config: &str) -> Self {
+    /// Starts that part of a cluster with that config, as `program`.
+    pub fn run(mut program: Command, what: &str, config: &str) -> Self {
         let temp = tempfile::tempdir().expect("a temporary directory");
         let path = temp.path().join(format!("{what}.toml"));
         fs::write(&path, config).expect("writes the config");
@@ -84,6 +85,12 @@ impl Node {
                 return line;
             }
         }
+    }
+
+    #[allow(dead_code, reason = "only the test of upgrades uses it")]
+    /// Returns what it has written since the last time that somebody asked.
+    pub fn news(&self) -> String {
+        self.logs.try_iter().map(|line| line + "\n").collect()
     }
 
     pub fn signal(&self, signal: Signal) {
