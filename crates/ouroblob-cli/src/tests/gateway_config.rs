@@ -110,3 +110,32 @@ fn test_what_a_key_can_do() {
         assert!(error.contains("names of buckets"), "{error}");
     }
 }
+
+#[test]
+fn test_no_error_has_a_part_of_a_secret() {
+    // One in quotes, one that looks like a number, and one of the cluster
+    let secrets = ["hidden/key+of-the-gateway", "73150948261730594", "0123456789abcdef0123456789abcdef"];
+    let config = format!(
+        "oxia.address = \"oxia:6648\"\n[gateway]\nlisten = \"0.0.0.0:9000\"\n[[gateway.keys]]\naccess_key = \"a\"\n\
+         secret_key = \"{}\"\n[[gateway.keys]]\naccess_key = \"b\"\nsecret_key = {}\nread_only = true\n\
+         [cluster]\nsecret = \"{}\"\n",
+        secrets[0], secrets[1], secrets[2]
+    );
+    let mut random = fastrand::Rng::with_seed(1);
+    let words =
+        ["\"", "'", "\n", "=", "[", "]", "#", ",", "x", "1", "true", "secret_key", "buckets", "read_only"];
+    for round in 0..3000 {
+        // What people do to a config: something is too much or missing
+        let mut text = config.clone();
+        for _ in 0..round.min(3) {
+            let at = random.usize(..text.len());
+            let end = text.len().min(at + random.usize(..12));
+            text.replace_range(at..if random.bool() { end } else { at }, words[random.usize(..words.len())]);
+        }
+        if let Err(error) = read(&text) {
+            let parts = secrets.iter().flat_map(|secret| secret.as_bytes().windows(8));
+            let shown = parts.map(String::from_utf8_lossy).find(|part| error.contains(&**part));
+            assert_eq!(shown, None, "{error}\nis what it says about\n{text}");
+        }
+    }
+}
