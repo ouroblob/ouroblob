@@ -105,6 +105,9 @@ insecure_internal = {{ .Values.cluster.insecureInternal }}
 ca = "${file:/etc/ouroblob-tls/ca.crt}"
 certificate = "${file:/etc/ouroblob-tls/tls.crt}"
 key = "${file:/etc/ouroblob-tls/tls.key}"
+{{- with .Values.cluster.tlsStep }}
+step = {{ quote . }}
+{{- end }}
 {{- end }}
 {{- end }}
 

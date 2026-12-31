@@ -22,8 +22,8 @@ pub(crate) enum Error {
     /// The certificates make no sense, or don't belong together.
     #[error("wrong certificates in the config: {0}")]
     Certificates(#[source] ouroblob_trust::TlsError),
-    /// Nodes and gateways that run can't begin or end to use TLS.
-    #[error("TLS begins or ends only with a restart")]
+    /// Nodes and gateways that run can't begin or end to use TLS, or go to the next step.
+    #[error("TLS begins or ends, or takes its next `step`, only with a restart")]
     Restart,
     /// The connection to Oxia stays as it is.
     #[error("`[oxia.tls]`, and whether there is a `token`, change only with a restart")]

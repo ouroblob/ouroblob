@@ -161,6 +161,9 @@ cluster:
   # to the nodes. The certificate is for `*.SERVICE.NAMESPACE.svc`, where SERVICE is that of the
   # nodes, such as `ouroblob-node`, and it is one for clients, too.
   tlsSecret: ""
+  # To begin with that while the cluster works: `accept-both`, then `use`, then empty, each once
+  # all pods have the last one.
+  tlsStep: ""
 
 # The state of the cluster.
 oxia:

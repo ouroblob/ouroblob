@@ -126,7 +126,8 @@
         "oldSecret": {},
         "existingSecret": {},
         "insecureInternal": {"type": "boolean"},
-        "tlsSecret": {}
+        "tlsSecret": {},
+        "tlsStep": {"enum": ["", "accept-both", "use"]}
       }
     },
     "oxia": {
