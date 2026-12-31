@@ -49,6 +49,8 @@ pub enum Answer {
     Done,
     /// The condition isn't true, and nothing was done.
     Refused,
+    /// Like `Refused`, as this version was there, or none.
+    RefusedFor(Option<u64>),
     /// All of the object was this version, or there was none.
     Found(Option<u64>),
     /// The object had something that nobody has written, such as parts of two versions.

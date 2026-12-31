@@ -136,6 +136,11 @@ impl Ouroblob {
     /// Deletes all keys from `start` to before `end`, in the order of the namespace. An empty `end`
     /// is none. Others can see some of them gone and others not yet.
     ///
+    /// Look at the order first: unless the namespace has `keySorting: natural`, all keys with fewer
+    /// `/` come before those with more, whatever they begin with. So from `x:a` to `x:a/` are also
+    /// `x:b` and `y:a`, which may belong to somebody else. A range from `x:a/` to
+    /// `x:a/~`, with as many `/` in both, only has keys that begin with `x:a/`.
+    ///
     /// # Errors
     ///
     /// [`Error::Unknown`] when some or all of it may not be done.
