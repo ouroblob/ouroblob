@@ -111,6 +111,10 @@ impl<S: Records> Records for Lossy<S> {
         self.store.record_get_cached(key).await
     }
 
+    fn record_known(&self, key: &str) -> Option<Bytes> {
+        self.store.record_known(key)
+    }
+
     fn record_forget(&self, key: &str) {
         self.stale.borrow_mut().take_if(|stale| stale.key == key);
         self.store.record_forget(key);

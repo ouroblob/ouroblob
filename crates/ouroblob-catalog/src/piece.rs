@@ -54,6 +54,9 @@ pub trait Pieces {
     /// When the store fails, or the record is damaged.
     async fn piece_get(&self, piece: Uuid, read: Read) -> Result<Option<PieceRecord>, Error>;
 
+    /// Returns where a piece is if this process remembers it, without asking the store.
+    fn piece_known(&self, piece: Uuid) -> Option<PieceRecord>;
+
     /// Returns the record of a piece as it is now, for those who change it, or look whether
     /// somebody needs it.
     ///
@@ -106,6 +109,12 @@ impl<S: Meta + Records> Pieces for RecordCatalog<S> {
     async fn piece_get(&self, piece: Uuid, read: Read) -> Result<Option<PieceRecord>, Error> {
         let key = key_of(piece);
         self.read(&key, read).await?.map(|value| PieceRecord::decode(&key, &value)).transpose()
+    }
+
+    fn piece_known(&self, piece: Uuid) -> Option<PieceRecord> {
+        let key = key_of(piece);
+        // One that is damaged is as good as none, and whoever asks the store hears of it
+        self.store.record_known(&key).and_then(|value| PieceRecord::decode(&key, &value).ok())
     }
 
     async fn piece_find(&self, piece: Uuid) -> Result<Option<FoundPiece>, Error> {

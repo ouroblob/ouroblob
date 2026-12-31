@@ -3,6 +3,7 @@ use ouroblob_meta::KeyOrder;
 use ouroblob_meta::KeyPut;
 use ouroblob_meta::MemoryNamespace;
 use ouroblob_meta::MemoryStore;
+use ouroblob_meta::MetaCache;
 use ouroblob_meta::WriteFault;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
@@ -137,4 +138,14 @@ fn test_an_object_is_a_value_with_one_piece() {
     assert_eq!(value.pieces[0].extents, [chunk(1).into()]);
     object.contents = Contents::Parts { upload: Uuid::from_u128(6), parts: Vec::new() };
     assert_eq!(ValueRecord::of_object(&object), None);
+}
+
+#[compio::test]
+async fn test_a_process_knows_a_piece_once_it_has_read_it() {
+    let catalog = MemoryCatalog::new(MemoryStore::new().connect_with(MetaCache::new(1 << 20)));
+    let id = Uuid::from_u128(1);
+    assert_eq!(catalog.piece_known(id), None);
+    assert!(catalog.piece_put(id, &piece(1), None, Stopwatch::start(), LIMIT).await.expect("works"));
+    catalog.piece_get(id, Read::Cached).await.expect("works");
+    assert_eq!(catalog.piece_known(id), Some(piece(1)));
 }

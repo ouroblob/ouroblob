@@ -94,6 +94,10 @@ impl Records for LossyStore {
         self.ask(async || self.store.record_get_cached(key).await).await
     }
 
+    fn record_known(&self, key: &str) -> Option<Bytes> {
+        self.store.record_known(key)
+    }
+
     fn record_forget(&self, key: &str) {
         self.store.record_forget(key);
     }

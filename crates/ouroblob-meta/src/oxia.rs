@@ -598,6 +598,10 @@ impl Records for OxiaMeta {
         self.get_cached(key).await
     }
 
+    fn record_known(&self, key: &str) -> Option<Bytes> {
+        self.cache.known(key).map(|record| record.value)
+    }
+
     fn record_forget(&self, key: &str) {
         self.cache.note_changed(key, None);
     }

@@ -198,6 +198,11 @@ impl MetaCache {
         }
     }
 
+    /// Returns a record if it is here.
+    pub(crate) fn known(&self, key: &str) -> Option<StoredRecord> {
+        self.lock().get(key)
+    }
+
     /// Reads a record from the store, whatever is known here.
     pub(crate) async fn read_now(
         &self,

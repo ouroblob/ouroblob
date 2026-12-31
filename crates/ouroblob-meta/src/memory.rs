@@ -557,6 +557,10 @@ impl Records for MemoryMeta {
         Ok(found.map(|record| record.value))
     }
 
+    fn record_known(&self, key: &str) -> Option<Bytes> {
+        self.memory.as_ref()?.cache.known(key).map(|record| record.value)
+    }
+
     fn record_forget(&self, key: &str) {
         if let Some(memory) = &self.memory {
             memory.cache.note_changed(key, None);
