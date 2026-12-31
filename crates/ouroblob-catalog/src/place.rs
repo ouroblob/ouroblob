@@ -127,6 +127,13 @@ pub trait Values {
     /// When the store fails.
     async fn values_are_whole(&self, namespaces: &BTreeSet<Uuid>) -> Result<bool, Error>;
 
+    /// Whether a namespace was given up for good, so that no key in it needs any data.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    async fn namespace_given_up(&self, namespace: Uuid) -> Result<bool, Error>;
+
     /// Looks whether somebody needs what is at a place, by the owner of the chunk there, which must
     /// be that of a value. `old_ms` is `min_age` before the look began, by the clock of the store.
     /// Also returns the ids of all namespaces that it has asked: each may have lost the key.
@@ -264,6 +271,10 @@ impl<S: Meta + Records> Values for RecordCatalog<S> {
 
     async fn values_are_whole(&self, namespaces: &BTreeSet<Uuid>) -> Result<bool, Error> {
         Ok(self.store.namespaces_are_whole(namespaces).await?)
+    }
+
+    async fn namespace_given_up(&self, namespace: Uuid) -> Result<bool, Error> {
+        Ok(namespace_given_up(&self.store, namespace).await?)
     }
 
     async fn place_find(

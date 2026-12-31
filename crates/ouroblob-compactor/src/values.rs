@@ -165,19 +165,19 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
         }
         // Whoever goes over all namespaces misses the keys of one that nobody knows
-        let unknown: BTreeSet<_> = {
+        let mut unknown: BTreeSet<_> = {
             let mut seen = self.namespaces_seen.borrow_mut();
             seen.retain(|_, at| at.elapsed() < self.options.min_age);
             seen.keys().filter(|namespace| !looked.contains(namespace)).copied().collect()
         };
-        // One that was given up has no keys to miss: it counts as whole, but isn't in the list. One
-        // that is in the list by now wasn't when the round began, so its keys were missed. The list
-        // comes last, as one that was given up never comes back
-        let are_given_up = async || {
-            Ok(self.catalog.values_are_whole(&unknown).await?
-                && self.catalog.value_namespaces().await?.iter().all(|known| !unknown.contains(known)))
-        };
-        if !unknown.is_empty() && !matches!(self.again.call(are_given_up).await, Ok(true)) {
+        // One that was given up has no keys to miss
+        for namespace in unknown.clone() {
+            let ask = async || self.catalog.namespace_given_up(namespace).await;
+            if matches!(self.again.call(ask).await, Ok(true)) {
+                unknown.remove(&namespace);
+            }
+        }
+        if !unknown.is_empty() {
             all.is_complete.set(false);
             self.note_problem();
             tracing::error!(
