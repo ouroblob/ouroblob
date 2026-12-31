@@ -32,6 +32,14 @@ Both versions work together, for as long as you need, and you can go back until 
 
 To begin with [TLS between the parts](../disks/SKILL.md#tls), finish the upgrade first: that needs a stop.
 
+## What has to wait
+
+Until step 5 is done:
+
+- **Uploads in parts with tags** are refused with `NotImplemented`. Other objects can have tags.
+- **Lifecycle rules** can be set, but nothing is deleted by them.
+- **Copies** that a gateway of 0.1.0 makes of an object with tags have none. Only gateways of 0.2.0 know tags, CORS and lifecycle rules at all, so use these once all gateways are new.
+
 ## Going back
 
 Before step 5, replace the programs and configs by the old ones, one at a time and in any order. If you were past step 3, first add `insecure_internal = true` again everywhere. All that 0.2.0 has written can be read.
