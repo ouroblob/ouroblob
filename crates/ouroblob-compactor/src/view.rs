@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use std::time::Instant;
 
+use ouroblob_catalog::ARCHIVE_FILESYSTEM;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Error;
 use ouroblob_meta::Meta;
@@ -73,7 +74,9 @@ impl<C, M: Cluster + Meta, N> Compactor<C, M, N> {
         let view = self.view();
         let last = view.leaving.clone();
         let (leaving, zones) = match self.cluster.shelf_records().await {
-            Ok(records) => {
+            Ok(mut records) => {
+                // An archive is no disk, and in no zone
+                records.retain(|(record, _)| record.shelf.filesystem != ARCHIVE_FILESYSTEM);
                 let zones = Zones::new(records.iter().map(|(record, _)| record), &nodes, &owned, &view.zones);
                 let leaving = records.into_iter().filter_map(|(record, version)| {
                     let is_drained = match record.state {
@@ -133,16 +136,31 @@ pub(crate) struct Shelves {
     /// Whether one has come back since somebody has asked. A crash may have changed what it
     /// has.
     pub(crate) are_back: Cell<bool>,
+    /// Those that no node ever has, as they are in an archive.
+    archives: RefCell<BTreeSet<ShelfId>>,
 }
 
 impl Shelves {
     pub(crate) fn new(lost_after: Duration) -> Self {
-        Self { lost_after, away_since: RefCell::default(), are_back: Cell::default() }
+        let (away_since, are_back, archives) = Default::default();
+        Self { lost_after, away_since, are_back, archives }
+    }
+
+    pub(crate) fn is_archive(&self, shelf: ShelfId) -> bool {
+        self.archives.borrow().contains(&shelf)
+    }
+
+    /// Notes that a shelf is an archive.
+    pub(crate) fn add_archive(&self, shelf: ShelfId) {
+        self.archives.borrow_mut().insert(shelf);
     }
 
     /// Tells whether a shelf is there. The time of one that never was counts from the
     /// first question on.
     pub(crate) fn presence(&self, shelf: ShelfId) -> Presence {
+        if self.is_archive(shelf) {
+            return Presence::Here;
+        }
         let mut shelves = self.away_since.borrow_mut();
         match shelves.entry(shelf).or_insert_with(|| Some(Instant::now())) {
             None => Presence::Here,

@@ -94,7 +94,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 // Whoever looks for lost copies tells about records that can't be read
                 let page = self.again.call(list).await?;
                 for (owner, chunks) in page.found {
-                    for chunk in chunks {
+                    // No node has what is in an archive
+                    for chunk in chunks.into_iter().filter(|chunk| !self.is_archived(chunk)) {
                         for offset in chunk.offsets {
                             let copy = ExpectedCopy { offset, crc32c: chunk.crc32c };
                             waiting.entry(offset.shelf).or_default().push((owner.clone(), copy));

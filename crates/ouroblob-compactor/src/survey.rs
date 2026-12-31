@@ -80,6 +80,10 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     /// Finds out which volumes and groups there are now. A shelf that fails is left out, but
     /// without the groups nothing can be done.
     pub(crate) async fn survey_take(&self) -> Result<(), Error> {
+        // First, as they would look like lost disks
+        for archive in self.again.call(async || self.catalog.archive_list().await).await? {
+            self.shelves.add_archive(archive.shelf);
+        }
         let mut survey = Survey { began_ms: now_ms(), ..Survey::default() };
         for shelf in self.view().shelves.keys().copied() {
             match self.nodes.volume_list(shelf).await {
