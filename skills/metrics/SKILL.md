@@ -66,6 +66,7 @@ These have no alert, but are worth a look:
 | `ouroblob_records_unread` | More than 0: a record in Oxia is damaged or of a newer version, and nobody looks after its data. The log of the compactor names it |
 | `ouroblob_sync_failed_total` | Goes up: chunks may be lost that were confirmed. The disk fails, too |
 | `ouroblob_sync_lag_seconds` | More than 30: a disk is too slow, and a power cut can take more than the last seconds. Not used with `sync = true` |
+| `ouroblob_exchange_refused_total` | Goes up all the time: the nodes have too little memory for the small requests that come at once. These wait, and get slower. `ouroblob_exchange_most_bytes` says how much a slot has needed |
 | `ouroblob_claims_age_seconds` | More than 60: the node can't reach Oxia |
 | `ouroblob_check_age_seconds` | More than some days: the daily check doesn't get to its end. With many small objects on hard disks, that is normal |
 | `ouroblob_gateway_requests_total{result="failed"}` | Goes up: clients get errors that aren't their fault |
