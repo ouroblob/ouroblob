@@ -26,6 +26,7 @@ use crate::ouroblob::check_index;
 use crate::ouroblob::check_key;
 use crate::write::KeyWrite;
 use crate::write::NewPiece;
+use crate::write::check_size;
 use crate::write::value_of;
 
 /// Stores a value: see [`Ouroblob::put`]. Nothing happens before it is awaited.
@@ -172,6 +173,17 @@ impl Request {
         let (namespace, pieces) = (inner.namespace, vec![id]);
         let owner = ValueOwner { namespace, pieces, partition: partition.as_deref(), key: &key, is_numbered };
         let owner = ChunkOwner::value(&owner)?;
+        // Its piece is as new as itself
+        let mut record = ValueRecord {
+            write: id,
+            replaced: Vec::new(),
+            attributes,
+            pieces: Vec::new(),
+            indexes: indexes.clone(),
+            partition: partition.clone(),
+        };
+        // Before all the data is written in vain
+        check_size(&record)?;
         // Only what is there now is ever replaced. So a write that is stuck somewhere does nothing
         // any more once others have written the key
         let place = KeyPlace { partition: partition.clone(), index: None };
@@ -192,15 +204,7 @@ impl Request {
             (inner.piece_write(&owner, id, value).await?, before)
         };
         let NewPiece { piece, started, late_owner, late } = piece;
-        // Its piece is as new as itself
-        let mut record = ValueRecord {
-            write: id,
-            replaced: Vec::new(),
-            attributes,
-            pieces: vec![piece],
-            indexes: indexes.clone(),
-            partition: partition.clone(),
-        };
+        record.pieces.push(piece);
         let steps = steps.unwrap_or_default();
         let value = Bytes::new();
         let mut put = KeyPut { key: key.clone(), value, expected, partition, steps, indexes, is_ephemeral };

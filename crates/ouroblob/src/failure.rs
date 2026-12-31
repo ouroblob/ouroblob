@@ -84,7 +84,8 @@ impl From<MetaError> for Error {
             MetaError::TooOld { .. } | MetaError::NamespaceLost { .. } => {
                 Self::Unreadable { key: None, reason }
             }
-            MetaError::NamespaceTaken { .. }
+            MetaError::Refused(_)
+            | MetaError::NamespaceTaken { .. }
             | MetaError::NoNamespace { .. }
             | MetaError::NoCluster { .. } => Self::Invalid(reason),
             MetaError::Skipped { .. } => {
@@ -102,7 +103,8 @@ impl Error {
     /// Says what a failure means of a write that can have changed something.
     pub(crate) fn of_write(error: MetaError) -> Self {
         match error {
-            MetaError::NotDone(_) | MetaError::Closed => Self::Unavailable(error.to_string()),
+            MetaError::Refused(_) => Self::Invalid(error.to_string()),
+            error if error.has_changed_nothing() => Self::Unavailable(error.to_string()),
             _ => Self::Unknown(error.to_string()),
         }
     }

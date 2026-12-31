@@ -10,7 +10,6 @@ use ouroblob_catalog::PieceRecord;
 use ouroblob_catalog::Pieces;
 use ouroblob_catalog::ValueRecord;
 use ouroblob_catalog::piece_index;
-use ouroblob_meta::Error as MetaError;
 use ouroblob_meta::KeyPlace;
 use ouroblob_meta::KeyPut;
 use ouroblob_meta::KeyRecord;
@@ -62,9 +61,10 @@ pub(crate) enum KeyWrite {
     Changed(Option<KeyRecord>),
 }
 
-/// Refuses a record that Oxia wouldn't take, before nobody knows whether it has.
-fn check_size(put: &KeyPut) -> Result<()> {
-    let size = put.value.len() + put.indexes.iter().map(|(name, key)| name.len() + key.len()).sum::<usize>();
+/// Refuses a record that Oxia wouldn't take. Without the places of its data yet, which take little.
+pub(crate) fn check_size(value: &ValueRecord) -> Result<()> {
+    let twice = value.indexes.iter().map(|(name, key)| name.len() + key.len()).sum::<usize>();
+    let size = value.encode(&[]).len() + twice;
     if size > MAX_RECORD {
         let reason = format!("the attributes and indexes take {size} bytes, but at most {MAX_RECORD} fit");
         return Err(Error::Invalid(reason));
@@ -122,7 +122,6 @@ impl Inner {
         write: Uuid,
         started: Stopwatch,
     ) -> Result<KeyWrite> {
-        check_size(put)?;
         let place = KeyPlace { partition: put.partition.clone(), index: None };
         // Whether it may be done although no answer says so, by any of the tries
         let (mut is_in_doubt, mut failure) = (false, None);
@@ -137,7 +136,7 @@ impl Inner {
                     return Ok(KeyWrite::Done(PutResult { key, version: version.into() }));
                 }
                 Ok(None) => is_in_doubt |= asked.elapsed() >= REPEATED_AFTER,
-                Err(error @ (MetaError::NotDone(_) | MetaError::Closed)) if !is_in_doubt => {
+                Err(error) if !is_in_doubt && error.has_changed_nothing() => {
                     return Err(Error::of_write(error));
                 }
                 Err(error) => {
@@ -188,15 +187,14 @@ impl Inner {
         piece: Uuid,
         started: Stopwatch,
     ) -> Result<PutResult> {
-        check_size(put)?;
         if started.elapsed() >= MAX_WRITE_TIME {
             return Err(objects::Error::TooSlow.into());
         }
         let asked = Stopwatch::start();
-        let done = self.keys.put(put.clone()).await;
-        if let Err(error @ (MetaError::NotDone(_) | MetaError::Closed)) = done {
-            return Err(Error::of_write(error));
-        }
+        let done = match self.keys.put(put.clone()).await {
+            Err(error) if error.has_changed_nothing() => return Err(Error::of_write(error)),
+            done => done,
+        };
         if let Ok(Some((key, version))) = &done
             && asked.elapsed() < REPEATED_AFTER
         {

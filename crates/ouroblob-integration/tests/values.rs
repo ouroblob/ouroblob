@@ -196,3 +196,15 @@ async fn test_a_scan_can_go_on_behind_what_it_cannot_read() {
     let mut rest = ouroblob.scan(format!("{key}\0"), "");
     assert_eq!(rest.try_next().await.expect("works").expect("it is there").record.key, "c");
 }
+
+#[compio_sim::test]
+async fn test_attributes_that_are_too_large_are_refused_before_the_data() {
+    let scene = ObjectScene::start(3, 3).await;
+    let ouroblob = open(&scene).await;
+    let data = stream::once(async { panic!("nobody needs it") }).map(|()| Bytes::new());
+    let put = ouroblob.put("a", data).attribute("text", "x".repeat(1 << 20)).await;
+    assert!(matches!(put, Err(Error::Invalid(_))), "{put:?}");
+    ouroblob.put("a", "").await.expect("works");
+    let update = ouroblob.update("a").attribute("text", "x".repeat(1 << 20)).await;
+    assert!(matches!(update, Err(Error::Invalid(_))), "{update:?}");
+}

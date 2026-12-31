@@ -15,6 +15,7 @@ use crate::PutResult;
 use crate::Result;
 use crate::ouroblob::check_key;
 use crate::write::KeyWrite;
+use crate::write::check_size;
 
 /// Changes what is said about a value: see [`Ouroblob::update`]. Nothing happens before it is
 /// awaited.
@@ -75,6 +76,7 @@ impl Update {
                     None => value.attributes.remove(name),
                 };
             }
+            check_size(&value)?;
             let write = Uuid::new_v4();
             let replaced = value.clone();
             value.replace(&replaced);
