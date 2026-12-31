@@ -136,7 +136,7 @@ Tell the disks apart by the UUID of the file system, which `ouroblob shelves` an
 
 `ouroblob undrain node.toml shelf 5` puts a shelf back to use at any time before it is forgotten. Only a running compactor empties a shelf.
 
-If a disk is broken, nothing has to be done: its data is repaired after `repair_after`. Drain it all the same, so that it can be forgotten: that works without the disk, a day after it was seen last.
+If a disk is broken, nothing has to be done. If its node can't use it any more, its data is repaired after `repair_after`. If it is still mounted, and only fails when something is read, the compactor notices that within about an hour, and copies the data once that is still so some minutes later. A disk that only hangs, and never gives an error, is the one case that nobody repairs by itself: `ouroblob status` calls it `failing` until somebody takes it out. Drain it all the same, so that it can be forgotten: that works without the disk, a day after it was seen last.
 
 ## Rules
 

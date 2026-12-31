@@ -70,6 +70,11 @@ use crate::slot::NodeShelves;
 use crate::slot::stopping;
 use crate::slot::verdict;
 
+/// Where the first chunk of a volume begins.
+const PAGE: u64 = 4096;
+/// How long all reads past the memory of the system may take when volumes are listed. The list
+/// must be there within a minute.
+const LIST_FOR: Duration = Duration::from_secs(10);
 /// How many volumes are looked at, at the same time.
 const VOLUMES: usize = 16;
 /// How many chunks are found before the client takes them.
@@ -209,7 +214,7 @@ impl Replica for ReplicaService {
         // count as being written. First, so that the list has all of them
         let shelf_closed =
             self.slot.local().closed.borrow().contains(&shelf.info().uuid) && shelf.load().writing == 0;
-        let ids = shelf.volume_ids();
+        let (ids, disk) = (shelf.volume_ids(), shelf.clone());
         let look_at = move |id: VolumeId| {
             let shelf = shelf.clone();
             async move {
@@ -258,8 +263,44 @@ impl Replica for ReplicaService {
             }
         };
         let volumes = stream::iter(ids).map(look_at).buffered(VOLUMES).filter_map(ready);
-        let closed = shelf_closed.then(|| Ok(replica::Volume { shelf_closed, ..Default::default() }));
-        Ok(Response::new(volumes.chain(stream::iter(closed)).boxed_local()))
+        let last = shelf_closed.then(|| Ok(replica::Volume { shelf_closed, ..Default::default() }));
+        let volumes = volumes.chain(stream::iter(last));
+        if !disk.load().failing {
+            return Ok(Response::new(volumes.boxed_local()));
+        }
+        // The system can have the header and the footer in memory long after the disk has died, so
+        // this reads something past that. An error that was over soon does no harm here
+        let mut volumes: Vec<Result<replica::Volume, Status>> = volumes.collect().await;
+        let is_closed = |volume: &replica::Volume| volume.closed && !volume.abandoned;
+        let mut closed: Vec<_> = (0..volumes.len()).collect();
+        closed.retain(|index| volumes[*index].as_ref().is_ok_and(is_closed));
+        // Each time others are the first, as there may be too many
+        let first = Uuid::new_v4().as_u128() % closed.len().max(1) as u128;
+        closed.rotate_left(first as usize);
+        let is_dead = async |index: &usize| {
+            let id = volumes[*index].as_ref().ok()?.id?;
+            let read =
+                async { disk.volume_open_raw(VolumeId::new(id.volume)).await?.read(PAGE..PAGE + 1).await };
+            matches!(read.await, Err(Error::Io { .. } | Error::Damaged { .. })).then_some(*index)
+        };
+        let mut dead = Vec::new();
+        let look = async {
+            // Only one read waits for a disk that hangs
+            let Some((first, others)) = closed.split_first() else { return };
+            dead.extend(is_dead(first).await);
+            let mut found = pin!(stream::iter(others).map(is_dead).buffer_unordered(VOLUMES));
+            while let Some(index) = found.next().await {
+                dead.extend(index);
+            }
+        };
+        // The rest stays as it was: a disk that hangs may go on
+        _ = timeout(LIST_FOR, look).await;
+        for index in dead {
+            let Ok(volume) = &mut volumes[index] else { continue };
+            tracing::warn!("can't read volume {} from its disk", volume.id.unwrap_or_default().volume);
+            *volume = replica::Volume { id: volume.id, closed: true, abandoned: true, ..Default::default() };
+        }
+        Ok(Response::new(stream::iter(volumes).boxed_local()))
     }
 
     type ChunkListStream = LocalBoxStream<'static, Result<Chunk, Status>>;
