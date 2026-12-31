@@ -112,6 +112,8 @@ You need Helm, and the right to make a role in that namespace: the pod may delet
 
 With `ZONES=3` the cluster seems to be in three zones, wherever its machines are: each pod waits for a scheduling gate, until `ouroblob-day` has given it a zone as a label. Then one of the faults is that a zone is lost: all its pods are gone at once, and its nodes come back only after some minutes, up to `LONGEST`. Gateways and compactors start in the other zones meanwhile. There are 6 nodes then, two in each zone, as groups need. Oxia is in no zone, as the chart runs only one.
 
+With `TLS=true`, `day.sh` makes certificates with openssl, and all connections between the parts and those of the clients are encrypted.
+
 It can't disturb the network or make a disk return errors, which needs rights on the machines. The simulated tests do that.
 
 Every hour there is a line with `state:`: how many objects were written and checked, wrong answers, and for each process its memory and open files. If one of these goes up from hour to hour, it leaks. A pod that was killed starts from the beginning. The compactor also says how many chunks had too few copies when it last looked at all.
