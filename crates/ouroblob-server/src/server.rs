@@ -138,10 +138,12 @@ impl Server {
                 let slots = Slots::new("replica", 1)
                     .mailbox(move |_| ReplicaSlot::new(sender.clone()))
                     .add_server(move |slot| {
+                        let guard = trust.guard(node);
                         let service = ReplicaServer::new(ReplicaService { slot });
                         internal_builder()
                             .listen(listen)
-                            .interceptor(trust.guard(node))
+                            .interceptor(guard.clone())
+                            .add_service(guard)
                             .add_service(service.max_decoding_message_size(MAX_MESSAGE))
                     })
                     .serve();

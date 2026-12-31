@@ -71,7 +71,8 @@ async fn node(trust: Trust) -> (SlotsHandle<()>, SocketAddr) {
             let tls = trust.server_tls().expect("there are certificates");
             let listen = "127.0.0.1:0".parse().expect("an address");
             let server = Server::builder().listen(listen).tls_config(tls).expect("they are right");
-            let mut server = server.interceptor(trust.guard(NODE));
+            let guard = trust.guard(NODE);
+            let server = server.interceptor(guard.clone()).add_service(guard);
             server.add_service_named("ouroblob.replica.v1.Replica", Nothing)
         })
         .serve();
