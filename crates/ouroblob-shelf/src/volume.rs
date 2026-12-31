@@ -341,7 +341,7 @@ impl Reader {
                 (head?, later.ok())
             }
         };
-        let header = self.check_header(offset, &head.bytes)?;
+        let header = ChunkHeader::find(&head.bytes, offset, self.uuid)?;
         if expected.is_some_and(|crc| crc != header.data_crc) {
             return Err(Error::OtherChunk { offset });
         }
@@ -383,19 +383,6 @@ impl Reader {
     /// Returns the offset of what is at `position` in this volume.
     fn offset(&self, position: u64) -> Offset {
         Offset { shelf: self.shelf, volume: self.id, position }
-    }
-
-    /// Checks that a chunk starts at the offset, and that it was written there.
-    fn check_header(&self, offset: Offset, head: &[u8]) -> Result<ChunkHeader, Error> {
-        if !ChunkHeader::is_at_start_of(head) {
-            return Err(Error::NoChunk { offset });
-        }
-        let damaged = |reason| Error::unreadable(offset, reason);
-        let header = ChunkHeader::decode(head).map_err(damaged)?;
-        if (header.shelf, header.volume, header.position) != (self.uuid, self.id, offset.position) {
-            return Err(damaged("it was written to another place"));
-        }
-        Ok(header)
     }
 
     /// Reads part of the chunk, or less if the file ends before.
@@ -610,7 +597,7 @@ impl<'a> Chunks<'a> {
         let offset = reader.offset(at);
         let damaged = |reason| Error::Damaged { offset, reason };
         let head = self.look_at(at..end.min(at + HEADER as u64)).await?;
-        let header = reader.check_header(offset, head).map_err(|error| match error {
+        let header = ChunkHeader::find(head, offset, reader.uuid).map_err(|error| match error {
             Error::NoChunk { .. } => damaged("no chunk starts there"),
             error => error,
         })?;
