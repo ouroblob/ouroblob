@@ -5,9 +5,10 @@ on:
   push:
     branches: [main]
 
+# On `main`, each commit gets its own result, and none waits for another
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -15,9 +16,12 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+# The first three jobs are `just check 32`, side by side. Each kind of job has a cache of what
+# it builds, which only `main` writes: there is room for 10 GB in all.
 jobs:
-  check:
+  lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
@@ -28,7 +32,60 @@ jobs:
         with:
           tool: just@1.40.0
       - uses: Swatinem/rust-cache@v2
-      - run: just check 32
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: just fmt-check lint chart doc
+
+  # Also those that need Oxia, which runs in Docker
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.40.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: just test
+
+  # Each job runs all simulated tests with 4 of the 32 seeds, so a new test can't be forgotten
+  sim-test:
+    name: sim-test, 4 seeds from ${{ matrix.first-seed }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      # The others may find something else
+      fail-fast: false
+      matrix:
+        first-seed: [0, 4, 8, 12, 16, 20, 24, 28]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.40.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # They all build the same
+          shared-key: sim-test
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.first-seed == 0 }}
+      - run: just sim-test 4 --no-fail-fast 2>&1 | tee sim-test.log
+        # With `pipefail`
+        shell: bash
+        # Less than that of the job, so that the next step can say which test hangs
+        timeout-minutes: 25
+        env:
+          COMPIO_SIM_FIRST_SEED: ${{ matrix.first-seed }}
+      - name: How to replay what has failed
+        if: failure()
+        run: awk -f .github/replay.awk sim-test.log | tee -a "$GITHUB_STEP_SUMMARY"
 
   s3-tests:
     if: github.event_name == 'push'

@@ -89,5 +89,6 @@ release-check tag:
         exit 1
     fi
 
-# Everything a change must pass before it lands. CI tries more seeds.
+# Everything a change must pass before it lands. CI tries more seeds, and runs these side by
+# side: what is added here must also be in .github/workflows/ci.yml.
 check seeds="8": fmt-check lint chart test doc (sim-test seeds)
