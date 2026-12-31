@@ -6,6 +6,8 @@ use std::time::Duration;
 use ouroblob_compactor::CompactorOptions;
 use ouroblob_meta::GROUP_PARITY;
 use ouroblob_meta::Meta;
+use ouroblob_meta::ShelfStatus;
+use ouroblob_types::Disk;
 
 use crate::group::rounds;
 use crate::scene::Scene;
@@ -22,6 +24,15 @@ async fn levels(scene: &Scene, size: u64) -> Vec<f64> {
         levels.push(used as f64 / size as f64);
     }
     levels
+}
+
+async fn fill(scene: &Scene, objects: u32) {
+    for index in 0..objects {
+        scene.put(&format!("{index}"), Duration::ZERO).await;
+    }
+    for node in scene.nodes() {
+        node.close().await;
+    }
 }
 
 fn difference(levels: &[f64]) -> f64 {
@@ -87,13 +98,8 @@ async fn test_new_nodes_get_their_part_of_the_groups() {
 #[compio_sim::test]
 async fn test_nothing_moves_for_a_hard_disk_next_to_a_solid_state_disk() {
     let size = 1 << 20;
-    let scene = Scene::with_a_hard_disk(5, size).await;
-    for index in 0..30 {
-        scene.put(&format!("{index}"), Duration::ZERO).await;
-    }
-    for node in scene.nodes() {
-        node.close().await;
-    }
+    let scene = Scene::with_a_second_disk(5, size, Disk::Hdd).await;
+    fill(&scene, 30).await;
     let before = levels(&scene, size).await;
     assert!(before[..4].iter().all(|level| *level > 0.3) && before[4] == 0.0, "{before:?}");
     let (_, compactor) = scene.compactor(options(), 0.0);
@@ -102,4 +108,65 @@ async fn test_nothing_moves_for_a_hard_disk_next_to_a_solid_state_disk() {
     assert!(after[4] == 0.0 && difference(&after[..4]) < 0.2, "{before:?} became {after:?}");
     let late: u64 = numbers[40..].iter().map(|numbers| numbers.bytes_moved).sum();
     assert_eq!(late, 0, "it goes on and on: {after:?}");
+}
+
+/// The node knows better, or the disk has errors.
+#[compio_sim::test]
+async fn test_moving_ends_if_nothing_gets_to_the_emptier_disk() {
+    let size = 1 << 20;
+    for (status, parity) in [(ShelfStatus::Online, 0), (ShelfStatus::Online, 2), (ShelfStatus::Failing, 0)] {
+        let scene = Scene::with_a_second_disk(7, size, Disk::Ssd).await;
+        scene.store.connect().config_set(GROUP_PARITY, parity).await.expect("the store works");
+        fill(&scene, 60).await;
+        // First without that disk, until all is where it should be
+        let second = &scene.nodes()[6];
+        second.lose();
+        let (_, compactor) = scene.compactor(options(), 0.0);
+        rounds(&compactor, 400).await;
+        second.status.set(status);
+        second.start().await;
+        let before = levels(&scene, size).await;
+        assert!(before[..6].iter().all(|level| *level > 0.2) && before[6] == 0.0, "{before:?}");
+
+        // So long that each miss counts until the end
+        let look_again = Duration::from_secs(3600);
+        let (_, compactor) = scene.compactor(CompactorOptions { look_again, ..options() }, 0.0);
+        let numbers = rounds(&compactor, 400).await;
+        let moved: u64 = numbers.iter().map(|numbers| numbers.bytes_moved).sum();
+        // About as much as one group
+        let most = if status == ShelfStatus::Failing { 0 } else { 300 << 10 };
+        assert!(moved <= most, "{status:?}, {parity}: {moved} bytes were moved for nothing");
+        scene.check(3).await;
+    }
+}
+
+#[compio_sim::test]
+async fn test_disks_that_have_grown_get_more() {
+    let size = 1 << 20;
+    let scene = Scene::with_disks(6, size).await;
+    scene.store.connect().config_set(GROUP_PARITY, 0).await.expect("the store works");
+    fill(&scene, 60).await;
+    let before = levels(&scene, size).await;
+    for node in &scene.nodes()[4..] {
+        node.size.set(2 * size);
+        node.report().await;
+    }
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    rounds(&compactor, 400).await;
+    let after = levels(&scene, size).await;
+    assert!(after[4] > before[4] && after[5] > before[5], "{before:?} became {after:?}");
+    // What is used, as a volume that a part has left stays as large as it was
+    let mut used = [0.0; 6];
+    for index in 0..60 {
+        for (_, chunk) in scene.chunks(&format!("{index}")).await {
+            for offset in chunk.offsets {
+                used[offset.shelf.get() as usize - 1] += chunk.length as f64 / size as f64;
+            }
+        }
+    }
+    used[4..].iter_mut().for_each(|used| *used /= 2.0);
+    // A volume moves only if the new disk doesn't get fuller than the old one, so two can differ
+    // by twice as much as the largest: a sixteenth of a disk, and one more chunk
+    assert!(difference(&used) <= 2.0 * (64.0 + 20.0) / 1024.0, "{used:?}");
+    scene.check(3).await;
 }
