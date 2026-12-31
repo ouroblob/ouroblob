@@ -80,6 +80,7 @@ macro_rules! catalog_tests {
             test_tags_change_without_the_object_and_never_come_back
             test_a_write_sees_an_object_whose_tags_change_as_the_same
             test_a_bucket_is_configured_and_never_as_before
+            test_an_object_knows_those_before_it
         }
         crate::catalog::tests::catalog_tests! { @each chunk, $store, { $(#[$attr])+ },
             test_a_chunk_is_used_while_its_owner_lists_it

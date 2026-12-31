@@ -449,3 +449,49 @@ pub(crate) async fn test_a_bucket_is_configured_and_never_as_before(store: &impl
         }
     }
 }
+
+/// Without this list, nobody could tell whether a write that others have overtaken was there.
+pub(crate) async fn test_an_object_knows_those_before_it(store: &impl Store) {
+    let (lossy, other) = (Lossy::new(store.records().await), store.join().await);
+    let catalog = RecordCatalog::new(lossy.clone());
+    let bucket = new_bucket(store, &other).await;
+    let get = async || {
+        let found = other.object_get(&bucket, "a", Read::Fresh).await;
+        found.expect("reads it").expect("it is there")
+    };
+    catalog.object_commit(&bucket, "a", object(1), Condition::None).await.expect("writes it");
+    let first = get().await;
+    assert!(first.replaced.is_empty());
+    catalog.object_commit(&bucket, "a", object(2), Condition::None).await.expect("writes it");
+    let second = get().await;
+    assert_eq!(second.replaced, [first.id]);
+
+    // The first try finds the second object, and the next one what has overtaken it
+    let (process, of) = (other.clone(), bucket.clone());
+    lossy.lose("object:", Lost::Overtaken, async move {
+        process.object_commit(&of, "a", object(3), Condition::None).await.expect("writes it");
+    });
+    let replaced = catalog.object_commit(&bucket, "a", object(4), Condition::None).await;
+    let third = replaced.expect("writes it").expect("it was there");
+    assert!(!lossy.is_waiting());
+    assert_eq!((third.etag.as_str(), &third.replaced), ("3", &vec![second.id, first.id]));
+    let last = get().await;
+    assert_eq!((last.etag.as_str(), &last.replaced), ("4", &vec![third.id, second.id, first.id]));
+
+    // Neither tags nor copies make a new one of it
+    assert!(catalog.object_tag(&bucket, "a", Headers::new()).await.expect("the store works"));
+    let id = other.bucket_known(&bucket).await.expect("it is there").id;
+    let owner = ChunkOwner::object(id, "a").expect("a good name");
+    let (old, new) = (chunk(4).offsets, chunk(5).offsets);
+    assert!(catalog.chunk_replace(&owner, &old, &new).await.expect("the store works"));
+    let changed = get().await;
+    assert_eq!((changed.id, changed.replaced), (last.id, last.replaced.clone()));
+
+    // One from an upload is known by both ids
+    let upload = start(&other, &bucket, "a", &[(1, 10)]).await;
+    complete(&other, &bucket, "a", upload, &[(1, 10)]).await.expect("completes it");
+    let whole = get().await;
+    assert_eq!(whole.replaced[..2], [last.id, third.id]);
+    catalog.object_commit(&bucket, "a", object(6), Condition::None).await.expect("writes it");
+    assert_eq!(get().await.replaced[..3], [whole.id, upload, last.id]);
+}
