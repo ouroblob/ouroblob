@@ -129,10 +129,10 @@ async fn takes_less_space_and_survives_a_lost_node() {
     let compactor =
         Compactor::new(catalog.clone(), cluster.meta.clone(), nodes, options).expect("the times are right");
     // It was 4.5 times the data. Four parts of data and two of parity take half more than the
-    // data. What does not fill a group stays as three copies, and so does what is deleted
-    // from a volume that is mostly used
+    // data. What does not fill a second group stays as three copies, in volumes of which up to
+    // half isn't used: three quarters of the data at 1.5, and one quarter at 6
     let data = 16 * 5 * MIB as u64;
-    let is_small = async |_: &Numbers| stored_bytes(&cluster) < data * 5 / 2;
+    let is_small = async |_: &Numbers| stored_bytes(&cluster) < data * 3;
     rounds_until(&compactor, is_small).await;
     eprintln!("{} MiB instead of {} MiB", stored_bytes(&cluster) >> 20, before >> 20);
     for size in kept {
