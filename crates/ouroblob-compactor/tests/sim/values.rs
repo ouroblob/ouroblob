@@ -701,16 +701,20 @@ async fn test_the_data_of_a_namespace_that_was_given_up_goes() {
     let (_, compactor) = users.scene.compactor(quick(), 0.0);
     rounds(&compactor, 900).await;
     assert_eq!(users.records().await, shared.len());
-    let (left, mut used) = (users.volumes().await, BTreeSet::new());
     for piece in shared {
         let found = users.scene.client.catalog.piece_find(piece).await.expect("the store works");
-        for extent in found.expect("a key has it").record.extents {
-            used.extend(extent.chunk.offsets.into_iter().map(VolumeKey::from));
+        for Chunk { length, crc32c, offsets } in
+            found.expect("a key has it").record.extents.into_iter().map(|extent| extent.chunk)
+        {
+            for offset in offsets {
+                let read = Nodes::chunk_read(&users.scene.client.nodes, offset, crc32c).await;
+                assert_eq!(read.expect("the copy is there").len() as u64, length);
+            }
         }
     }
-    assert!(used.is_subset(&left), "{used:?} of {left:?}");
 
-    // Once that one is given up as well, nothing is left
+    // Once that one is given up as well, nothing is left. Only a closed volume can go
+    users.close().await;
     users.scene.store.forget_namespace(AWAY);
     let given_up = format!("namespace-gone:{AWAY}");
     store.record_put(&given_up, Vec::new(), None).await.expect("the store works").expect("it is new");
