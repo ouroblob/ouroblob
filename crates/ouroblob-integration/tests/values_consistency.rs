@@ -121,9 +121,12 @@ struct Clients {
     events: RefCell<Vec<KeyEvent>>,
     /// When a session has ended.
     ended: RefCell<HashMap<i64, Duration>>,
-    /// Which data each version has, by its key, when that was created, and the writes since then.
-    data: RefCell<BTreeMap<(String, SystemTime, i64), BTreeSet<(i64, u64, bool)>>>,
+    /// The versions by their key, when that was created, and the writes since then.
+    data: RefCell<BTreeMap<(String, SystemTime, i64), Versions>>,
 }
+
+/// Their ids, which data they have, and whether they are from an update.
+type Versions = BTreeSet<(i64, u64, bool)>;
 
 /// A client, until it is closed.
 #[derive(Clone)]
