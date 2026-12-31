@@ -12,9 +12,9 @@ use testcontainers::core::WaitFor;
 use testcontainers::runners::SyncRunner;
 use uuid::Uuid;
 
-const IMAGE: &str = "oxia/oxia";
-const VERSION: &str = "0.18.0";
-const PORT: u16 = 6648;
+pub(crate) const IMAGE: &str = "oxia/oxia";
+pub(crate) const VERSION: &str = "0.18.0";
+pub(crate) const PORT: u16 = 6648;
 
 pub(crate) struct Server {
     pub(crate) address: String,
@@ -62,7 +62,7 @@ pub(crate) fn start(run: &str, files: &[(&str, String)], host_port: u16) -> Serv
     Server { address: format!("127.0.0.1:{port}"), _container: container, _remover: remover }
 }
 
-fn check_docker() {
+pub(crate) fn check_docker() {
     let reason = match Command::new("docker").arg("version").output() {
         Ok(output) if output.status.success() => return,
         Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_owned(),
@@ -74,7 +74,7 @@ fn check_docker() {
 /// Starts a process that removes the container once this one has ended, however
 /// it ends: only then does its input end. What is `static` is never dropped, so
 /// the container isn't removed by itself.
-fn remove_at_exit(name: &str) -> Child {
+pub(crate) fn remove_at_exit(name: &str) -> Child {
     Command::new("sh")
         .args(["-c", "cat; docker rm --force --volumes \"$0\"", name])
         .stdin(Stdio::piped())
