@@ -94,6 +94,21 @@ leaders-consistency seconds="600":
     OUROBLOB_CONSISTENCY_SECONDS=60 cargo test -p ouroblob-meta --test keys_leaders -- --ignored --nocapture --test-threads 1
     OUROBLOB_CONSISTENCY_SECONDS={{seconds}} cargo test -p ouroblob-cli --test consistency -- --ignored --nocapture test_programs_are_right_while_leaders_change
 
+# Compare the keys in memory, which the simulated tests use, with a real Oxia: the same random calls
+# for so many seeds. It begins with another seed each time, unless one is given. Needs Docker.
+keys-test seeds="100" first="":
+    #!/bin/sh
+    set -eu
+    first="{{first}}"
+    export KEYS_SEEDS={{seeds}} KEYS_FIRST_SEED="${first:-$(od -An -N4 -tu4 /dev/urandom | tr -d " ")}"
+    echo "$KEYS_SEEDS seeds from $KEYS_FIRST_SEED"
+    cargo test -p ouroblob-meta --test keys -- --nocapture
+
+# Read ranges next to all places where something changes, such as the ends of chunks, also while a
+# node is killed. Needs Docker.
+ranges-test:
+    cargo test -p ouroblob-cli --test objects -- --ignored --nocapture
+
 # Give random input to all that parses what others have written, each test for so many seconds. It
 # begins with another seed each time, unless one is given.
 random seconds="60" seed="":
