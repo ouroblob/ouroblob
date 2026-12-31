@@ -24,7 +24,7 @@ Helm takes the latest release, or the one that `--version` names.
 | `image.repository`, `image.tag` | The image, if not `docker.io/ouroblob/ouroblob` in the version of the chart |
 | `node.disks`, `node.diskSize`, `node.storageClass` | The volumes of each node, each a disk with a file system of its own |
 | `node.sync` | Whether [each write is on disk](../disks/SKILL.md#how-safe-a-write-is) before it is confirmed |
-| `cluster.secret` or `cluster.existingSecret` | What the parts of the cluster know each other by. Random if left out |
+| `cluster.secret` or `cluster.existingSecret` | What the parts of the cluster know each other by. Random if left out. A secret of yours needs both `secret` and `old-secret`, which may be empty |
 | `cluster.tlsSecret` | A secret with certificates, to [encrypt what the parts send each other](../disks/SKILL.md#tls) |
 | `gateway.tlsSecret` | A secret with a certificate, for HTTPS |
 | `gateway.moreKeys` | More keys, which can have [less rights](../s3-gateway/SKILL.md) |
