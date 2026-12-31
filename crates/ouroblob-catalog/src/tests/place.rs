@@ -1,6 +1,7 @@
 use ouroblob_meta::Expected;
 use ouroblob_meta::KeyOrder;
 use ouroblob_meta::KeyPut;
+use ouroblob_meta::MemoryKeys;
 use ouroblob_meta::MemoryNamespace;
 use ouroblob_meta::MemoryStore;
 use ouroblob_types::ShelfId;
@@ -8,11 +9,12 @@ use ouroblob_types::VolumeId;
 
 use super::*;
 use crate::MemoryCatalog;
-use crate::Piece;
 use crate::piece_index;
 
 const PIECE: Uuid = Uuid::from_u128(1);
+const HOME: Uuid = Uuid::from_u128(10);
 const OLD_MS: u64 = 1000;
+const LIMIT: Duration = Duration::from_secs(9);
 
 fn at(shelf: u64) -> Offset {
     Offset { shelf: ShelfId::new(shelf), volume: VolumeId::new(1), position: 4096 }
@@ -23,156 +25,222 @@ fn chunk(first: u64) -> Chunk {
     Chunk { length: 10, crc32c: 7, offsets: (first..first + 3).map(at).collect() }
 }
 
-fn value(id: Uuid, extents: Vec<Extent>) -> Option<ValueRecord> {
-    Some(ValueRecord { pieces: vec![Piece { id, size: 10, extents }], ..ValueRecord::default() })
+fn value(id: Uuid, extents: Vec<Extent>) -> ValueRecord {
+    let size = extents.iter().map(|extent| extent.size).sum();
+    ValueRecord { pieces: vec![Piece { id, size, extents }], ..ValueRecord::default() }
 }
 
-fn found(extents: Vec<Extent>) -> PieceRecord {
+fn record(extents: Vec<Extent>) -> PieceRecord {
     PieceRecord { extents, holders: Vec::new() }
 }
 
 #[test]
 fn test_without_a_record_the_first_places_count() {
-    let keys = [value(PIECE, vec![chunk(1).into()])];
-    let look = |shelf| Place::of_piece(at(shelf), PIECE, None, &keys, OLD_MS);
-    assert_eq!(look(2), Place::Used(chunk(1)));
-    assert_eq!(look(4), Place::Unused);
+    let values = [value(PIECE, vec![chunk(1).into()])];
+    let look = |shelf| Place::of_piece(at(shelf), PIECE, None, &values, OLD_MS);
+    assert_eq!((look(2), look(4)), (Place::Used(chunk(1)), Place::Unused));
 }
 
 #[test]
 fn test_with_a_record_only_its_places_count() {
-    let keys = [value(PIECE, vec![chunk(1).into()])];
-    let moved = found(vec![chunk(4).into()]);
+    let values = [value(PIECE, vec![chunk(1).into()])];
+    let moved = record(vec![chunk(4).into()]);
     let look =
-        |shelf, changed_ms| Place::of_piece(at(shelf), PIECE, Some((&moved, changed_ms)), &keys, OLD_MS);
-    assert_eq!(look(5, OLD_MS), Place::Used(chunk(4)));
-    assert_eq!(look(1, OLD_MS), Place::Unused, "it was moved long ago");
-    assert_eq!((look(5, OLD_MS + 1), look(1, OLD_MS + 1)), (Place::Used(chunk(4)), Place::Unclear));
+        |shelf, changed_ms| Place::of_piece(at(shelf), PIECE, Some((&moved, changed_ms)), &values, OLD_MS);
+    assert_eq!((look(5, OLD_MS), look(1, OLD_MS)), (Place::Used(chunk(4)), Place::Unused));
+    // Somebody may still read it where it was
+    assert_eq!((look(5, OLD_MS + 1), look(1, OLD_MS + 1)), (Place::Used(chunk(4)), Place::Left));
 }
 
 #[test]
 fn test_a_piece_is_needed_as_long_as_one_key_has_it() {
-    let other = value(Uuid::from_u128(2), vec![chunk(1).into()]);
+    let other = || value(Uuid::from_u128(2), vec![chunk(1).into()]);
+    let look = |values: &[_], found| Place::of_piece(at(1), PIECE, found, values, OLD_MS);
+    assert_eq!(look(&[], None), Place::Unused);
+    assert_eq!(look(&[other()], None), Place::Unused);
     let has_it = value(PIECE, vec![chunk(1).into()]);
-    let look = |keys: &[_], found: Option<_>| Place::of_piece(at(1), PIECE, found, keys, OLD_MS);
-    assert_eq!(look(&[None, other.clone()], None), Place::Unused);
-    assert_eq!(look(&[None, other.clone(), has_it], None), Place::Used(chunk(1)));
+    assert_eq!(look(&[other(), has_it], None), Place::Used(chunk(1)));
     // It may be on its way to another key
-    let just = found(vec![chunk(1).into()]);
-    assert_eq!(look(&[None, other], Some((&just, OLD_MS + 1))), Place::Unclear);
+    let just = record(vec![chunk(1).into()]);
+    assert_eq!(look(&[other()], Some((&just, OLD_MS + 1))), Place::Unclear);
 }
 
 #[test]
 fn test_what_nobody_understands_stays() {
+    let look = |value| Place::of_piece(at(1), PIECE, None, &[value], OLD_MS);
     let part = Extent { chunk: chunk(1), start: 2, size: 3 };
-    let look = |extents| Place::of_piece(at(1), PIECE, None, &[value(PIECE, extents)], OLD_MS);
-    assert_eq!(look(vec![part]), Place::Unclear);
-    assert_eq!(look(Vec::new()), Place::Unclear, "its record is lost");
+    assert_eq!(look(value(PIECE, vec![part])), Place::Unclear);
+    let mut lost = value(PIECE, Vec::new());
+    lost.pieces[0].size = 10;
+    assert_eq!(look(lost), Place::Unclear, "its record is lost");
 }
 
 #[test]
 fn test_a_chunk_is_used_if_one_of_its_pieces_is() {
     use Place::*;
     assert_eq!(Used(chunk(1)).or(Unused), Used(chunk(1)));
-    assert_eq!(Unused.or(Used(chunk(1))), Used(chunk(1)));
-    assert_eq!(Unused.or(Unused), Unused);
-    assert_eq!(Unused.or(Unclear), Unclear);
+    assert_eq!(Left.or(Used(chunk(1))), Used(chunk(1)));
+    assert_eq!((Unused.or(Unused), Unused.or(Left), Left.or(Unclear)), (Unused, Left, Unclear));
     assert_eq!(Used(chunk(1)).or(Used(chunk(2))), Unclear);
+}
+
+/// A cluster with one namespace of users.
+struct Scene {
+    store: MemoryStore,
+    catalog: MemoryCatalog,
+    keys: MemoryKeys,
+}
+
+impl Scene {
+    fn new() -> Self {
+        let (store, namespace) = (MemoryStore::new(), MemoryNamespace::new(KeyOrder::Hierarchical));
+        store.add_namespace(HOME, namespace.clone());
+        Self { catalog: MemoryCatalog::new(store.connect()), keys: namespace.connect("test"), store }
+    }
+
+    /// Writes a key that has the piece, and returns the owner of its chunks. A key with a `/` at the
+    /// end and a partition gets a number.
+    async fn put(&self, key: &str, partition: Option<&str>, extents: Vec<Extent>) -> ChunkOwner {
+        let is_numbered = key.ends_with('/') && partition.is_some();
+        let partition = partition.map(str::to_owned);
+        let indexes = if is_numbered { vec![piece_index(PIECE)] } else { Vec::new() };
+        let record =
+            ValueRecord { indexes: indexes.clone(), partition: partition.clone(), ..value(PIECE, extents) };
+        let put = KeyPut {
+            key: key.to_owned(),
+            value: record.encode(&[]).into(),
+            partition: partition.clone(),
+            steps: if is_numbered { vec![1] } else { Vec::new() },
+            indexes,
+            ..KeyPut::default()
+        };
+        self.keys.put(put).await.expect("works").expect("without a condition");
+        owner(HOME, key, partition.as_deref(), is_numbered)
+    }
+
+    /// Looks a while after the last change.
+    async fn look(&self, owner: &ChunkOwner, shelf: u64) -> Place {
+        self.catalog.place_find(owner, at(shelf), self.store.time_ms() + 1).await.expect("works")
+    }
+
+    async fn shift(&self, owner: &ChunkOwner, old: u64, new: u64) -> bool {
+        let (old, new) = (chunk(old).offsets, chunk(new).offsets);
+        self.catalog.chunk_replace(owner, &old, &new, Stopwatch::start(), LIMIT).await.expect("works")
+    }
+
+    async fn walk(&self, limit: usize) -> (Vec<WalkedPiece>, usize) {
+        let (mut found, mut damaged, mut start) = (Vec::new(), 0, None);
+        loop {
+            let page = self.catalog.value_walk(HOME, start.as_deref(), limit).await.expect("works");
+            found.extend(page.found);
+            damaged += page.damaged.len();
+            start = page.next;
+            if start.is_none() {
+                return (found, damaged);
+            }
+        }
+    }
+}
+
+fn owner(namespace: Uuid, key: &str, partition: Option<&str>, is_numbered: bool) -> ChunkOwner {
+    ChunkOwner::value(&ValueOwner { namespace, pieces: vec![PIECE], partition, key, is_numbered })
+        .expect("it is short")
 }
 
 #[compio::test]
 async fn test_a_place_is_found_by_the_owner_of_its_chunk() {
-    let [home, other, gone] = [10, 11, 12].map(Uuid::from_u128);
-    let store = MemoryStore::new();
-    let catalog = MemoryCatalog::new(store.connect());
-    let spaces = [home, other].map(|id| (id, MemoryNamespace::new(KeyOrder::Natural).connect("test")));
-    let keys = async |id| Ok(spaces.iter().find(|(space, _)| *space == id).map(|(_, keys)| keys.clone()));
-    let write = async |space: usize, key: &str, partition: Option<&str>, value: ValueRecord| {
-        let steps = if key.ends_with('/') { vec![1] } else { Vec::new() };
-        let indexes = if steps.is_empty() { Vec::new() } else { vec![piece_index(PIECE)] };
-        let put = KeyPut {
-            key: key.to_owned(),
-            value: value.encode(&[]).into(),
-            expected: Expected::Any,
-            partition: partition.map(str::to_owned),
-            steps,
-            indexes,
-            is_ephemeral: false,
-        };
-        spaces[space].1.put(put).await.expect("works").expect("without a condition").0
-    };
-    let owner = |namespace, key, partition, is_numbered| ValueOwner {
-        namespace,
-        pieces: vec![PIECE],
-        partition,
-        key,
-        is_numbered,
-    };
-    let look = async |owner: ValueOwner<'_>, shelf| {
-        let old_ms = store.time_ms() + 1;
-        place_find(&catalog, keys, &owner, at(shelf), old_ms).await.expect("works")
-    };
-    let has_it = || value(PIECE, vec![chunk(1).into()]).expect("it is one");
-
-    // Only with its partition, and never if nobody knows the namespace
-    let mine = owner(home, "a", Some("p"), false);
-    assert_eq!(look(mine.clone(), 1).await, Place::Unused);
-    write(0, "a", Some("p"), has_it()).await;
-    assert_eq!(look(mine.clone(), 1).await, Place::Used(chunk(1)));
-    assert_eq!(look(mine.clone(), 4).await, Place::Unused);
-    assert_eq!(look(owner(gone, "a", None, false), 1).await, Place::Unclear);
+    let scene = Scene::new();
+    // Never if nobody knows the namespace
+    let mine = owner(HOME, "a", Some("p"), false);
+    assert_eq!(scene.look(&mine, 1).await, Place::Unused);
+    assert_eq!(scene.put("a", Some("p"), vec![chunk(1).into()]).await, mine);
+    assert_eq!(scene.look(&mine, 1).await, Place::Used(chunk(1)));
+    assert_eq!(scene.look(&mine, 4).await, Place::Unused);
+    assert_eq!(scene.look(&owner(Uuid::from_u128(9), "a", None, false), 1).await, Place::Unclear);
 
     // By the index
-    assert_eq!(look(owner(other, "log/", Some("p"), true), 1).await, Place::Unused);
-    let numbered = write(1, "log/", Some("p"), has_it()).await;
-    assert_eq!(look(owner(other, "log/", Some("p"), true), 1).await, Place::Used(chunk(1)));
-
-    // By a key that is noted in the record of the piece
-    spaces[0].1.delete("a", Expected::Any, Some("p")).await.expect("works");
-    assert_eq!(look(mine.clone(), 1).await, Place::Unused);
-    let holder = Holder { namespace: other, partition: Some("p".to_owned()), key: numbered };
-    let record = PieceRecord { extents: vec![chunk(4).into()], holders: vec![holder] };
-    let started = Stopwatch::start();
-    let put = catalog.piece_put(PIECE, &record, None, started, Duration::from_secs(9)).await;
-    assert!(put.expect("works"));
-    assert_eq!(look(mine.clone(), 5).await, Place::Used(chunk(4)));
-    assert_eq!(look(mine.clone(), 1).await, Place::Unused, "it has moved");
-    let just = place_find(&catalog, keys, &mine, at(1), 0).await.expect("works");
-    assert_eq!(just, Place::Unclear, "it has moved just now");
+    let numbered = owner(HOME, "log/", Some("p"), true);
+    assert_eq!(scene.look(&numbered, 1).await, Place::Unused);
+    assert_eq!(scene.put("log/", Some("p"), vec![chunk(1).into()]).await, numbered);
+    assert_eq!(scene.look(&numbered, 1).await, Place::Used(chunk(1)));
 }
 
 #[compio::test]
 async fn test_a_move_changes_only_the_record_of_the_piece() {
-    let store = MemoryStore::new();
-    let catalog = MemoryCatalog::new(store.connect());
-    let space = MemoryNamespace::new(KeyOrder::Natural).connect("test");
-    let keys = async |_| Ok(Some(space.clone()));
-    let owner = ValueOwner {
-        namespace: Uuid::nil(),
-        pieces: vec![PIECE],
-        partition: None,
-        key: "a",
-        is_numbered: false,
+    let scene = Scene::new();
+    assert!(!scene.shift(&owner(HOME, "a", None, false), 1, 11).await, "nobody has it");
+    let owner = scene.put("a", None, vec![chunk(1).into(), chunk(4).into()]).await;
+    let get = async || {
+        let found = scene.keys.get("a", Nearest::Equal, &KeyPlace::default()).await;
+        found.expect("works").expect("it is there")
     };
-    let limit = Duration::from_secs(9);
-    let shift = async |old: u64, new: u64, limit| {
-        let (old, new) = (chunk(old).offsets, chunk(new).offsets);
-        place_move(&catalog, keys, &owner, (&old, &new), Stopwatch::start(), limit).await
-    };
-    assert!(!shift(1, 11, limit).await.expect("works"), "nobody has it");
+    let before = get().await;
+    let (old, new) = (chunk(1).offsets, chunk(11).offsets);
+    let late = scene.catalog.chunk_replace(&owner, &old, &new, Stopwatch::start(), Duration::ZERO);
+    assert!(matches!(late.await, Err(Error::TooSlow)));
+    assert!(scene.shift(&owner, 1, 11).await);
+    assert!(scene.shift(&owner, 1, 11).await, "it is done already");
+    assert!(scene.shift(&owner, 4, 14).await);
+    assert!(!scene.shift(&owner, 4, 24).await, "it isn't there any more");
 
-    let extents = vec![chunk(1).into(), chunk(4).into()];
-    let first = value(PIECE, extents).expect("it is one").encode(&[]);
-    let put = KeyPut { key: "a".to_owned(), value: first.into(), ..KeyPut::default() };
-    let (_, version) = space.put(put).await.expect("works").expect("without a condition");
-    assert!(matches!(shift(1, 11, Duration::ZERO).await, Err(Error::TooSlow)));
-    assert!(shift(1, 11, limit).await.expect("works"));
-    assert!(shift(1, 11, limit).await.expect("works"), "it is done already");
-    assert!(shift(4, 14, limit).await.expect("works"));
-    assert!(!shift(4, 24, limit).await.expect("works"), "it isn't there any more");
+    let found = scene.catalog.piece_find(PIECE).await.expect("works").expect("it is there").record;
+    assert_eq!(found.extents, [chunk(11).into(), chunk(14).into()]);
+    assert_eq!(found.holders, [Holder::from(&owner.as_value().expect("it is one"))]);
+    assert_eq!(get().await, before, "the key was never written");
+    assert_eq!(scene.look(&owner, 15).await, Place::Used(chunk(14)));
+    assert_eq!(scene.look(&owner, 1).await, Place::Unused);
+    let just = scene.catalog.place_find(&owner, at(1), 0).await.expect("works");
+    assert_eq!(just, Place::Left, "it has moved just now");
+}
 
-    let found = catalog.piece_find(PIECE).await.expect("works").expect("it is there");
-    assert_eq!(found.record.extents, [chunk(11).into(), chunk(14).into()]);
-    let key = space.get("a", Nearest::Equal, &KeyPlace::default()).await.expect("works").expect("is there");
-    assert_eq!(key.version.id, version.id, "the key was never written");
+#[compio::test]
+async fn test_all_pieces_are_found_where_they_are_now() {
+    let scene = Scene::new();
+    let mut owners = Vec::new();
+    // Also the same key with other partitions, and one with a number
+    for (key, partition) in
+        [("a", None), ("a", Some("p")), ("a", Some("q")), ("b//", None), ("c/", Some("p"))]
+    {
+        owners.push(scene.put(key, partition, vec![chunk(1).into()]).await);
+    }
+    assert!(scene.shift(&owners[0], 1, 4).await);
+    let foreign = KeyPut { key: "d".to_owned(), value: "text".into(), ..KeyPut::default() };
+    scene.keys.put(foreign).await.expect("works");
+    // Two partitions can be on the same shard, and are one key there
+    let keys = scene.keys.list("", "", &KeyPlace::default()).await.expect("works").count().await;
+    assert!(keys >= 5, "{keys}");
+    for limit in [1, 2, 100] {
+        let (mut found, damaged) = scene.walk(limit).await;
+        found.dedup();
+        assert_eq!((found.len(), damaged), (keys - 1, 1), "{limit}");
+        assert!(found.iter().all(|piece| piece.chunks == [chunk(4)]));
+        let is_known = |piece: &WalkedPiece| owners.contains(&piece.owner);
+        assert!(found.iter().filter(|piece| is_known(piece)).count() == keys - 2, "all but the number");
+        let numbered =
+            found.iter().filter_map(|piece| piece.owner.as_value()).find(|owner| owner.is_numbered);
+        assert_eq!(numbered.expect("there is one").partition, Some("p"));
+    }
+}
+
+#[compio::test]
+async fn test_a_record_of_a_piece_is_unneeded_once_no_key_has_it() {
+    let scene = Scene::new();
+    let owner = scene.put("log/", Some("p"), vec![chunk(1).into()]).await;
+    assert!(scene.shift(&owner, 1, 4).await);
+    let unneeded = async |old_ms| scene.catalog.piece_unneeded(PIECE, old_ms).await.expect("works");
+    let now = scene.store.time_ms() + 1;
+    assert_eq!(unneeded(now).await, None);
+
+    let mut keys = scene.keys.list("", "", &KeyPlace::default()).await.expect("works");
+    while let Some(key) = keys.try_next().await.expect("works") {
+        scene.keys.delete(&key, Expected::Any, Some("p")).await.expect("works");
+    }
+    assert_eq!(unneeded(0).await, None, "it is too new");
+    let found = unneeded(now).await.expect("nobody has it");
+    assert!(scene.catalog.piece_delete(PIECE, &found).await.expect("works"));
+
+    // Nobody can tell who has it
+    let record = record(vec![chunk(1).into()]);
+    assert!(scene.catalog.piece_put(PIECE, &record, None, Stopwatch::start(), LIMIT).await.expect("works"));
+    assert_eq!(unneeded(scene.store.time_ms() + 1).await, None);
 }

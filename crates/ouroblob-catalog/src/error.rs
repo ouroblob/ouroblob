@@ -91,6 +91,12 @@ pub enum Error {
     /// The text isn't the owner of a chunk, or this can't be done with the chunks of such an owner.
     #[error("{0:?} is not the owner of a chunk")]
     InvalidOwner(String),
+    /// Nobody can tell whether some data is needed, so it stays.
+    #[error("nobody can tell whether this is needed: {0}")]
+    Unclear(String),
+    /// There is no such namespace here, which doesn't mean that nobody needs its data.
+    #[error("nobody here knows the namespace {0}")]
+    UnknownNamespace(Uuid),
     /// The store of the catalog failed.
     #[error(transparent)]
     Meta(#[from] ouroblob_meta::Error),
