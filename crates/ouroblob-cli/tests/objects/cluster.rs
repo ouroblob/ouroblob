@@ -35,6 +35,8 @@ const PATIENCE: Duration = Duration::from_secs(30);
 pub struct Cluster {
     pub nodes: Vec<Node>,
     pub meta: OxiaMeta,
+    /// The address of the Oxia.
+    oxia: String,
     /// Where they listen for users and for others. Other runs of this test have others.
     addresses: Vec<SocketAddr>,
     /// What all of them have, if their connections are encrypted.
@@ -46,26 +48,45 @@ impl Cluster {
     /// Starts so many nodes, unless the file system can't stand for disks, as in some
     /// containers. Their connections use TLS if they are to be encrypted.
     pub async fn start(count: usize, encrypted: bool) -> Option<Self> {
+        Self::start_with(count, encrypted, address().to_owned()).await
+    }
+
+    /// Like [`start`](Self::start), but with the Oxia at that address.
+    pub async fn start_with(count: usize, encrypted: bool, oxia: String) -> Option<Self> {
         let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temporary directory");
         if let Err(error) = FileSystem::disk(&Directory::open(dir.path()).await.expect("opens it")).await {
             eprintln!("skipped: {error}");
             return None;
         }
-        let options = OxiaOptions {
-            namespace: NAMESPACE.to_owned(),
-            session_timeout: Duration::from_secs(10),
-            ..OxiaOptions::new(address())
-        };
-        let meta = OxiaMeta::connect(options).await.expect("connects");
+        let meta = connect(&oxia).await;
         let addresses = free_addresses(2 * count);
-        let mut cluster =
-            Self { nodes: Vec::new(), meta, addresses, certificates: encrypted.then(certificates), dir };
+        let mut cluster = Self {
+            nodes: Vec::new(),
+            meta,
+            oxia,
+            addresses,
+            certificates: encrypted.then(certificates),
+            dir,
+        };
         for id in 1..=count {
             std::fs::create_dir_all(cluster.node_dir(id).join("disk1")).expect("creates it");
             cluster.nodes.push(cluster.start_node(id));
         }
         cluster.until_writable(count).await;
         Some(cluster)
+    }
+
+    /// Starts all nodes and connections anew, after `restore` has changed what Oxia has.
+    #[allow(dead_code, reason = "only the test of a restore uses it")]
+    pub async fn restart(&mut self, restore: impl FnOnce()) {
+        let count = self.nodes.len();
+        self.nodes.clear();
+        restore();
+        self.meta = connect(&self.oxia).await;
+        self.nodes = (1..=count).map(|id| self.start_node(id)).collect();
+        // Oxia lists all of them for a while anyway, as it still has their sessions of that time
+        self.nodes.iter().for_each(|node| drop(node.wait_for("the node runs")));
+        self.until_writable(count).await;
     }
 
     pub fn node_dir(&self, id: usize) -> PathBuf {
@@ -85,7 +106,7 @@ impl Cluster {
              [oxia]\naddress = \"{}\"\nnamespace = \"{NAMESPACE}\"\n\
              [server]\nlisten = \"{}\"\ninternal_listen = \"{}\"\nslots = 2\n\
              [cluster]\nsecret = \"{SECRET}\"\n{tls}",
-            address(),
+            self.oxia,
             self.addresses[2 * id - 2],
             self.addresses[2 * id - 1]
         ))
@@ -118,10 +139,19 @@ impl Cluster {
 
     /// Connects a client, which only knows where Oxia is.
     pub async fn client(&self) -> OxiaClient {
-        let (address, namespace) = (address().to_owned(), NAMESPACE.to_owned());
+        let (address, namespace) = (self.oxia.clone(), NAMESPACE.to_owned());
         let options = ClientOptions { address, namespace, ..ClientOptions::default() };
         OxiaClient::connect(options).await.expect("connects").with_trust(self.trust())
     }
+}
+
+async fn connect(address: &str) -> OxiaMeta {
+    let options = OxiaOptions {
+        namespace: NAMESPACE.to_owned(),
+        session_timeout: Duration::from_secs(10),
+        ..OxiaOptions::new(address)
+    };
+    OxiaMeta::connect(options).await.expect("connects")
 }
 
 /// Makes a CA, and a certificate for everything on this machine.

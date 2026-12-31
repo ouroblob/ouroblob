@@ -10,6 +10,7 @@ mod groups;
 #[allow(dead_code, reason = "not all of it is used here")]
 #[path = "../program/process.rs"]
 mod process;
+mod restore;
 #[allow(dead_code, reason = "not all of it is used here")]
 #[path = "../objects/stored.rs"]
 mod stored;
