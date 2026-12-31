@@ -75,6 +75,14 @@ pub enum Error {
         /// The one that it takes.
         needed: u32,
     },
+    /// Oxia doesn't have the namespace. Nobody but its config can make one.
+    #[error(
+        "Oxia has no namespace {name}: the config of its coordinator has to name it, see skills/getting-started"
+    )]
+    NoNamespace {
+        /// The name.
+        name: String,
+    },
     /// The namespace can't be used for keys of users.
     #[error("the namespace {name} of Oxia can't be used: {reason}")]
     NamespaceTaken {

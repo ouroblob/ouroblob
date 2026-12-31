@@ -9,8 +9,6 @@ use ouroblob_meta::BUCKET_REPLICAS;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Error;
 use ouroblob_meta::Expected;
-use ouroblob_meta::GUARD_COUNT;
-use ouroblob_meta::GUARDS;
 use ouroblob_meta::KeyPlace;
 use ouroblob_meta::Keys;
 use ouroblob_meta::Meta;
@@ -23,6 +21,7 @@ use ouroblob_meta::OxiaTls;
 use ouroblob_meta::OxiaToken;
 use ouroblob_meta::Records;
 use ouroblob_meta::marks_renew;
+use ouroblob_meta::namespace_adopt;
 use ouroblob_meta::namespace_open;
 use ouroblob_test_oxia::Secured;
 use ouroblob_test_oxia::secured;
@@ -89,10 +88,6 @@ async fn test_a_namespace_of_users_is_whole_until_it_loses_a_mark() {
     assert_eq!(namespace_open(&meta, &users, "users").await.expect("opens it"), id);
     assert_eq!(meta.namespace_list().await.expect("works"), [id]);
     let is_whole = async || meta.namespaces_are_whole(&[id].into()).await.expect("works");
-    assert!(!is_whole().await, "the namespace of the cluster has no guards yet");
-    for number in 0..GUARD_COUNT {
-        meta.record_put(&format!("{GUARDS}{number:04}"), vec![8, 1], None).await.expect("works");
-    }
     assert!(is_whole().await);
 
     // Found by its place among all, as its partition isn't known here
@@ -111,6 +106,15 @@ async fn test_a_namespace_of_users_is_whole_until_it_loses_a_mark() {
     ));
     marks_renew(&users, id).await.expect("works");
     assert!(is_whole().await);
+    // Our own record of it is lost
+    let stored = meta.record_get("namespace:users").await.expect("works").expect("it is there");
+    assert!(meta.record_delete("namespace:users", stored.version).await.expect("works"));
+    assert!(matches!(namespace_open(&meta, &users, "users").await, Err(Error::NamespaceTaken { .. })));
+    assert_eq!(namespace_adopt(&meta, &users, "users").await.expect("adopts it"), id);
+    assert_eq!(namespace_open(&meta, &users, "users").await.expect("opens it"), id);
+    let nope = OxiaOptions { namespace: "nope".to_owned(), ..options() };
+    let result = OxiaKeys::connect(nope, None).await.map(drop);
+    assert!(matches!(result, Err(Error::NoNamespace { .. })), "{result:?}");
     let found = keys.get("a", Nearest::Equal, &KeyPlace::default()).await.expect("works");
     assert_eq!(found, None);
     assert!(meta.namespace_keys(ouroblob_types::Uuid::from_u128(1)).await.expect("works").is_none());

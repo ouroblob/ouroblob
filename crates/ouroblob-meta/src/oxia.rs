@@ -279,14 +279,16 @@ impl OxiaMeta {
     async fn next_shelf_id(&self) -> Result<ShelfId, Error> {
         loop {
             let last = self.get(key::SHELF_SEQUENCE).await?;
-            if last.is_none()
-                && (!self.scan(key::SHELVES, key::SHELVES_END, 1).await?.is_empty()
-                    || self
-                        .scan(key::GUARDS, key::GUARDS_END, usize::MAX)
-                        .await?
-                        .iter()
-                        .any(|guard| !value(guard).is_empty()))
-            {
+            let mut has_any = false;
+            if last.is_none() {
+                has_any = !self.scan(key::SHELVES, key::SHELVES_END, 1).await?.is_empty();
+                for (start, end) in [(key::GUARDS, key::GUARDS_END), (key::EVEN_GUARDS, key::EVEN_GUARDS_END)]
+                {
+                    let guards = self.scan(start, end, usize::MAX).await?;
+                    has_any |= guards.iter().any(|guard| !value(guard).is_empty());
+                }
+            }
+            if has_any {
                 // Unless others were just the first: they write it before anything of that
                 if self.get(key::SHELF_SEQUENCE).await?.is_none() {
                     return Err(Error::SequenceLost);
@@ -633,8 +635,7 @@ impl Namespaces for OxiaMeta {
                 return Ok(false);
             }
         }
-        let guards = self.scan(key::GUARDS, key::GUARDS_END, usize::MAX).await?;
-        Ok(guards.iter().filter(|guard| !value(guard).is_empty()).count() >= key::GUARD_COUNT)
+        Ok(true)
     }
 }
 
@@ -750,6 +751,7 @@ pub(crate) async fn listen(client: OxiaClient, cache: MetaCache) {
 
 /// Connects to a namespace of Oxia. The records of its sessions say that they are of this identity.
 pub(crate) async fn connect(options: OxiaOptions, identity: String) -> Result<OxiaClient, Error> {
+    let namespace = options.namespace.clone();
     reach(&options.address).await?;
     let mut client = OxiaClient::builder()
         .service_address(options.address)
@@ -769,7 +771,11 @@ pub(crate) async fn connect(options: OxiaOptions, identity: String) -> Result<Ox
         }
         client = client.tls(tls);
     }
-    client.build().await.map_err(store)
+    client.build().await.map_err(|error| match error {
+        // It has no error of its own
+        error if error.to_string().contains("namespace not found") => Error::NoNamespace { name: namespace },
+        error => store(error),
+    })
 }
 
 /// Fails if nobody listens at the address. The client itself would go on for half

@@ -28,8 +28,8 @@ pub trait Namespaces {
     /// When the store fails.
     async fn namespace_keys(&self, namespace: Uuid) -> Result<Option<Self::Keys>, Error>;
 
-    /// Whether these namespaces and that of the cluster have all that shows that they have lost
-    /// nothing. Whoever deletes something because no key has it asks this after reading the last
+    /// Whether these namespaces have all that shows that they have lost nothing. For that of the
+    /// cluster, its guards tell it. Whoever deletes something because no key has it asks this after reading the last
     /// key, once for all.
     ///
     /// # Errors

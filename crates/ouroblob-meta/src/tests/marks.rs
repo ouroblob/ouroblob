@@ -89,3 +89,36 @@ async fn test_nothing_is_opened_before_the_upgrade_is_finished() {
     assert!(matches!(result, Err(Error::NotUpgraded { found: 2, needed: 3 })), "{result:?}");
     assert!(ours.record_scan(NAMESPACES, NAMESPACES_END, 1).await.expect("works").is_empty());
 }
+
+#[test]
+fn test_the_guards_are_spread_as_evenly() {
+    let parts = guard_keys().iter().map(|key| xxh3_64(key.as_bytes()) as u32 as usize / ((1 << 32) / MARKS));
+    assert_eq!(parts.collect::<Vec<_>>(), (0..MARKS).collect::<Vec<_>>());
+}
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_a_namespace_that_the_cluster_has_forgotten_gets_its_old_id() {
+    let (ours, theirs) = new();
+    let is_taken = |result| matches!(result, Err(Error::NamespaceTaken { .. }));
+    assert!(is_taken(namespace_adopt(&ours, &theirs, "a").await), "nobody has used it");
+    let id = namespace_open(&ours, &theirs, "a").await.expect("opens it");
+    assert!(is_taken(namespace_adopt(&ours, &theirs, "a").await), "it is known");
+    assert!(is_taken(namespace_adopt(&ours, &theirs, "b").await), "its id is known");
+
+    // It has lost its record. Whoever opens it then leaves another one, with a new id
+    let ours = MemoryStore::new().connect();
+    assert!(is_taken(namespace_open(&ours, &theirs, "a").await));
+    assert_eq!(namespaces(&ours).await.expect("works"), []);
+    assert_eq!(namespace_adopt(&ours, &theirs, "a").await.expect("adopts it"), id);
+    assert_eq!(namespace_open(&ours, &theirs, "a").await.expect("opens it"), id);
+
+    // Nobody can tell whose it is without all marks
+    let ours = MemoryStore::new().connect();
+    mark_delete(&theirs, 9).await;
+    assert!(is_taken(namespace_adopt(&ours, &theirs, "a").await));
+    marks_write(&theirs, Uuid::from_u128(1), &marks_find(&theirs).await.expect("works"), Expected::Absent)
+        .await
+        .expect("works");
+    assert!(is_taken(namespace_adopt(&ours, &theirs, "a").await), "one has another id");
+}

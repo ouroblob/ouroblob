@@ -95,14 +95,15 @@ pub trait Records: Namespaces {
 }
 
 /// Writes which number a shelf has got last, unless that is there. If it is lost, new shelves get
-/// numbers that none has ever had: what refers to an old one must not lead to them.
+/// numbers that none has ever had: what refers to an old one must not lead to them. Returns whether
+/// it was missing.
 ///
 /// # Errors
 ///
 /// When the store fails, or the record of a shelf can't be read.
-pub async fn shelf_sequence_keep(store: &(impl Meta + Records)) -> Result<(), Error> {
+pub async fn shelf_sequence_keep(store: &(impl Meta + Records)) -> Result<bool, Error> {
     if store.record_get(SHELF_SEQUENCE).await?.is_some() {
-        return Ok(());
+        return Ok(false);
     }
     let shelves = store.shelf_records().await?;
     if let Some(error) = shelves.damaged.into_iter().next() {
@@ -113,7 +114,7 @@ pub async fn shelf_sequence_keep(store: &(impl Meta + Records)) -> Result<(), Er
     let last = ShelfId::new(last.map_or(1, |last| last + LEFT_OUT));
     // If somebody else was faster, that is fine as well
     store.record_put(SHELF_SEQUENCE, encode_sequence(last), None).await?;
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

@@ -76,7 +76,8 @@ async fn fail_each_write(fault: WriteFault) {
     for after in 0.. {
         let store = MemoryStore::new();
         let catalog = RecordCatalog { patience: Duration::ZERO, ..RecordCatalog::new(store.connect()) };
-        // Not one of their many writes
+        // Not one of their many writes. There are fewer of the old ones
+        catalog.store.config_set(ouroblob_meta::CLUSTER_FORMAT, 2).await.expect("works");
         catalog.guards_check().await.expect("works");
         store.fail_write(after, fault);
         live(&store, &catalog).await;

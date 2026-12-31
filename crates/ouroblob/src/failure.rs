@@ -65,7 +65,9 @@ impl From<MetaError> for Error {
         match error {
             MetaError::Invalid { .. } | MetaError::TooOld { .. } => Self::Unreadable(error.to_string()),
             MetaError::NamespaceLost { .. } => Self::Unreadable(error.to_string()),
-            MetaError::NamespaceTaken { .. } => Self::Invalid(error.to_string()),
+            MetaError::NamespaceTaken { .. } | MetaError::NoNamespace { .. } => {
+                Self::Invalid(error.to_string())
+            }
             MetaError::NotUpgraded { .. } => Self::NotSupported(
                 "it needs `ouroblob finish-upgrade`, once nothing older than 0.3.0 runs any more",
             ),

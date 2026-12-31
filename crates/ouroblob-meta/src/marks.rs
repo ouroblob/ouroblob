@@ -19,6 +19,7 @@ use prost::Message;
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::CLUSTER_FORMAT;
+use crate::EVEN_GUARDS;
 use crate::Error;
 use crate::Expected;
 use crate::HIDDEN;
@@ -32,13 +33,15 @@ use crate::encoding::invalid;
 use crate::format::read_record;
 use crate::format::with_format;
 
-/// How many marks a namespace has. It is a power of two, like the number of shards in most cases, as
-/// each part of the hashes is whole then.
-const MARKS: usize = 1024;
+/// How many marks a namespace has, and how many guards that of the cluster. It is a power of two, like
+/// the number of shards in most cases, as each part of the hashes is whole then. A shard that has at
+/// least 1/2048 of the hashes has one for sure.
+const MARKS: usize = 4096;
 /// The first format that has namespaces of users.
 const NAMESPACES_FORMAT: u32 = 3;
 /// How long after it has read that a namespace is new somebody may make marks. Later, others may
-/// have made all of them, and have lost some.
+/// have made all of them, and have lost some. It only bounds when they are sent: one that is on its
+/// way while a shard is lost for the first time can still hide that.
 const MAKE_WITHIN: Duration = Duration::from_secs(60);
 /// What the records of the namespaces start with, and no others.
 const NAMESPACES: &str = "namespace:";
@@ -69,27 +72,38 @@ pub(crate) struct NamespaceEntry {
     pub(crate) name: String,
 }
 
+/// Returns names that begin like this, each with a hash in another one of [`MARKS`] equal parts of
+/// all hashes.
+fn spread(start: &str) -> Vec<String> {
+    let mut found = vec![String::new(); MARKS];
+    let mut left = MARKS;
+    for number in 0_u64.. {
+        let name = format!("{start}{number}");
+        // As Oxia does it: the low 32 bits count
+        let hash = xxh3_64(name.as_bytes()) & u64::from(u32::MAX);
+        let part = &mut found[((hash * MARKS as u64) >> 32) as usize];
+        if part.is_empty() {
+            *part = name;
+            left -= 1;
+        }
+        if left == 0 {
+            break;
+        }
+    }
+    found
+}
+
 /// Returns a partition for each mark, whose hash is in its part of all hashes.
 fn partitions() -> &'static [String] {
     static PARTITIONS: OnceLock<Vec<String>> = OnceLock::new();
-    PARTITIONS.get_or_init(|| {
-        let mut found = vec![String::new(); MARKS];
-        let mut left = MARKS;
-        for number in 0_u64.. {
-            let partition = format!("mark-{number}");
-            // As Oxia does it: the low 32 bits count
-            let hash = xxh3_64(partition.as_bytes()) & u64::from(u32::MAX);
-            let part = &mut found[((hash * MARKS as u64) >> 32) as usize];
-            if part.is_empty() {
-                *part = partition;
-                left -= 1;
-            }
-            if left == 0 {
-                break;
-            }
-        }
-        found
-    })
+    PARTITIONS.get_or_init(|| spread("mark-"))
+}
+
+/// Returns the keys of the guards of the cluster since 0.3.0. They have no partition, so their own
+/// hash counts, and that of each is in another part of all hashes.
+pub fn guard_keys() -> &'static [String] {
+    static KEYS: OnceLock<Vec<String>> = OnceLock::new();
+    KEYS.get_or_init(|| spread(EVEN_GUARDS))
 }
 
 fn namespace_key(name: &str) -> String {
@@ -102,22 +116,24 @@ fn decode_namespace(key: &str, value: &[u8]) -> Result<(Uuid, bool), Error> {
     Ok((id.parse().map_err(|error| invalid(key, format!("{error}")))?, is_marked))
 }
 
-/// Returns the numbers of the marks that are there, each with whether it has this id.
-async fn marks_find(keys: &impl Keys, id: Uuid) -> Result<BTreeMap<usize, bool>, Error> {
+/// Returns the numbers of the marks that are there, each with the id that it has.
+async fn marks_find(keys: &impl Keys) -> Result<BTreeMap<usize, Uuid>, Error> {
     let start = format!("{HIDDEN}mark-");
     let marks = keys.scan(&start, &format!("{HIDDEN}mark."), &KeyPlace::default()).await?;
     let marks = marks.and_then(async |mark| {
-        let number =
-            mark.key[start.len()..].parse().map_err(|error| invalid(&mark.key, format!("{error}")))?;
-        Ok((number, read_record::<StoredMark>(&mark.key, &mark.value)?.id == id.to_string()))
+        let number = mark.key[start.len()..]
+            .parse::<usize>()
+            .map_err(|error| invalid(&mark.key, format!("{error}")))?;
+        let StoredMark { id } = read_record(&mark.key, &mark.value)?;
+        Ok((number, id.parse::<Uuid>().map_err(|error| invalid(&mark.key, format!("{error}")))?))
     });
     marks.try_collect().await
 }
 
 /// Returns how many marks are missing, or have another id.
 pub(crate) async fn marks_lost(keys: &impl Keys, id: Uuid) -> Result<usize, Error> {
-    let found = marks_find(keys, id).await?;
-    Ok((0..MARKS).filter(|number| found.get(number) != Some(&true)).count())
+    let found = marks_find(keys).await?;
+    Ok((0..MARKS).filter(|number| found.get(number) != Some(&id)).count())
 }
 
 /// Returns all namespaces that are ready to be used.
@@ -160,7 +176,10 @@ pub async fn namespace_open(
             // Users would see our records, and could delete them
             let place = KeyPlace::default();
             if theirs.get(&CLUSTER_FORMAT.key(), crate::Nearest::Equal, &place).await?.is_some() {
-                return Err(taken("a cluster of ouroblob keeps its own state in it"));
+                return Err(taken(
+                    "a cluster of ouroblob keeps its own state in it. Take another one, which the config of Oxia's \
+                     coordinator has to name: see skills/getting-started",
+                ));
             }
             namespace_write(ours, &key, Uuid::new_v4(), false, None).await?;
             continue;
@@ -172,16 +191,50 @@ pub async fn namespace_open(
                 lost => Err(Error::NamespaceLost { name: name.to_owned(), lost, of: MARKS }),
             };
         }
-        let found = marks_find(theirs, id).await?;
-        if found.values().any(|is_ours| !is_ours) {
-            return Err(taken("another cluster uses it, or this one has lost its id"));
+        let found = marks_find(theirs).await?;
+        if found.values().any(|found| *found != id) {
+            return Err(taken(
+                "another cluster uses it, or this one has lost what it knew of it: see skills/backup",
+            ));
         }
-        if found.len() == MARKS {
+        if (0..MARKS).all(|number| found.contains_key(&number)) {
             namespace_write(ours, &key, id, true, Some(stored.version)).await?;
         } else if read.elapsed() < MAKE_WITHIN {
             marks_write(theirs, id, &found, Expected::Absent).await?;
         }
     }
+}
+
+/// Makes a namespace known again of which the cluster has lost its own record, under the id that its
+/// marks have, and returns that. All data of its values names it. Only a person knows whether it was
+/// this cluster that used it.
+///
+/// # Errors
+///
+/// - [`Error::NamespaceTaken`] if not all marks are there with the same id, or if this cluster knows
+///   the namespace or the id already.
+/// - When a store fails.
+pub async fn namespace_adopt(
+    ours: &(impl Meta + Records),
+    theirs: &impl Keys,
+    name: &str,
+) -> Result<Uuid, Error> {
+    let taken = |reason| Error::NamespaceTaken { name: name.to_owned(), reason };
+    let marks = marks_find(theirs).await?;
+    let id = *marks.values().next().ok_or_else(|| taken("nobody has ever used it for keys"))?;
+    if !(0..MARKS).all(|number| marks.contains_key(&number)) || marks.values().any(|found| *found != id) {
+        return Err(taken("it has lost some keys as well, so nobody can tell whose it is"));
+    }
+    if namespaces(ours).await?.iter().any(|known| known.id == id || known.name == name) {
+        return Err(taken("this cluster knows it already"));
+    }
+    // Somebody may have tried to open it since, which has left a new id that nothing uses
+    let key = namespace_key(name);
+    let old = ours.record_get(&key).await?.map(|stored| stored.version);
+    namespace_write(ours, &key, id, true, old).await?;
+    // Somebody may have done the same at this moment
+    let is_there = namespaces(ours).await?.iter().any(|known| known.id == id && known.name == name);
+    if is_there { Ok(id) } else { Err(taken("somebody else has just changed what is known of it")) }
 }
 
 /// Writes a namespace into the state of the cluster, unless somebody has changed it.
@@ -201,10 +254,10 @@ async fn namespace_write(
 async fn marks_write(
     keys: &impl Keys,
     id: Uuid,
-    found: &BTreeMap<usize, bool>,
+    found: &BTreeMap<usize, Uuid>,
     expected: Expected,
 ) -> Result<(), Error> {
-    let writes = partitions().iter().enumerate().filter(|(number, _)| found.get(number) != Some(&true));
+    let writes = partitions().iter().enumerate().filter(|(number, _)| found.get(number) != Some(&id));
     let writes = writes.map(|(number, partition)| {
         keys.put(KeyPut {
             key: format!("{HIDDEN}mark-{number:04}"),
@@ -224,9 +277,9 @@ async fn marks_write(
 ///
 /// When the store fails. It has to be done again then.
 pub async fn marks_renew(keys: &impl Keys, id: Uuid) -> Result<usize, Error> {
-    let found = marks_find(keys, id).await?;
+    let found = marks_find(keys).await?;
     marks_write(keys, id, &found, Expected::Any).await?;
-    Ok((0..MARKS).filter(|number| found.get(number) != Some(&true)).count())
+    Ok((0..MARKS).filter(|number| found.get(number) != Some(&id)).count())
 }
 
 #[cfg(test)]

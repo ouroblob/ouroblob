@@ -12,9 +12,12 @@ pub(crate) const SHELF_SEQUENCE: &str = "shelf:sequence";
 /// lost records. The value of one is empty until all are there.
 pub const GUARDS: &str = "guard:";
 pub(crate) const GUARDS_END: &str = "guard;";
-/// How many guards there are. With 64 shards of the same size, the chance that one has none is less
-/// than 1 in 100,000.
+/// How many of these there are. They are spread by chance: with 64 shards of the same size, the chance
+/// that one has none is less than 1 in 100,000.
 pub const GUARD_COUNT: usize = 1024;
+/// The same for the guards since 0.3.0, which are spread evenly: see [`guard_keys`](crate::guard_keys).
+pub const EVEN_GUARDS: &str = "mark:";
+pub(crate) const EVEN_GUARDS_END: &str = "mark;";
 
 /// Holds a registered shelf.
 pub(crate) fn shelf(uuid: Uuid) -> String {
