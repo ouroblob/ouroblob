@@ -92,7 +92,7 @@ fn test_the_ones_not_used_for_the_longest_time_go_when_it_is_full() {
         assert!(cache.lock().used <= limit);
     }
     assert_eq!(read(&cache, "10", Some(1)), (Some(10), false));
-    let left = (10..30).filter(|version| cache.lock().records.peek(&version.to_string()).is_some());
+    let left = (10..30).filter(|version| cache.lock().records.peek(version.to_string().as_str()).is_some());
     assert_eq!(left.collect::<Vec<_>>(), [10, 22, 23, 24, 25, 26, 27, 28, 29]);
     let large = StoredRecord { value: vec![0; 2000].into(), ..record("large", 1) };
     cache.begin("large", false).end(Outcome::Is(&large));

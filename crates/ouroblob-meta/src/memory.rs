@@ -565,9 +565,7 @@ impl Records for MemoryMeta {
         let in_range = from_start.take_while(|(key, _)| key.as_str() < end).take(limit);
         let found: Vec<_> = in_range.map(|(key, record)| record.stored(key)).collect();
         if let Some(memory) = &self.memory {
-            for record in &found {
-                memory.cache.note_changed(&record.key, Some(record.version.0));
-            }
+            memory.cache.note_listed(start, end, limit, &found);
         }
         Ok(found)
     }
