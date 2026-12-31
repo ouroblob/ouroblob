@@ -30,6 +30,7 @@ Helm takes the latest release, or the one that `--version` names.
 | `gateway.moreKeys` | More keys, which can have [less rights](../s3-gateway/SKILL.md) |
 | `archive.*` | A bucket for [old objects](../archive/SKILL.md) |
 | `oxia.address`, `oxia.namespace` | An Oxia of yours. The chart starts a small one otherwise, only to try it out |
+| `oxia.tokenSecret`, `oxia.tlsSecret` | Secrets with a `token` and with a `ca.crt`, for [an Oxia that protects itself](../disks/SKILL.md#oxia). With `oxia.clientCertificate`, the second also has a `tls.crt` and `tls.key` |
 
 All of them are in [values.yaml](../../charts/ouroblob/values.yaml). The chart runs three nodes, two gateways and a [compactor](../compactor/SKILL.md).
 
@@ -115,4 +116,5 @@ helm install ouroblob charts/ouroblob --set image.repository=ouroblob,image.tag=
 
 - **The secret of the cluster:** who knows it can delete data. The chart makes one, and keeps it on an upgrade. [How to change it](../disks/SKILL.md#the-secret-of-the-cluster): give both as `cluster.secret` and `cluster.oldSecret`. Tools that render the chart without asking the cluster, such as Argo CD, would make a new one each time: set `cluster.existingSecret` there.
 - **Ports 7000 and 7001:** a `NetworkPolicy` lets only the pods of the release reach the nodes. Not every network of Kubernetes enforces those: check that yours does, or use `cluster.tlsSecret`, as [port 7000 has no secret](../disks/SKILL.md#the-secret-of-the-cluster). `node.openDataPort` opens it for programs that use the SDK.
+- **Oxia:** [who reaches it can delete everything](../disks/SKILL.md#oxia). A `NetworkPolicy` lets only the pods of the release reach the one of the chart, which has no login. Programs with the SDK that run elsewhere need one of your own. Protect one of your own yourself. `kubectl exec` into a pod of the release to run `ouroblob` commands.
 - **Uninstalling** keeps the volumes of the nodes and of Oxia. They only work together: delete all of them or none.

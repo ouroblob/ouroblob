@@ -1,6 +1,6 @@
 ---
 name: disks
-description: Configure an ouroblob node and its disks, move a disk to another node, take a disk or a node out of service, choose whether writes are synced, and protect the connections between nodes, gateways and compactors with a secret and TLS. Use when running nodes on real machines.
+description: Configure an ouroblob node and its disks, move a disk to another node, take a disk or a node out of service, choose whether writes are synced, and protect the connections between nodes, gateways and compactors with a secret and TLS, and Oxia with TLS and a login. Use when running nodes on real machines.
 ---
 
 # Nodes and their disks
@@ -58,9 +58,29 @@ Both sides show a certificate, on both ports, so nobody without one of your CA c
 
 To begin or end with TLS, stop all parts: those with it and those without can't talk to each other.
 
+## Oxia
+
+**Whoever reaches Oxia can do more than who knows the secret of the cluster.** They can read the names and metadata of all objects and where their data is, change them, or delete everything: then nobody finds the data any more, and the compactor frees its space. The secret and `[cluster.tls]` don't protect it. So:
+
+- **Let only the nodes, gateways, compactors, programs with the SDK and those who run `ouroblob` commands reach it**, by a firewall or a network policy: port 6648, and between the servers of Oxia also their internal and admin ports.
+- **Have it ask for a certificate or a token, or both.** Data servers of Oxia can, with `--tls-cert-file`, `--tls-key-file`, `--tls-trusted-ca-file` and `--tls-client-auth`, and with `--auth-provider-name oidc`. `oxia standalone` can't, so only use it where nobody else reaches it.
+
+```toml
+[oxia]
+address = "oxia:6648"
+token = "${file:/etc/ouroblob/oxia-token}"        # a JWT, if Oxia asks for one
+
+[oxia.tls]
+ca = "${file:/etc/ouroblob/oxia-ca.crt}"          # left out, the CAs of the system count
+certificate = "${file:/etc/ouroblob/oxia.crt}"    # for `--tls-client-auth`, with its key
+key = "${file:/etc/ouroblob/oxia.key}"
+```
+
+It is the same for all programs and commands. Without TLS, whoever sees the connection can read the token. A new token counts without a restart, but `[oxia.tls]` changes only with one: restart the programs one after the other before a certificate expires. If the certificates don't fit, programs only say that Oxia takes too long to answer.
+
 ## Changes without a restart
 
-All programs look at their config every 10 seconds, and at once after a SIGHUP. New secrets, certificates and keys of S3 count from then on. For the CA, first add the new one to the file `ca`, then change the certificates, then remove the old one. If something is wrong, the logs say so, and the program goes on as before, but for this: keys and secrets that you take out of the config no longer count, whatever else is wrong with it. Only if the program can't read them at all do the old ones stay, and the logs have an error each time, so look at them after you have taken one away. Everything else in the config needs a restart. So do variables of the environment: use `${file:/path}` for what will change.
+All programs look at their config every 10 seconds, and at once after a SIGHUP. New secrets, certificates of the cluster and of S3, keys of S3 and the token for [Oxia](#oxia) count from then on. For the CA, first add the new one to the file `ca`, then change the certificates, then remove the old one. If something is wrong, the logs say so, and the program goes on as before, but for this: keys and secrets that you take out of the config no longer count, whatever else is wrong with it. Only if the program can't read them at all do the old ones stay, and the logs have an error each time, so look at them after you have taken one away. Everything else in the config needs a restart. So do variables of the environment: use `${file:/path}` for what will change.
 
 Connections that are open stay for up to an hour, or 10 minutes more between the parts, also if their certificate or CA no longer counts. Restart the program to end them at once.
 
