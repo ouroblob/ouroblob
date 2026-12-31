@@ -14,7 +14,7 @@ Deleting an object leaves its data on the disks. A compactor
 
 With fewer than six nodes there are only copies.
 
-If the nodes are in several [zones](../kubernetes/SKILL.md#zones), no zone gets more than two volumes of a group, so that nothing is lost with it. That takes three zones with two nodes each. With fewer, a group is spread as evenly as possible, but a lost zone can take data with it. If a zone is away, new groups wait up to a day for it.
+If the nodes are in several [zones](../kubernetes/SKILL.md#zones), no zone gets more than two volumes of a group, so that nothing is lost with it. That takes three zones with two nodes each. With fewer, old data stays as three copies, which outlive the loss of a zone but take twice the space of a group. With `zone_safe_groups = false` it goes into groups all the same, spread as evenly as possible, and a lost zone can take it with it. Groups that are there already stay groups. `ouroblob status` says if any of this is so. If a zone is away, new groups wait up to a day for it.
 
 What is placed badly, since a zone was away or the nodes got their zones later, moves after all repairs, at `max_rate`.
 
@@ -23,6 +23,7 @@ What is placed badly, since a zone was away or the nodes got their zones later, 
 # min_age = "24h"         # data must be so old before it is moved or deleted: never less
 # delete_delay = "1h"     # and unused for so long
 # max_used = 0.5          # volumes of which less is used are emptied
+# zone_safe_groups = true  # keep copies where a lost zone would destroy their group
 # max_rate = 100          # how many MiB it reads from each node in a second, and writes to it
 # repair_rate = 400       # the same while it repairs what was lost
 # max_memory = 1024       # how many MiB of memory it takes for the data that it moves
