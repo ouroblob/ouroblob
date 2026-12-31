@@ -70,8 +70,10 @@ spec:
             {{- include "ouroblob.volumeMounts" $part | nindent 12 }}
             {{- with include "ouroblob.archiveMounts" . }}{{ . | trim | nindent 12 }}{{ end }}
             - {name: keys, mountPath: /etc/ouroblob-keys}
-            {{- range $index, $_ := $gateway.moreKeys }}
-            - {name: keys-{{ $index }}, mountPath: /etc/ouroblob-keys-{{ $index }}}
+            {{- range $index, $key := $gateway.moreKeys }}
+            {{- /* By the name of the secret, which stays when the list changes: this pod sees the new
+            config until it is replaced, but no other secrets */}}
+            - {name: keys-{{ $index }}, mountPath: /etc/ouroblob-keys-of/{{ $key.existingSecret }}}
             {{- end }}
             {{- if $gateway.tlsSecret }}
             - {name: gateway-tls, mountPath: /etc/ouroblob-gateway-tls}
@@ -84,7 +86,7 @@ spec:
         {{- range $index, $key := $gateway.moreKeys }}
         - name: keys-{{ $index }}
           secret:
-            secretName: {{ required "each of `gateway.moreKeys` needs `existingSecret`" $key.existingSecret }}
+            secretName: {{ $key.existingSecret }}
             defaultMode: 0440
         {{- end }}
         {{- with $gateway.tlsSecret }}

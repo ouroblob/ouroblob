@@ -41,8 +41,9 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["existingSecret"],
+            "required": ["accessKey", "existingSecret"],
             "properties": {
+              "accessKey": {"type": "string", "minLength": 1},
               "existingSecret": {"type": "string", "minLength": 1},
               "readOnly": {"type": "boolean"},
               "buckets": {"type": "array", "items": {"type": "string"}}

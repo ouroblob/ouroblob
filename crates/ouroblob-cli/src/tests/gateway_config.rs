@@ -149,3 +149,14 @@ fn test_a_read_from_the_archive_takes_no_longer_than_a_client_waits() {
     assert_eq!((options.within, prefix.as_str()), (Duration::from_secs(12), "ouroblob/"));
     assert!(options.patience <= Duration::from_secs(4), "{:?}", options.patience);
 }
+
+#[test]
+fn test_a_key_never_gets_the_rights_of_another_one() {
+    // The config of one version, with the secret of the other
+    let limited =
+        SMALLEST.to_owned() + "[[gateway.keys]]\naccess_key = \"b\"\nsecret_key = \"b\"\nread_only = true\n";
+    let config = read(&format!("{limited}secret_is_for = \"b\"\n")).expect("they belong together");
+    assert_eq!(config.server().keys.len(), 2);
+    let error = read(&format!("{limited}secret_is_for = \"admin\"\n")).expect_err("it is another one");
+    assert!(error.contains("belongs to another `access_key`"), "{error}");
+}
