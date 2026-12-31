@@ -85,6 +85,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             self.shelves.add_archive(archive.shelf);
         }
         let mut survey = Survey { began_ms: now_ms(), ..Survey::default() };
+        let before: BTreeSet<_> = self.survey.borrow().groups.keys().copied().collect();
         for shelf in self.view().shelves.keys().copied() {
             match self.nodes.volume_list(shelf).await {
                 Ok(VolumeList { volumes, .. }) => {
@@ -120,6 +121,19 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
             if start.is_none() {
                 break;
             }
+        }
+        // Other tasks may have made groups meanwhile. Their volumes had no names before, so the
+        // lists can lack them, and they would look like lost ones
+        for group in self.survey.borrow().groups.values().filter(|group| !before.contains(&group.id)) {
+            for volume in group.volumes() {
+                let key = VolumeKey { shelf: volume.shelf, volume: volume.volume };
+                if let Some(volumes) = survey.volumes.get_mut(&key.shelf)
+                    && let Some(info) = self.survey.borrow().volume(key)
+                {
+                    volumes.entry(key).or_insert(info);
+                }
+            }
+            survey.add_group(GroupRecord::clone(group));
         }
         for (shelf, volumes) in &survey.volumes {
             // Those that are gone, and those that are back. Not one that only has the same number
