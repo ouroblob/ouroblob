@@ -13,6 +13,7 @@ use std::time::Instant;
 use compio::time::sleep;
 use compio::time::timeout;
 use futures_channel::oneshot;
+use futures_util::future::join3;
 use futures_util::future::select;
 use futures_util::lock::Mutex;
 use ouroblob_catalog::Catalog;
@@ -31,6 +32,7 @@ use ouroblob_types::Offset;
 use crate::Error;
 use crate::Nodes;
 use crate::VolumeKey;
+use crate::archive::ArchiveWork;
 use crate::compare::Compared;
 use crate::groups::MAX_WAIT;
 use crate::groups::Troubles;
@@ -98,6 +100,8 @@ pub struct Compactor<C, M, N> {
     pub(crate) stepping: Mutex<()>,
     /// The chunks whose copies should be in other zones, as the last look at all has found them.
     pub(crate) misplaced: RefCell<Vec<Misplaced>>,
+    /// Where old data goes, if it goes anywhere.
+    pub(crate) archive: Option<ArchiveWork>,
     /// What was done in this round, and since it has started.
     numbers: Cell<Numbers>,
     totals: Cell<Numbers>,
@@ -149,6 +153,7 @@ impl<C, M, N> Compactor<C, M, N> {
             group_slots: Slots::new(options.max_memory / 4 * 3 / GROUP_MEMORY),
             stepping: Mutex::default(),
             misplaced: RefCell::default(),
+            archive: None,
             numbers: Cell::default(),
             totals: Cell::default(),
             found: Cell::default(),
@@ -223,6 +228,9 @@ impl<C, M, N> Compactor<C, M, N> {
         totals.groups_made += numbers.groups_made - before.groups_made;
         totals.groups_freed += numbers.groups_freed - before.groups_freed;
         totals.copies_made += numbers.copies_made - before.copies_made;
+        totals.volumes_archived += numbers.volumes_archived - before.volumes_archived;
+        totals.bytes_archived += numbers.bytes_archived - before.bytes_archived;
+        totals.archived_freed += numbers.archived_freed - before.archived_freed;
         totals.problems += numbers.problems - before.problems;
         self.totals.set(totals);
     }
@@ -251,9 +259,16 @@ impl<C, M, N> Compactor<C, M, N> {
             ("groups_made", "How many groups were made.", totals.groups_made),
             ("groups_freed", "How many groups were deleted.", totals.groups_freed),
             ("copies_made", "How many copies of chunks were made that were missing.", totals.copies_made),
+            ("volumes_archived", "How many volumes were written into the archive.", totals.volumes_archived),
+            ("bytes_archived", "How much data was moved into it.", totals.bytes_archived),
+            ("archived_freed", "How many volumes were deleted there.", totals.archived_freed),
             ("problems", "What could not be done. The log says why.", totals.problems),
         ] {
             page.counter(&format!("ouroblob_compactor_{name}_total"), help, [("", value)]);
+        }
+        if let Some(left) = self.archive_waits().filter(|_| self.is_at_work.get()) {
+            let help = "How long it deletes nothing in the archive yet, as it waits after each start.";
+            one(page, "ouroblob_archive_waits_seconds", help, left.as_secs_f64());
         }
         // Only the one that works knows it, and all of it only once it has looked at everything
         if let Some(found) = self.found.get().filter(|_| self.is_at_work.get()) {
@@ -316,6 +331,20 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
                 sleep(self.options.interval).await;
             }
         };
+        // Next to that, as nothing should wait for a server that is slow or away
+        let archive_rounds = async || {
+            loop {
+                match self.archive_round().await {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(error) => {
+                        self.note_problem();
+                        tracing::warn!(%error, "can't move all that is old into the archive");
+                    }
+                }
+                sleep(self.archive_pause()).await;
+            }
+        };
         // Until this process may not be the compactor any more
         let is_mine = async || {
             loop {
@@ -334,7 +363,8 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
                     tracing::info!("this is the compactor now");
                     // Whatever it does stops at once when the claim is lost
                     self.is_at_work.set(true);
-                    select(pin!(rounds()), pin!(is_mine())).await;
+                    let work = join3(rounds(), archive_rounds(), self.archive_watch());
+                    select(pin!(work), pin!(is_mine())).await;
                     self.is_at_work.set(false);
                     tracing::warn!("this may not be the compactor any more");
                 }
@@ -441,6 +471,12 @@ pub struct Numbers {
     pub groups_freed: u64,
     /// How many copies of chunks were made because some were missing.
     pub copies_made: u64,
+    /// How many volumes were written into the archive.
+    pub volumes_archived: u64,
+    /// How many bytes of data were moved into it.
+    pub bytes_archived: u64,
+    /// How many volumes were deleted there.
+    pub archived_freed: u64,
     /// How many volumes must stay although nobody knows what is in them, and other
     /// things that couldn't be done.
     pub problems: u64,
@@ -450,7 +486,7 @@ impl fmt::Display for Numbers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "read {} volumes, freed {} with {} bytes, moved {} bytes, made {} groups, freed {}, made {} copies, {} problems",
+            "read {} volumes, freed {} with {} bytes, moved {} bytes, made {} groups, freed {}, made {} copies, archived {} volumes with {} bytes, freed {}, {} problems",
             self.volumes_read,
             self.volumes_freed,
             self.bytes_freed,
@@ -458,6 +494,9 @@ impl fmt::Display for Numbers {
             self.groups_made,
             self.groups_freed,
             self.copies_made,
+            self.volumes_archived,
+            self.bytes_archived,
+            self.archived_freed,
             self.problems
         )
     }

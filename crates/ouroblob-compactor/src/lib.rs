@@ -19,6 +19,8 @@ mod view;
 mod walk;
 mod watched;
 
+pub use archive::ArchiveOptions;
+pub use archive::WATCHES;
 pub use compactor::Compactor;
 pub use compactor::CompactorOptions;
 pub use compactor::Numbers;

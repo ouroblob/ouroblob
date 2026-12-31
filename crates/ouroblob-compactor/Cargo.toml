@@ -17,6 +17,7 @@ fastrand.workspace = true
 futures-channel = { workspace = true, features = ["sink"] }
 futures-util = { workspace = true, features = ["sink"] }
 grpc-compio.workspace = true
+ouroblob-archive.workspace = true
 ouroblob-catalog.workspace = true
 ouroblob-group.workspace = true
 ouroblob-meta.workspace = true
