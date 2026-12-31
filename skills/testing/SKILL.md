@@ -19,6 +19,7 @@ You need [Rust](https://rustup.rs), [`just`](https://github.com/casey/just), and
 | `just upgrade-test OLD` | Replaces an older program, whose path is `OLD`, by this one, part by part and under load. Nothing may be lost, and all answers must be right |
 | `just disk-test` | Disks with ext4 and XFS that fail, hang, fill up and are pulled out, below a cluster that clients use. It makes them out of files, with loop devices and device mapper, so it needs root or `sudo` without a password. It removes them at the end. `just disk-test hangs` runs one part of it |
 | `just perf` | Measures a cluster with `warp`. [RESULTS.md](../../tests/perf/RESULTS.md) has the last numbers |
+| `tests/perf/values.sh` | Measures values and journals through the Rust client: see [below](#performance-of-values-and-journals) |
 
 ## Simulated tests
 
@@ -27,6 +28,18 @@ You need [Rust](https://rustup.rs), [`just`](https://github.com/casey/just), and
 ```sh
 RUSTFLAGS="--cfg compio_sim" COMPIO_SIM_SEED=7 cargo test -p ouroblob-integration --profile sim name_of_the_test
 ```
+
+## Performance of values and journals
+
+`tests/perf/values.sh` measures values and journals through the Rust client, without a gateway. **Its numbers only mean something if the run is fair:**
+
+- **Nothing else runs on the machine.** The table shows the load before each run; above 1 or 2, throw it away.
+- **Enough memory and disk:** 16 GiB free, so that nothing waits for memory, and 100 GiB on a disk of its own, as all three nodes write there.
+- **First compare the program with itself:** give a copy of `measure` as `PERF_BASE`. Both must be about the same. On a busy machine, one was 56 % faster than the other in a short run, and then no other number of it means anything either.
+- **Three rounds or more** of 20 seconds (`PERF_ROUNDS`, `PERF_SECONDS`). A difference counts only if the ranges of the two don't overlap, and if it is clearly larger than that of the program with itself.
+- **To compare two versions,** build `measure` from the other one, and give its path as `PERF_BASE`. The two take turns then, and change places. Never compare numbers of two days or two machines.
+- **On one machine,** clients, nodes and Oxia share the cores, and there is no network. So it shows the CPU for each request and what is slower than before, but not how fast a cluster is.
+- **Small puts wait for the disk of Oxia,** which syncs each of them. A slow disk there hides everything that the nodes do. Gets don't have that limit.
 
 ## Performance on AWS
 
