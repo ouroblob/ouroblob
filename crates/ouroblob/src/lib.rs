@@ -20,14 +20,21 @@ mod object_reader;
 mod object_writer;
 #[doc(hidden)]
 pub mod objects;
+mod ouroblob;
+mod put;
 #[allow(dead_code, reason = "for the client that is still to come")]
 mod record;
 mod restores;
 #[allow(dead_code, reason = "for the client that is still to come")]
 mod value;
+mod write;
 
 pub use failure::Error;
 pub use failure::Result;
+pub use ouroblob::Ouroblob;
+pub use put::Always;
+pub use put::If;
+pub use put::Put;
 pub use record::Attributes;
 pub use record::GetResult;
 pub use record::PutResult;
