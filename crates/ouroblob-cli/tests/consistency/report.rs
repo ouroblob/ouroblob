@@ -25,8 +25,8 @@ use ouroblob_sdk::Client;
 use ouroblob_sdk::ReaderOptions;
 use ouroblob_test_s3::S3Clients;
 
+use crate::Cluster as Processes;
 use crate::NODES;
-use crate::Restarted;
 use crate::proxy::Network;
 
 /// How long to wait for each answer.
@@ -51,15 +51,10 @@ pub async fn or_report<T>(work: impl Future<Output = T>, report: impl AsyncFnOnc
 
 /// Prints how the processes are, what the gateways have said last, and where the objects are
 /// whose names start with `prefix`.
-pub async fn print(
-    dir: &Path,
-    nodes: &[Restarted],
-    gateways: &[Restarted],
-    clients: &S3Clients,
-    prefix: &str,
-) {
+pub async fn print(cluster: &Processes, clients: &S3Clients, prefix: &str) {
+    let Processes { nodes, gateways, dir, .. } = cluster;
     eprintln!("\n=== The processes");
-    for process in nodes.iter().chain(gateways) {
+    for process in cluster.all() {
         let ended = process.process.borrow_mut().ended();
         let state = ended.map_or_else(|| "runs".to_owned(), |status| format!("has ended: {status}"));
         let networks =
@@ -89,12 +84,12 @@ pub async fn print(
     let options =
         OxiaOptions { namespace: "default".to_owned(), ..OxiaOptions::new(ouroblob_test_oxia::address()) };
     match timeout(PATIENCE, OxiaMeta::connect(options)).await {
-        Ok(Ok(meta)) => objects(dir, &meta, &clients.bucket, prefix).await,
+        Ok(Ok(meta)) => objects(dir.path(), &meta, &clients.bucket, prefix).await,
         failed => eprintln!("can't reach Oxia: {:?}", failed.map(|result| result.map(|_| ()))),
     }
 
     eprintln!("\n=== The last logs");
-    for process in nodes.iter().chain(gateways) {
+    for process in cluster.all() {
         eprintln!("--- {}", process.name);
         let process = process.process.borrow();
         let lines = process.lines();
