@@ -356,7 +356,7 @@ impl StreamState {
             if ack.go {
                 // It has waited for room until now, and others are before it again
                 (announced.since, announced.turn_end) = (Instant::now(), self.turns.end());
-                self.turns.go_on();
+                self.turns.go();
             }
             return Ok(ack.go);
         };
@@ -483,6 +483,7 @@ impl NodeStream {
                     let dropped = shared.dropped.get();
                     let waited = dropped.or(first).map_or(Duration::ZERO, |since| since.elapsed());
                     if waited >= ACK_TIMEOUT && (dropped.is_some() || !shared.goes_on(ACK_TIMEOUT)) {
+                        shared.turns.give_up_on_node();
                         return Status::deadline_exceeded("the node doesn't answer");
                     }
                     if dropped.or(first).is_none() && shared.opened.elapsed() >= STREAM_AGE {

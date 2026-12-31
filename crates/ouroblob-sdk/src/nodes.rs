@@ -89,8 +89,11 @@ pub(crate) struct Turns {
     /// Since when the node has confirmed nothing and had room for nothing, although it has
     /// something to do.
     idle: Cell<Option<Instant>>,
-    /// Whether that was too long for somebody, and nothing has changed since then.
+    /// Whether that was too long for somebody, and it has confirmed nothing since then.
     is_stuck: Cell<bool>,
+    /// Whether it counts if the node has room for a chunk: once after each that it confirms.
+    /// If its disk hangs, there is room again when a client gives up, and that says nothing.
+    counts_go: Cell<bool>,
 }
 
 impl Turns {
@@ -100,6 +103,7 @@ impl Turns {
         let end = self.end();
         if self.sent.get() == self.done.get() && !self.is_stuck.get() {
             self.idle.set(Some(Instant::now()));
+            self.counts_go.set(true);
         }
         self.sent.update(|sent| sent + 1);
         end
@@ -119,13 +123,22 @@ impl Turns {
     pub(crate) fn confirm(&self) {
         self.done.update(|done| done + 1);
         self.last.set(Some(Instant::now()));
-        self.go_on();
-    }
-
-    /// Notes that the node goes on: it has confirmed a chunk, or has room for one.
-    pub(crate) fn go_on(&self) {
         self.idle.set(Some(Instant::now()));
         self.is_stuck.set(false);
+        self.counts_go.set(true);
+    }
+
+    /// Notes that the node has room for a chunk.
+    pub(crate) fn go(&self) {
+        if self.counts_go.replace(false) {
+            self.idle.set(Some(Instant::now()));
+        }
+    }
+
+    /// Notes that somebody has waited in vain. Only what the node confirms changes that.
+    pub(crate) fn give_up_on_node(&self) {
+        self.is_stuck.set(true);
+        self.counts_go.set(false);
     }
 
     /// Whether the node has something to do, and has not gone on for so long.
@@ -335,7 +348,7 @@ impl<K: Cluster> Nodes<K> {
     /// Notes that a node doesn't go on, so that for a while it only gets chunks that need it.
     /// The next ones don't wait as long for it, unless it goes on.
     pub(crate) fn note_stuck(&self, node: NodeId, turns: &Turns) {
-        turns.is_stuck.set(true);
+        turns.give_up_on_node();
         let failure = Failure { since: Instant::now(), health: Health::Silent, late: 0 };
         self.failures.borrow_mut().insert(node, failure);
     }
