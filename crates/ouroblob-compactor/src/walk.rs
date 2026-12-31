@@ -101,6 +101,18 @@ pub(crate) struct Walk<'a> {
     pub(crate) replicas: usize,
 }
 
+impl Walk<'_> {
+    /// Whether somebody wants to know which places are used.
+    pub(crate) fn is_looking_for_places(&self) -> bool {
+        !self.listed.is_empty()
+    }
+
+    /// Notes chunks that are used where they are.
+    pub(crate) fn note(&self, chunks: &[Chunk]) {
+        self.listed.note(chunks);
+    }
+}
+
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Looks at the copies of all chunks, and repairs them. Also deletes the parts that belong
     /// to nothing. Returns whether it got to the end before more shelves than these were

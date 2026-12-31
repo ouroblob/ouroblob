@@ -21,6 +21,7 @@ use crate::walk::Walk;
 /// How many pieces are looked at at the same time.
 const PIECES: usize = 64;
 
+
 impl<C: Catalog, M, N> Compactor<C, M, N> {
     /// Fails if one of these namespaces has lost keys, or had since a look at them began, or if
     /// nobody knows it. So this has to be asked before the look, and after its last key. Without
@@ -37,21 +38,39 @@ impl<C: Catalog, M, N> Compactor<C, M, N> {
             let is_whole = self.again.call(async || self.catalog.values_are_whole(&one).await).await;
             if !matches!(is_whole, Ok(true)) {
                 self.keys_failed.borrow_mut().insert(*namespace, Instant::now());
+
             }
             if self.keys_failed.borrow().get(namespace).is_some_and(|at| *at >= began) {
                 result = Err(Error::KeysLost);
             }
         }
+
         result
     }
 }
 
 impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// Repairs the chunks of all values, and notes them. Returns whether it got to the end before
-    /// more shelves were lost.
+    /// more shelves were lost. What can't be read doesn't stop it, or the objects would have to wait
+    /// for a namespace that is gone, but nothing counts as unused then.
     pub(crate) async fn values_walk(&self, all: Walk<'_>) -> Result<bool, Error> {
-        let namespaces = self.again.call(async || self.catalog.value_namespaces().await).await?;
-        let replicas = self.cluster.config_get(VALUE_REPLICAS).await.map_err(Error::Cluster)?;
+        let give_up = |error: Error, namespace: Option<Uuid>| {
+            all.is_complete.set(false);
+            self.note_problem();
+            tracing::error!(?namespace, %error, "can't go over all values of users");
+        };
+        let find = async {
+            let namespaces = self.again.call(async || self.catalog.value_namespaces().await).await?;
+            let replicas = self.cluster.config_get(VALUE_REPLICAS).await.map_err(Error::Cluster)?;
+            Ok::<_, Error>((namespaces, replicas))
+        };
+        let (namespaces, replicas) = match find.await {
+            Ok(found) => found,
+            Err(error) => {
+                give_up(error, None);
+                return Ok(true);
+            }
+        };
         let (began, looked) = (Instant::now(), namespaces.iter().copied().collect::<BTreeSet<_>>());
         // If this fails, it only repairs
         _ = self.keys_check(began, Some(&looked)).await;
@@ -65,7 +84,13 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     return Ok(false);
                 }
                 let list = async || self.catalog.value_walk(*namespace, start.as_deref(), PAGE).await;
-                let page = self.again.call(list).await?;
+                let page = match self.again.call(list).await {
+                    Ok(page) => page,
+                    Err(error) => {
+                        give_up(error.into(), Some(*namespace));
+                        break;
+                    }
+                };
                 page.damaged.iter().for_each(|error| self.note_unread(walk, error));
                 let repairs = page
                     .found
@@ -80,9 +105,36 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         }
         // Only after the last key was read: some may be lost, and their data looks unused
         if let Err(error) = self.keys_check(began, Some(&looked)).await {
+            give_up(error, None);
+        }
+        // Also what no key has just now, as another one may get it. Those that nobody needs go away
+        // by themselves
+        let mut start = None;
+        while all.is_looking_for_places() {
+            if !self.may_go_on(all).await {
+                return Ok(false);
+            }
+            let list = async || self.catalog.piece_walk(start.as_deref(), PAGE).await;
+            match self.again.call(list).await {
+                Ok(page) => {
+                    page.damaged.iter().for_each(|error| self.note_unread(all, error));
+                    let extents = page.found.iter().flat_map(|(_, record)| &record.extents);
+                    extents.for_each(|extent| all.note(std::slice::from_ref(&extent.chunk)));
+                    start = page.next;
+                }
+                Err(error) => give_up(error.into(), None),
+            }
+            if start.is_none() || !all.is_complete.get() {
+                break;
+            }
+        }
+        // Whoever goes over all namespaces misses the keys of one that nobody knows
+        if self.strangers.get().is_some_and(|at| at.elapsed() < self.options.min_age) {
             all.is_complete.set(false);
             self.note_problem();
-            tracing::error!(%error, "can't tell all that is used");
+            tracing::error!(
+                "some data is for a namespace that nobody here knows, so no disk counts as empty"
+            );
         }
         Ok(true)
     }

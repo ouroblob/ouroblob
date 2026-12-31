@@ -466,7 +466,9 @@ impl<C: Catalog, M, N: Nodes> Compactor<C, M, N> {
         let (found, is_left) = if owner.as_value().is_some() {
             let find = async || self.catalog.place_find(&owner, at, self.old_ms.get()).await;
             let (place, asked) = self.again.call(find).await?;
-
+            if !asked.is_subset(&self.namespaces.borrow()) {
+                self.strangers.set(Some(Instant::now()));
+            }
             namespaces = asked;
             match place {
                 Place::Used(chunk) => (Some(chunk), false),

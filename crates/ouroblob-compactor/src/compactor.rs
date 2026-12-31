@@ -91,6 +91,9 @@ pub struct Compactor<C, M, N> {
     /// keys the last time, or nobody could tell.
     pub(crate) namespaces: RefCell<BTreeSet<Uuid>>,
     pub(crate) keys_failed: RefCell<HashMap<Uuid, Instant>>,
+
+    /// When there was a chunk the last time that has data for a namespace that nobody here knows.
+    pub(crate) strangers: Cell<Option<Instant>>,
     pub(crate) mended: RefCell<Option<Mended>>,
     /// When it was last known of all damaged volumes whether the catalog lists them.
     pub(crate) listed: Cell<Option<Instant>>,
@@ -171,6 +174,8 @@ impl<C, M, N> Compactor<C, M, N> {
             guards_failed: Cell::default(),
             namespaces: RefCell::default(),
             keys_failed: RefCell::default(),
+
+            strangers: Cell::default(),
             shelves: Shelves::new(options.repair_after),
             mended: RefCell::default(),
             listed: Cell::default(),
