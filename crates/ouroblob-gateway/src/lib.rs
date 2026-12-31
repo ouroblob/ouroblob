@@ -4,6 +4,7 @@
 
 mod answer;
 mod auth;
+mod body_hash;
 mod buckets;
 mod checksum;
 mod cors;

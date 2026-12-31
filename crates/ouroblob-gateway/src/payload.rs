@@ -8,14 +8,14 @@ use bytes::Bytes;
 use hyper::HeaderMap;
 use hyper::body::Body;
 use hyper::body::Incoming;
-use md5::Digest;
-use md5::Md5;
+use sha2::Digest;
 use sha2::Sha256;
 
 use crate::answer::Code;
 use crate::answer::S3Error;
 use crate::auth::ChunkSigner;
 use crate::auth::Content;
+use crate::body_hash::BodyHash;
 use crate::checksum::Checksum;
 use crate::checksum::Sum;
 
@@ -27,7 +27,7 @@ pub(crate) struct Payload<'a> {
     /// How many bytes it has once it is decoded, and how many of them are still to come.
     size: u64,
     left: u64,
-    md5: Md5,
+    md5: BodyHash,
     expected_md5: Option<Vec<u8>>,
     sha256: Option<(Sha256, [u8; 32])>,
     checksum: Option<Checksum>,
@@ -70,7 +70,7 @@ impl<'a> Payload<'a> {
             None => None,
         };
         let checksum = Checksum::find(headers)?;
-        Ok(Self { body, chunks, size, left: size, md5: Md5::new(), expected_md5, sha256, checksum })
+        Ok(Self { body, chunks, size, left: size, md5: BodyHash::default(), expected_md5, sha256, checksum })
     }
 
     /// Ignores the checksum in the headers, as it is of something else than the body.
@@ -101,7 +101,7 @@ impl<'a> Payload<'a> {
             }
         };
         self.left = self.left.checked_sub(data.len() as u64).ok_or_else(RequestBody::wrong_size)?;
-        self.md5.update(&data);
+        self.md5.update(&data).await;
         if let Some((hash, _)) = &mut self.sha256 {
             hash.update(&data);
         }
@@ -113,14 +113,14 @@ impl<'a> Payload<'a> {
 
     /// Compares the data with everything that the client says about it, once all of it
     /// was read.
-    pub(crate) fn finish(self) -> Result<Digests, S3Error> {
+    pub(crate) async fn finish(self) -> Result<Digests, S3Error> {
         if let Some((hash, expected)) = self.sha256
             && hash.finalize()[..] != expected
         {
             let message = "The x-amz-content-sha256 header does not match the body.";
             return Err(S3Error::new(Code::XAmzContentSHA256Mismatch, message));
         }
-        let md5 = self.md5.finalize();
+        let md5 = self.md5.finish().await;
         if self.expected_md5.is_some_and(|expected| expected != md5[..]) {
             return Err(S3Error::new(Code::BadDigest, "The Content-MD5 does not match the body."));
         }
@@ -129,7 +129,7 @@ impl<'a> Payload<'a> {
             Some(checksum) => Some(checksum.check(trailer)?),
             None => None,
         };
-        Ok(Digests { md5: md5.into(), checksum })
+        Ok(Digests { md5, checksum })
     }
 }
 

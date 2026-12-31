@@ -4,8 +4,6 @@ use hyper::HeaderMap;
 use hyper::StatusCode;
 use hyper::header::ETAG;
 use hyper::header::HeaderValue;
-use md5::Digest;
-use md5::Md5;
 
 use crate::Condition;
 use crate::Object;
@@ -20,6 +18,7 @@ use crate::answer;
 use crate::answer::Answer;
 use crate::answer::Code;
 use crate::answer::S3Error;
+use crate::body_hash::BodyHash;
 use crate::checksum::Algorithm;
 use crate::checksum::Checksum;
 use crate::checksum::Sum;
@@ -108,7 +107,7 @@ pub(crate) async fn receive<W: Writer>(
     while let Some(data) = payload.read().await? {
         writer.write(data).await?;
     }
-    let digests = payload.finish()?;
+    let digests = payload.finish().await?;
     let checksum = digests.checksum.as_ref().map(ToString::to_string);
     Ok((writer.close(hex(digests.md5), checksum).await?, digests))
 }
@@ -247,17 +246,17 @@ async fn copy<W: Writer>(
     mut writer: W,
     algorithm: Option<Algorithm>,
 ) -> Result<(W::Written, Option<Sum>), S3Error> {
-    let mut hash = Md5::new();
+    let mut hash = BodyHash::default();
     let mut checksum = algorithm.map(|algorithm| Checksum::new(algorithm, None));
     while let Some(data) = reader.read().await? {
-        hash.update(&data);
+        hash.update(&data).await;
         if let Some(checksum) = &mut checksum {
             checksum.update(&data);
         }
         writer.write(data).await?;
     }
     let sum = checksum.map(Checksum::finish);
-    let written = writer.close(hex(hash.finalize()), sum.as_ref().map(ToString::to_string)).await?;
+    let written = writer.close(hex(hash.finish().await), sum.as_ref().map(ToString::to_string)).await?;
     Ok((written, sum))
 }
 
