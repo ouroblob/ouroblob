@@ -1,6 +1,7 @@
 //! What every implementation must do. `meta_tests!` runs it on one.
 
 use super::*;
+use crate::Cluster as _;
 use crate::meta::tests::Cluster;
 use crate::meta::tests::soon;
 
@@ -25,7 +26,10 @@ pub(crate) async fn test_a_record_changes_only_from_the_expected_version(cluster
     let second = put("2", Some(first)).await.expect("it is as expected");
     assert_eq!(put("3", Some(first)).await, None, "it has changed");
     let found = StoredRecord { key: key.clone(), value: "2".into(), version: second };
-    assert_eq!(store.record_get(&key).await.expect("reads it"), Some(found));
+    assert_eq!(store.record_get(&key).await.expect("reads it"), Some(found.clone()));
+    let (dated, written_ms) = store.record_get_dated(&key).await.expect("reads it").expect("it is there");
+    let now_ms = store.store_time().await.expect("it has a clock");
+    assert!(dated == found && now_ms - written_ms < 60_000, "{written_ms} is not a moment before {now_ms}");
 
     assert!(!store.record_delete(&key, first).await.expect("the store works"), "it has changed");
     assert!(store.record_delete(&key, second).await.expect("the store works"));

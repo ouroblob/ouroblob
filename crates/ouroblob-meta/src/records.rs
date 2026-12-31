@@ -33,6 +33,14 @@ pub trait Records {
     /// When the store fails.
     async fn record_get(&self, key: &str) -> Result<Option<StoredRecord>, Error>;
 
+    /// Like [`record_get`](Self::record_get), with when it was written last, in milliseconds since
+    /// 1970 by the clock of the store.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    async fn record_get_dated(&self, key: &str) -> Result<Option<(StoredRecord, u64)>, Error>;
+
     /// Returns the value of a record, if it is there, from what this process
     /// remembers. What others have written is seen a moment later.
     ///

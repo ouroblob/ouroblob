@@ -100,6 +100,10 @@ impl<S: Records> Records for Lossy<S> {
         self.store.record_get(key).await
     }
 
+    async fn record_get_dated(&self, key: &str) -> Result<Option<(StoredRecord, u64)>, MetaError> {
+        self.store.record_get_dated(key).await
+    }
+
     async fn record_get_cached(&self, key: &str) -> Result<Option<Bytes>, MetaError> {
         if let Some(stale) = self.stale.borrow().as_ref().filter(|stale| stale.key == key) {
             return Ok(Some(stale.value.clone()));
