@@ -1,8 +1,12 @@
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
+use std::time::Instant;
 
 use compio::fs::File;
 use compio::fs::OpenOptions;
@@ -149,6 +153,9 @@ struct Inner {
     /// Every volume that is written to, or reserved, has a clone. So the shelf
     /// stays locked as long as somebody writes.
     lock: Arc<Lock>,
+    /// The volumes in the trash that were moved there in the future, since a clock was wrong, and
+    /// when they were first seen.
+    from_later: Mutex<BTreeMap<VolumeId, Instant>>,
 }
 
 impl Shelf {
@@ -256,6 +263,7 @@ impl Shelf {
             names,
             health,
             lock: Arc::new(lock),
+            from_later: Mutex::default(),
         });
         Ok(Self(inner))
     }
@@ -518,10 +526,16 @@ impl Shelf {
         let (volumes, trash) = (&self.0.volumes, &self.0.trash);
         let mut old = Vec::new();
         // Its highest number stays, as it keeps the number from being used again
-        for id in self.0.names.trash() {
-            // One whose time is still to come isn't old
-            let age = trash.changed(&volume_name(id)).await?.and_then(|changed| changed.elapsed().ok());
-            if age.is_some_and(|age| age >= min_age) {
+        let ids = self.0.names.trash();
+        let from_later = || self.0.from_later.lock().unwrap_or_else(PoisonError::into_inner);
+        from_later().retain(|id, _| ids.contains(id));
+        for id in ids {
+            let Some(changed) = trash.changed(&volume_name(id)).await? else { continue };
+            // If the clock was ahead when it was moved, that time may be years away
+            let age = changed
+                .elapsed()
+                .unwrap_or_else(|_| from_later().entry(id).or_insert_with(Instant::now).elapsed());
+            if age >= min_age {
                 old.push(id);
             }
         }
