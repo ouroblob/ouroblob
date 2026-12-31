@@ -9,11 +9,15 @@ use std::time::Instant;
 use bytes::Bytes;
 use compio_sim::fs::Disk;
 use compio_sim::fs::DiskFaults;
+use compio_sim::fs::DiskOp;
+use compio_sim::fs::OpFilter;
 use compio_sim::net;
 use compio_sim::net::Group;
 use compio_sim::rand::below;
+use futures_util::future::Either;
 use futures_util::future::join;
 use futures_util::future::join_all;
+use futures_util::future::select;
 use ouroblob::objects::BufferBudget;
 use ouroblob::objects::Client;
 use ouroblob::objects::Error;
@@ -443,4 +447,36 @@ async fn test_small_objects_are_only_slower_when_the_nodes_are_full() {
     for number in 0..300 {
         assert_eq!(copies(&scene, &format!("a{number}")).await, [3], "a{number}");
     }
+}
+
+#[compio_sim::test]
+async fn test_small_reads_are_fast_while_writes_hang() {
+    let scene = ObjectScene::start(3, 3).await;
+    write(&scene.client, "first", 60_000).await;
+    scene.client.until_copied().await;
+    let writes = OpFilter::any().kinds([DiskOp::Write]);
+    for node in &scene.nodes {
+        let disk = Disk::from_machine(node.machine());
+        (1..1000).for_each(|n| disk.pause_at(n, Duration::from_secs(1000), writes.clone()));
+    }
+    // More than a stream may have open
+    let hanging = join_all((0..300).map(async |number| {
+        let writer =
+            scene.client.object_writer(BUCKET, &format!("a{number}"), WriterOptions::default()).await;
+        let mut writer = writer.expect("the store works");
+        _ = writer.write(Bytes::from_static(b"small")).await;
+        _ = writer.close("etag", None).await;
+    }));
+    let content = Content { seed: 60_000, size: 60_000 };
+    let reads = async {
+        for _ in 0..50 {
+            compio::time::sleep(Duration::from_millis(100)).await;
+            let start = Instant::now();
+            let reader = scene.client.object_reader(BUCKET, "first", ReaderOptions::default()).await;
+            content.check(reader.expect("it is there"), 0..60_000).await.expect("it can be read");
+            assert!(start.elapsed() < SOON, "it took {:?}", start.elapsed());
+        }
+    };
+    let first = select(Box::pin(hanging), Box::pin(reads)).await;
+    assert!(matches!(first, Either::Right(_)), "the writes don't hang");
 }

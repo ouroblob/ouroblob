@@ -98,8 +98,8 @@ pub(crate) enum Failed {
 struct Inner {
     connect: Box<dyn Fn() -> Option<Channel>>,
     broken: Box<dyn Fn(&Status)>,
-    /// The requests that weren't sent yet.
-    waiting: RefCell<VecDeque<Job>>,
+    /// The writes that weren't sent yet, and the reads. Neither waits for the other.
+    waiting: [RefCell<VecDeque<Job>>; 2],
     /// The stream that gets them. Older ones only finish what they have.
     line: RefCell<Option<Rc<Line>>>,
     /// When the node has said that it doesn't know such streams.
@@ -119,9 +119,11 @@ struct Line {
     limits: Cell<Limits>,
     /// The id of the last request.
     last: Cell<u64>,
-    /// The requests that were sent and have no answer, and the bytes of them all.
+    /// The requests that were sent and have no answer.
     open: RefCell<BTreeMap<u64, Sent>>,
-    bytes: Cell<u64>,
+    /// How many of them are writes and how many are reads, and their bytes.
+    counts: [Cell<u32>; 2],
+    bytes: [Cell<u64>; 2],
     /// Those of them that nobody waits for any more, until the node is told.
     cancelled: RefCell<Vec<u64>>,
     /// Whether the node has accepted the stream.
@@ -147,6 +149,8 @@ struct Job {
 
 #[derive(Debug)]
 struct Sent {
+    /// 0 for a write, and 1 for a read.
+    lane: usize,
     bytes: u64,
     answer: Answer,
 }
@@ -167,7 +171,7 @@ impl Exchange {
         Self(Rc::new(Inner {
             connect: Box::new(connect),
             broken: Box::new(broken),
-            waiting: RefCell::default(),
+            waiting: Default::default(),
             line: RefCell::default(),
             unknown: Cell::default(),
             written: Cell::default(),
@@ -222,9 +226,9 @@ impl Exchange {
 
     /// Returns when it is the turn of a write that is about to be sent.
     pub(crate) fn turn(&self) -> Turn {
-        let sent = self.0.line.borrow().as_ref().map_or(0, |line| line.open.borrow().len());
-        let ahead = self.0.waiting.borrow().len() + sent;
-        Turn { exchange: self.clone(), since: Instant::now(), end: self.0.written.get() + ahead as u64 }
+        let sent = self.0.line.borrow().as_ref().map_or(0, |line| line.counts[0].get());
+        let ahead = self.0.waiting[0].borrow().len() as u64 + u64::from(sent);
+        Turn { exchange: self.clone(), since: Instant::now(), end: self.0.written.get() + ahead }
     }
 
     async fn ask(&self, kind: Kind, bytes: u64) -> Result<Outcome, Failed> {
@@ -233,7 +237,8 @@ impl Exchange {
         }
         let (answer, answered) = oneshot::channel();
         let place = Place::default();
-        self.0.waiting.borrow_mut().push_back(Job { kind, bytes, answer, place: place.clone() });
+        let lane = usize::from(matches!(kind, Kind::Read(_)));
+        self.0.waiting[lane].borrow_mut().push_back(Job { kind, bytes, answer, place: place.clone() });
         let mut asked = Asked { exchange: &self.0, place, is_answered: false };
         self.0.send();
         let answer = answered.await;
@@ -264,11 +269,11 @@ impl Drop for Asked<'_> {
             }
             return;
         }
-        let gone = {
-            let mut waiting = self.exchange.waiting.borrow_mut();
-            let index = waiting.iter().position(|job| Rc::ptr_eq(&job.place, &self.place));
-            index.and_then(|index| waiting.remove(index))
-        };
+        let gone = self.exchange.waiting.iter().find_map(|waiting| {
+            let mut waiting = waiting.borrow_mut();
+            let index = waiting.iter().position(|job| Rc::ptr_eq(&job.place, &self.place))?;
+            waiting.remove(index)
+        });
         // One that waits for its turn says nothing about the node, but one for which there is no
         // stream yet does
         if gone.is_some()
@@ -298,7 +303,8 @@ impl Inner {
             limits: Cell::new(FIRST_LIMITS),
             last: Cell::default(),
             open: RefCell::default(),
-            bytes: Cell::default(),
+            counts: Default::default(),
+            bytes: Default::default(),
             cancelled: RefCell::default(),
             is_accepted: Cell::default(),
             quiet_since: Cell::default(),
@@ -357,9 +363,9 @@ impl Line {
         let exchange = self.exchange.upgrade().filter(|exchange| self.is_current(exchange));
         let waiting = exchange.as_ref().map(|exchange| {
             exchange.line.take();
-            exchange.waiting.take()
+            exchange.waiting.each_ref().map(RefCell::take)
         });
-        let waiting = waiting.into_iter().flatten().map(|job| job.answer);
+        let waiting = waiting.into_iter().flatten().flatten().map(|job| job.answer);
         let answers: Vec<_> = self.open.take().into_values().map(|sent| sent.answer).chain(waiting).collect();
         let status = ended.err().unwrap_or_else(|| Status::unavailable("the node has ended the stream"));
         if status.code() == Code::Unimplemented && !self.is_accepted.get() {
@@ -379,10 +385,11 @@ impl Line {
         }
         for response in responses {
             let sent = self.open.borrow_mut().remove(&response.id);
-            let Some(Sent { bytes, answer }) = sent else {
+            let Some(Sent { lane, bytes, answer }) = sent else {
                 return Err(Status::internal("the node has answered what nobody asked"));
             };
-            self.bytes.update(|open| open - bytes);
+            self.counts[lane].update(|open| open - 1);
+            self.bytes[lane].update(|open| open - bytes);
             let result = match response.result {
                 Some(Outcome::Failure(failure)) => {
                     let code = i32::try_from(failure.code).map_or(Code::Unknown, Code::from);
@@ -399,7 +406,7 @@ impl Line {
             && self.is_current(&exchange)
         {
             exchange.line.take();
-            if !exchange.waiting.borrow().is_empty() {
+            if exchange.waiting.iter().any(|waiting| !waiting.borrow().is_empty()) {
                 exchange.open();
             }
         }
@@ -428,23 +435,27 @@ impl Stream for Sender {
         let exchange = line.exchange.upgrade().filter(|exchange| line.is_current(exchange));
         if let Some(exchange) = &exchange {
             let (limits, mut size) = (line.limits.get(), 0);
-            let mut waiting = exchange.waiting.borrow_mut();
-            while size < MAX_BATCH as u64
-                && let Some(job) = waiting.pop_front_if(|job| {
-                    // A single one always goes
-                    open.is_empty()
-                        || open.len() < limits.requests as usize
-                            && line.bytes.get() + job.bytes <= limits.bytes
-                })
-            {
-                let Job { kind, bytes, answer, place } = job;
-                size += OVERHEAD + if let Kind::Write(_) = kind { bytes } else { 0 };
-                let id = line.last.get() + 1;
-                line.last.set(id);
-                line.bytes.update(|open| open + bytes);
-                place.replace(Some((Rc::downgrade(line), id)));
-                open.insert(id, Sent { bytes, answer });
-                requests.push(Request { id, kind: Some(kind) });
+            // Reads first: they take no room here
+            for lane in [1, 0] {
+                let (count, bytes) = (&line.counts[lane], &line.bytes[lane]);
+                let mut waiting = exchange.waiting[lane].borrow_mut();
+                while size < MAX_BATCH as u64
+                    && let Some(job) = waiting.pop_front_if(|job| {
+                        // A single one always goes
+                        count.get() == 0
+                            || count.get() < limits.requests && bytes.get() + job.bytes <= limits.bytes
+                    })
+                {
+                    size += OVERHEAD + if lane == 0 { job.bytes } else { 0 };
+                    let Job { kind, bytes: more, answer, place } = job;
+                    let id = line.last.get() + 1;
+                    line.last.set(id);
+                    count.update(|open| open + 1);
+                    bytes.update(|open| open + more);
+                    place.replace(Some((Rc::downgrade(line), id)));
+                    open.insert(id, Sent { lane, bytes: more, answer });
+                    requests.push(Request { id, kind: Some(kind) });
+                }
             }
         }
         if !requests.is_empty() {

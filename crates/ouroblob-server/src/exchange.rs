@@ -85,14 +85,14 @@ struct Open {
     waiting: [RefCell<VecDeque<Job>>; 2],
     /// Whether the stream is among those that are ready.
     is_ready: [Cell<bool>; 2],
-    /// The bytes of the requests that have begun, by their id. One that was cancelled, or whose
+    /// The lanes and bytes of the requests that have begun, by their id. One that was cancelled, or whose
     /// stream has ended, isn't here any more, and gets no other answer.
-    begun: RefCell<HashMap<u64, u64>>,
+    begun: RefCell<HashMap<u64, (usize, u64)>>,
     /// The answers that weren't sent yet.
     answers: RefCell<VecDeque<Answer>>,
-    /// How many requests have no answer that was sent, and their bytes.
-    requests: Cell<u32>,
-    bytes: Cell<u64>,
+    /// How many requests have no answer that was sent, and their bytes, for each lane.
+    requests: [Cell<u32>; 2],
+    bytes: [Cell<u64>; 2],
     /// Wakes the stream when there is an answer.
     waker: AtomicWaker,
 }
@@ -114,6 +114,8 @@ enum Work {
 #[derive(Debug)]
 struct Answer {
     response: Response,
+    /// The lane of the request.
+    index: usize,
     /// What the request has counted with.
     bytes: u64,
     /// That of the data that was read.
@@ -188,7 +190,7 @@ impl Lane {
             }
             // They may all have been cancelled
             if let Some(job) = job {
-                open.begun.borrow_mut().insert(job.id, job.bytes);
+                open.begun.borrow_mut().insert(job.id, (index, job.bytes));
                 return Some((open, job));
             }
         }
@@ -198,37 +200,43 @@ impl Lane {
 impl Open {
     /// Answers a request that has begun, unless it has its answer already.
     fn finish(&self, id: u64, result: Result<Outcome, Status>, memory: Option<Memory>) {
-        let bytes = self.begun.borrow_mut().remove(&id);
-        if let Some(bytes) = bytes {
-            self.answer(id, bytes, result, memory);
+        let begun = self.begun.borrow_mut().remove(&id);
+        if let Some(counted) = begun {
+            self.answer(id, counted, result, memory);
         }
     }
 
-    fn answer(&self, id: u64, bytes: u64, result: Result<Outcome, Status>, memory: Option<Memory>) {
+    /// `index` and `bytes` are what the request has counted with.
+    fn answer(
+        &self,
+        id: u64,
+        (index, bytes): (usize, u64),
+        result: Result<Outcome, Status>,
+        memory: Option<Memory>,
+    ) {
         let result = result.unwrap_or_else(|status| {
             // The numbers of the codes are those of the protocol
             let code = u32::try_from(i32::from(status.code())).unwrap_or_default();
             Outcome::Failure(Failure { code, message: status.message().to_owned() })
         });
         let response = Response { id, result: Some(result) };
-        self.answers.borrow_mut().push_back(Answer { response, bytes, _memory: memory });
+        self.answers.borrow_mut().push_back(Answer { response, index, bytes, _memory: memory });
         self.waker.wake();
     }
 
     /// Answers a request that has no answer yet, as nobody waits for it any more.
     fn cancel(&self, id: u64) {
         let begun = self.begun.borrow_mut().remove(&id);
-        let bytes = begun.or_else(|| {
-            let waiting = self.waiting.iter().find_map(|waiting| {
+        let counted = begun.or_else(|| {
+            self.waiting.iter().enumerate().find_map(|(index, waiting)| {
                 let mut waiting = waiting.borrow_mut();
                 // They have the order of their ids
-                let index = waiting.binary_search_by_key(&id, |job| job.id).ok()?;
-                waiting.remove(index)
-            });
-            waiting.map(|job| job.bytes)
+                let at = waiting.binary_search_by_key(&id, |job| job.id).ok()?;
+                Some((index, waiting.remove(at)?.bytes))
+            })
         });
-        if let Some(bytes) = bytes {
-            self.answer(id, bytes, Err(Status::cancelled("it was cancelled")), None);
+        if let Some(counted) = counted {
+            self.answer(id, counted, Err(Status::cancelled("it was cancelled")), None);
         }
     }
 }
@@ -278,49 +286,53 @@ impl Exchange {
         }
         self.last = Some(id);
 
+        // One that is wrong counts with the writes
+        let lane = usize::from(matches!(kind, Some(Kind::Read(_))));
         let small = 1..=MAX_SMALL as u64;
-        // What is wrong with it, or else what to do, how much it counts, and in which lane
+        // What is wrong with it, or else what to do, and how much it counts
         let checked = match kind {
             Some(Kind::Write(chunk)) if chunk.announced != 0 || chunk.data.len() > MAX_SMALL => {
                 Err(Status::invalid_argument("it is no small chunk"))
             }
             Some(Kind::Write(chunk)) => {
                 let bytes = (chunk.data.len() + chunk.owner.len()) as u64;
-                Ok((Work::Write(chunk), bytes, 0))
+                Ok((Work::Write(chunk), bytes))
             }
             Some(Kind::Read(read)) if !small.contains(&read.length) => {
                 Err(Status::invalid_argument("it doesn't ask for a small number of bytes"))
             }
-            Some(Kind::Read(read)) => Ok((Work::Read(read), read.length, 1)),
+            Some(Kind::Read(read)) => Ok((Work::Read(read), read.length)),
             Some(Kind::Cancel(_)) | None => {
                 Err(Status::unimplemented("this version doesn't know such a request"))
             }
         };
         let open = &self.open;
-        let checked = checked.and_then(|(work, bytes, index)| {
-            let used = self.slot.used[index].get();
-            if open.requests.get() >= self.limits.requests || open.bytes.get() + bytes > self.limits.bytes {
+        let checked = checked.and_then(|(work, bytes)| {
+            let used = self.slot.used[lane].get();
+            if open.requests[lane].get() >= self.limits.requests
+                || open.bytes[lane].get() + bytes > self.limits.bytes
+            {
                 return Err(Status::aborted("the stream has too much open"));
             }
             if used > 0 && used + bytes > self.slot.limit {
-                REFUSED[index].add(1);
+                REFUSED[lane].add(1);
                 return Err(Status::aborted("the node has too much to do"));
             }
-            MOST[index].fetch_max(used + bytes, Ordering::Relaxed);
-            Ok((work, bytes, index))
+            MOST[lane].fetch_max(used + bytes, Ordering::Relaxed);
+            Ok((work, bytes))
         });
-        open.requests.update(|requests| requests + 1);
+        open.requests[lane].update(|requests| requests + 1);
         match checked {
-            Ok((work, bytes, index)) => {
-                open.bytes.update(|open| open + bytes);
-                self.slot.used[index].update(|used| used + bytes);
-                let memory = Memory { slot: self.slot.clone(), index, bytes };
-                open.waiting[index].borrow_mut().push_back(Job { id, bytes, work, memory });
-                if !open.is_ready[index].replace(true) {
-                    self.slot.lanes[index].ready.borrow_mut().push_back(open.clone());
+            Ok((work, bytes)) => {
+                open.bytes[lane].update(|open| open + bytes);
+                self.slot.used[lane].update(|used| used + bytes);
+                let memory = Memory { slot: self.slot.clone(), index: lane, bytes };
+                open.waiting[lane].borrow_mut().push_back(Job { id, bytes, work, memory });
+                if !open.is_ready[lane].replace(true) {
+                    self.slot.lanes[lane].ready.borrow_mut().push_back(open.clone());
                 }
             }
-            Err(status) => open.answer(id, 0, Err(status), None),
+            Err(status) => open.answer(id, (lane, 0), Err(status), None),
         }
         Ok(())
     }
@@ -331,8 +343,8 @@ impl Exchange {
         let mut size = 0;
         while size < MAX_BATCH {
             let Some(answer) = self.open.answers.borrow_mut().pop_front() else { break };
-            self.open.requests.update(|requests| requests - 1);
-            self.open.bytes.update(|bytes| bytes - answer.bytes);
+            self.open.requests[answer.index].update(|requests| requests - 1);
+            self.open.bytes[answer.index].update(|bytes| bytes - answer.bytes);
             size += OVERHEAD;
             if let Some(Outcome::Read(read)) = &answer.response.result {
                 size += read.data.len();
@@ -360,7 +372,7 @@ impl Stream for Exchange {
 
         // Those that are too many have an answer already. If even these aren't taken, the client
         // has to wait
-        while this.open.requests.get() < 2 * this.limits.requests
+        while this.open.requests.iter().all(|requests| requests.get() < 2 * this.limits.requests)
             && let Some(requests) = &mut this.requests
         {
             match requests.poll_next_unpin(context) {
@@ -391,7 +403,8 @@ impl Stream for Exchange {
         if let Some(message) = this.batch() {
             return Poll::Ready(Some(Ok(message)));
         }
-        let is_over = this.requests.is_none() && this.open.requests.get() == 0;
+        let is_over =
+            this.requests.is_none() && this.open.requests.iter().all(|requests| requests.get() == 0);
         if is_over { Poll::Ready(None) } else { Poll::Pending }
     }
 }
