@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::future::poll_fn;
+use std::hash::DefaultHasher;
+use std::hash::Hash;
+use std::hash::Hasher;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
@@ -168,6 +171,17 @@ impl MemoryStore {
     /// Forgets everything, as a store that has lost its data.
     pub fn lose_data(&self) {
         self.lock().records.clear();
+    }
+
+    /// Forgets all that is on the same shard as this key, as if it had so many shards and this
+    /// one came back empty. Claims stay, as they would be there again soon.
+    pub fn lose_shard(&self, key: &str, shards: u64) {
+        let shard = |key: &str| {
+            let mut hasher = DefaultHasher::new();
+            key.hash(&mut hasher);
+            hasher.finish() % shards
+        };
+        self.lock().records.retain(|other, record| record.session.is_some() || shard(other) != shard(key));
     }
 
     /// Returns what it has now, as a copy of the disk of a real store.

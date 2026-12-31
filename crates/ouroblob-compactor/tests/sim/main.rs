@@ -17,6 +17,7 @@ mod group;
 mod group_steps;
 mod long_round;
 mod losses;
+mod lost_shard;
 mod many_losses;
 mod moved_disk;
 mod node;
