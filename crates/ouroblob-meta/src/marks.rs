@@ -388,6 +388,7 @@ pub async fn namespace_stay(ours: &impl Records, theirs: &impl Keys, name: &str,
         }
         Ok::<_, Error>(is_given_up)
     };
+    let mut is_seen = true;
     loop {
         match is_given_up().await {
             Ok(true) => {
@@ -395,8 +396,23 @@ pub async fn namespace_stay(ours: &impl Records, theirs: &impl Keys, name: &str,
                 return true;
             }
             Err(Error::Closed) => return false,
-            // If the store can't be reached, it looks again
-            Ok(false) | Err(_) => {}
+            Ok(false) => {
+                if !is_seen {
+                    tracing::info!(namespace = name, "Oxia shows again that this client uses the namespace");
+                }
+                is_seen = true;
+            }
+            // It looks again, and says so once
+            Err(error) => {
+                if is_seen {
+                    tracing::warn!(
+                        namespace = name, %error,
+                        "can't tell whether Oxia still shows that this client uses the namespace: it must \
+                         not be given up now"
+                    );
+                }
+                is_seen = false;
+            }
         }
         sleep(LOOK).await;
     }

@@ -2598,6 +2598,7 @@ dependencies = [
  "oxia-client",
  "prost 0.14.6",
  "thiserror 2.0.27",
+ "tracing",
  "uuid",
  "xxhash-rust",
 ]
