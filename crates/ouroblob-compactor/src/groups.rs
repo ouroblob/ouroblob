@@ -120,10 +120,13 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             match (self.known.get(key(volume)), state) {
                 (_, State::Away) => return false,
                 (Some(Known::Damaged { is_unused: true, .. }), _) => {}
-                // It is gone since nothing in it was used
-                (Some(Known::Unused { since }), State::Lost)
-                    if since.elapsed() >= self.options.delete_delay => {}
-                (Some(Known::Unused { .. }), State::Lost) => waiting.push(None),
+                // It can't be looked at again, and the group is all that could restore it. Only a
+                // look at the whole catalog can tell whether somebody uses it by now
+                (Some(Known::Unused { since }), State::Lost) => {
+                    let known = Known::Damaged { unlisted_since: Some(since), is_unused: false };
+                    self.known.set(key(volume), known);
+                    waiting.push(None);
+                }
                 // Only a look at the whole catalog can tell
                 (Some(Known::Damaged { .. }), State::Lost) => waiting.push(None),
                 (_, State::Lost) => {
