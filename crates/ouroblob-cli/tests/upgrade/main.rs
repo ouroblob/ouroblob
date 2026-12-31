@@ -5,6 +5,9 @@
 //! old can start with it after that.
 #![allow(clippy::disallowed_methods, reason = "a test may block its thread")]
 
+#[path = "../program/aging.rs"]
+#[allow(dead_code, reason = "the other tests use the rest")]
+mod aging;
 #[path = "../program/process.rs"]
 #[allow(dead_code, reason = "the tests of the program use the rest")]
 mod process;
@@ -23,6 +26,7 @@ use futures_util::future::join3;
 use ouroblob_meta::Cluster as _;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
+use ouroblob_meta::now_ms;
 use ouroblob_shelf::Directory;
 use ouroblob_shelf::FileSystem;
 use ouroblob_test_history::Answer;
@@ -280,6 +284,49 @@ impl Cluster {
         }
     }
 
+    /// Writes an object that is old, and has these headers. Its name tells who has written it.
+    async fn write_old(&self, name: &str, headers: &[(&str, String)]) {
+        let clients = self.workload.target();
+        let end = Instant::now() + PATIENCE;
+        let put = async || clients.send(0, "PUT", name, &[], headers, b"old".to_vec()).await;
+        while put().await.is_none_or(|put| put.status != 200) {
+            assert!(Instant::now() < end, "{name} can't be written");
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(aging::make_old(&self.meta, &["object"], name).await, 1, "{name}");
+    }
+
+    /// Asks for something about the bucket, with this in the query, until there is an answer
+    /// that isn't about a failure. Returns the status and all names in it.
+    async fn ask(&self, method: &str, query: (&str, &str), body: &str) -> (u16, Vec<String>) {
+        let end = Instant::now() + PATIENCE;
+        loop {
+            let sent = self.workload.target().send(1, method, "", &[query], &[], body.into()).await;
+            if let Some(sent) = sent.filter(|sent| sent.status != 500 && sent.status != 503) {
+                return (sent.status, sent.texts("Key"));
+            }
+            assert!(Instant::now() < end, "{method} {query:?} doesn't work");
+            sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Starts the compactor again, and waits until it has looked at all objects.
+    async fn compactor_looks(&self) {
+        let start = now_ms();
+        self.compactor.replace(Signal::TERM, self.compactor.stage.get()).await;
+        let end = Instant::now() + 2 * PATIENCE;
+        while self
+            .meta
+            .compactor_stats()
+            .await
+            .expect("Oxia works")
+            .is_none_or(|stats| stats.checked_ms <= start)
+        {
+            assert!(Instant::now() < end, "the compactor doesn't look at all objects");
+            sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     fn all(&self) -> impl Iterator<Item = &Part> {
         self.nodes.iter().chain([&self.compactor]).chain(&self.gateways)
     }
@@ -394,6 +441,7 @@ async fn test_an_upgrade_without_a_stop() {
     }
     let Some(cluster) = Cluster::start().await else { return };
     cluster.check_kept().await;
+    cluster.write_old("ancient-by-old", &[]).await;
     cluster
         .under_load(async {
             cluster.replace(&cluster.nodes[..1], Stage::Mixed).await;
@@ -408,7 +456,47 @@ async fn test_an_upgrade_without_a_stop() {
         })
         .await;
     cluster.check_kept().await;
+
+    // Rules that delete old objects can be set by now, but they must wait: whoever still uses an
+    // older gateway could neither see nor remove them
+    let rule = "<LifecycleConfiguration><Rule><ID>a</ID><Status>Enabled</Status><Filter><Prefix>ancient-\
+                </Prefix></Filter><Expiration><Days>1</Days></Expiration><AbortIncompleteMultipartUpload>\
+                <DaysAfterInitiation>1</DaysAfterInitiation></AbortIncompleteMultipartUpload></Rule>\
+                </LifecycleConfiguration>";
+    assert_eq!(cluster.ask("PUT", ("lifecycle", ""), rule).await.0, 200);
+    let tags = [("x-amz-tagging", "a=b".to_owned())];
+    cluster.write_old("ancient-by-new", &tags).await;
+    let clients = cluster.workload.target();
+    let start = async |headers: &[(&str, String)]| {
+        let end = Instant::now() + PATIENCE;
+        loop {
+            let query = [("uploads", "")];
+            let sent = clients.send(0, "POST", "ancient-upload", &query, headers, Vec::new()).await;
+            if let Some(sent) = sent.filter(|sent| sent.status != 500 && sent.status != 503) {
+                return sent.status;
+            }
+            assert!(Instant::now() < end, "no upload can be started");
+        }
+    };
+    assert_eq!(start(&tags).await, 501, "0.1.0 would lose its tags");
+    assert_eq!(start(&[]).await, 200);
+    assert!(aging::make_old(&cluster.meta, &["upload"], "ancient").await > 0);
+    let names = ["ancient-by-new", "ancient-by-old"];
+    let left = async || {
+        let objects = cluster.ask("GET", ("prefix", "ancient-"), "").await.1;
+        // More than one, if the first answer got lost
+        let mut uploads = cluster.ask("GET", ("uploads", ""), "").await.1;
+        uploads.dedup();
+        (objects, uploads)
+    };
+    cluster.compactor_looks().await;
+    assert_eq!(left().await, (names.map(str::to_owned).to_vec(), vec!["ancient-upload".to_owned()]));
+
     cluster.finish_upgrade().await;
+    cluster.compactor_looks().await;
+    assert_eq!(left().await, (vec![], vec![]), "they are three days old");
+    assert_eq!(start(&tags).await, 200, "nobody would lose its tags now");
+    cluster.check_kept().await;
 }
 
 /// It stays halfway for a while, where parts also crash, and goes back. Then it is done in the
