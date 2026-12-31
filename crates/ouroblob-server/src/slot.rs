@@ -131,7 +131,7 @@ pub(crate) fn verdict<T>(result: &Result<T, Status>) -> Verdict {
 /// What the calls on a slot share.
 #[derive(Debug)]
 pub(crate) struct DataSlot {
-    reader: SlotReader,
+    reader: Rc<SlotReader>,
     writer: Rc<SlotWriter>,
     /// For small chunks, and for the others.
     rooms: [Rc<Room>; 2],
@@ -163,9 +163,11 @@ impl DataSlot {
                 }
             }
         });
+        let confirmed = Rc::<Cell<Option<Instant>>>::default();
         let writer = Rc::new(SlotWriter {
             node,
             sync,
+            confirmed: confirmed.clone(),
             volume: RefCell::default(),
             opening: Default::default(),
             shelves: RefCell::default(),
@@ -221,10 +223,9 @@ impl DataSlot {
 
         let (stop, stopped) = oneshot::channel();
         let small = max_waiting / SMALL_SHARE;
-        let confirmed = Rc::default();
         let rooms = [small, max_waiting - small].map(|limit| Room::new(limit, Rc::clone(&confirmed)));
         let (stop, stopped) = (RefCell::new(Some(stop)), stopped.shared());
-        Self { reader: SlotReader::new(), writer, rooms, stop, stopped }
+        Self { reader: Rc::new(SlotReader::new()), writer, rooms, stop, stopped }
     }
 }
 
@@ -363,14 +364,8 @@ impl Ouroblob for Service {
         let acks = chunks.map(move |chunk| {
             let writer = writer.clone();
             async move {
-                let ((chunk, place), since) = (chunk?, Instant::now());
-                let bytes = chunk.data.len() as u64;
-                let written = writer.write(chunk).await;
-                WRITES.add(since, verdict(&written));
-                let Offset { shelf, volume, position } = written?;
-                WRITTEN_BYTES.add(bytes);
-                place.room.confirmed.set(Some(Instant::now()));
-                let offset = ouroblob_proto::Offset { shelf: shelf.get(), volume: volume.get(), position };
+                let (chunk, _place) = chunk?;
+                let offset = writer.answer(chunk).await?;
                 Ok(WriteAck { offset: Some(offset), go: false })
             }
         });
@@ -380,18 +375,7 @@ impl Ouroblob for Service {
     type ReadStream = LocalBoxStream<'static, Result<ReadResponse, Status>>;
 
     async fn read(&self, request: Request<ReadRequest>) -> Result<Response<Self::ReadStream>, Status> {
-        let ReadRequest { offset, start, length, crc32c: crc } = request.into_inner();
-        let offset = offset.ok_or_else(|| Status::invalid_argument("the offset is missing"))?;
-        let offset = Offset {
-            shelf: ShelfId::new(offset.shelf),
-            volume: VolumeId::new(offset.volume),
-            position: offset.position,
-        };
-        let since = Instant::now();
-        let read = self.slot.local().reader.read(offset, crc, start, length).await;
-        READS.add(since, verdict(&read));
-        let mut data = read?;
-        READ_BYTES.add(data.len() as u64);
+        let mut data = self.slot.local().reader.answer(request.into_inner()).await?;
         let pieces = iter::from_fn(move || {
             let piece = data.split_to(data.len().min(PIECE));
             (!piece.is_empty()).then(|| Ok(ReadResponse { crc32c: crc32c(&piece), data: piece }))
@@ -472,9 +456,11 @@ impl Drop for Place {
 /// Writes the chunks of all streams of a slot to one volume, and gets the next one
 /// before it is full.
 #[derive(Debug)]
-struct SlotWriter {
+pub(crate) struct SlotWriter {
     node: UnboundedSender<VolumeRequest>,
     sync: bool,
+    /// When a chunk was confirmed last.
+    confirmed: Rc<Cell<Option<Instant>>>,
     /// The volume that chunks go to. Nothing here is borrowed across an await.
     volume: RefCell<Option<Rc<OpenVolume>>>,
     /// Tells when the next volume is there, while it is being opened: one for users, and one
@@ -494,6 +480,20 @@ struct SlotWriter {
 type Opening = Shared<oneshot::Receiver<Result<(), Status>>>;
 
 impl SlotWriter {
+    /// Writes a chunk for a client, and counts it.
+    pub(crate) async fn answer(
+        self: &Rc<Self>,
+        chunk: WriteRequest,
+    ) -> Result<ouroblob_proto::Offset, Status> {
+        let (since, bytes) = (Instant::now(), chunk.data.len() as u64);
+        let written = self.write(chunk).await;
+        WRITES.add(since, verdict(&written));
+        let Offset { shelf, volume, position } = written?;
+        WRITTEN_BYTES.add(bytes);
+        self.confirmed.set(Some(Instant::now()));
+        Ok(ouroblob_proto::Offset { shelf: shelf.get(), volume: volume.get(), position })
+    }
+
     /// Takes a volume away that has failed. Only the first who finds out tells it.
     fn give_up(&self, volume: &Rc<OpenVolume>, what: &str, reason: &str) {
         if self.volume.borrow_mut().take_if(|current| Rc::ptr_eq(current, volume)).is_some() {
@@ -655,7 +655,7 @@ impl Drop for Waiting<'_> {
 
 /// Reads the chunks of all shelves of the node, for the calls on one slot.
 #[derive(Debug)]
-struct SlotReader {
+pub(crate) struct SlotReader {
     shelves: RefCell<HashMap<ShelfId, Shelf>>,
     /// By the UUID of their shelf: another one can have its id if the cluster has lost its
     /// data.
@@ -677,6 +677,23 @@ impl SlotReader {
             volumes.pop(&key);
         }
         self.shelves.replace(shelves);
+    }
+
+    /// Reads what a client asks for, and counts it.
+    pub(crate) async fn answer(&self, request: ReadRequest) -> Result<Bytes, Status> {
+        let ReadRequest { offset, start, length, crc32c: crc } = request;
+        let offset = offset.ok_or_else(|| Status::invalid_argument("the offset is missing"))?;
+        let offset = Offset {
+            shelf: ShelfId::new(offset.shelf),
+            volume: VolumeId::new(offset.volume),
+            position: offset.position,
+        };
+        let since = Instant::now();
+        let read = self.read(offset, crc, start, length).await;
+        READS.add(since, verdict(&read));
+        let data = read?;
+        READ_BYTES.add(data.len() as u64);
+        Ok(data)
     }
 
     /// Reads `length` bytes of a chunk from `start` on, or all up to its end if that is
