@@ -25,9 +25,17 @@ doc:
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
 # Run the simulated tests over many seeds, each twice to check that it replays.
-sim-test seeds="32" *args:
+sim-test seeds="32" *args: seeds-check
     RUSTFLAGS="--cfg compio_sim" CARGO_TARGET_DIR=target/sim COMPIO_SIM_SEEDS={{seeds}} COMPIO_SIM_CHECK_DETERMINISM=1 \
         cargo test -p ouroblob-catalog -p ouroblob-compactor -p ouroblob-integration -p ouroblob-meta -p ouroblob-node -p ouroblob-shelf --tests --profile sim {{args}}
+
+# Check that no simulated test chooses its seed itself, which would make it ignore how many to try.
+seeds-check:
+    #!/bin/sh
+    if grep -rnE 'run_once\(|compio_sim::(Sim|Builder)::|runner::Config::(new|default)\(' crates --include='*.rs'; then
+        echo "these run with one seed only: use compio_sim::runner::Config::from_env() and run()" >&2
+        exit 1
+    fi
 
 # Run everything that the AWS command line does in the tests, on a cluster with a gateway.
 # Needs Docker.
