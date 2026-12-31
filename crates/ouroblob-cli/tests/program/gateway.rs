@@ -109,3 +109,39 @@ fn test_a_gateway_follows_its_config() {
     gateway.wait_for("has the keys, secrets and certificates");
     assert_eq!(["second", "third"].map(|key| code_of(&listen, key)), [unknown, known]);
 }
+
+#[test]
+fn test_a_key_that_is_taken_away_is_gone_whatever_else_is_wrong() {
+    let listen = free_address();
+    let config = config(&listen, address());
+    let gateway = Node::start_gateway(&config);
+    gateway.wait_for("the gateway runs");
+    assert_eq!(code_of(&listen, "key"), "SignatureDoesNotMatch");
+    // Something else of the new config needs a restart
+    let tls = "[gateway.tls]\ncertificate = \"-----BEGIN a\"\nkey = \"-----BEGIN b\"\n";
+    gateway.rewrite(&format!("{}{tls}", config.replace("access_key = \"key\"", "access_key = \"new\"")));
+    gateway.signal(Signal::HUP);
+    gateway.wait_for("the new config");
+    assert_eq!(code_of(&listen, "key"), "InvalidAccessKeyId");
+}
+
+#[test]
+fn test_keys_that_cannot_be_read_stay_and_the_logs_say_so() {
+    let listen = free_address();
+    let config = config(&listen, address());
+    let gateway = Node::start_gateway(&config);
+    gateway.wait_for("the gateway runs");
+    // No TOML, a key with a typo, and one whose file is missing
+    for wrong in [
+        "[[gateway.keys".to_owned(),
+        config.replace("secret_key", "secret_keys"),
+        config.replace("\"key\"", "\"${file:/missing/key}\""),
+    ] {
+        gateway.rewrite(&wrong);
+        gateway.signal(Signal::HUP);
+        gateway.wait_for("were taken out of the config still count");
+        assert_eq!(code_of(&listen, "key"), "SignatureDoesNotMatch", "{wrong}");
+    }
+    // Each time that it looks, as long as it is so
+    gateway.wait_for("were taken out of the config still count");
+}

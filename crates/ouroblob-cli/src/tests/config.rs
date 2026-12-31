@@ -6,6 +6,7 @@ use rcgen::KeyPair;
 use rcgen::generate_simple_self_signed;
 
 use super::*;
+use crate::config_file::Access;
 
 const SMALLEST: &str = "id = 1\noxia.address = \"oxia:6648\"\n";
 const SECRET: &str = "cluster.secret = \"12345678901234567890123456789012\"\n";
@@ -271,11 +272,10 @@ fn test_a_file_with_a_secret() {
 }
 
 #[test]
-fn test_what_a_new_config_changes() {
+fn test_tls_begins_only_with_a_restart() {
     let trust = read(&format!("{SMALLEST}{SECRET}")).expect("reads it").trust().expect("it is right");
     let new = read(&format!("{SMALLEST}cluster.secret = \"{}\"\n", "n".repeat(32))).expect("reads it");
-    new.apply(&trust).expect("it can change");
-    assert_eq!(trust.secrets().secret, Some("n".repeat(32)));
+    new.apply(&trust).expect("there is nothing to change");
 
     let CertifiedKey { cert, signing_key } =
         generate_simple_self_signed(["node-1".to_owned()]).expect("makes it");
@@ -290,5 +290,42 @@ fn test_what_a_new_config_changes() {
         let error = config.apply(trust).expect_err("they would talk past each other").to_string();
         assert_eq!(error, "TLS begins or ends only with a restart");
     }
-    assert_eq!(trust.secrets().secret, Some("n".repeat(32)));
+}
+
+#[test]
+fn test_a_secret_counts_no_longer_whatever_else_is_wrong() {
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let path = temp.path().join("node.toml");
+    let trust = read(&format!("{SMALLEST}{SECRET}")).expect("reads it").trust().expect("it is right");
+    let apply = |text: &str| {
+        fs::write(&path, text).expect("writes it");
+        let access = Runtime::new().expect("starts").block_on(Access::read(&path))?;
+        access.apply(&trust)
+    };
+    let new = |letter: &str| Some(letter.repeat(32));
+    // Something else is wrong: a field that nobody knows, and files that are missing
+    let rest = "shelf = 1\n[cluster.tls]\nca = \"${file:/missing/ca}\"\nkey = 1\n";
+    apply(&format!("cluster.secret = \"{}\"\n{rest}", "n".repeat(32)).replace("[cluster.tls]", "[tls]"))
+        .expect("applies");
+    assert_eq!(trust.secrets().secret, new("n"));
+    apply(&format!(
+        "[cluster]\nsecret = \"{}\"\n[cluster.tls]\nca = \"${{file:/missing/ca}}\"\n",
+        "m".repeat(32)
+    ))
+    .expect("applies");
+    assert_eq!(trust.secrets().secret, new("m"));
+    // What can't be read changes nothing
+    for wrong in [
+        "[cluster",
+        "cluster.secret = \"${file:/missing/secret}\"",
+        "cluster.secret = 7",
+        "cluster.secrets = \"a\"",
+        "cluster.secret = \"short\"",
+    ] {
+        apply(wrong).expect_err(wrong);
+        assert_eq!(trust.secrets().secret, new("m"), "{wrong}");
+    }
+    // It has none any more
+    apply("id = 1").expect("applies");
+    assert!(!trust.secrets().can_guard());
 }
