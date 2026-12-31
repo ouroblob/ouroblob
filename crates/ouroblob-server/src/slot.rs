@@ -11,6 +11,8 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -32,7 +34,6 @@ use grpc_compio::Request;
 use grpc_compio::Response;
 use grpc_compio::Status;
 use grpc_compio::codec::Streaming;
-use grpc_compio::routing::SlotId;
 use grpc_compio::server::Mailbox;
 use grpc_compio::server::SlotContext;
 use lru::LruCache;
@@ -113,13 +114,40 @@ pub(crate) static READ_BYTES: Counter = Counter::new();
 /// How long the syncs take that no write waits for, and how many have failed.
 pub(crate) static SYNCS: Histogram = Histogram::new();
 pub(crate) static SYNCS_FAILED: Counter = Counter::new();
-/// For each slot: all that was confirmed before this is on disk, or its volume is being closed.
-static SYNCED: Mutex<BTreeMap<SlotId, Instant>> = Mutex::new(BTreeMap::new());
+/// For each volume that isn't closed yet: all that was confirmed before this is on disk.
+static SYNCED: Mutex<BTreeMap<u64, Instant>> = Mutex::new(BTreeMap::new());
 
 /// Returns how long ago the last chunk was confirmed that may not be on disk, at most.
 pub(crate) fn sync_lag() -> Duration {
     let synced = SYNCED.lock().unwrap_or_else(PoisonError::into_inner);
     synced.values().map(Instant::elapsed).max().unwrap_or_default()
+}
+
+/// A volume with what it says about itself until it is closed.
+type Unclosed = (Volume, Synced);
+
+/// Notes up to when a volume is on disk, until this is dropped: once it is closed.
+#[derive(Debug)]
+struct Synced(u64);
+
+impl Synced {
+    /// Begins with an empty one.
+    fn new() -> Self {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        let synced = Self(LAST.fetch_add(1, Ordering::Relaxed));
+        synced.set(Instant::now());
+        synced
+    }
+
+    fn set(&self, at: Instant) {
+        SYNCED.lock().unwrap_or_else(PoisonError::into_inner).insert(self.0, at);
+    }
+}
+
+impl Drop for Synced {
+    fn drop(&mut self) {
+        SYNCED.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.0);
+    }
 }
 
 /// Returns how a call counts that ends like this.
@@ -159,13 +187,14 @@ impl DataSlot {
     ) -> Self {
         let (closer, volumes) = mpsc::unbounded();
         // Closes the volumes that get no more chunks, while the others go on
-        let close = volumes.for_each_concurrent(None, async |volume: Volume| {
+        let close = volumes.for_each_concurrent(None, async |(volume, _synced): Unclosed| {
             let id = volume.id();
             match volume.close().await {
                 // Whoever wrote to it knows why
                 Ok(()) | Err(Error::NotWritable { .. }) => {}
                 // It stays without an end, so that others know that something may be missing
                 Err(error) => {
+                    SYNCS_FAILED.add(1);
                     tracing::error!(volume = %id, %error, "the disk may have lost chunks of the volume");
                 }
             }
@@ -204,22 +233,17 @@ impl DataSlot {
         // What was written is put on disk from time to time, so that only the last seconds can
         // be lost with the power. No write waits for it.
         let flushed = writer.clone();
-        let id = slot.id();
         slot.spawn::<_, Infallible>(async move {
             loop {
-                SYNCED.lock().unwrap_or_else(PoisonError::into_inner).entry(id).or_insert_with(Instant::now);
                 sleep(FLUSH_EVERY).await;
                 let since = Instant::now();
                 // One that is full or old by then is synced as it is closed
                 let open = flushed.volume.borrow().clone();
-                let Some(open) = open else {
-                    SYNCED.lock().unwrap_or_else(PoisonError::into_inner).insert(id, since);
-                    continue;
-                };
+                let Some(open) = open else { continue };
                 let synced = open.volume().flush().await;
                 SYNCS.add(since.elapsed());
                 // What a failed one has lost isn't behind any more: it is counted as such
-                SYNCED.lock().unwrap_or_else(PoisonError::into_inner).insert(id, since);
+                open.synced().set(since);
                 if let Err(error) = synced {
                     SYNCS_FAILED.add(1);
                     let reason = error.to_string();
@@ -278,7 +302,7 @@ impl Mailbox for DataSlot {
     }
 
     /// Closes all volumes, once nobody writes any more.
-    async fn stop(&self, slot: &SlotContext<Self>) {
+    async fn stop(&self, _slot: &SlotContext<Self>) {
         for opening in &self.writer.opening {
             let opening = opening.borrow().clone();
             if let Some(opening) = opening {
@@ -294,7 +318,6 @@ impl Mailbox for DataSlot {
             // It can only be cancelled with the slot
             let _ = task.await;
         }
-        SYNCED.lock().unwrap_or_else(PoisonError::into_inner).remove(&slot.id());
     }
 }
 
@@ -494,7 +517,7 @@ pub(crate) struct SlotWriter {
     /// Those of them that get no new data.
     closed: RefCell<HashSet<Uuid>>,
     /// Where volumes go to be closed, and the task that does it. None once the slot stops.
-    closer: RefCell<Option<(UnboundedSender<Volume>, JoinHandle<()>)>>,
+    closer: RefCell<Option<(UnboundedSender<Unclosed>, JoinHandle<()>)>>,
 }
 
 type Opening = Shared<oneshot::Receiver<Result<(), Status>>>;
@@ -611,7 +634,7 @@ impl SlotWriter {
             shelf,
             is_reserve,
             empty_len: volume.len(),
-            volume: Some(volume),
+            volume: Some((volume, Synced::new())),
             closer: closer.ok_or_else(stopping)?,
             waiting: Cell::default(),
             has_chunks_since: Cell::default(),
@@ -627,9 +650,9 @@ struct OpenVolume {
     /// Whether it takes from what users leave free, so that they can't write to it.
     is_reserve: bool,
     /// It is there until this is dropped.
-    volume: Option<Volume>,
+    volume: Option<Unclosed>,
     /// Where it goes then.
-    closer: UnboundedSender<Volume>,
+    closer: UnboundedSender<Unclosed>,
     /// The bytes of the chunks that are not confirmed yet.
     waiting: Cell<u64>,
     /// Its length without any chunk.
@@ -640,7 +663,11 @@ struct OpenVolume {
 
 impl OpenVolume {
     fn volume(&self) -> &Volume {
-        self.volume.as_ref().expect("only the drop takes it")
+        &self.volume.as_ref().expect("only the drop takes it").0
+    }
+
+    fn synced(&self) -> &Synced {
+        &self.volume.as_ref().expect("only the drop takes it").1
     }
 }
 
