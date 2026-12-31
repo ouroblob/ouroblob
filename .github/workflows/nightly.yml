@@ -148,7 +148,7 @@ jobs:
       # Each test tries less than this in its time, so no two nights have the same input
       SEED: ${{ needs.seeds.outputs.first }}000000
       # The last version whose data this one has to take
-      OLD: 0.1.0
+      OLD: 0.2.0
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
