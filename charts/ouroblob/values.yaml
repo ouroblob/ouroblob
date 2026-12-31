@@ -83,6 +83,9 @@ compactor:
   deleteDelay: ""
   # Volumes of which less is used than this part, from 0 to 1, are emptied.
   maxUsed: ""
+  # `false` puts old data into groups also if the loss of a zone would destroy them, but not the
+  # copies that it has now. It takes less space.
+  zoneSafeGroups: ""
   # How many MiB it reads from each node in a second, and writes to it.
   maxRate: ""
   # The same while it repairs what was lost.

@@ -276,7 +276,7 @@ timeout = {{ quote . }}
 {{ $key }} = {{ quote . }}
 {{- end }}
 {{- end }}
-{{- range $key, $value := dict "max_used" $compactor.maxUsed "max_rate" $compactor.maxRate "repair_rate" $compactor.repairRate "max_memory" $compactor.maxMemory }}
+{{- range $key, $value := dict "max_used" $compactor.maxUsed "zone_safe_groups" $compactor.zoneSafeGroups "max_rate" $compactor.maxRate "repair_rate" $compactor.repairRate "max_memory" $compactor.maxMemory }}
 {{- if ne (toString $value) "" }}
 {{ $key }} = {{ $value }}
 {{- end }}
