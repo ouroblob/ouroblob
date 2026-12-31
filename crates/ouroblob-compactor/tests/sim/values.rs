@@ -47,8 +47,8 @@ use crate::scene::options;
 
 /// The id of the namespace.
 const HOME: Uuid = Uuid::from_u128(77);
-/// The id of another one.
-const AWAY: Uuid = Uuid::from_u128(78);
+/// The id of another one, which comes first.
+const AWAY: Uuid = Uuid::from_u128(76);
 
 /// Users that keep values in a namespace of their own.
 struct Users {
@@ -181,6 +181,29 @@ impl Users {
             all.extend(volumes.filter(|volume| volume.closed_ms.is_some()).map(|volume| volume.key));
         }
         all
+    }
+
+    /// Writes the record of the piece of a key, or writes it anew. Keys of all these namespaces may
+    /// have the piece.
+    async fn write_record(&self, key: &str, piece: Uuid, chunks: &[Chunk], namespaces: &[Uuid]) {
+        let started = Stopwatch::start();
+        let owner = owner_of(key, piece);
+        let holder = |namespace: &Uuid| Holder::from(&ValueOwner { namespace: *namespace, ..owner.clone() });
+        let extents = chunks.iter().cloned().map(Into::into).collect();
+        let record = PieceRecord { extents, holders: namespaces.iter().map(holder).collect() };
+        let catalog = &self.scene.client.catalog;
+        let found = catalog.piece_find(piece).await.expect("the store works");
+        let put = catalog.piece_put(piece, &record, found.as_ref(), started, MAX_WRITE_TIME).await;
+        assert!(put.expect("it is in time"), "somebody else has changed it");
+    }
+
+    /// Deletes all keys, but leaves the records of their pieces.
+    async fn orphan_all(&self, namespaces: &[Uuid]) {
+        let expected = self.expected.borrow().clone();
+        for (key, (piece, _)) in expected {
+            self.write_record(&key, piece, &self.chunks(&key).await, namespaces).await;
+            self.delete(&key).await;
+        }
     }
 
     async fn records(&self) -> usize {
@@ -369,17 +392,7 @@ async fn test_nothing_is_freed_while_another_namespace_may_have_lost_its_key() {
     let namespace = MemoryNamespace::new(KeyOrder::Hierarchical);
     users.scene.store.add_namespace(AWAY, namespace);
     users.scene.store.set_namespace_whole(AWAY, false);
-    let expected = users.expected.borrow().clone();
-    for (key, (piece, _)) in expected {
-        let started = Stopwatch::start();
-        let extents = users.chunks(&key).await.into_iter().map(Into::into).collect();
-        let owner = owner_of(&key, piece);
-        let other = Holder::from(&ValueOwner { namespace: AWAY, ..owner.clone() });
-        let record = PieceRecord { extents, holders: vec![Holder::from(&owner), other] };
-        let put = users.scene.client.catalog.piece_put(piece, &record, None, started, MAX_WRITE_TIME).await;
-        assert!(put.expect("it is in time"));
-        users.delete(&key).await;
-    }
+    users.orphan_all(&[HOME, AWAY]).await;
     let volumes = users.volumes().await;
     let numbers = rounds(&compactor, 600).await;
     assert_eq!((sum(&numbers, |round| round.volumes_freed), users.records().await), (0, 12));
@@ -414,6 +427,74 @@ async fn test_no_shelf_counts_as_empty_with_data_of_a_namespace_that_nobody_know
     users.scene.store.add_namespace(AWAY, namespace);
     rounds(&compactor, 600).await;
     assert_eq!(node.state().await, ShelfState::Drained);
+}
+
+/// The others are looked after all the same, but nobody knows what the keys there use.
+#[compio_sim::test]
+async fn test_a_namespace_that_cannot_be_read_stops_no_repairs() {
+    let (users, compactor) = old_values(5, 20).await;
+    let namespace = MemoryNamespace::new(KeyOrder::Hierarchical);
+    users.scene.store.add_namespace(AWAY, namespace.clone());
+    namespace.set_away(true);
+    let node = &users.scene.nodes()[0];
+    node.change_state(ShelfState::Draining).await;
+    node.lose();
+    // It asks for a minute each time that it goes over all keys
+    rounds(&compactor, 100).await;
+    users.check(3).await;
+    assert_eq!(node.state().await, ShelfState::Draining);
+
+    namespace.set_away(false);
+    rounds(&compactor, 600).await;
+    assert_eq!(node.state().await, ShelfState::Drained);
+}
+
+/// Another key may be about to get the piece, so its data counts as used where the record says.
+#[compio_sim::test]
+async fn test_no_shelf_counts_as_empty_that_only_the_record_of_a_piece_lists() {
+    let (users, compactor) = old_values(5, 1).await;
+    let (piece, _) = users.expected.borrow()["key0"].clone();
+    let chunks = users.chunks("key0").await;
+    let shelf = chunks[0].offsets[0].shelf;
+    let nodes = users.scene.nodes();
+    let node = nodes.iter().find(|node| node.shelf_id() == shelf).expect("there is one");
+    users.orphan_all(&[HOME]).await;
+    node.change_state(ShelfState::Draining).await;
+    node.lose();
+    for round in 0..15 {
+        // It never gets old enough to be deleted
+        users.write_record("key0", piece, &chunks, &[HOME]).await;
+        rounds(&compactor, 30).await;
+        assert_eq!(node.state().await, ShelfState::Draining, "{round}");
+    }
+    rounds(&compactor, 600).await;
+    assert_eq!((users.records().await, node.state().await), (0, ShelfState::Drained));
+}
+
+/// The compactor only remembers some of the pieces that no key has. Those whose records somebody
+/// else has deleted must not take the place of others for good.
+#[compio_sim::test]
+async fn test_all_records_go_though_only_some_are_remembered() {
+    let (users, compactor) = old_values(5, 30).await;
+    users.orphan_all(&[HOME]).await;
+    sleep(61 * SECOND).await;
+    // One look, but not two
+    rounds(&compactor, 50).await;
+    let catalog = &users.scene.client.catalog;
+    let page = catalog.piece_walk(None, 1000).await.expect("the store works");
+    assert_eq!(page.found.len(), 30);
+    for (piece, _) in page.found {
+        let found = catalog.piece_find(piece).await.expect("the store works").expect("it is there");
+        assert!(catalog.piece_delete(piece, &found).await.expect("the store works"));
+    }
+
+    for index in 0..30 {
+        users.put(&format!("new{index}")).await;
+    }
+    users.close().await;
+    users.orphan_all(&[HOME]).await;
+    rounds(&compactor, 900).await;
+    assert_eq!((users.records().await, users.volumes().await.len()), (0, 0));
 }
 
 /// The same, but one is only away for a moment in each round. The others take some time.
