@@ -59,6 +59,9 @@ use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
 use ouroblob_types::crc32c;
 
+use crate::exchange::Exchange;
+use crate::exchange::Exchanges;
+
 /// Asks the node for a volume.
 #[derive(Debug)]
 pub(crate) struct VolumeRequest {
@@ -75,6 +78,8 @@ const PIECE: usize = 1 << 20;
 const CHUNKS: usize = 8;
 /// What part of the memory for chunks that wait is for small ones.
 const SMALL_SHARE: u64 = 8;
+/// How much memory the small requests of a slot have in addition to that, as a part of it.
+const EXCHANGE_SHARE: u64 = 4;
 /// How often a client hears that the node is still there while its chunk has no room.
 const SIGN_EVERY: Duration = Duration::from_secs(3);
 /// How many times it hears that, until it is told to come back later.
@@ -135,6 +140,8 @@ pub(crate) struct DataSlot {
     writer: Rc<SlotWriter>,
     /// For small chunks, and for the others.
     rooms: [Rc<Room>; 2],
+    /// What the streams of small requests share.
+    exchanges: Rc<Exchanges>,
     stop: RefCell<Option<oneshot::Sender<()>>>,
     /// Is done once the slot stops.
     stopped: Shared<oneshot::Receiver<()>>,
@@ -225,7 +232,9 @@ impl DataSlot {
         let small = max_waiting / SMALL_SHARE;
         let rooms = [small, max_waiting - small].map(|limit| Room::new(limit, Rc::clone(&confirmed)));
         let (stop, stopped) = (RefCell::new(Some(stop)), stopped.shared());
-        Self { reader: Rc::new(SlotReader::new()), writer, rooms, stop, stopped }
+        let reader = Rc::new(SlotReader::new());
+        let exchanges = Exchanges::new(writer.clone(), reader.clone(), max_waiting / EXCHANGE_SHARE);
+        Self { reader, writer, rooms, exchanges: Rc::new(exchanges), stop, stopped }
     }
 }
 
@@ -387,9 +396,11 @@ impl Ouroblob for Service {
 
     async fn exchange(
         &self,
-        _request: Request<Streaming<Requests>>,
+        request: Request<Streaming<Requests>>,
     ) -> Result<Response<Self::ExchangeStream>, Status> {
-        Err(Status::unimplemented("not yet"))
+        let slot = self.slot.local();
+        let answers = Exchange::new(request.into_inner(), slot.exchanges.clone(), slot.stopped.clone());
+        Ok(Response::new(answers.boxed_local()))
     }
 }
 
