@@ -5,6 +5,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 use compio::runtime::Runtime;
+use ouroblob_catalog::ARCHIVE_FILESYSTEM;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Meta;
 use ouroblob_meta::OxiaMeta;
@@ -58,7 +59,9 @@ pub(crate) fn run(runtime: &Runtime, config: &Path, task: Task) -> Result<String
 }
 
 async fn work(meta: &(impl Meta + Cluster), task: Task) -> Result<String, Error> {
-    let shelves = meta.shelf_records().await?;
+    let mut shelves = meta.shelf_records().await?;
+    // An archive is no disk
+    shelves.retain(|(record, _)| record.shelf.filesystem != ARCHIVE_FILESYSTEM);
     let owners: HashMap<_, _> = meta.shelf_list().await?.into_iter().collect();
     let find = |shelf: ShelfId| {
         let found = shelves.iter().find(|(record, _)| record.id == shelf);
