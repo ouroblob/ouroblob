@@ -17,6 +17,7 @@ mod exchange;
 mod failure;
 mod find;
 mod groups;
+mod journal;
 mod list;
 mod nodes;
 mod object;
@@ -25,7 +26,6 @@ mod object_writer;
 #[doc(hidden)]
 pub mod objects;
 mod ouroblob;
-#[allow(dead_code, reason = "for the journal that is still to come")]
 mod put;
 mod record;
 mod restores;
@@ -43,6 +43,11 @@ pub use find::Get;
 pub use find::Head;
 pub use groups::Grouped;
 pub use groups::Groups;
+pub use journal::Append;
+pub use journal::Entries;
+pub use journal::Entry;
+pub use journal::Journal;
+pub use journal::Sequence;
 pub use list::List;
 pub use list::Scan;
 pub use list::Walk;
