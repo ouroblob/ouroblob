@@ -91,7 +91,7 @@ Some versions have tags, which must be those of the version that is there, and s
 
 ## Every night
 
-[nightly.yml](../../.github/workflows/nightly.yml) runs on `main` what takes too long for each commit: `just consistency` and `just values-consistency` for an hour each, `just aws-test`, `just random` with ten minutes for each test, `just upgrade-test` from the last version, and all simulated tests with 128 seeds. The seeds are other ones each night, and the page of the run shows them. If something fails, it also shows the seed, and for a simulated test the command that runs it again. By hand, as on a branch: `gh workflow run nightly.yml --ref BRANCH`.
+[nightly.yml](../../.github/workflows/nightly.yml) runs on `main` what takes too long for each commit: `just consistency` and `just values-consistency` for an hour each, `just leaders-consistency` for another one, `just keys-test`, `just ranges-test`, `just aws-test`, `just random` with ten minutes for each test, `just upgrade-test` from the last version, and all simulated tests with 128 seeds. The seeds are other ones each night, and the page of the run shows them. If something fails, it also shows the seed, and for a simulated test the command that runs it again. By hand, as on a branch: `gh workflow run nightly.yml --ref BRANCH`. With `-f tests="NAME NAME"`, it runs only the simulated tests with such names, `-f seeds=` and `-f jobs=` say how many seeds, and `-f disk-test=true` lets real disks fail, too.
 
 ## For long, in a cluster
 

@@ -11,12 +11,22 @@ on:
         description: The first seed of the simulated tests. Empty for new ones
         default: ""
       seeds:
-        description: With how many seeds each of the 8 jobs runs all simulated tests
+        description: With how many seeds each job runs the simulated tests. All of them take up to 10 minutes for each
         default: "16"
+      jobs:
+        description: How many of these jobs
+        default: "8"
+      tests:
+        description: Only the simulated tests with such names, separated by blanks, and nothing else
+        default: ""
+      disk-test:
+        description: Whether real disks fail, too
+        type: boolean
+        default: false
 
 # A run by hand waits for the one of the night
 concurrency:
-  group: nightly
+  group: nightly ${{ inputs.tests }}
   cancel-in-progress: false
 
 permissions:
@@ -42,28 +52,31 @@ jobs:
         env:
           FIRST: ${{ inputs.first-seed }}
           COUNT: ${{ inputs.seeds || '16' }}
+          JOBS: ${{ inputs.jobs || '8' }}
+          TESTS: ${{ inputs.tests }}
           NIGHT: ${{ github.run_number }}
         run: |
-          case "$FIRST$COUNT" in *[!0-9]*) echo "a seed is a number"; exit 1 ;; esac
+          case "$FIRST$COUNT$JOBS" in *[!0-9]*) echo "a seed is a number"; exit 1 ;; esac
+          case "$TESTS" in *[!A-Za-z0-9_:\ ]*) echo "no test has such a name"; exit 1 ;; esac
           # Far from those of ci.yml and of the long runs in a cluster
           first=${FIRST:-$((1000000 + NIGHT * 10000))}
-          jobs=$(seq "$first" "$COUNT" $((first + 7 * COUNT)) | paste -sd ,)
+          jobs=$(seq "$first" "$COUNT" $((first + (JOBS - 1) * COUNT)) | paste -sd ,)
           {
             echo "first=$first"
             echo "count=$COUNT"
             echo "jobs=[$jobs]"
           } | tee -a "$GITHUB_OUTPUT"
-          echo "Simulated tests with the seeds $first to $((first + 8 * COUNT - 1))" >> "$GITHUB_STEP_SUMMARY"
+          echo "${TESTS:-All simulated tests} with the seeds $first to $((first + JOBS * COUNT - 1))" >> "$GITHUB_STEP_SUMMARY"
 
   sim-test:
     name: sim-test, ${{ needs.seeds.outputs.count }} seeds from ${{ matrix.first-seed }}
     needs: seeds
     runs-on: ubuntu-latest
-    timeout-minutes: 230
+    timeout-minutes: 330
     strategy:
       fail-fast: false
       # Others need machines, too
-      max-parallel: 4
+      max-parallel: ${{ github.event_name == 'schedule' && 4 || 8 }}
       matrix:
         first-seed: ${{ fromJSON(needs.seeds.outputs.jobs) }}
     env:
@@ -85,16 +98,19 @@ jobs:
       # Cut off before the limits of GitHub, as in ci.yml
       - run: |
           status=0
-          timeout "${MINUTES}m" just sim-test "$COUNT" --no-fail-fast 2>&1 | tee sim-test.log || status=$?
+          # The names are words of their own
+          # shellcheck disable=SC2086
+          timeout "${MINUTES}m" just sim-test "$COUNT" --no-fail-fast ${TESTS:+-- $TESTS} 2>&1 | tee sim-test.log || status=$?
           if [ "$status" = 124 ]; then
             echo "::error title=Cut off::the $MINUTES minutes are over. That alone is no failed test"
             echo "**Cut off after $MINUTES minutes.** That alone is no failed test:" >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$status"
         shell: bash
-        timeout-minutes: 210
+        timeout-minutes: 310
         env:
-          MINUTES: 205
+          MINUTES: 300
+          TESTS: ${{ inputs.tests }}
           COUNT: ${{ needs.seeds.outputs.count }}
           COMPIO_SIM_FIRST_SEED: ${{ matrix.first-seed }}
       - name: How to replay what has failed
@@ -105,6 +121,7 @@ jobs:
   long:
     name: ${{ matrix.name }}
     needs: seeds
+    if: ${{ !inputs.tests }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     strategy:
@@ -115,6 +132,12 @@ jobs:
             run: just consistency 3600
           - name: values-consistency
             run: just values-consistency 3600
+          - name: leaders-consistency
+            run: just leaders-consistency 3600
+          - name: keys-test
+            run: just keys-test 1000 "$SEED"
+          - name: ranges-test
+            run: just ranges-test
           - name: aws-test
             run: just aws-test
           - name: random
@@ -167,5 +190,55 @@ jobs:
         run: |
           {
             echo "\`${{ matrix.name }}\` has failed. Its seeds, if it has some:"
-            grep -hoE 'the seed is [0-9]+|OUROBLOB_RANDOM_SEED=[0-9]+' test.log | sort -u
+            grep -hoE 'the seed is [0-9]+|^seed [0-9]+, [A-Za-z]+|OUROBLOB_RANDOM_SEED=[0-9]+' test.log | sort -u
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Only by hand: disks that fail, below a real file system. The machines here have root, and are thrown away,
+  # but the test and the last step remove all disks anyway
+  disk-test:
+    if: ${{ inputs.disk-test }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.40.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # That of ci.yml
+          shared-key: test
+          save-if: false
+      - name: Get what makes disks
+        id: tools
+        run: |
+          if ! just --summary | grep -qw disk-test; then
+            echo "::notice::this branch has no disk-test yet"
+            exit
+          fi
+          sudo apt-get update
+          sudo apt-get install --yes dmsetup xfsprogs
+          # The kernel of the machine may have it already
+          sudo modprobe dm-flakey || sudo apt-get install --yes "linux-modules-extra-$(uname -r)"
+          sudo modprobe dm-flakey
+          echo "found=true" >> "$GITHUB_OUTPUT"
+      - run: just disk-test 2>&1 | tee test.log
+        if: steps.tools.outputs.found == 'true'
+        shell: bash
+        timeout-minutes: 180
+      - name: What the kernel says about the disks
+        if: failure()
+        run: sudo dmesg | tail -n 200
+      - name: Nothing is left
+        if: always()
+        run: |
+          for folder in "$(pwd -P)"/target/ouroblob-test-disks-*; do
+            [ ! -e "$folder" ] || tests/disks/disk.sh "$folder" clean-up
+          done
+          if sudo dmsetup ls | grep ouroblob-test- || losetup --list --output BACK-FILE | grep ouroblob-test-disks-; then
+            echo "these are left" >&2
+            exit 1
+          fi
