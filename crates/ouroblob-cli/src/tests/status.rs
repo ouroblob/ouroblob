@@ -6,7 +6,9 @@ use ouroblob_catalog::GroupVolume;
 use ouroblob_catalog::MemoryCatalog;
 use ouroblob_catalog::RunningCheck;
 use ouroblob_meta::CompactorStats;
+use ouroblob_meta::KeyOrder;
 use ouroblob_meta::MemoryMeta;
+use ouroblob_meta::MemoryNamespace;
 use ouroblob_meta::MemoryStore;
 use ouroblob_meta::NewShelf;
 use ouroblob_meta::NodeRecord;
@@ -122,6 +124,10 @@ async fn test_what_is_wrong_is_a_problem() {
     }
     let newer = format!("group:{}", Uuid::new_v4());
     first.record_put(&newer, vec![0xff; 9], None).await.expect("works").expect("it is new");
+    for id in [21, 22] {
+        store.add_namespace(Uuid::from_u128(id), MemoryNamespace::new(KeyOrder::Natural));
+    }
+    store.set_namespace_whole(Uuid::from_u128(22), false);
     report(&first, 1, ShelfStatus::Failing).await;
     report(&fourth, 4, ShelfStatus::Full).await;
     third.close().await.expect("closes");
@@ -159,6 +165,7 @@ async fn test_what_is_wrong_is_a_problem() {
         "3 chunks have too few copies",
         "2 chunks could not be repaired",
         "1 records can't be read",
+        "with these ids: 00000000-0000-0000-0000-000000000016. So no data of values is deleted",
         "the records of 1 groups are damaged or of a newer version, so no shelf becomes drained",
         "6 chunks have several copies on one node",
         "7 groups have several volumes on one node",
@@ -170,7 +177,7 @@ async fn test_what_is_wrong_is_a_problem() {
         let is_there = status.problems.iter().any(|problem| problem.contains(expected));
         assert!(is_there, "{expected} is not in {:#?}", status.problems);
     }
-    assert_eq!(status.problems.len(), 16, "{:#?}", status.problems);
+    assert_eq!(status.problems.len(), 17, "{:#?}", status.problems);
     assert!(status.text(NOW).contains("Copies of chunks: 5 had too few, 7h 0m ago\n"));
     assert!(status.text(NOW).contains("Old data stays as copies"));
 
