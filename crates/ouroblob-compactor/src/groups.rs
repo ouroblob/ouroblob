@@ -80,7 +80,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 return Vec::new();
             }
 
-            let is_here = self.group_states(group).iter().all(|state| matches!(state, State::Here(_)));
+            let is_here = self.is_here(group);
             // A disk may have moved to a node with another volume of it
             let shelves = || group.volumes().map(|volume| volume.shelf);
             let view = self.view();
@@ -204,9 +204,13 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 // Those of a group are always closed, so one that isn't has lost its footer
                 (Presence::Here, Some(volumes)) => {
                     match volumes.get(&key(volume)) {
-                        Some(volume) if volume.closed_ms.is_some() => State::Here(*volume),
+                        // Another one has its number if the disk was put back to an older state
+                        Some(found) if found.closed_ms.is_some() && found.length != volume.length => {
+                            State::Lost
+                        }
+                        Some(found) if found.closed_ms.is_some() => State::Here(*found),
                         // A newer version has written it, and nobody here knows what it is
-                        Some(volume) if !volume.is_abandoned => State::Away,
+                        Some(found) if !found.is_abandoned => State::Away,
                         _ => State::Lost,
                     }
                 }
@@ -214,6 +218,11 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             }
         };
         group.volumes().map(state).collect()
+    }
+
+    /// Whether all volumes of a group are there now.
+    pub(crate) fn is_here(&self, group: &GroupRecord) -> bool {
+        self.group_states(group).iter().all(|state| matches!(state, State::Here(_)))
     }
 
     /// Whether a volume of a group can't be read as a whole. Also one of which nothing is used
