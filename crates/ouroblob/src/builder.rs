@@ -3,6 +3,7 @@ use std::time::Duration;
 use ouroblob_catalog::OxiaCatalog;
 use ouroblob_meta::Keys;
 use ouroblob_meta::Meta;
+use ouroblob_meta::MetaCache;
 use ouroblob_meta::OxiaKeys;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
@@ -10,9 +11,16 @@ use ouroblob_meta::namespace_open;
 
 use crate::Ouroblob;
 use crate::Result;
+use crate::objects::BufferBudget;
 use crate::objects::Client;
 
+/// How much a client remembers of the state of the cluster, and as much of the keys.
+const CACHE_LIMIT: u64 = 32 << 20;
+
 /// How to connect: see [`Ouroblob::builder`].
+///
+/// The clients of its clones share what they remember of the records, and how much memory they take
+/// for data. So a program with several threads makes one, and gives a clone to each thread.
 #[derive(Clone, Debug)]
 #[must_use = "nothing happens before it connects"]
 pub struct Builder {
@@ -21,19 +29,23 @@ pub struct Builder {
     identity: Option<String>,
     session_timeout: Duration,
     zone: String,
+    /// What is remembered of each of the two namespaces.
+    cluster_cache: MetaCache,
+    keys_cache: MetaCache,
+    buffers: BufferBudget,
 }
 
 impl Builder {
     /// The namespace of Oxia where the cluster keeps its own state, as in the config of its nodes.
     /// Without this, it is `ouroblob`.
     pub fn cluster(self, namespace: impl Into<String>) -> Self {
-        Self { cluster: namespace.into(), ..self }
+        Self { cluster: namespace.into(), cluster_cache: MetaCache::new(CACHE_LIMIT), ..self }
     }
 
     /// The namespace of Oxia for the keys, which must be another one than that of the cluster. It
     /// has to be there: the config of Oxia's coordinator names it. Without this, it is `default`.
     pub fn namespace(self, namespace: impl Into<String>) -> Self {
-        Self { namespace: namespace.into(), ..self }
+        Self { namespace: namespace.into(), keys_cache: MetaCache::new(CACHE_LIMIT), ..self }
     }
 
     /// What others see at the keys that go away with this client. Without this, it is a random text.
@@ -59,13 +71,14 @@ impl Builder {
     /// When Oxia can't be reached or doesn't have the namespaces, the namespace of the keys belongs
     /// to a cluster, or Oxia has lost some of it.
     pub async fn connect(self, address: impl Into<String>) -> Result<Ouroblob> {
-        let Self { cluster, namespace, identity, session_timeout, zone } = self;
+        let Self { cluster, namespace, identity, session_timeout, zone, cluster_cache, keys_cache, buffers } =
+            self;
         let options = OxiaOptions { namespace: cluster, session_timeout, ..OxiaOptions::new(address) };
-        let meta = OxiaMeta::connect(options.clone()).await?;
+        let meta = OxiaMeta::connect_with(options.clone(), cluster_cache).await?;
         let options = OxiaOptions { namespace: namespace.clone(), ..options };
-        let keys = OxiaKeys::connect(options, identity).await?;
+        let keys = OxiaKeys::connect_with(options, identity, keys_cache).await?;
         let id = namespace_open(&meta, &keys, &namespace).await?;
-        let client = Client::new(OxiaCatalog::new(meta.clone()), meta.clone(), &zone);
+        let client = Client::new(OxiaCatalog::new(meta.clone()), meta.clone(), &zone).with_buffers(buffers);
         Ok(Ouroblob::new(client, meta, keys, id))
     }
 }
@@ -97,6 +110,9 @@ impl Ouroblob {
             identity: None,
             session_timeout: Duration::from_secs(15),
             zone: String::new(),
+            cluster_cache: MetaCache::new(CACHE_LIMIT),
+            keys_cache: MetaCache::new(CACHE_LIMIT),
+            buffers: BufferBudget::default(),
         }
     }
 
