@@ -211,3 +211,7 @@ impl<C: Catalog + 'static, K: Cluster + 'static> Client<C, K> {
         stream::iter(ranges).map(find).buffered(AT_ONCE)
     }
 }
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/restores.rs"]
+mod tests;
