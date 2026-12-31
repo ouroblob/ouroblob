@@ -31,6 +31,12 @@ pub(crate) enum Error {
     /// They would not understand what the others write after the upgrade.
     #[error("these are still older, so the upgrade isn't finished: {0}")]
     OldParts(String),
+    /// It would go on, and doesn't know what is written from now on.
+    #[error(
+        "the cluster has the new format, but a compactor that is older or hangs still works. Stop all \
+         compactors that are older, and run this again"
+    )]
+    OldCompactor,
     /// Nobody can tell who may use the gateway.
     #[error("wrong keys in the config: {0}")]
     Keys(String),
