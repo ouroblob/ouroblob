@@ -30,6 +30,8 @@ use ouroblob_meta::Cluster;
 use ouroblob_sdk::BufferBudget;
 use ouroblob_sdk::ByteRange;
 use ouroblob_sdk::ReaderOptions;
+use ouroblob_sdk::WriterOptions;
+use ouroblob_types::ShelfId;
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -216,12 +218,10 @@ fn bytes_read(scene: &ObjectScene) -> u64 {
     of_disk.sum()
 }
 
-/// Restoring takes as many volumes as have data, but no more of each than what is wanted.
-async fn cheap() {
-    let scene = grouped_with(12, 8 << 20, 8 << 20).await;
+/// Stops the node that has the single copy of an object of a group. Returns the object, and
+/// the shelf that is lost.
+async fn lose_one(scene: &ObjectScene) -> (String, Content, ShelfId) {
     let catalog = MemoryCatalog::new(scene.store.connect());
-    let data = catalog.group_list().await.expect("the store works")[0].data.len() as u64;
-    // An object that has a single copy, in a group, and the node that has it
     let mut found = None;
     let names: Vec<_> = scene.written.borrow().keys().cloned().collect();
     for name in names {
@@ -238,6 +238,15 @@ async fn cheap() {
     node.kill();
     node.end_session();
     let content = scene.written.borrow()[&name];
+    (name, content, lost)
+}
+
+/// Restoring takes as many volumes as have data, but no more of each than what is wanted.
+async fn cheap() {
+    let scene = grouped_with(12, 8 << 20, 8 << 20).await;
+    let catalog = MemoryCatalog::new(scene.store.connect());
+    let data = catalog.group_list().await.expect("the store works")[0].data.len() as u64;
+    let (name, content, _) = lose_one(&scene).await;
     let budget = BufferBudget::new(256 << 20);
     let client = scene.client.clone().with_buffers(budget.clone());
     let read = async |range: std::ops::Range<u64>| {
@@ -304,4 +313,32 @@ async fn cheap() {
 #[test]
 fn test_no_more_is_read_than_it_takes_to_restore_a_range() {
     long("cheap", cheap);
+}
+
+/// What was restored gives way when others need more than half of the memory.
+async fn room() {
+    const MIB: u64 = 1 << 20;
+    let scene = grouped_with(12, 8 * MIB, 8 * MIB).await;
+    let (name, content, _) = lose_one(&scene).await;
+    let budget = BufferBudget::new(24 * MIB);
+    let client = scene.client.clone().with_buffers(budget.clone());
+    for piece in 0..8 {
+        let range = piece * MIB..(piece + 1) * MIB;
+        let options = ReaderOptions { range: Some(ByteRange::Within(range.clone())) };
+        let reader = client.object_reader(BUCKET, &name, options).await.expect("it is there");
+        content.check(reader, range).await.expect("it can be restored");
+    }
+    assert_eq!(budget.used(), 8 * MIB, "all of it is kept for a moment");
+    // It has room for its next chunk from the first byte on
+    let writer = client.object_writer(BUCKET, "new", WriterOptions::default()).await;
+    let mut writer = writer.expect("the bucket is there");
+    writer.write(content.bytes(0..8 * MIB)).await.expect("the nodes work");
+    writer.write(content.bytes(0..1)).await.expect("the nodes work");
+    sleep(2 * SECOND).await;
+    assert!(budget.used() <= 12 * MIB, "{} bytes are used", budget.used());
+}
+
+#[test]
+fn test_restored_data_makes_room_for_writers() {
+    long("room", room);
 }
