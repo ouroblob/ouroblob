@@ -7,9 +7,9 @@ use std::time::Instant;
 use futures_util::StreamExt;
 use futures_util::stream;
 use ouroblob_catalog::Catalog;
-use ouroblob_meta::BUCKET_REPLICAS;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Meta;
+use ouroblob_meta::VALUE_REPLICAS;
 
 use crate::Compactor;
 use crate::Error;
@@ -25,7 +25,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
     /// more shelves were lost.
     pub(crate) async fn values_walk(&self, all: Walk<'_>) -> Result<bool, Error> {
         let namespaces = self.again.call(async || self.catalog.value_namespaces().await).await?;
-        let replicas = self.cluster.config_get(BUCKET_REPLICAS).await.map_err(Error::Cluster)?;
+        let replicas = self.cluster.config_get(VALUE_REPLICAS).await.map_err(Error::Cluster)?;
         for namespace in &namespaces {
             let name = namespace.to_string();
             let mut walk = all;
