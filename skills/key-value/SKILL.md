@@ -206,6 +206,7 @@ async fn log(ouroblob: &Ouroblob) -> Result<()> {
 - **There are gaps** in the numbers. Whoever sees a record sees all before it.
 - **After `Unknown`,** the record may be there, or come within some minutes. If you append it again, it can be there twice. To keep the order, what this client appends next waits until that is settled, about 6 minutes at most. If you don't need the order, take another client.
 - **The clocks of Oxia's servers** should be right to a minute. If they aren't, `append` takes longer or fails, but nothing is lost or comes twice.
+- **`follow(Sequence::END)`** begins at the end as it is once Oxia is first asked. A record that is appended at that moment may come or not.
 - **`Trimmed { first }`:** the records before `first` are gone. Go on from there.
 - All keys that begin with the name and `:journal-` belong to it. Whoever writes or deletes one breaks it.
 - **A `delete_range` over everything deletes journals, too.** The numbers begin at 1 again. Whoever reads gets `Restarted`, unless there are as many records as before by then: nobody can tell that.
