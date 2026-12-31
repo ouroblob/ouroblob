@@ -110,7 +110,8 @@ struct Cluster {
 }
 
 impl Cluster {
-    /// Starts it, and makes clients of it. Returns nothing if it can't run here.
+    /// Starts it, and makes clients of it, whose connections are encrypted with every other
+    /// seed. Returns nothing if it can't run here.
     async fn start(bucket: &str, seed: u64) -> Option<(Self, S3Clients)> {
         let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a temporary directory");
         if let Err(error) = FileSystem::disk(&Directory::open(dir.path()).await.expect("opens it")).await {
@@ -135,10 +136,18 @@ impl Cluster {
         };
         let nodes: Vec<_> = (1..=NODES).map(start_node).collect();
         let addresses: Vec<_> = (0..GATEWAYS).map(|_| free_address()).collect();
+        let certificate = rcgen::generate_simple_self_signed(["s3.test".to_owned()]).expect("makes it");
+        let (file, key) = (dir.path().join("tls.crt"), dir.path().join("tls.key"));
+        fs::write(&file, certificate.cert.pem()).expect("writes it");
+        fs::write(&key, certificate.signing_key.serialize_pem()).expect("writes it");
+        let is_encrypted = seed.is_multiple_of(2);
+        let tls =
+            format!("certificate = \"${{file:{}}}\"\nkey = \"${{file:{}}}\"", file.display(), key.display());
+        let tls = if is_encrypted { format!("[gateway.tls]\n{tls}\n") } else { String::new() };
         let start_gateway = |address: &String| {
             let oxia = oxia();
             let config = format!(
-                "{}[gateway]\nlisten = \"{address}\"\nthreads = 2\n\
+                "{}[gateway]\nlisten = \"{address}\"\nthreads = 2\n{tls}\
              [[gateway.keys]]\naccess_key = \"{ACCESS_KEY}\"\nsecret_key = \"{SECRET_KEY}\"\n",
                 section(&oxia)
             );
@@ -155,7 +164,7 @@ impl Cluster {
             bucket: bucket.to_owned(),
             access_key: ACCESS_KEY.to_owned(),
             secret_key: SECRET_KEY.to_owned(),
-            tls: None,
+            tls: is_encrypted.then(|| S3Clients::trust(&certificate.cert.pem(), "s3.test")),
             random: RefCell::new(fastrand::Rng::with_seed(seed)),
             versions: RefCell::default(),
             has_tags: true,
@@ -260,7 +269,7 @@ async fn test_all_answers_can_be_true() {
 /// What `ouroblob-day` does in a cluster, for a moment.
 #[compio::test]
 async fn test_objects_outlive_faults_and_lost_ones_are_noticed() {
-    let seed = fastrand::u64(..);
+    let seed = number("OUROBLOB_DAY_SEED", fastrand::u64(..));
     eprintln!("the seed is {seed}, but the processes go their own ways");
     let Some((cluster, clients)) = Cluster::start("day", seed).await else { return };
     assert!(clients.make_bucket(Duration::from_secs(60)).await, "no bucket can be made");
