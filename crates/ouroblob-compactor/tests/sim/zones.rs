@@ -14,8 +14,11 @@ use futures_util::future::select;
 use ouroblob_catalog::GroupRecord;
 use ouroblob_compactor::CompactorOptions;
 use ouroblob_meta::Cluster;
+use ouroblob_meta::Records;
+use ouroblob_meta::ShelfState;
 use ouroblob_metrics::Page;
 use ouroblob_types::ShelfId;
+use ouroblob_types::Uuid;
 
 use crate::group::groups;
 use crate::group::rounds;
@@ -410,4 +413,57 @@ async fn test_groups_stay_groups_when_a_zone_goes_away_for_good() {
     let made = numbers.iter().map(|round| round.groups_made).sum::<u64>();
     assert!(made < 40, "{made} groups were made: it goes on forever");
     scene.check(3).await;
+}
+
+/// Writes something into the record of a shelf that nobody can read.
+async fn damage_record(scene: &Scene, node: &Node) {
+    let store = scene.store.connect();
+    let key = format!("shelf:{}", Uuid::from_u128(node.id.get().into()));
+    let found = store.record_get(&key).await.expect("works").expect("it was registered");
+    store.record_put(&key, vec![255; 9], Some(found.version)).await.expect("works");
+}
+
+/// The compactor is a new one, which knows nothing from before.
+#[compio_sim::test]
+async fn test_zones_count_also_if_the_record_of_a_shelf_can_not_be_read() {
+    let scene = Scene::in_zones(&["a", "a", "b", "b", "c", "c", "c"]).await;
+    // Nothing is on the last one
+    let last = &scene.nodes()[6];
+    last.lose();
+    for index in 0..60 {
+        scene.put(&format!("{index}"), Duration::ZERO).await;
+    }
+    damage_record(&scene, last).await;
+    scene.nodes()[0].lose();
+    let (_, compactor) = scene.compactor(CompactorOptions { min_age: 3600 * SECOND, ..options() }, 0.0);
+    let numbers = rounds(&compactor, 300).await;
+    assert!(numbers.iter().all(|round| round.problems > 0), "nobody is told");
+    check_copies(&scene, 1).await;
+}
+
+#[compio_sim::test]
+async fn test_groups_stay_if_the_record_of_a_shelf_can_not_be_read() {
+    let scene = old_objects(&THREE, 60).await;
+    let (_, first) = scene.compactor(options(), 0.0);
+    rounds(&first, 300).await;
+    let before = groups(&scene).await;
+    assert!(!before.is_empty());
+    damage_record(&scene, &scene.nodes()[0]).await;
+    let (_, second) = scene.compactor(options(), 0.0);
+    let numbers = rounds(&second, 300).await;
+    assert_eq!(numbers.iter().map(|round| round.groups_made).sum::<u64>(), 0, "they are written anew");
+    assert_eq!(groups(&scene).await, before);
+    scene.check(3).await;
+}
+
+#[compio_sim::test]
+async fn test_a_shelf_gets_empty_also_if_the_record_of_another_can_not_be_read() {
+    let scene = Scene::new(5).await;
+    scene.put("one", Duration::ZERO).await;
+    scene.nodes()[4].lose();
+    damage_record(&scene, &scene.nodes()[4]).await;
+    scene.nodes()[0].change_state(ShelfState::Draining).await;
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    rounds(&compactor, 300).await;
+    assert_eq!(scene.nodes()[0].state().await, ShelfState::Drained);
 }

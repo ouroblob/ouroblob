@@ -127,3 +127,27 @@ async fn test_a_process_with_a_cache_hears_of_changes_when_it_is_told() {
     assert_eq!(cached().await, None);
     assert_eq!(reader.hear(1) + reader.hear(9), 2);
 }
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_a_shelf_that_can_not_be_read_hides_no_other() {
+    let meta = MemoryStore::new().connect();
+    for id in 1..=3 {
+        let new = crate::NewShelf {
+            uuid: Uuid::from_u128(id),
+            disk: ouroblob_types::Disk::Ssd,
+            zone: "a".into(),
+            capacity_bytes: 1,
+            filesystem: String::new(),
+            device: String::new(),
+            serial: String::new(),
+        };
+        meta.shelf_register(new).await.expect("works");
+    }
+    let key = key::shelf(Uuid::from_u128(2));
+    let version = meta.record_get(&key).await.expect("works").expect("it is there").version;
+    meta.record_put(&key, vec![255; 9], Some(version)).await.expect("works");
+    let ShelfRecords { found, damaged } = meta.shelf_records().await.expect("works");
+    assert_eq!(found.iter().map(|(shelf, _)| shelf.id.get()).collect::<Vec<_>>(), [1, 3]);
+    assert!(damaged.len() == 1 && damaged[0].to_string().contains(&key), "{damaged:?}");
+}
