@@ -27,7 +27,9 @@ use std::time::Instant;
 
 use compio::time::sleep;
 use futures_util::future::join3;
+use ouroblob_meta::CLUSTER_FORMAT;
 use ouroblob_meta::Cluster as _;
+use ouroblob_meta::Meta as _;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
 use ouroblob_meta::now_ms;
@@ -193,6 +195,11 @@ impl Cluster {
             namespace: "default".to_owned(),
             ..OxiaOptions::new(ouroblob_test_oxia::address())
         };
+        // Whoever connects first says which format a new cluster has, and this is a new version
+        let meta = OxiaMeta::connect(oxia).await.expect("connects");
+        if stage == Stage::Old {
+            meta.config_set(CLUSTER_FORMAT, 1).await.expect("Oxia works");
+        }
         let node = |id: usize| {
             let shelves = dir.path().join(format!("node{id}"));
             fs::create_dir_all(shelves.join("disk1")).expect("creates it");
@@ -233,7 +240,6 @@ impl Cluster {
             answers: RefCell::default(),
             has_tags: false,
         };
-        let meta = OxiaMeta::connect(oxia).await.expect("connects");
         let cluster = Self { nodes, compactor, gateways, meta, workload: Workload::new(clients, ""), dir };
         cluster.until_ready().await;
         let clients = cluster.workload.target();
