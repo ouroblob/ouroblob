@@ -273,3 +273,20 @@ pub(crate) async fn test_an_object_has_all_its_parts_whatever_happens_at_once(st
         _ = catalogs[0].upload_abort(&bucket, "a", upload).await;
     }
 }
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_an_upload_has_tags_only_once_no_older_version_runs() {
+    let catalog = crate::MemoryCatalog::new(ouroblob_meta::MemoryStore::new().connect());
+    catalog.bucket_create("photos").await.expect("creates it");
+    let tags = crate::Headers::from([("a".to_owned(), "1".to_owned())]);
+    let create = async |tags| {
+        let upload = NewUpload { tags, ..NewUpload::default() };
+        catalog.upload_create("photos", "a", upload).await
+    };
+    create(tags.clone()).await.expect("a new cluster has the new format");
+    catalog.store.config_set(CLUSTER_FORMAT, 1).await.expect("works");
+    let result = create(tags).await;
+    assert!(matches!(result, Err(Error::NotUpgraded)), "{result:?}");
+    create(crate::Headers::new()).await.expect("they all know this");
+}
