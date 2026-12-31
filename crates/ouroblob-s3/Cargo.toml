@@ -1,5 +1,5 @@
 [package]
-name = "ouroblob-gateway"
+name = "ouroblob-s3"
 description = "The S3 interface of ouroblob"
 publish = false
 version.workspace = true

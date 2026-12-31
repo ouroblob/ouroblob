@@ -81,7 +81,7 @@ consistency seconds="600":
 # Give random input to all that parses what others have written, each test for so many seconds.
 random seconds="60" seed="0":
     OUROBLOB_RANDOM_SECONDS={{seconds}} OUROBLOB_RANDOM_SEED={{seed}} \
-        cargo test -p ouroblob-catalog -p ouroblob-gateway -p ouroblob-meta -p ouroblob-server -p ouroblob-shelf random::
+        cargo test -p ouroblob-catalog -p ouroblob-meta -p ouroblob-s3 -p ouroblob-server -p ouroblob-shelf random::
 
 # Upgrade a cluster from an older version of the program, which is at this path, to this one,
 # while clients use it. Needs Docker.
