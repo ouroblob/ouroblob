@@ -113,6 +113,11 @@ async fn put_once(ouroblob: &Ouroblob, key: &str, value: &str, id: &str) -> Resu
 }
 ```
 
+**When a connection to Oxia breaks,** its client sends a write again by itself, for up to 30 seconds. `if_version` rules out any harm. Without it, two things can happen in that time:
+
+- A key that was put for the first time, and that others have deleted at once, can come back.
+- A `delete` or `delete_range` can also delete what others have written since it began.
+
 ## Lists, and the order of keys
 
 `list(start, end)` returns the keys from `start` to before `end`, `scan` also the values. An empty `end` is none.
