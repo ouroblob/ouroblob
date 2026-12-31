@@ -128,6 +128,8 @@ A drained shelf gets nothing new after about half a minute. What is on it can st
 1. `ouroblob forget node.toml 5`: the shelf is gone for good, and no node uses its disk again until it has a new file system. Its node lets go of it after some seconds, also while it runs. If a whole node goes, stop it first, and then forget each of its shelves.
 2. `umount` the disk, remove its empty folder, which the node would report as a disk that is missing, and take the disk away. Then look at `ouroblob status`: if it says that no node has another shelf, it was the wrong disk. Put that one back.
 
+**A cluster with only six nodes can't lose one for good:** each group of old data has a volume on every one of them. So `drain` refuses to empty a node if fewer than six would be left and there are groups. Add a node first.
+
 `ouroblob undrain node.toml shelf 5` puts a shelf back to use at any time before it is forgotten. Only a running compactor empties a shelf.
 
 If a disk is broken, nothing has to be done: its data is repaired after `repair_after`. Drain it all the same, so that it can be forgotten: that works without the disk, a day after it was seen last.
