@@ -257,7 +257,9 @@ async fn test_all_answers_can_be_true() {
     };
     let end = Instant::now() + Duration::from_secs(60);
     let make = async {
-        while clients.send(0, "PUT", "", &[], &[], Vec::new()).await.is_none_or(|made| made.status != 200) {
+        // A try without an answer may have made it, and the next one hears that it is there
+        let make = async || clients.send(0, "PUT", "", &[], &[], Vec::new()).await;
+        while make().await.is_none_or(|made| ![200, 409].contains(&made.status)) {
             assert!(Instant::now() < end, "no bucket can be made");
             sleep(Duration::from_millis(200)).await;
         }
