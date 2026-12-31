@@ -56,7 +56,13 @@ key = "${file:/etc/ouroblob/node.key}"
 
 Both sides show a certificate, on both ports, so nobody without one of your CA can connect. That of a node has the host or address of `advertise` and `internal_advertise`. All of them must be good for servers and clients (`serverAuth` and `clientAuth`), and can be the same one. It doesn't replace the secret.
 
-To begin or end with TLS, stop all parts: those with it and those without can't talk to each other.
+To begin with TLS while the cluster works, take three steps. Restart one part after the other for each step, and begin with the next one once all parts have done the last, also programs with the SDK:
+
+1. Add the section with `step = "accept-both"`: nodes let in those with TLS and those without it.
+2. Change that to `step = "use"`: all use TLS to connect. Nodes still let in the others, and say so in their logs.
+3. Remove `step`: nobody gets in without a certificate any more.
+
+To end with it, go back in the same way. Whoever leaves out a step has parts that can't talk to each other.
 
 ## Oxia
 
@@ -82,7 +88,7 @@ It is the same for all programs and commands. Without TLS, whoever sees the conn
 
 All programs look at their config every 10 seconds, and at once after a SIGHUP. New secrets, certificates of the cluster and of S3, keys of S3 and the token for [Oxia](#oxia) count from then on. For the CA, first add the new one to the file `ca`, then change the certificates, then remove the old one. If something is wrong, the logs say so, and the program goes on as before, but for this: keys and secrets that you take out of the config no longer count, whatever else is wrong with it. Only if the program can't read them at all do the old ones stay, and the logs have an error each time, so look at them after you have taken one away. Everything else in the config needs a restart. So do variables of the environment: use `${file:/path}` for what will change.
 
-Connections that are open stay for up to an hour, or 10 minutes more between the parts, also if their certificate or CA no longer counts. Restart the program to end them at once.
+Connections that are open stay for up to an hour, or 10 minutes more between the parts, also if their certificate or CA no longer counts. A volume that the compactor is writing or listing may take up to 12 hours, but nothing new begins there. Restart the program to end them at once.
 
 ## How safe a write is
 

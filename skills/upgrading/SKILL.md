@@ -30,7 +30,7 @@ Both versions work together, for as long as you need, and you can go back until 
 
    **There is no way back after that.** Programs of 0.1.0 don't start any more. What they can't read is only written from then on. The command refuses while a node or the working compactor is older, and names them. It can't see gateways, waiting compactors and programs with the SDK.
 
-To begin with [TLS between the parts](../disks/SKILL.md#tls), finish the upgrade first: that needs a stop.
+To begin with [TLS between the parts](../disks/SKILL.md#tls), finish the upgrade first, and then take its three steps.
 
 ## What has to wait
 
