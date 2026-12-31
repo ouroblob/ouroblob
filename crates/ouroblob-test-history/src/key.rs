@@ -39,6 +39,9 @@ pub enum KeyRequest {
     Delete(Option<i64>),
     /// To delete a range that the key is in.
     DeleteRange,
+    /// To end the session that this value belongs to. Its answer is `Unknown`, as nobody is told when
+    /// the value goes, or whether it was still there.
+    EndSession(u64),
 }
 
 /// What must be there for a put.
@@ -156,6 +159,7 @@ fn check_key(events: &[&KeyEvent], staleness: Duration) -> (Vec<Event>, Result<(
             KeyRequest::Put(value, KeyCondition::Version(id)) => Request::Write(*value, is(id)),
             // If the store repeats it, the second one can find nothing, but it is gone all the same
             KeyRequest::Delete(None) | KeyRequest::DeleteRange => Request::Delete(Condition::None),
+            KeyRequest::EndSession(value) => Request::Delete(Condition::Is(*value)),
             KeyRequest::Delete(Some(id)) => Request::Delete(is(id)),
         };
         let (request, answer) = match &event.answer {
