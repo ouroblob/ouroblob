@@ -429,9 +429,11 @@ impl Shelf {
     ///
     /// When the shelf has no such volume, it may still be written to, or it can't be read.
     pub async fn volume_open_raw(&self, id: VolumeId) -> Result<RawVolume, Error> {
+        // First, as it may be closed right after that
+        let is_written = self.0.lock.is_written(id);
         let (cached, path) = self.open_file(id).await?;
         let (len, footer) = Volume::inspect(&cached, self.0.info.uuid, id).await.map_err(Error::io(&path))?;
-        if footer.is_none() && self.0.lock.is_written(id) {
+        if footer.is_none() && is_written {
             return Err(Error::NotClosed { dir: self.0.dir.path().into(), id });
         }
         let file = direct::open(&self.0.volumes, &volume_name(id), OpenOptions::new().read(true)).await?;
@@ -543,6 +545,8 @@ impl Shelf {
     ///
     /// When the shelf has no such volume, or it can't be read.
     pub async fn volume_info(&self, id: VolumeId) -> Result<VolumeInfo, Error> {
+        // First, as it may be closed right after that, and would count as left without an end
+        let is_written = self.0.lock.is_written(id);
         let (file, path) = self.open_file(id).await?;
         let looked_at = async {
             let (len, footer) = Volume::inspect(&file, self.0.info.uuid, id).await?;
@@ -556,7 +560,7 @@ impl Shelf {
         let closed = footer.is_some();
         // Every volume with parity has a footer
         let kind = footer.map_or(VolumeKind::Data, |footer| footer.kind());
-        Ok(VolumeInfo { id, len, closed, in_use: !closed && self.0.lock.is_written(id), closed_ms, kind })
+        Ok(VolumeInfo { id, len, closed, in_use: !closed && is_written, closed_ms, kind })
     }
 
     /// Opens the file of a volume to read it.
