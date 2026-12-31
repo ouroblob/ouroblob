@@ -34,8 +34,9 @@ impl fmt::Display for Wrong {
 /// So there must be an order of all requests in which each answer is right, and in which
 /// a request that ended before another one began comes first. A read may see what
 /// was replaced or deleted up to `staleness` before it began, but nothing older than what its
-/// own gateway has said before. Only a version can be too old: that there is none is always true
-/// at that moment, and so is a list. Requests without an answer may count at any time after
+/// own gateway has read or changed before. It may be older than a list of its gateway. Only a
+/// version can be too old: that there is none is always true at that moment, and so is a list.
+/// Requests without an answer may count at any time after
 /// their start, or never.
 ///
 /// # Errors
@@ -97,9 +98,13 @@ fn check_object(events: &[Event], staleness: Duration) -> Result<(), String> {
         let possible = loop {
             // Those that nothing has to come before that isn't done yet
             let mut ends = vec![Duration::MAX; gateways];
+            let mut ends_but_lists = ends.clone();
             for (index, event) in events.iter().enumerate() {
                 if !state.done[index] && is_required(event) {
                     ends[event.gateway] = ends[event.gateway].min(event.end);
+                    if event.request != Request::List {
+                        ends_but_lists[event.gateway] = ends_but_lists[event.gateway].min(event.end);
+                    }
                 }
             }
             let first = ends.iter().copied().min().unwrap_or(Duration::MAX);
@@ -108,10 +113,14 @@ fn check_object(events: &[Event], staleness: Duration) -> Result<(), String> {
                 .enumerate()
                 .take_while(|(_, event)| event.start <= first.saturating_add(staleness))
                 .filter(|(index, event)| {
-                    let late = if may_be_late(event) { staleness } else { Duration::ZERO };
+                    let (late, own) = if may_be_late(event) {
+                        (staleness, &ends_but_lists)
+                    } else {
+                        (Duration::ZERO, &ends)
+                    };
                     !state.done[*index]
                         && event.start <= first.saturating_add(late)
-                        && event.start <= ends[event.gateway]
+                        && event.start <= own[event.gateway]
                 })
                 .collect();
             // What never changes anything can come as soon as it is true, so it needs no

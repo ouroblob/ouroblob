@@ -141,6 +141,44 @@ fn test_other_gateways_may_be_late() {
     assert!(!is_right(&[at(2, read(12, 13, None))]), "nor that there is none");
 }
 
+#[test]
+fn test_a_read_may_be_older_than_a_list_of_its_gateway() {
+    let late = Duration::from_secs(5);
+    // It is deleted from 3 to 4, and written again from 8 to 9
+    let writes = [
+        write(1, 2, 1, Answer::Done),
+        event(3, 4, Request::Delete(Condition::None), Answer::Done),
+        write(8, 9, 2, Answer::Done),
+    ];
+    let list = |start, end, version| at(2, event(start, end, Request::List, Answer::Found(version)));
+    let is_right = |others: &[Event]| check(&[&writes[..], others].concat(), late).is_ok();
+    let gone = list(5, 6, None);
+    assert!(is_right(&[gone.clone(), at(2, read(7, 8, Some(1)))]), "the list says that it is gone");
+    assert!(is_right(&[gone.clone(), at(2, read(9, 10, Some(1)))]), "just in time");
+    assert!(!is_right(&[gone.clone(), at(2, read(10, 11, Some(1)))]), "too late");
+    let newer = list(10, 11, Some(2));
+    assert!(!is_right(&[newer, at(2, read(12, 13, Some(1)))]), "too late, whatever the list says");
+    let replaced = [write(1, 2, 1, Answer::Done), write(3, 4, 2, Answer::Done)];
+    let reads = [list(5, 6, Some(2)), at(2, read(7, 8, Some(1)))];
+    assert!(check(&[&replaced[..], &reads].concat(), late).is_ok(), "the list has the newer one");
+
+    // What it has read or changed itself still counts, with or without the list
+    let old = at(2, read(7, 8, Some(1)));
+    let own_read = at(2, event(5, 6, Request::Read, Answer::Found(None)));
+    assert!(!is_right(&[own_read.clone(), old.clone()]), "it has read that it is gone");
+    assert!(!is_right(&[own_read, list(6, 7, None), old.clone()]), "also with a list in between");
+    let own_delete = at(2, event(5, 6, Request::Delete(Condition::None), Answer::Done));
+    assert!(!is_right(&[own_delete, old.clone()]), "it has deleted it");
+    let own_write = at(2, write(5, 6, 3, Answer::Done));
+    assert!(!is_right(&[own_write, list(6, 7, Some(3)), old.clone()]), "it has written it");
+    let refused = at(2, event(5, 6, Request::Write(3, Condition::Is(1)), Answer::Refused));
+    assert!(!is_right(&[refused, old]), "it has said that it isn't this version");
+
+    // A list and that there is none are never late
+    assert!(!is_right(&[gone, list(7, 8, Some(1))]), "a list after a list");
+    assert!(!is_right(&[list(10, 11, Some(2)), at(2, read(12, 13, None))]), "that there is none");
+}
+
 /// Tries every order of every choice of requests, as the checker says that it does.
 fn has_order(events: &[Event], done: &mut Vec<usize>, version: Option<u64>, staleness: Duration) -> bool {
     let is_required = |event: &Event| event.answer != Answer::Unknown;
@@ -150,7 +188,8 @@ fn has_order(events: &[Event], done: &mut Vec<usize>, version: Option<u64>, stal
     (0..events.len()).any(|index| {
         let event = &events[index];
         let comes_before = |other: &Event| {
-            let is_late = may_be_late(event) && event.gateway != other.gateway;
+            let is_late =
+                may_be_late(event) && (event.gateway != other.gateway || other.request == Request::List);
             is_required(other) && other.end + if is_late { staleness } else { ZERO } < event.start
         };
         if done.contains(&index)
