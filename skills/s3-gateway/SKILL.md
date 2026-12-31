@@ -37,7 +37,7 @@ ouroblob gateway gateway.toml
 
 Clients need its address and a key, and nothing else. There can be many gateways, as they keep nothing themselves. `GET /-/healthy` answers `ok` to everybody.
 
-Keys and certificates can [change without a restart](../disks/SKILL.md#changes-without-a-restart): put them in files, as `${file:/path}`. To replace a key, add the new one, let the clients change, and remove the old one. [`[cluster.tls]`](../disks/SKILL.md#tls) encrypts what gateways and nodes send each other.
+Keys and certificates can [change without a restart](../disks/SKILL.md#changes-without-a-restart): put them in files, as `${file:/path}`. To replace a key, add the new one, let the clients change, and remove the old one. If the secret comes from another place than the rest, `secret_is_for` says which `access_key` it must be for: with another one, the key isn't used. [`[cluster.tls]`](../disks/SKILL.md#tls) encrypts what gateways and nodes send each other.
 
 ## What works
 
@@ -45,7 +45,7 @@ Keys and certificates can [change without a restart](../disks/SKILL.md#changes-w
 |---|---|---|
 | **Buckets** | create, head, list, delete, location | all keys with the right to see a bucket own it; any region is fine |
 | **Settings of buckets** | CORS and lifecycle. For the others, GET says that nothing is configured | no others can be set: no versioning, policies, website, replication, logging, notifications or tags |
-| **CORS** | PutBucketCors, GetBucketCors, DeleteBucketCors; `OPTIONS` without a signature; the headers in all answers to a request with `Origin`, also in errors | up to 100 rules and 64 KiB; other gateways may go by the old rules for some milliseconds, or for up to 10 seconds if they lose their connection to Oxia |
+| **CORS** | PutBucketCors, GetBucketCors, DeleteBucketCors; `OPTIONS` without a signature; the headers in all answers to a request with `Origin`, also in errors, but not if the signature is wrong. Each `OPTIONS` asks Oxia for the bucket if the gateway does not remember it: limit those of a public gateway in front of it | up to 100 rules and 64 KiB; other gateways may go by the old rules for some milliseconds, or for up to 10 seconds if they lose their connection to Oxia |
 | **Lifecycle** | PutBucketLifecycleConfiguration, GetBucketLifecycleConfiguration, DeleteBucketLifecycle; `Expiration` after days and `AbortIncompleteMultipartUpload`; filters by prefix, tags and size | the [compactor](../compactor/SKILL.md) does it, so one must run; up to 1000 rules and 64 KiB; rules with dates, other storage classes or versions are refused; no `x-amz-expiration` |
 | **Objects** | put, get, head, delete, copy, DeleteObjects, GetObjectAttributes | no append, restore, select, torrent, rename or HTML forms |
 | **Headers of objects** | `Content-Type`, `Cache-Control`, `Content-Disposition`, `Content-Encoding`, `Content-Language`, `Expires`, metadata of the user up to 2 KB, `response-*` in the query | the only storage class is `STANDARD`; no redirects, object lock or encryption with keys |

@@ -43,6 +43,7 @@ Each one is something to act on. Look at `ouroblob status` first: it names the d
 | `OuroblobDiskAway` | after 30 minutes | No node has a disk that may have data. Bring it back, or [drain and forget](../disks/SKILL.md#take-a-disk-or-a-node-out-of-service) it if it is gone for good. After an hour, the compactor copies what was on it |
 | `OuroblobDiskFails` | after 15 minutes | A disk had an error, or can't be used. The log of the node says why. It gets nothing new until the node starts again: replace it |
 | `OuroblobDisksNearlyFull` | after an hour | Less than 15% of all SSDs or of all hard disks is free. Add some. The space of deleted objects is free [one or two days later](../compactor/SKILL.md#when-the-space-comes-back) |
+| `OuroblobCertificateEnds` | after an hour, critical | The certificate of a part has less than 7 days left, and less than a quarter of its time. Put a new one into its secret, or look at what should do that, such as cert-manager. The logs warn once a day, too |
 | `OuroblobDamagedCopies` | after 6 hours | The [daily check](../daily-check/SKILL.md) has found bad copies that could not be replaced. If one disk has more each day, replace it |
 | `OuroblobCompactorNotRunning` | after 15 minutes | Nobody repairs data or frees space. Look at the pods of the compactor, and whether they reach Oxia |
 | `OuroblobCompactorStuck` | after 6 hours | The compactor doesn't get through all data, which it does every hour otherwise. Its log says what keeps it, such as a node that doesn't answer, or too low [rates](../compactor/SKILL.md) |
@@ -69,4 +70,5 @@ The rest is for finding out why:
 - **Gateways:** `ouroblob_gateway_requests_total` and `_seconds` by `kind`, `ouroblob_gateway_bytes_total`, and `ouroblob_cache_reads_total` with its `hit` and `miss`. A request counts until its answer begins.
 - **Nodes:** `ouroblob_node_calls_total`, `_seconds` and `ouroblob_node_bytes_total` by `kind`, and `ouroblob_sync_seconds`.
 - **The compactor:** what it has done, in `ouroblob_compactor_*_total`, and how long it deletes nothing in the [archive](../archive/SKILL.md) yet, in `ouroblob_archive_waits_seconds`.
+- **Certificates:** `ouroblob_certificate_ends_timestamp_seconds` says when that of the `cluster` or of `s3` ends, in seconds since 1970.
 - **All:** `ouroblob_info` has the version, and `process_resident_memory_bytes` and `process_open_fds` say what the process takes. `ouroblob_log_lines_left_out_total` goes up if nobody reads the log fast enough.
