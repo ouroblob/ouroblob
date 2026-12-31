@@ -9,7 +9,6 @@ use ouroblob_catalog::Piece;
 use ouroblob_catalog::PieceRecord;
 use ouroblob_catalog::Pieces;
 use ouroblob_catalog::piece_index;
-use ouroblob_meta::BUCKET_REPLICAS;
 use ouroblob_meta::KeyPlace;
 use ouroblob_meta::KeyPut;
 use ouroblob_meta::KeyRecord;
@@ -17,6 +16,7 @@ use ouroblob_meta::KeyVersion;
 use ouroblob_meta::Keys;
 use ouroblob_meta::Meta;
 use ouroblob_meta::Nearest;
+use ouroblob_meta::VALUE_REPLICAS;
 use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::Stopwatch;
 use ouroblob_types::Uuid;
@@ -61,7 +61,7 @@ pub(crate) enum KeyWrite {
 impl Inner {
     /// Stores the data of a value as a piece with this id.
     pub(crate) async fn piece_write(&self, owner: &ChunkOwner, id: Uuid, value: Value) -> Result<NewPiece> {
-        let replicas = self.meta.config_get(BUCKET_REPLICAS).await?.get();
+        let replicas = self.meta.config_get(VALUE_REPLICAS).await?.get();
         let (nodes, buffers) = (self.client.nodes.clone(), self.client.buffers.clone());
         let mut chunks = ChunkWriter::new(nodes, buffers, replicas, owner);
         match value.0 {

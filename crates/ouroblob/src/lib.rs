@@ -75,3 +75,8 @@ pub use value::Whole;
 pub use watch::Event;
 pub use watch::Events;
 pub use watch::Watch;
+
+/// The examples of the guide, which are compiled with the tests of the documentation.
+#[cfg(doctest)]
+#[doc = include_str!("../../../skills/key-value/SKILL.md")]
+struct Guide;

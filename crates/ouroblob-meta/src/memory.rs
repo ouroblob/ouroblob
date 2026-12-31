@@ -725,7 +725,7 @@ fn away() -> Error {
 }
 
 /// Lets other tasks go first, as if the store took a while to answer.
-async fn wait_a_turn() {
+pub(crate) async fn wait_a_turn() {
     let mut waited = false;
     poll_fn(|context| {
         if waited {

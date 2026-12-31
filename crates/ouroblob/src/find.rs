@@ -63,22 +63,24 @@ impl<T> Find<T> {
         Self { is_fresh: true, ..self }
     }
 
-    /// Finds the key, or the last one before it.
+    /// Finds the key, or the last one before it, in the order of the namespace: see
+    /// [`Ouroblob::list`]. It can be any key, also one of somebody else, so compare it with what it
+    /// must begin with.
     pub fn at_or_before(self) -> Self {
         Self { nearest: Nearest::AtOrBefore, ..self }
     }
 
-    /// Finds the last key before this one.
+    /// Finds the last key before this one: see [`at_or_before`](Self::at_or_before).
     pub fn before(self) -> Self {
         Self { nearest: Nearest::Before, ..self }
     }
 
-    /// Finds the key, or the first one after it.
+    /// Finds the key, or the first one after it: see [`at_or_before`](Self::at_or_before).
     pub fn at_or_after(self) -> Self {
         Self { nearest: Nearest::AtOrAfter, ..self }
     }
 
-    /// Finds the first key after this one.
+    /// Finds the first key after this one: see [`at_or_before`](Self::at_or_before).
     pub fn after(self) -> Self {
         Self { nearest: Nearest::After, ..self }
     }
