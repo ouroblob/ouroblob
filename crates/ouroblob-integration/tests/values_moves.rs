@@ -30,8 +30,10 @@ use ouroblob_meta::MemoryNamespace;
 use ouroblob_types::Uuid;
 
 const SECOND: Duration = Duration::from_secs(1);
-/// How long data stays at least that no key has any more.
+/// How old data must be before it is moved, or deleted.
 const MIN_AGE: Duration = Duration::from_secs(60);
+/// How long data stays at least that no key has any more, for those who still read it.
+const DELETE_DELAY: Duration = Duration::from_secs(20);
 const HOME: Uuid = Uuid::from_u128(77);
 /// How many keys each of the clients has for itself.
 const KEYS: u64 = 10;
@@ -84,7 +86,7 @@ impl User {
             Err(Error::Gone) => {
                 let since = self.replaced.borrow().get(&value).map(Instant::elapsed);
                 assert!(
-                    since.is_some_and(|since| since >= MIN_AGE),
+                    since.is_some_and(|since| since >= DELETE_DELAY),
                     "{value} is gone, replaced {since:?} ago"
                 );
             }
@@ -136,7 +138,7 @@ async fn moves(fails_nodes: bool) {
     let options = CompactorOptions {
         min_age: MIN_AGE,
         max_write_time: 30 * SECOND,
-        delete_delay: 20 * SECOND,
+        delete_delay: DELETE_DELAY,
         look_again: 30 * SECOND,
         group_volume: 400 << 10,
         // The nodes are in two zones
