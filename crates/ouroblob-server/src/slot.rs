@@ -306,10 +306,16 @@ impl Ouroblob for Service {
                         Err(status) => return Some(Err(status)),
                     };
                     if chunk.announced == 0 {
-                        // Small ones come without a word, and always have room
-                        let length = chunk.data.len();
-                        let room = &rooms[usize::from(length > SMALL_CHUNK)];
-                        let place = place.unwrap_or_else(|| room.take(length as u64));
+                        // The smallest come without a word, and always have room. They count for
+                        // nothing, or else those that are announced might never get their turn
+                        let length = chunk.data.len() as u64;
+                        let is_small = length <= SMALL_CHUNK as u64;
+                        let take = || rooms[usize::from(!is_small)].take(if is_small { 0 } else { length });
+                        let is_announced = place.is_some();
+                        let place = place.unwrap_or_else(take);
+                        if is_announced && length > place.bytes {
+                            return Some(Err(Status::invalid_argument("it is larger than announced")));
+                        }
                         return Some(Ok((chunk, place)));
                     }
                     // The client has given up the one before, and must not wait for its room
