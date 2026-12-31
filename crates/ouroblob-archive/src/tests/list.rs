@@ -41,7 +41,7 @@ async fn test_uploads_that_were_left_are_found() {
     for name in ["a/1", "a/1", "a/2", "b"] {
         drop(bucket.upload(name).await.expect("starts"));
     }
-    let uploads = bucket.uploads("a/").await.expect("lists");
+    let uploads = bucket.uploads("a/").await.expect("lists").uploads;
     assert_eq!(uploads.iter().map(|upload| &*upload.name).collect::<Vec<_>>(), ["a/1", "a/1", "a/2"]);
     for upload in uploads {
         assert!(upload.started.elapsed().expect("not in the future") < Duration::from_secs(60));

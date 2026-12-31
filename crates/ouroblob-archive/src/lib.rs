@@ -16,4 +16,5 @@ pub use error::Error;
 pub use list::ListedObject;
 pub use list::ListedUpload;
 pub use list::ObjectList;
+pub use list::UploadList;
 pub use upload::Upload;

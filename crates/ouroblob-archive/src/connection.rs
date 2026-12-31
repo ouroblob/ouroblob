@@ -73,15 +73,21 @@ impl Connections {
         Self { host, port, tls, idle, free: Cell::new(limit), waiting }
     }
 
-    /// Waits until fewer connections than the limit are used.
-    pub(crate) async fn permit(self: &Rc<Self>) -> Permit {
+    /// Waits until fewer connections than the limit are used. Returns nothing if all who wait
+    /// are [refused](Self::refuse_waiting).
+    pub(crate) async fn permit(self: &Rc<Self>) -> Option<Permit> {
         if let Some(free) = self.free.get().checked_sub(1) {
             self.free.set(free);
-            return Permit(Some(self.clone()));
+            return Some(Permit(Some(self.clone())));
         }
         let (sender, receiver) = oneshot::channel();
         self.waiting.borrow_mut().push_back(sender);
-        receiver.await.expect("whoever has a permit keeps the queue")
+        receiver.await.ok()
+    }
+
+    /// Lets nobody wait any more.
+    pub(crate) fn refuse_waiting(&self) {
+        self.waiting.take();
     }
 
     /// Returns a connection that was used before, or a new one.
