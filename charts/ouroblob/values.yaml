@@ -80,7 +80,8 @@ compactor:
   interval: ""
   # How old data must be at least that is moved or deleted: `24h` or more.
   minAge: ""
-  # How long data stays that nothing uses any more, for those who still read it.
+  # How long data stays that nothing uses any more: 1h. Longer than a snapshot of Oxia is old, if you
+  # want to go back to one: see skills/backup.
   deleteDelay: ""
   # Volumes of which less is used than this part, from 0 to 1, are emptied.
   maxUsed: ""
