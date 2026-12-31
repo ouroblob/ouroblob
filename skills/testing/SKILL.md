@@ -15,6 +15,7 @@ You need [Rust](https://rustup.rs), [`just`](https://github.com/casey/just), and
 | `just consistency 600` | Clients of three gateways for 600 seconds, while nodes and gateways are killed and the network fails. All that they are told must be true |
 | `just random 60` | Random input for all parsers, 60 seconds for each test |
 | `just s3-tests` | The [S3 tests of Ceph](https://github.com/ceph/s3-tests), with three nodes. [expected.txt](../../tests/s3/expected.txt) says which don't pass, and why |
+| `just upgrade-test OLD` | Replaces an older program, whose path is `OLD`, by this one, part by part and under load. Nothing may be lost, and all answers must be right |
 | `just perf` | Measures a cluster with `warp`. [RESULTS.md](../../tests/perf/RESULTS.md) has the last numbers |
 
 ## Simulated tests

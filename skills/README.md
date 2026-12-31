@@ -12,6 +12,7 @@ Each skill is a folder with a `SKILL.md`: a short guide for one task, readable h
 | [s3-gateway](s3-gateway/SKILL.md) | Configure the gateway, and see what works compared to S3 |
 | [compactor](compactor/SKILL.md) | Free the space of deleted objects, and repair lost data |
 | [metrics](metrics/SKILL.md) | See how a cluster is, and what to alert on |
+| [upgrading](upgrading/SKILL.md) | Bring a cluster to a newer version while it works |
 
 ## Work on it
 
