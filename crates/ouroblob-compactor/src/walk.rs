@@ -34,7 +34,9 @@ use ouroblob_types::ShelfId;
 use crate::Compactor;
 use crate::Error;
 use crate::Nodes;
+use crate::VolumeInfo;
 use crate::VolumeKey;
+use crate::VolumeKind;
 use crate::VolumeList;
 use crate::compactor::Risks;
 use crate::free::PAUSE_EVERY;
@@ -397,8 +399,15 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let Ok(VolumeList { volumes, is_closed: true }) = self.nodes.volume_list(shelf).await else {
             return false;
         };
+        // A newer version may have written what no record that is known here lists. So each volume
+        // must have been read, and nothing in it can be in use
+        let is_unused = |volume: &VolumeInfo| {
+            let known = self.known.get(volume.key);
+            volume.kind == VolumeKind::Parity
+                || matches!(known, Some(Known::Unused { .. } | Known::Damaged { .. }))
+        };
         volumes.iter().all(|volume| match volume.closed_ms {
-            Some(closed_ms) => self.is_old(closed_ms),
+            Some(closed_ms) => self.is_old(closed_ms) && is_unused(volume),
             // Nobody can read it
             None => volume.is_abandoned && leaving.since.elapsed() >= age,
         })
