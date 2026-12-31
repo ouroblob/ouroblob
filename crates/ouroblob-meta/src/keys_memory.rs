@@ -349,13 +349,20 @@ impl Keys for MemoryKeys {
 
     async fn sequence(&self, key: &str, partition: &str) -> Result<LocalBoxStream<'static, String>, Error> {
         let (namespace, key, shard) = (self.namespace.clone(), key.to_owned(), shard_of(partition));
+        let of = key.clone();
         let last = move |change| {
             let KeyChange::Put { key: found, .. } = change else { return std::future::ready(None) };
-            let is_one = numbers(&key, &found).is_some()
+            let is_one = numbers(&of, &found).is_some()
                 && namespace.lock().records.contains_key(&(found.clone(), shard));
             std::future::ready(is_one.then_some(found))
         };
-        Ok(self.changes().await?.filter_map(last).boxed_local())
+        let changes = self.changes().await?;
+        // At first the one that is there
+        let state = self.namespace.lock();
+        let there = state.records.keys().filter(|(found, on)| *on == shard && numbers(&key, found).is_some());
+        let there = there.map(|(found, _)| found.clone()).max_by_key(|found| numbers(&key, found));
+        drop(state);
+        Ok(stream::iter(there).chain(changes.filter_map(last)).boxed_local())
     }
 
     async fn close(&self) -> Result<(), Error> {
