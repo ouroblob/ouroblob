@@ -109,8 +109,8 @@ message Cancel {}
 // with them or alone.
 message Responses {
   repeated Response responses = 1;
-  // How much the client may have open from now on. Until it hears of that, it is 256 requests
-  // with 8 MiB.
+  // How much the client may have open from now on, of writes, and as much again of reads. Until it
+  // hears of that, it is 256 requests with 8 MiB of each.
   Limits limits = 2;
   // The node stops soon. The client sends everything new elsewhere, reads the answers to what is
   // open, and ends the stream.
@@ -140,8 +140,8 @@ message Failure {
 }
 
 // A request is open from when it is sent until its answer is there. A write counts with its data
-// and its owner, and a read with the length it asks for. What is more than this in a stream gets
-// `ABORTED`.
+// and its owner, and a read with the length it asks for. The two are counted apart, so that reads
+// never wait for writes. What is more than this in a stream gets `ABORTED`.
 message Limits {
   uint32 requests = 1;
   uint64 bytes = 2;

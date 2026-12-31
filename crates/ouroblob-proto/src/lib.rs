@@ -35,5 +35,6 @@ pub const MAX_BATCH: usize = 256 << 10;
 /// most.
 pub const MAX_REQUESTS: usize = 1024;
 
-/// How much a client may have open in a stream of `Exchange` until the node says something else.
+/// How much a client may have open in a stream of `Exchange` until the node says something else: of
+/// writes, and as much again of reads.
 pub const FIRST_LIMITS: Limits = Limits { requests: 256, bytes: 8 << 20 };

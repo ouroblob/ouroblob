@@ -155,14 +155,26 @@ async fn test_what_is_too_much_is_refused_and_the_rest_is_done() {
             assert_eq!(code(outcome), Code::Aborted);
         }
     }
-    // All of it has been answered, so there is room again
+    // All of it has been answered, so there is room again. Reads have as much for themselves
+    let chunks: Vec<_> = (1..=most).map(|id| (id + 400, chunk(id, 100))).collect();
+    let Outcome::Written(offset) = found[&1] else { panic!("it was written") };
+    let written = chunk(1, 100);
+    let reads = (1..=most + 1).map(|id| (id + 700, Kind::Read(read(offset, &written))));
+    exchange.send(chunks.into_iter().map(|(id, chunk)| (id, Kind::Write(chunk))).chain(reads));
+    let found = exchange.take(2 * most as usize + 1).await;
+    let refused: Vec<_> =
+        found.iter().filter(|(_, outcome)| matches!(outcome, Outcome::Failure(_))).collect();
+    assert_eq!(
+        refused.iter().map(|(id, outcome)| (**id, code(outcome))).collect::<Vec<_>>(),
+        [(most + 701, Code::Aborted)]
+    );
     let large = FIRST_LIMITS.bytes / (MAX_SMALL as u64 + 5);
-    exchange.send((1..=large + 1).map(|id| (id + 1000, Kind::Write(chunk(id, MAX_SMALL)))));
+    exchange.send((1..=large + 1).map(|id| (id + 2000, Kind::Write(chunk(id, MAX_SMALL)))));
     let found = exchange.take(large as usize + 1).await;
     let refused: Vec<_> =
         found.iter().filter(|(_, outcome)| matches!(outcome, Outcome::Failure(_))).collect();
     assert_eq!(refused.len(), 1);
-    assert_eq!((*refused[0].0, code(refused[0].1)), (large + 1001, Code::Aborted));
+    assert_eq!((*refused[0].0, code(refused[0].1)), (large + 2001, Code::Aborted));
     exchange.end().await.expect("all is answered");
     node.stop().await;
 }
