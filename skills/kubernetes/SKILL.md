@@ -60,6 +60,12 @@ That file is [seccomp-io-uring.json](../../charts/ouroblob/files/seccomp-io-urin
 
 Each pod shows [metrics](../metrics/SKILL.md) at port 7002, and is ready once it can do its work. With the Prometheus operator, `--set metrics.serviceMonitor.enabled=true` lets Prometheus find them. Add the labels that yours looks for in `metrics.serviceMonitor.labels`.
 
+The commands that ask for a config work in any pod, such as [`status`](../metrics/SKILL.md), [`check`](../daily-check/SKILL.md) and [`drain`](../disks/SKILL.md#take-a-disk-or-a-node-out-of-service):
+
+```sh
+kubectl exec statefulset/ouroblob-node -- ouroblob status /etc/ouroblob/node.toml
+```
+
 ## Certificates
 
 With [cert-manager](https://cert-manager.io) and an issuer of your own, here `ouroblob-ca`, for a release `ouroblob` in the namespace `default`:

@@ -49,12 +49,12 @@ Before step 5, replace the programs and configs by the old ones, one at a time a
 The chart makes the secret, and Kubernetes replaces the pods. Use the values that you have, in a file:
 
 ```sh
-helm upgrade ouroblob charts/ouroblob -f my-values.yaml --set cluster.insecureInternal=true
+helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob --version 0.2.0 -f my-values.yaml --set cluster.insecureInternal=true
 kubectl rollout status statefulset/ouroblob-node
 kubectl rollout status deployment/ouroblob-compactor
 kubectl rollout status deployment/ouroblob-gateway
 # When all of them are done
-helm upgrade ouroblob charts/ouroblob -f my-values.yaml
+helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob --version 0.2.0 -f my-values.yaml
 # Some days later. There is no way back
 kubectl exec deployment/ouroblob-compactor -- ouroblob finish-upgrade /etc/ouroblob/compactor.toml
 ```
