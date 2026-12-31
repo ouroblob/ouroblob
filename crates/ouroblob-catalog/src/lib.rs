@@ -21,9 +21,13 @@ mod record_groups;
 mod upload;
 mod walk;
 
+pub use archive::ARCHIVE_FILESYSTEM;
+pub use archive::ARCHIVE_FORMAT;
 pub use archive::ArchivePlace;
 pub use archive::ArchiveRecord;
+pub use archive::ArchivedVolume;
 pub use archive::Archives;
+pub use archive::MAX_MARKS;
 pub use catalog::Catalog;
 pub use catalog::Condition;
 pub use catalog::ObjectPage;
