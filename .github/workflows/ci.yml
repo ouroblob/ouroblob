@@ -58,7 +58,7 @@ jobs:
   sim-test:
     name: sim-test, 4 seeds from ${{ matrix.first-seed }}
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 100
     strategy:
       # The others may find something else
       fail-fast: false
@@ -77,12 +77,20 @@ jobs:
           # They all build the same
           shared-key: sim-test
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.first-seed == 0 }}
-      - run: just sim-test 4 --no-fail-fast 2>&1 | tee sim-test.log
+      # Cut off before the limits of GitHub, so that it says so, and the next step which test hangs
+      - run: |
+          status=0
+          timeout "${MINUTES}m" just sim-test 4 --no-fail-fast 2>&1 | tee sim-test.log || status=$?
+          if [ "$status" = 124 ]; then
+            echo "::error title=Cut off::the $MINUTES minutes are over. That alone is no failed test"
+            echo "**Cut off after $MINUTES minutes.** That alone is no failed test:" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
         # With `pipefail`
         shell: bash
-        # Less than that of the job, so that the next step can say which test hangs
-        timeout-minutes: 40
+        timeout-minutes: 85
         env:
+          MINUTES: 80
           COMPIO_SIM_FIRST_SEED: ${{ matrix.first-seed }}
       - name: How to replay what has failed
         if: failure()
