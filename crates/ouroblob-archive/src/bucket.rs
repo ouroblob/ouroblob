@@ -575,3 +575,7 @@ async fn client_config(ca: Option<&[u8]>) -> Result<Arc<ClientConfig>, Error> {
 #[cfg(all(test, not(compio_sim)))]
 #[path = "tests/bucket.rs"]
 mod tests;
+
+#[cfg(all(test, not(compio_sim)))]
+#[path = "tests/hostile.rs"]
+mod hostile;

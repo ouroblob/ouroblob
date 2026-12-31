@@ -83,7 +83,8 @@ async fn test_a_read_fails_while_the_archive_is_away() {
     let read = timeout(Duration::from_secs(200), scene.read(&name)).await.expect("it ends");
     assert!(matches!(read, Err(Error::Archive(ArchiveError::Unavailable(_)))), "{read:?}");
     net::heal_all();
-    sleep(Duration::from_secs(1)).await;
+    // Until it is tried again
+    sleep(Duration::from_secs(6)).await;
     scene.check().await;
 }
 
@@ -124,4 +125,40 @@ async fn test_chunks_that_move_while_they_are_read() {
         futures_util::future::join(read, change).await;
         scene.check().await;
     }
+}
+
+/// How long a read takes at most while the archive is away, if the object is deleted meanwhile
+/// or the store of the cluster fails as well.
+#[compio_sim::test]
+async fn test_an_object_that_is_deleted_while_the_archive_is_away() {
+    let (scene, archive) = archived().await;
+    let name = {
+        let written = scene.written.borrow();
+        let found = written.iter().find(|(_, content)| content.size > 0);
+        found.map(|(name, _)| name.clone()).expect("the first one is large")
+    };
+    net::partition(Group::outside(), archive.machine);
+    let one = std::time::Instant::now();
+    let _ = scene.read(&name).await;
+    let one = one.elapsed();
+    let mut reader = scene
+        .client
+        .object_reader(ouroblob_integration::BUCKET, &name, ouroblob_sdk::ReaderOptions::default())
+        .await
+        .expect("the catalog knows it");
+    scene
+        .client
+        .object_delete(ouroblob_integration::BUCKET, &name, Default::default())
+        .await
+        .expect("deletes it");
+    let start = std::time::Instant::now();
+    let error = loop {
+        match reader.read().await {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the archive is away"),
+            Err(error) => break error,
+        }
+    };
+    let took = start.elapsed();
+    assert!(took < one * 2, "{took:?} instead of {one:?}: {error:?}");
 }

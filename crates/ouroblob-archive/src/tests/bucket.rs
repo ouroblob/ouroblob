@@ -185,6 +185,53 @@ async fn test_wrong_options() {
 }
 
 #[compio::test]
+async fn test_nobody_waits_for_a_server_that_is_silent_for_long() {
+    let (server, bucket) = start_with(|options| options.within = Duration::from_secs(60)).await;
+    server.set("a", Some("0123".into()));
+    server.fail(|_| Fault::Silent);
+    let start = Instant::now();
+    _ = bucket.read("a", 0..4).await.expect_err("it is silent");
+    assert!(start.elapsed() < 5 * PATIENCE);
+    // All others fail at once, and don't even ask
+    server.take_asked();
+    let start = Instant::now();
+    for _ in 0..100 {
+        _ = bucket.read("a", 0..4).await.expect_err("it is silent");
+    }
+    assert!(start.elapsed() < PATIENCE / 2);
+    assert!(server.take_asked().is_empty());
+    // One finds out that it is back
+    server.fail(|_| Fault::None);
+    sleep(2 * PATIENCE).await;
+    for _ in 0..10 {
+        assert_eq!(bucket.read("a", 0..4).await.expect("it is back"), "0123");
+    }
+}
+
+#[compio::test]
+async fn test_a_request_takes_no_longer_than_it_may() {
+    let (server, bucket) = start_with(|options| options.within = PATIENCE).await;
+    server.fail(|_| Fault::Refuse(503, "SlowDown"));
+    let start = Instant::now();
+    let error = bucket.read("a", 0..4).await.expect_err("it is busy");
+    assert!(start.elapsed() < 2 * PATIENCE);
+    assert!(error.to_string().contains("SlowDown"), "{error}");
+}
+
+#[compio::test]
+async fn test_an_endpoint_is_always_written_in_the_same_way() {
+    for (written, expected) in [
+        ("https://S3.test/", "https://s3.test"),
+        ("https://s3.test:443", "https://s3.test"),
+        ("http://s3.test:443", "http://s3.test:443"),
+        ("http://[::1]:80", "http://[::1]"),
+    ] {
+        let bucket = Bucket::new(BucketOptions::new(written, "bucket", "key", "secret")).await;
+        assert_eq!(bucket.expect("they are right").endpoint(), expected);
+    }
+}
+
+#[compio::test]
 async fn test_the_bucket_can_be_in_the_host() {
     for (in_host, endpoint, host, path) in [
         (false, "https://s3.test", "s3.test", "/bucket/"),
