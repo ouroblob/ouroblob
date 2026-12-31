@@ -4,13 +4,16 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
+use compio::runtime::spawn;
 use compio::time::sleep;
 use compio_sim::rand::below;
 use compio_sim::rand::chance;
 use futures_util::future::join;
 use futures_util::future::join_all;
 use futures_util::future::select;
+use ouroblob_catalog::GroupRecord;
 use ouroblob_compactor::CompactorOptions;
+use ouroblob_metrics::Page;
 use ouroblob_types::ShelfId;
 
 use crate::group::groups;
@@ -18,6 +21,7 @@ use crate::group::rounds;
 use crate::node::Node;
 use crate::scene::SECOND;
 use crate::scene::Scene;
+use crate::scene::SimCompactor;
 use crate::scene::options;
 
 const THREE: [&str; 9] = ["a", "b", "c", "a", "b", "c", "a", "b", "a"];
@@ -244,4 +248,95 @@ async fn test_two_copies_never_move_into_the_same_zone() {
     }
     let left = scene.check(3).await;
     assert!(left.iter().any(|offset| offset.shelf.get() > 3), "nothing has moved");
+}
+
+/// Returns what the metrics of a compactor say.
+fn metric(compactor: &SimCompactor, name: &str) -> usize {
+    let mut page = Page::default();
+    compactor.metrics(&mut page);
+    let page = page.into_text();
+    let line = page.lines().find_map(|line| line.strip_prefix(&format!("{name} ")));
+    line.and_then(|value| value.parse().ok()).unwrap_or_else(|| panic!("no {name} in\n{page}"))
+}
+
+/// Starts a compactor that works until the test ends.
+fn work(scene: &Scene, options: CompactorOptions) -> Rc<SimCompactor> {
+    let compactor = Rc::new(scene.compactor(options, 0.0).1);
+    let worker = compactor.clone();
+    spawn(async move { worker.run().await }).detach();
+    compactor
+}
+
+#[compio_sim::test]
+async fn test_the_metrics_say_which_groups_a_zone_or_some_nodes_would_take_along() {
+    let scene = old_objects(&["a", "a", "a", "a", "a", "a", "b", "b", "c", "c"], 60).await;
+    // All groups are in one zone, as the others are not there yet
+    ["b", "c"].iter().for_each(|zone| zone_kill(&scene, zone));
+    let compactor = work(&scene, options());
+    sleep(300 * SECOND).await;
+    let made = groups(&scene).await.len();
+    assert!(made > 0);
+    assert_eq!(metric(&compactor, "ouroblob_groups_unsafe"), made);
+    assert_eq!(metric(&compactor, "ouroblob_shelves_away"), 4);
+    assert_eq!(metric(&compactor, "ouroblob_groups_unreadable"), 0);
+    for zone in ["b", "c"] {
+        zone_start(&scene, zone).await;
+    }
+    sleep(900 * SECOND).await;
+    for name in ["ouroblob_groups_unsafe", "ouroblob_shelves_away", "ouroblob_groups_unreadable"] {
+        assert_eq!(metric(&compactor, name), 0, "{name}");
+    }
+
+    // Each group can lose two
+    scene.nodes()[7].lose();
+    for _ in 0..100 {
+        sleep(SECOND).await;
+        assert_eq!(metric(&compactor, "ouroblob_groups_unreadable"), 0);
+    }
+    scene.nodes()[7].start().await;
+    sleep(200 * SECOND).await;
+
+    // Each group has two volumes in each zone. With one zone and half of another, most lose more
+    // than two
+    let (left, lost) = (&scene.nodes()[3..8], [0, 1, 2, 8, 9]);
+    lost.iter().for_each(|index| scene.nodes()[*index].lose());
+    sleep(200 * SECOND).await;
+    let is_lost = |group: &GroupRecord| {
+        let here = |shelf: ShelfId| left.iter().any(|node| node.shelf_id() == shelf);
+        group.volumes().filter(|volume| !here(volume.shelf)).count() > group.parity.len()
+    };
+    let unreadable = groups(&scene).await.iter().filter(|group| is_lost(group)).count();
+    assert!(unreadable > 0);
+    assert_eq!(metric(&compactor, "ouroblob_groups_unreadable"), unreadable);
+    assert_eq!(metric(&compactor, "ouroblob_shelves_away"), 5);
+}
+
+#[compio_sim::test]
+async fn test_the_metrics_say_which_chunks_are_in_one_zone() {
+    let scene = Scene::in_zones(&["a", "a", "a", "b", "c"]).await;
+    ["b", "c"].iter().for_each(|zone| zone_kill(&scene, zone));
+    for index in 0..20 {
+        scene.put(&format!("{index}"), Duration::ZERO).await;
+    }
+    let count = scene.check(3).await.len() / 3;
+    let compactor = work(&scene, CompactorOptions { min_age: 24 * 3600 * SECOND, ..options() });
+    sleep(100 * SECOND).await;
+    assert_eq!(metric(&compactor, "ouroblob_chunks_in_one_zone"), count);
+    for zone in ["b", "c"] {
+        zone_start(&scene, zone).await;
+    }
+    sleep(300 * SECOND).await;
+    assert_eq!(metric(&compactor, "ouroblob_chunks_in_one_zone"), 0);
+}
+
+/// Without zones, everybody knows that all is in one place.
+#[compio_sim::test]
+async fn test_a_single_zone_is_no_risk() {
+    let scene = old_objects(&[""; 8], 40).await;
+    let compactor = work(&scene, options());
+    sleep(300 * SECOND).await;
+    assert!(!groups(&scene).await.is_empty());
+    for name in ["ouroblob_groups_unsafe", "ouroblob_chunks_in_one_zone"] {
+        assert_eq!(metric(&compactor, name), 0, "{name}");
+    }
 }

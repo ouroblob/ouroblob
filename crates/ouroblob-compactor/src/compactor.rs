@@ -103,6 +103,8 @@ pub struct Compactor<C, M, N> {
     totals: Cell<Numbers>,
     /// What it has found out when it last looked at all copies.
     pub(crate) found: Cell<Option<CompactorStats>>,
+    /// What the loss of a disk or a zone has done or would do, from the same look.
+    pub(crate) risks: Cell<Option<Risks>>,
     /// Whether no other process is the compactor.
     is_at_work: Cell<bool>,
     /// When a round has ended the last time.
@@ -150,6 +152,7 @@ impl<C, M, N> Compactor<C, M, N> {
             numbers: Cell::default(),
             totals: Cell::default(),
             found: Cell::default(),
+            risks: Cell::default(),
             is_at_work: Cell::default(),
             round_ended: Cell::default(),
         })
@@ -263,6 +266,21 @@ impl<C, M, N> Compactor<C, M, N> {
             one(page, "ouroblob_chunks_not_repaired", help, found.chunks_failed as f64);
             let help = "How many records could not be read then, so that nobody looks after their data.";
             one(page, "ouroblob_records_unread", help, found.records_unread as f64);
+        }
+        if let Some(risks) = self.risks.get().filter(|_| self.is_at_work.get()) {
+            let help = "How many groups had more volumes on shelves that were away than can be restored.";
+            one(page, "ouroblob_groups_unreadable", help, risks.groups_unreadable as f64);
+            let help =
+                "How many groups could not be read then without one of the zones, if there are several.";
+            one(page, "ouroblob_groups_unsafe", help, risks.groups_unsafe as f64);
+            let help = "How many chunks had all their copies in the same zone then, if there are several.";
+            one(page, "ouroblob_chunks_in_one_zone", help, risks.chunks_in_one_zone as f64);
+        }
+        if self.is_at_work.get() {
+            let view = self.view();
+            let away = view.zones.iter().filter(|(shelf, _)| !view.shelves.contains_key(shelf)).count();
+            let help = "How many shelves that may have data no node has now.";
+            one(page, "ouroblob_shelves_away", help, away as f64);
         }
         if let Some(Compared { began_ms, bad_copies }) = self.compared.get().filter(|_| self.is_at_work.get())
         {
@@ -395,6 +413,14 @@ impl Default for CompactorOptions {
             compare_interval: 24 * HOUR,
         }
     }
+}
+
+/// What is lost, or would be with one zone.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Risks {
+    pub(crate) groups_unreadable: u64,
+    pub(crate) groups_unsafe: u64,
+    pub(crate) chunks_in_one_zone: u64,
 }
 
 /// What was done in a round.
