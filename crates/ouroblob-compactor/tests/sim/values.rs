@@ -33,6 +33,7 @@ use ouroblob_meta::Keys;
 use ouroblob_meta::MemoryKeys;
 use ouroblob_meta::MemoryNamespace;
 use ouroblob_meta::Nearest;
+use ouroblob_meta::Records;
 use ouroblob_meta::ShelfState;
 use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::Stopwatch;
@@ -596,4 +597,54 @@ async fn no_value_is_lost_whatever_happens() {
     // All that is older is used, or parity of that
     let left = users.volumes().await.len();
     assert!(left <= 3 * used.len() + 20, "{left} volumes are left, and {} are used", used.len());
+}
+
+/// Its data goes like that of deleted keys, but not what a key of another namespace has as well.
+#[compio_sim::test]
+async fn test_the_data_of_a_namespace_that_was_given_up_goes() {
+    let (users, compactor) = old_values(8, 24).await;
+    rounds(&compactor, 200).await;
+    // Another namespace has some of the pieces, too
+    let namespace = MemoryNamespace::new(KeyOrder::Hierarchical);
+    users.scene.store.add_namespace(AWAY, namespace.clone());
+    let (others, mut shared) = (namespace.connect("others"), Vec::new());
+    for key in ["key0", "key1", "key2"] {
+        let piece = users.expected.borrow()[key].0;
+        users.write_record(key, piece, &users.chunks(key).await, &[HOME, AWAY]).await;
+        let value = users.get(key).await.expect("it is there").value;
+        let partition = owner_of(key, piece).partition.map(str::to_owned);
+        let put = KeyPut { key: key.to_owned(), value, partition, ..KeyPut::default() };
+        others.put(put).await.expect("the store works").expect("without a condition");
+        shared.push(piece);
+    }
+    let store = users.scene.store.connect();
+    // Its record is only gone at first, which could be a loss
+    users.scene.store.forget_namespace(HOME);
+    let volumes = users.volumes().await;
+    let numbers = rounds(&compactor, 300).await;
+    assert_eq!(sum(&numbers, |round| round.volumes_freed), 0);
+    assert!(volumes.is_subset(&users.volumes().await));
+
+    let given_up = format!("namespace-gone:{HOME}");
+    store.record_put(&given_up, Vec::new(), None).await.expect("the store works").expect("it is new");
+    // Also in a process that has begun since
+    drop(compactor);
+    let (_, compactor) = users.scene.compactor(quick(), 0.0);
+    rounds(&compactor, 900).await;
+    assert_eq!(users.records().await, shared.len());
+    let (left, mut used) = (users.volumes().await, BTreeSet::new());
+    for piece in shared {
+        let found = users.scene.client.catalog.piece_find(piece).await.expect("the store works");
+        for extent in found.expect("a key has it").record.extents {
+            used.extend(extent.chunk.offsets.into_iter().map(VolumeKey::from));
+        }
+    }
+    assert!(used.is_subset(&left), "{used:?} of {left:?}");
+
+    // Once that one is given up as well, nothing is left
+    users.scene.store.forget_namespace(AWAY);
+    let given_up = format!("namespace-gone:{AWAY}");
+    store.record_put(&given_up, Vec::new(), None).await.expect("the store works").expect("it is new");
+    rounds(&compactor, 1200).await;
+    assert_eq!((users.records().await, users.volumes().await.len()), (0, 0));
 }
