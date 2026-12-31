@@ -36,6 +36,28 @@ pub fn address() -> &'static str {
     &SERVER.get_or_init(|| start("exec oxia standalone --shards 4", &[], 0)).address
 }
 
+/// Like [`address`], for another server, which sorts all keys by their bytes.
+///
+/// # Panics
+///
+/// When it can't be started.
+pub fn natural_address() -> &'static str {
+    static SERVER: OnceLock<Server> = OnceLock::new();
+    &SERVER.get_or_init(|| start("exec oxia standalone --shards 4 --key-sorting natural", &[], 0)).address
+}
+
+/// Like [`address`], for another server, which keeps what has changed only for a second for those
+/// who aren't connected.
+///
+/// # Panics
+///
+/// When it can't be started.
+pub fn forgetful_address() -> &'static str {
+    static SERVER: OnceLock<Server> = OnceLock::new();
+    let run = "exec oxia standalone --shards 4 --notifications-retention-time 1s";
+    &SERVER.get_or_init(|| start(run, &[], 0)).address
+}
+
 /// Runs a script in a container with Oxia and these files, and waits until a server has started.
 /// It listens at that port of this machine, or at any free one for 0.
 pub(crate) fn start(run: &str, files: &[(&str, String)], host_port: u16) -> Server {
