@@ -13,6 +13,7 @@ use futures_util::future::join_all;
 use futures_util::future::select;
 use ouroblob_catalog::GroupRecord;
 use ouroblob_compactor::CompactorOptions;
+use ouroblob_meta::Cluster;
 use ouroblob_metrics::Page;
 use ouroblob_types::ShelfId;
 
@@ -108,7 +109,7 @@ async fn test_no_zone_has_more_volumes_of_a_group_than_can_be_lost() {
 }
 
 #[compio_sim::test]
-async fn test_two_zones_share_a_group_evenly() {
+async fn test_two_zones_share_a_group_evenly_if_that_is_wanted() {
     let scene = old_objects(&["a", "a", "a", "a", "a", "b", "b", "b"], 60).await;
     let options = CompactorOptions { zone_safe_groups: false, ..options() };
     let (_, compactor) = scene.compactor(options, 0.0);
@@ -340,4 +341,73 @@ async fn test_a_single_zone_is_no_risk() {
     for name in ["ouroblob_groups_unsafe", "ouroblob_chunks_in_one_zone"] {
         assert_eq!(metric(&compactor, name), 0, "{name}");
     }
+}
+
+/// What the compactor has told the cluster when it last looked at all copies.
+async fn keeps_copies(scene: &Scene) -> bool {
+    let stats = scene.store.connect().compactor_stats().await.expect("the store works");
+    stats.expect("it has looked at them").keeps_copies
+}
+
+#[compio_sim::test]
+async fn test_old_data_in_two_zones_stays_as_copies() {
+    let scene = old_objects(&["a", "a", "a", "a", "b", "b", "b", "b"], 60).await;
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    rounds(&compactor, 200).await;
+    assert_eq!(groups(&scene).await, []);
+    assert!(keeps_copies(&scene).await, "nobody is told");
+    check_copies(&scene, 2).await;
+    check_without_each(&scene, &["a", "b"], (0..60).map(|index| index.to_string())).await;
+
+    // Half of it is deleted, and its space comes back all the same
+    for index in 0..30 {
+        scene.delete(&format!("{index}")).await;
+    }
+    let numbers = rounds(&compactor, 300).await;
+    assert!(numbers.iter().map(|round| round.volumes_freed).sum::<u64>() > 0);
+    check_copies(&scene, 2).await;
+}
+
+#[compio_sim::test]
+async fn test_old_data_in_one_zone_goes_into_groups() {
+    let scene = old_objects(&["a"; 8], 60).await;
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    rounds(&compactor, 200).await;
+    check_groups(&scene, 6).await;
+    assert!(!keeps_copies(&scene).await);
+}
+
+/// The groups are there before the nodes get two zones, which is too few to make them safe.
+#[compio_sim::test]
+async fn test_groups_stay_groups_when_nodes_get_two_zones() {
+    let scene = old_objects(&[""; 8], 60).await;
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    rounds(&compactor, 300).await;
+    let before = groups(&scene).await;
+    assert!(!before.is_empty());
+    for (index, node) in scene.nodes().iter().enumerate() {
+        node.kill();
+        node.zone.replace(["a", "b"][index % 2].to_owned());
+        node.start().await;
+    }
+    rounds(&compactor, 300).await;
+    assert_eq!(groups(&scene).await, before, "they were unpacked, or moved for nothing");
+    assert!(keeps_copies(&scene).await);
+    scene.check(3).await;
+}
+
+/// A group that has lost volumes with the zone is still written anew as a group, and not as
+/// copies, for which there may be no room.
+#[compio_sim::test]
+async fn test_groups_stay_groups_when_a_zone_goes_away_for_good() {
+    let scene = old_objects(&["a", "b", "c", "a", "b", "c", "a", "b", "c"], 60).await;
+    let (_, compactor) = scene.compactor(options(), 0.0);
+    rounds(&compactor, 200).await;
+    check_groups(&scene, 2).await;
+    zone_kill(&scene, "c");
+    let numbers = rounds(&compactor, 600).await;
+    check_groups(&scene, 3).await;
+    let made = numbers.iter().map(|round| round.groups_made).sum::<u64>();
+    assert!(made < 40, "{made} groups were made: it goes on forever");
+    scene.check(3).await;
 }
