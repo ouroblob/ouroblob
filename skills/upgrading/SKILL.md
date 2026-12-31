@@ -19,7 +19,7 @@ Both versions work together, for as long as you need, and you can go back until 
    insecure_internal = true                  # only until step 3
    ```
 
-2. Replace the program and the config, and restart **the nodes first, then the compactors, then the gateways**. Take one at a time. Wait until the logs of a node say `opened the shelf` for each disk and `the node runs`, and until a gateway answers `/-/healthy`, before you go on.
+2. Replace the program and the config, and restart **the nodes first, then the compactors, then the gateways**. Take one at a time, and have each node back within an hour: after that, the compactor copies what is on it. Wait until the logs of a node say `opened the shelf` for each disk and `the node runs`, and until a gateway answers `/-/healthy`, before you go on.
 3. Once all parts run 0.2.0, remove `insecure_internal` from all configs. No restart is needed. Until then, everybody who reaches port 7001 can delete data.
 4. Look at the logs and use the cluster for some days.
 5. Stop everything that still runs 0.1.0: also spare compactors, gateways elsewhere, and your own programs that use the SDK. Then, once for the cluster:
