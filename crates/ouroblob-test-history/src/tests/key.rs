@@ -100,6 +100,32 @@ fn test_what_has_failed() {
 }
 
 #[test]
+fn test_what_was_sent_twice() {
+    let explained = |events: &[KeyEvent]| {
+        check_keys(events, Duration::ZERO).expect_err("it is wrong if all was sent once");
+        check_keys_sent_twice(events, Duration::ZERO)
+    };
+    let delete = |start, id, answer| event(start, KeyRequest::Delete(id), answer);
+    // It comes back
+    let back =
+        [put(1, 1, 12, 0), found(2, 1, 10, 0), delete(3, None, KeyAnswer::Deleted), found(5, 1, 12, 0)];
+    let slow = KeyEvent { end: Duration::from_secs(4), ..back[0].clone() };
+    let back = [std::slice::from_ref(&slow), &back[1..]].concat();
+    assert_eq!(explained(&back).expect("it is known"), [slow]);
+    // It says that nothing has changed, but the first one was done
+    let refused = event(3, KeyRequest::Put(2, KeyCondition::Version(10)), KeyAnswer::Conflict(Some(11)));
+    let done = [put(1, 1, 10, 0), refused.clone(), found(5, 2, 11, 1)];
+    assert_eq!(explained(&done).expect("it is known"), [refused]);
+    let gone = delete(3, Some(10), KeyAnswer::Conflict(None));
+    let none = event(5, KeyRequest::GetFresh, KeyAnswer::Found(None));
+    let deleted = [put(1, 1, 10, 0), gone.clone(), found(2, 1, 10, 0), none.clone()];
+    assert_eq!(explained(&deleted).expect("it is known"), [gone]);
+    // A lost value is something else, and so is an old one
+    explained(&[put(1, 1, 10, 0), none]).expect_err("nobody has deleted it");
+    explained(&[put(1, 1, 10, 0), put(3, 2, 11, 1), found(5, 1, 10, 0)]).expect_err("it was replaced");
+}
+
+#[test]
 fn test_only_what_is_not_fresh_can_be_old() {
     let old = found(5, 1, 10, 0);
     let events = [put(1, 1, 10, 0), put(3, 2, 11, 1), old.clone()];

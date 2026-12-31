@@ -120,6 +120,86 @@ pub fn check_keys(events: &[KeyEvent], staleness: Duration) -> Result<(), Wrong>
     Ok(())
 }
 
+/// Like [`check_keys`], but if that fails, it looks whether the answers can be true if the client of
+/// the store has sent some changes twice, and tells only what the second one has heard. Returns as few
+/// of these as it needs.
+///
+/// Each of the two is done or not, at any time from the call on. So a value can come back, a put can
+/// say that nothing has changed although its value was there, and a delete can take away what is newer.
+///
+/// # Errors
+///
+/// When that doesn't explain it either, with what [`check_keys`] says.
+pub fn check_keys_sent_twice(events: &[KeyEvent], staleness: Duration) -> Result<Vec<KeyEvent>, Wrong> {
+    let mut keys = BTreeMap::<_, Vec<_>>::new();
+    for event in events {
+        keys.entry(&event.key).or_default().push(event.clone());
+    }
+    let mut all = Vec::new();
+    for events in keys.values() {
+        let Err(wrong) = check_keys(events, staleness) else { continue };
+        let is_change = |event: &KeyEvent| {
+            matches!(event.request, KeyRequest::Put(..) | KeyRequest::Delete(_) | KeyRequest::DeleteRange)
+        };
+        let mut twice: Vec<_> = (0..events.len()).filter(|index| is_change(&events[*index])).collect();
+        let explains = |twice: &[usize]| check_keys(&sent_twice(events, twice), staleness).is_ok();
+        if !explains(&twice) {
+            return Err(wrong);
+        }
+        // Large parts first, as most of them aren't needed
+        let mut size = twice.len();
+        while size > 0 {
+            let mut at = 0;
+            while at < twice.len() {
+                let mut fewer = twice.clone();
+                fewer.drain(at..twice.len().min(at + size));
+                if explains(&fewer) { twice = fewer } else { at += size }
+            }
+            size /= 2;
+        }
+        all.extend(twice.into_iter().map(|index| events[index].clone()));
+    }
+    Ok(all)
+}
+
+/// Adds a second one to these changes, of which nobody has heard. The value of a put is another one
+/// then, which is found with all versions that its answer doesn't tell.
+fn sent_twice(events: &[KeyEvent], twice: &[usize]) -> Vec<KeyEvent> {
+    const SECOND: u64 = 1 << 63;
+    let mut all = events.to_vec();
+    for index in twice {
+        let mut second = KeyEvent { answer: KeyAnswer::Unknown, ..events[*index].clone() };
+        if let KeyRequest::Put(value, condition) = second.request {
+            let ids = events.iter().filter_map(|event| match event.answer {
+                KeyAnswer::Found(Some((found, written))) if found == value => Some(written.id),
+                _ => None,
+            });
+            let told = match events[*index].answer {
+                KeyAnswer::Put(written) => Some(written.id),
+                KeyAnswer::Unknown => ids.min(),
+                _ => None,
+            };
+            for event in &mut all {
+                match &mut event.answer {
+                    KeyAnswer::Found(Some((found, written)))
+                        if *found == value && Some(written.id) != told =>
+                    {
+                        *found |= SECOND;
+                    }
+                    _ => {}
+                }
+            }
+            let ends = events.iter().filter(|event| event.request == KeyRequest::EndSession(value));
+            let ends =
+                ends.map(|end| KeyEvent { request: KeyRequest::EndSession(value | SECOND), ..end.clone() });
+            all.extend(ends);
+            second.request = KeyRequest::Put(value | SECOND, condition);
+        }
+        all.push(second);
+    }
+    all
+}
+
 /// Turns the calls into those about an object, whose versions are the values.
 fn check_key(events: &[&KeyEvent], staleness: Duration) -> (Vec<Event>, Result<(), String>) {
     let mut versions = HashMap::<u64, Written>::new();
