@@ -1,3 +1,8 @@
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
+use md5::Digest;
+use md5::Md5;
+
 use super::*;
 use crate::client::Client;
 
@@ -342,4 +347,22 @@ async fn test_a_copy_and_an_upload_have_tags() {
     );
     assert_eq!(client.send("POST", &format!("/bucket/c?uploadId={id}"), &[], &parts).status, 200);
     assert_eq!(tags(&client, "/bucket/c").0, "c=3");
+}
+
+#[compio::test]
+async fn test_the_hash_of_a_large_object() {
+    let client = client().await;
+    // Another thread hashes the end
+    let body = "0123456789abcde".repeat(200_000);
+    let hash = Md5::digest(&body);
+    let (etag, sent) = (format!("\"{}\"", hex(hash)), BASE64_STANDARD.encode(hash));
+    let put = client.send("PUT", "/bucket/a", &[("content-md5", &sent)], &body);
+    assert_eq!((put.status, put.header("etag")), (200, Some(etag.as_str())));
+    let copy = client.send("PUT", "/bucket/b", &[("x-amz-copy-source", "bucket/a")], "");
+    assert!(copy.status == 200 && copy.body.contains(&hex(hash)), "{}", copy.body);
+    let mut wrong = body.clone();
+    wrong.replace_range(body.len() - 1.., "f");
+    let answer = client.send("PUT", "/bucket/c", &[("content-md5", &sent)], &wrong);
+    assert_eq!(answer.error(), (400, "BadDigest"));
+    assert_eq!(client.send("GET", "/bucket/c", &[], "").error(), (404, "NoSuchKey"));
 }
