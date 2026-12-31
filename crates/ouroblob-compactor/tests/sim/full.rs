@@ -12,6 +12,7 @@ use ouroblob_compactor::VolumeKey;
 use ouroblob_meta::GROUP_PARITY;
 use ouroblob_meta::Meta;
 
+use crate::group::groups;
 use crate::group::rounds;
 use crate::scene::SECOND;
 use crate::scene::Scene;
@@ -116,6 +117,39 @@ async fn test_a_full_cluster_that_loses_a_disk_gets_space_back() {
     delete_most(&scene, &names).await;
     until_room(&scene, &compactor).await;
     rounds(&compactor, 600).await;
+    scene.check(3).await;
+    drop(reports);
+}
+
+/// The groups need more room as copies than there is, and can't go before.
+#[compio_sim::test]
+async fn test_a_full_cluster_that_loses_two_of_six_nodes_is_whole_again_with_a_new_one() {
+    let (scene, compactor, reports) = small_disks(7, 150 << 10, 2).await;
+    scene.nodes()[6].lose();
+    let mut names = fill(&scene, 0).await;
+    rounds(&compactor, 300).await;
+    names.extend(fill(&scene, 1).await);
+    rounds(&compactor, 20).await;
+    assert!(!groups(&scene).await.is_empty(), "nothing is in groups");
+    // Two that don't have the only copies of anything, as the last writes found little room
+    let shelf = |index: usize| scene.nodes()[index].shelf_id();
+    let mut pairs: Vec<_> = (0..6).flat_map(|b| (0..b).map(move |a| (a, b))).collect();
+    for name in &names {
+        for (_, chunk) in scene.chunks(name).await {
+            let is_there = |index| chunk.offsets.iter().any(|offset| offset.shelf == shelf(index));
+            pairs.retain(|(a, b)| chunk.offsets.len() != 2 || !is_there(*a) || !is_there(*b));
+        }
+    }
+    let (a, b) = *pairs.first().expect("few chunks have only two copies");
+    scene.nodes()[a].lose();
+    scene.nodes()[b].lose();
+    rounds(&compactor, 300).await;
+    delete_most(&scene, &names).await;
+    rounds(&compactor, 300).await;
+    scene.nodes()[6].start().await;
+    until_room(&scene, &compactor).await;
+    rounds(&compactor, 600).await;
+    assert!(groups(&scene).await.is_empty(), "those that lack two volumes are left");
     scene.check(3).await;
     drop(reports);
 }
