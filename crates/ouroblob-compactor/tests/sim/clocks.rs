@@ -116,7 +116,8 @@ fn test_a_clock_that_jumps_deletes_nothing() {
 
 async fn jumping_clock() {
     let (scene, machine) = start().await;
-    // At any moment of what the compactor does
+    // At any moment of what the compactor does while it asks. After that it only counts the time
+    // that passes, which no test here shows: no time passes in a walk without repairs
     for index in 0..4000 {
         put_ahead(machine, index % 2 == 0);
         let longest = if index % 200 < 10 { 3_000_000 } else { 300 };

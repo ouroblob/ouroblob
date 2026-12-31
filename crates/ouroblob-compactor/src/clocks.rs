@@ -53,6 +53,9 @@ impl<C, M: Cluster, N: Nodes> Compactor<C, M, N> {
         let took = at.elapsed().as_millis() as u64;
         let has_nodes = !said.is_empty();
         said.push(("the store".to_owned(), store));
+        if !has_nodes {
+            tracing::error!("no node runs that could say what time it is, so nothing that is old is deleted");
+        }
         let (mut ms, mut agree) = (own, has_nodes);
         let most = MAX_APART.as_millis() as u64;
         for (who, clock) in said {

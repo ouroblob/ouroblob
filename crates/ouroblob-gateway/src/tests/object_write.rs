@@ -1,3 +1,6 @@
+use std::time::Duration;
+use std::time::SystemTime;
+
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use md5::Digest;
@@ -61,6 +64,16 @@ async fn test_a_wrong_body_leaves_nothing() {
     assert_eq!(client.send("PUT", "/bucket/a?tagging", &[], "123").error(), (400, "MalformedXML"));
     assert_eq!(client.send("GET", "/bucket/a", &[], "").error(), (404, "NoSuchKey"));
     assert_eq!(client.send("PUT", "/other/a", &[], "").error(), (404, "NoSuchBucket"));
+}
+
+/// Or its objects would look a month old, and be deleted by a rule at once.
+#[compio::test]
+async fn test_a_gateway_whose_clock_is_a_month_behind_stores_nothing() {
+    let client = client().await;
+    let month = Duration::from_secs(31 * 24 * 60 * 60);
+    let put = client.send_at(SystemTime::now() + month, "PUT", "/bucket/a", &[], "123");
+    assert_eq!(put.error(), (403, "RequestTimeTooSkewed"));
+    assert_eq!(client.send("GET", "/bucket/a", &[], "").error(), (404, "NoSuchKey"));
 }
 
 #[compio::test]

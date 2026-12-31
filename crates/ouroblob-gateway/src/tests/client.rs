@@ -66,7 +66,19 @@ impl Client {
 
     /// Sends a request with a signature, and `uri` as it is.
     pub(crate) fn send(&self, method: &str, uri: &str, headers: &[(&str, &str)], body: &str) -> Answer {
-        let time = iso8601(SystemTime::now()).replace(['-', ':'], "");
+        self.send_at(SystemTime::now(), method, uri, headers, body)
+    }
+
+    /// Like [`send`](Self::send), by another clock.
+    pub(crate) fn send_at(
+        &self,
+        now: SystemTime,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> Answer {
+        let time = iso8601(now).replace(['-', ':'], "");
         let time = format!("{}Z", time.split('.').next().expect("it has milliseconds"));
         let mut all = vec![("host", "localhost"), ("x-amz-date", &time)];
         if !headers.iter().any(|(name, _)| *name == "x-amz-content-sha256") {

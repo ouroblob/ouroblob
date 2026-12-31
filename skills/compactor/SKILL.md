@@ -63,11 +63,11 @@ A disk with 10 TB of copies is back after about 3 hours with a network of 10 Gbi
 
 ## When old objects go away
 
-It looks for them about once an hour, so they are gone soon after the end of the day (UTC) on which they are due. Before that, and while it goes on, it asks Oxia and all nodes what time it is. If a clock is more than 5 minutes off, or one of them doesn't answer, nothing is deleted, and `ouroblob status` says so. The space comes back after that, as above.
+It looks for them about once an hour, so they are gone soon after the end of the day (UTC) on which they are due. Before that, and while it goes on, it asks Oxia and all nodes what time it is. If a clock is more than 5 minutes off, or one of them doesn't answer, nothing is deleted, and `ouroblob status` says so. So all nodes need `internal_listen` for that. The space comes back after that, as above.
 
 ## Rules
 
-- **Clocks** of the nodes and of the compactor must be right, up to some hours.
+- **Clocks** of the nodes and of the compactor must be right, up to some minutes: a node with a [secret](../disks/SKILL.md#the-secret-of-the-cluster) refuses others that are more than 5 minutes off. Programs that use the SDK, too: what one writes whose clock is far behind looks old, and lifecycle rules can delete it too early.
 - **Suspended machines:** stop gateways and compactors before you suspend their machine or VM for long. What wakes up too late notices that, and the data it was just writing is not used. Only a write that was on its way to Oxia in the very moment of the suspension isn't noticed. It is safe if the pause was shorter than `min_age` less 12 hours, so 12 hours by default, and less the difference between the clocks. After a longer one, that object may have lost its data.
 - **Oxia:** never use a backup that is older than the data. What Oxia doesn't know is deleted.
 - **Many copies:** a bucket with four or more copies loses some protection. In a group its data survives the loss of two disks, not of three.
