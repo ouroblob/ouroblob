@@ -28,6 +28,7 @@ Helm takes the latest release, or the one that `--version` names.
 | `cluster.tlsSecret` | A secret with certificates, to [encrypt what the parts send each other](../disks/SKILL.md#tls) |
 | `gateway.tlsSecret` | A secret with a certificate, for HTTPS |
 | `gateway.moreKeys` | More keys, which can have [less rights](../s3-gateway/SKILL.md) |
+| `archive.*` | A bucket for [old objects](../archive/SKILL.md) |
 | `oxia.address`, `oxia.namespace` | An Oxia of yours. The chart starts a small one otherwise, only to try it out |
 
 All of them are in [values.yaml](../../charts/ouroblob/values.yaml). The chart runs three nodes, two gateways and a [compactor](../compactor/SKILL.md).
