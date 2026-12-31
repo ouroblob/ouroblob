@@ -19,6 +19,26 @@ fn test_the_bytes_of_the_records_do_not_change() {
 
 #[cfg_attr(compio_sim, compio_sim::test)]
 #[cfg_attr(not(compio_sim), compio::test)]
+async fn test_what_a_newer_version_has_written_stays() {
+    let store = MemoryStore::new();
+    let (catalog, meta) = (MemoryCatalog::new(store.connect()), store.connect());
+    let running = RunningCheck { began_ms: 10, next: None, shelves: BTreeMap::new() };
+    // It has a field more
+    let new = b"\x08\x01\x9a\x06\x01x";
+    meta.record_put(RUNNING, new.to_vec(), None).await.expect("works").expect("it is new");
+    catalog.check_save(&running).await.expect("works");
+    let found = meta.record_get(RUNNING).await.expect("works").expect("it is there");
+    assert_eq!(&found.value[..], b"\x08\x0a\x9a\x06\x01x");
+    // Nobody here can know what it means
+    let newer = ouroblob_meta::with_format(new.to_vec(), ouroblob_meta::FORMAT + 1);
+    meta.record_put(RUNNING, newer.clone(), Some(found.version)).await.expect("works").expect("the same");
+    assert!(catalog.check_running().await.is_err() && catalog.check_save(&running).await.is_err());
+    let found = meta.record_get(RUNNING).await.expect("works").expect("it is there");
+    assert_eq!(found.value, newer);
+}
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
 async fn test_a_check_is_kept_until_the_next_one_ends() {
     let store = MemoryStore::new();
     let catalog = MemoryCatalog::new(store.connect());
