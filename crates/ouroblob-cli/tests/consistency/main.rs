@@ -7,17 +7,23 @@
 #[allow(dead_code, reason = "the tests of the program use the rest")]
 mod process;
 mod proxy;
+mod report;
 
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::convert::Infallible;
 use std::fs;
 use std::net::TcpListener;
+use std::os::unix::process::ExitStatusExt;
+use std::pin::pin;
 use std::time::Duration;
 use std::time::Instant;
 
 use compio::time::sleep;
+use futures_util::future::Either;
 use futures_util::future::join;
 use futures_util::future::join3;
+use futures_util::future::select;
 use ouroblob_shelf::Directory;
 use ouroblob_shelf::FileSystem;
 use ouroblob_test_history::Round;
@@ -38,8 +44,19 @@ const GATEWAYS: usize = 3;
 
 /// A process that is killed and started again.
 struct Restarted {
+    name: String,
     start: Box<dyn Fn() -> Node>,
     process: RefCell<Node>,
+    since: Cell<Instant>,
+    /// Whether something happens to it now. It is started again only after that.
+    is_disturbed: Cell<bool>,
+    /// The signals that it got and that end it.
+    told: RefCell<Vec<Signal>>,
+    /// How long it may take to stop, and since when it could do so without a disturbance.
+    stops_within: Duration,
+    stops_since: Cell<Option<Instant>>,
+    /// How it has ended before.
+    ends: RefCell<Vec<String>>,
     /// Between it and Oxia.
     oxia: Proxy,
     /// Between the gateways and it, if it is a node.
@@ -47,8 +64,72 @@ struct Restarted {
 }
 
 impl Restarted {
-    fn new(oxia: Proxy, data: Option<Proxy>, start: impl Fn() -> Node + 'static) -> Self {
-        Self { process: RefCell::new(start()), start: Box::new(start), oxia, data }
+    fn new(name: String, oxia: Proxy, data: Option<Proxy>, start: impl Fn() -> Node + 'static) -> Self {
+        // For the requests, the changes and the store, or for the calls, the volumes and the
+        // claims, and some more on a slow machine
+        let stops_within = Duration::from_secs(if data.is_none() { 18 + 12 } else { 30 + 15 });
+        let (is_disturbed, told, stops_since, ends) = Default::default();
+        Self {
+            name,
+            process: RefCell::new(start()),
+            start: Box::new(start),
+            since: Cell::new(Instant::now()),
+            is_disturbed,
+            told,
+            stops_within,
+            stops_since,
+            ends,
+            oxia,
+            data,
+        }
+    }
+
+    /// Starts it again if it has ended, also long after it was told to: it may take a while for
+    /// what it is doing.
+    ///
+    /// # Panics
+    ///
+    /// When it has ended by itself or in another way than it should, or doesn't end.
+    fn keep(&self) {
+        if self.is_disturbed.get() {
+            return;
+        }
+        let ended = self.process.borrow_mut().ended();
+        let Some(status) = ended else {
+            let took = self.stops_since.get().map(|since| since.elapsed());
+            assert!(took <= Some(self.stops_within), "{} doesn't stop: {took:?} since SIGTERM", self.name);
+            return;
+        };
+        let told = self.told.take();
+        let end = format!(
+            "{} has ended after {:?}: {status}, told {told:?}",
+            self.name,
+            self.since.get().elapsed()
+        );
+        // It may get one before it listens to signals
+        let is_told = told.iter().any(|told| status.signal() == Some(told.as_raw()));
+        let is_right = is_told || (told.contains(&Signal::TERM) && status.success());
+        assert!(is_right, "{end}, which it should not");
+        self.check_logs();
+        self.stops_since.take();
+        self.ends.borrow_mut().push(end);
+        self.process.replace((self.start)());
+        self.since.set(Instant::now());
+    }
+
+    /// Looks for a thread or a task that has panicked, which may not end the process.
+    ///
+    /// # Panics
+    ///
+    /// When there was one.
+    fn check_logs(&self) {
+        let process = self.process.borrow();
+        let lines = process.lines();
+        let panicked = lines.iter().position(|line| line.contains("panicked at"));
+        if let Some(at) = panicked {
+            let all = &lines[at..lines.len().min(at + 5)];
+            panic!("something in {} has panicked: {all:#?}", self.name);
+        }
     }
 
     /// Lets something happen to it, and waits until it is over.
@@ -58,8 +139,12 @@ impl Restarted {
             // It may have ended by itself
             if self.process.borrow_mut().runs() {
                 self.process.borrow().signal(signal);
+                if [Signal::KILL, Signal::TERM].contains(&signal) {
+                    self.told.borrow_mut().push(signal);
+                }
             }
         };
+        self.is_disturbed.set(true);
         match random.below(7) {
             0 | 1 => signal(Signal::KILL),
             2 => signal(Signal::TERM),
@@ -75,13 +160,16 @@ impl Restarted {
         signal(Signal::CONT);
         self.oxia.set(Network::Works);
         self.data.iter().for_each(|data| data.set(Network::Works));
-        let is_over = Instant::now() + Duration::from_secs(2);
-        while self.process.borrow_mut().runs() && Instant::now() < is_over {
-            sleep(Duration::from_millis(50)).await;
-        }
-        if !self.process.borrow_mut().runs() {
-            *self.process.borrow_mut() = (self.start)();
-        }
+        self.stops_since.set((!self.told.borrow().is_empty()).then(Instant::now));
+        self.is_disturbed.set(false);
+    }
+}
+
+/// Does something else, too, until the work is done.
+async fn until<T>(work: impl Future<Output = T>, meanwhile: impl Future<Output = Infallible>) -> T {
+    match select(pin!(work), pin!(meanwhile)).await {
+        Either::Left((done, _)) => done,
+        Either::Right((never, _)) => match never {},
     }
 }
 
@@ -123,20 +211,20 @@ async fn test_all_answers_can_be_true() {
             data.address,
             section(&oxia)
         );
-        Restarted::new(oxia, Some(data), move || Node::start(&config))
+        Restarted::new(format!("node {id}"), oxia, Some(data), move || Node::start(&config))
     };
     let nodes: Vec<_> = (1..=NODES).map(start_node).collect();
     let addresses: Vec<_> = (0..GATEWAYS).map(|_| free_address()).collect();
-    let start_gateway = |address: &String| {
+    let start_gateway = |(number, address): (usize, &String)| {
         let oxia = oxia();
         let config = format!(
             "{}[gateway]\nlisten = \"{address}\"\nthreads = 2\n\
              [[gateway.keys]]\naccess_key = \"{ACCESS_KEY}\"\nsecret_key = \"{SECRET_KEY}\"\n",
             section(&oxia)
         );
-        Restarted::new(oxia, None, move || Node::start_gateway(&config))
+        Restarted::new(format!("gateway {number}"), oxia, None, move || Node::start_gateway(&config))
     };
-    let gateways: Vec<_> = addresses.iter().map(start_gateway).collect();
+    let gateways: Vec<_> = addresses.iter().enumerate().map(start_gateway).collect();
 
     let gateway_address = |address: &String| Some(address.parse().expect("an address"));
     let clients = S3Clients {
@@ -150,11 +238,22 @@ async fn test_all_answers_can_be_true() {
     };
     let workload = Workload::new(clients, "");
     let clients = workload.target();
+    // All processes, until some work is done, also after the last thing has happened to them
+    let keep = async || -> Infallible {
+        loop {
+            nodes.iter().chain(&gateways).for_each(Restarted::keep);
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
     let end = Instant::now() + Duration::from_secs(60);
-    while clients.send(0, "PUT", "", &[], &[], Vec::new()).await.is_none_or(|made| made.status != 200) {
-        assert!(Instant::now() < end, "no bucket can be made");
-        sleep(Duration::from_millis(200)).await;
-    }
+    let make = async {
+        while clients.send(0, "PUT", "", &[], &[], Vec::new()).await.is_none_or(|made| made.status != 200) {
+            assert!(Instant::now() < end, "no bucket can be made");
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    let print = async |prefix: String| report::print(dir.path(), &nodes, &gateways, clients, &prefix).await;
+    report::or_report(until(make, keep()), async || print(String::new()).await).await;
 
     let end = Instant::now() + time;
     let round = Round {
@@ -185,7 +284,14 @@ async fn test_all_answers_can_be_true() {
             }
         };
         let disturb = join3(disturb_any(&nodes, 10_000), disturb_any(&gateways, 5000), disturb_oxia);
-        let (_, events) = join(disturb, workload.round(round, async { is_over.set(true) })).await;
+        let all = async { join(disturb, workload.round(round, async { is_over.set(true) })).await.1 };
+        let prefix = format!("round{}/", rounds + 1);
+        let all = async {
+            let events = until(all, keep()).await;
+            nodes.iter().chain(&gateways).for_each(Restarted::check_logs);
+            events
+        };
+        let events = report::or_report(all, async || print(prefix).await).await;
         rounds += 1;
         requests += events.len();
         let is_answered =

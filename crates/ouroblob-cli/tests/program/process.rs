@@ -1,3 +1,5 @@
+use std::cell::Ref;
+use std::cell::RefCell;
 use std::fs;
 use std::io::BufRead;
 use std::io::BufReader;
@@ -30,6 +32,7 @@ pub fn program() -> Command {
 pub struct Node {
     child: Child,
     logs: Receiver<String>,
+    lines: RefCell<Vec<String>>,
     _config: TempDir,
 }
 
@@ -63,7 +66,7 @@ impl Node {
         let stderr = BufReader::new(child.stderr.take().expect("it is piped"));
         let (sender, logs) = mpsc::channel();
         thread::spawn(move || stderr.lines().map_while(Result::ok).try_for_each(|line| sender.send(line)));
-        Self { child, logs, _config: temp }
+        Self { child, logs, lines: RefCell::default(), _config: temp }
     }
 
     /// Waits for the next line of the logs that has `text` in it.
@@ -89,6 +92,19 @@ impl Node {
         let files = limits.lines().find_map(|line| line.strip_prefix("Max open files")).expect("the limit");
         let mut values = files.split_whitespace();
         values.next() == values.next()
+    }
+
+    /// Returns how the process has ended, if it has.
+    #[allow(dead_code, reason = "not all tests need it")]
+    pub fn ended(&mut self) -> Option<ExitStatus> {
+        self.child.try_wait().expect("its status")
+    }
+
+    /// Returns all lines of the logs so far that nobody has waited for.
+    #[allow(dead_code, reason = "not all tests need it")]
+    pub fn lines(&self) -> Ref<'_, Vec<String>> {
+        self.lines.borrow_mut().extend(self.logs.try_iter());
+        self.lines.borrow()
     }
 
     /// Whether the process goes on.
