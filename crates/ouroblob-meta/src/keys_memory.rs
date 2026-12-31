@@ -64,6 +64,7 @@ struct State {
     writes: i64,
     sessions: i64,
     is_away: bool,
+    is_losing_changes: bool,
     listeners: Vec<mpsc::UnboundedSender<KeyChange>>,
 }
 
@@ -97,6 +98,15 @@ impl MemoryNamespace {
     /// Makes every operation fail, or work again, as when the store can't be reached.
     pub fn set_away(&self, is_away: bool) {
         self.lock().is_away = is_away;
+    }
+
+    /// Tells nobody what changes from now on, as when they are cut off for longer than the store
+    /// keeps it. Once it is over, all who listen hear [`KeyChange::Missed`].
+    pub fn set_losing_changes(&self, is_losing: bool) {
+        let mut state = self.lock();
+        if std::mem::replace(&mut state.is_losing_changes, is_losing) && !is_losing {
+            state.tell(&KeyChange::Missed);
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -153,6 +163,9 @@ impl MemoryNamespace {
 
 impl State {
     fn tell(&mut self, change: &KeyChange) {
+        if self.is_losing_changes {
+            return;
+        }
         self.listeners.retain(|listener| listener.unbounded_send(change.clone()).is_ok());
     }
 }
@@ -349,20 +362,26 @@ impl Keys for MemoryKeys {
 
     async fn sequence(&self, key: &str, partition: &str) -> Result<LocalBoxStream<'static, String>, Error> {
         let (namespace, key, shard) = (self.namespace.clone(), key.to_owned(), shard_of(partition));
-        let of = key.clone();
-        let last = move |change| {
-            let KeyChange::Put { key: found, .. } = change else { return std::future::ready(None) };
-            let is_one = numbers(&of, &found).is_some()
-                && namespace.lock().records.contains_key(&(found.clone(), shard));
-            std::future::ready(is_one.then_some(found))
+        // The last one, or this one if it is made of the key
+        let last = move |only: Option<String>| {
+            let state = namespace.lock();
+            let is_asked = |found: &String| only.as_ref().is_none_or(|only| only == found);
+            let made = state.records.keys().filter(|(found, on)| *on == shard && is_asked(found));
+            made.filter_map(|(found, _)| Some((numbers(&key, found)?, found.clone())))
+                .max()
+                .map(|last| last.1)
         };
         let changes = self.changes().await?;
-        // At first the one that is there
-        let state = self.namespace.lock();
-        let there = state.records.keys().filter(|(found, on)| *on == shard && numbers(&key, found).is_some());
-        let there = there.map(|(found, _)| found.clone()).max_by_key(|found| numbers(&key, found));
-        drop(state);
-        Ok(stream::iter(there).chain(changes.filter_map(last)).boxed_local())
+        // The one that is there at first, and again when nobody knows what has changed
+        let there = stream::iter(last(None));
+        let new = changes.filter_map(move |change| {
+            std::future::ready(match change {
+                KeyChange::Put { key, .. } => last(Some(key)),
+                KeyChange::Missed => last(None),
+                _ => None,
+            })
+        });
+        Ok(there.chain(new).boxed_local())
     }
 
     async fn close(&self) -> Result<(), Error> {
@@ -370,3 +389,7 @@ impl Keys for MemoryKeys {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "tests/keys_memory.rs"]
+mod tests;
