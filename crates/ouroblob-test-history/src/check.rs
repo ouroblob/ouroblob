@@ -51,7 +51,7 @@ pub fn check(events: &[Event], staleness: Duration) -> Result<(), Wrong> {
     }
     for (name, mut events) in objects {
         events.sort_by_key(|event| event.start);
-        if let Err(reason) = check_object(&events, staleness) {
+        if let Err(reason) = check_object(&events, staleness, |_, _| true) {
             return Err(Wrong { name: name.clone(), reason, events });
         }
     }
@@ -67,8 +67,18 @@ struct State {
 }
 
 /// Looks for the order. It goes through all that are possible, but doesn't come to the
-/// same state twice.
-fn check_object(events: &[Event], staleness: Duration) -> Result<(), String> {
+/// same state twice. A write can only replace a version, or nothing, if `may_follow` says so of them.
+pub(crate) fn check_object(
+    events: &[Event],
+    staleness: Duration,
+    may_follow: impl Fn(Option<u64>, u64) -> bool,
+) -> Result<(), String> {
+    let next = |event: &Event, version: Option<u64>| {
+        next(event, version).filter(|after| match (&event.request, after) {
+            (Request::Write(..), Some(new)) if *after != version => may_follow(version, *new),
+            _ => true,
+        })
+    };
     let mut written = HashSet::new();
     for event in events {
         if let Request::Write(version, _) = event.request
@@ -118,7 +128,8 @@ fn check_object(events: &[Event], staleness: Duration) -> Result<(), String> {
             // second try
             let mut found_any = false;
             for (index, event) in &possible {
-                if (matches!(event.request, Request::Read | Request::List) || event.answer == Answer::Refused)
+                if (matches!(event.request, Request::Read | Request::List)
+                    || matches!(event.answer, Answer::Refused | Answer::RefusedFor(_)))
                     && next(event, state.version).is_some()
                 {
                     state.done[*index] = true;
@@ -191,11 +202,13 @@ fn next(event: &Event, version: Option<u64>) -> Option<Option<u64>> {
     let is_met = match condition {
         Condition::None => true,
         Condition::Absent => version.is_none(),
+        Condition::Present => version.is_some(),
         Condition::Is(expected) => version == Some(expected),
     };
     match event.answer {
         Answer::Done | Answer::Unknown => is_met.then_some(after),
         Answer::Refused => (!is_met).then_some(version),
+        Answer::RefusedFor(found) => (!is_met && found == version).then_some(version),
         Answer::Found(_) | Answer::Damaged(_) => None,
     }
 }

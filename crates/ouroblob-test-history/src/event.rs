@@ -38,6 +38,8 @@ pub enum Condition {
     None,
     /// There is none.
     Absent,
+    /// There is one.
+    Present,
     /// It is this version.
     Is(u64),
 }
@@ -49,6 +51,8 @@ pub enum Answer {
     Done,
     /// The condition isn't true, and nothing was done.
     Refused,
+    /// Like `Refused`, as this version was there, or none.
+    RefusedFor(Option<u64>),
     /// All of the object was this version, or there was none.
     Found(Option<u64>),
     /// The object had something that nobody has written, such as parts of two versions.
