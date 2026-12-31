@@ -61,7 +61,10 @@ async fn test_a_group_becomes_copies_if_there_are_too_few_nodes_for_another() {
 async fn test_a_damaged_group_becomes_copies_if_there_should_be_no_groups() {
     let (scene, compactor) = grouped_on(8, 60).await;
     scene.store.connect().config_set(GROUP_PARITY, 0).await.expect("the store works");
+    // One of which little is left, as the rest of it went to a larger one, becomes copies now
+    rounds(&compactor, 200).await;
     let before = groups(&scene).await;
+    assert!(!before.is_empty());
     assert_eq!(sum(&rounds(&compactor, 100).await, |round| round.copies_made), 0);
     assert_eq!(groups(&scene).await, before, "nothing is wrong with them");
 
