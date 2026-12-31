@@ -35,6 +35,7 @@ use hyper::header::CONTENT_LENGTH;
 use hyper::header::CONTENT_RANGE;
 use hyper::header::HOST;
 use hyper::header::HeaderValue;
+use hyper::header::IF_NONE_MATCH;
 use hyper::header::RANGE;
 use ouroblob_signature::ALGORITHM;
 use ouroblob_signature::Query;
@@ -185,6 +186,8 @@ pub(crate) struct Call<'a> {
     pub(crate) must_exist: bool,
     /// Whether the server may take minutes for it.
     pub(crate) takes_long: bool,
+    /// Whether it must replace nothing. Not all servers know that.
+    pub(crate) is_new: bool,
 }
 
 pub(crate) struct Answer {
@@ -401,6 +404,9 @@ impl Bucket {
         headers.insert("x-amz-content-sha256", value(content)?);
         headers.insert("x-amz-date", value(&time)?);
         let mut signed = vec!["host", "x-amz-content-sha256", "x-amz-date"];
+        if call.is_new {
+            headers.insert(IF_NONE_MATCH, HeaderValue::from_static("*"));
+        }
         if let Some(range) = &call.range {
             headers.insert(RANGE, value(&format!("bytes={}-{}", range.start, range.end - 1))?);
             signed.insert(1, "range");

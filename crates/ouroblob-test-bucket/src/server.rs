@@ -210,6 +210,9 @@ impl TestBucket {
                 Fault::Refuse(status, code) => Some(error(status, code)),
                 Fault::Drop | Fault::Silent => None,
                 _ if !is_right => Some(error(400, "XAmzContentSHA256Mismatch")),
+                _ if header("if-none-match").is_some() && self.get(name).is_some() => {
+                    Some(error(412, "PreconditionFailed"))
+                }
                 _ => Some(self.answer(&asked, header("range"), body)),
             };
             self.state.running.set(self.state.running.get() - 1);

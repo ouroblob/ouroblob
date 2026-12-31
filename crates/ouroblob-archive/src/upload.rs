@@ -125,7 +125,8 @@ impl Upload {
         Ok(())
     }
 
-    /// Ends the object, and returns its length. It is there then.
+    /// Ends the object, and returns its length. It is there then. It replaces no other one, if
+    /// the server can make sure of that.
     ///
     /// # Errors
     ///
@@ -148,8 +149,16 @@ impl Upload {
         }
         body += "</CompleteMultipartUpload>";
         let (query, body) = (&[("uploadId", &*self.id)], &[body.into()]);
-        let call = Call { method: Method::POST, name: &self.name, query, body, ..Call::default() };
-        let result = match self.bucket.send(Call { limit: MAX_TEXT, takes_long: true, ..call }).await {
+        let finish = async |is_new| {
+            let call = Call { method: Method::POST, name: &self.name, query, body, ..Call::default() };
+            self.bucket.send(Call { limit: MAX_TEXT, takes_long: true, is_new, ..call }).await
+        };
+        let answer = match finish(true).await {
+            // It can't make sure that nothing is replaced
+            Err(Error::Refused { status: 501, .. }) => finish(false).await,
+            answer => answer,
+        };
+        let result = match answer {
             // Anything can answer with 200, such as a proxy
             Ok(answer) if is_completed(&answer.body) => return Ok(self.length),
             Ok(_) => Err(Error::Unavailable("the server doesn't say that the object is there".to_owned())),
