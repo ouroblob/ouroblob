@@ -234,13 +234,13 @@ fn test_certificates_are_what_is_in_their_files() {
     };
     let (cert, key) = (cert.pem(), signing_key.serialize_pem());
     let config = read(&tls(&cert, &key)).expect("reads it");
-    assert!(config.trust().expect("they belong together").server_tls().is_some());
+    assert!(config.trust().expect("they belong together").tls_step().is_some());
     let config = read(&tls(&cert, &KeyPair::generate().expect("a key").serialize_pem())).expect("reads it");
     let error = config.trust().expect_err("it is another key").to_string();
     assert!(error.contains("wrong certificates"), "{error}");
     let error = read(&tls("/a.crt", &key)).expect_err("it is a path");
     assert!(error.contains("such as `${file:/path}`"), "{error}");
-    assert!(read(SMALLEST).expect("reads it").trust().expect("it is right").server_tls().is_none());
+    assert!(read(SMALLEST).expect("reads it").trust().expect("it is right").tls_step().is_none());
 }
 
 #[test]

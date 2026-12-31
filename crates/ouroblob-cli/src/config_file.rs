@@ -251,7 +251,7 @@ impl Cluster {
     /// Has `trust` show and trust the certificates of this from now on.
     pub(crate) fn apply(&self, trust: &Trust) -> Result<(), Error> {
         let certificates = self.certificates();
-        if certificates.is_some() != trust.server_tls().is_some() {
+        if certificates.is_some() != trust.tls_step().is_some() {
             return Err(Error::Restart);
         }
         if let Some(certificates) = certificates {

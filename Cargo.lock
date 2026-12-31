@@ -2792,6 +2792,7 @@ dependencies = [
  "ouroblob-types",
  "rcgen",
  "sha2",
+ "tokio-rustls",
  "uuid",
 ]
 

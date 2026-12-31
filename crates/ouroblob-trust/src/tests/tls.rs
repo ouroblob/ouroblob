@@ -68,9 +68,8 @@ impl Service for Nothing {
 async fn node(trust: Trust) -> (SlotsHandle<()>, SocketAddr) {
     let slots = Slots::new("node", 1)
         .add_server(move |_| {
-            let tls = trust.server_tls().expect("there are certificates");
             let listen = "127.0.0.1:0".parse().expect("an address");
-            let server = Server::builder().listen(listen).tls_config(tls).expect("they are right");
+            let server = trust.secure(Server::builder().listen(listen)).expect("they are right");
             let guard = trust.guard(NODE);
             let server = server.interceptor(guard.clone()).add_service(guard);
             server.add_service_named("ouroblob.replica.v1.Replica", Nothing)
