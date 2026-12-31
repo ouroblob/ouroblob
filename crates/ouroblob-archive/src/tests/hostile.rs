@@ -293,3 +293,86 @@ async fn test_only_the_right_certificate_is_trusted() {
         assert!(error.contains("certificate"), "{error}");
     }
 }
+
+/// Each of these could be taken for the bytes 10 to 19 of an object that has 100.
+#[compio::test]
+async fn test_only_the_range_that_was_asked_for_is_an_answer() {
+    let body = |length: usize| "0123456789abcdefghij"[..length].to_owned();
+    for (status, range, length) in [
+        // Another place
+        (206, "bytes 0-9/100", 10),
+        (206, "bytes 11-20/100", 10),
+        // Fewer or more bytes than the header says
+        (206, "bytes 10-19/100", 9),
+        (206, "bytes 10-19/100", 11),
+        // It is cut off, and the object goes on
+        (206, "bytes 10-14/100", 5),
+        (206, "bytes 10-14/*", 5),
+        // All of the object, or nobody knows what
+        (200, "bytes 10-19/100", 10),
+        (206, "", 10),
+    ] {
+        let (address, asked) = serve(move |_, _| {
+            let header = if range.is_empty() { String::new() } else { format!("content-range: {range}\r\n") };
+            whole(&format!("{status} Any"), &header, &body(length))
+        })
+        .await;
+        let read = client(address, |_| {}).await.read("a", 10..20).await;
+        assert!(matches!(read, Err(Error::Unavailable(_))), "{status} {range} {length}: {read:?}");
+        assert_eq!(asked.borrow().len(), 2, "it may be better the next time");
+    }
+    // It ends before the range does
+    let (address, _) =
+        serve(move |_, _| whole("206 Any", "content-range: bytes 10-14/15\r\n", "01234")).await;
+    assert_eq!(client(address, |_| {}).await.read("a", 10..20).await, Ok("01234".into()));
+}
+
+#[compio::test]
+async fn test_an_answer_without_an_end_takes_no_memory() {
+    let sent = Rc::new(Cell::new(0));
+    let count = sent.clone();
+    let (address, _) = serve(move |_, _| {
+        count.set(count.get() + 1);
+        // Without a length
+        let mut pieces = vec![(0, "HTTP/1.1 206 Any\r\ncontent-range: bytes 0-9/10\r\n\r\n".to_owned())];
+        pieces.extend((0..1000).map(|_| (1, "a".repeat(1000))));
+        pieces
+    })
+    .await;
+    let start = Instant::now();
+    let error = client(address, |options| options.patience = Duration::from_secs(9)).await;
+    let error = error.read("a", 0..10).await.expect_err("it is too much");
+    assert!(error.to_string().contains("more than"), "{error}");
+    // Each attempt ends with the first piece that is too much, and not with the last one
+    assert!(start.elapsed() < Duration::from_millis(900), "{:?}", start.elapsed());
+    assert_eq!(sent.get(), 2);
+}
+
+/// With a large body, the limit for all of the request is much longer than that for a server
+/// that does nothing.
+#[compio::test]
+async fn test_a_server_that_does_nothing_is_not_waited_for_as_long_as_for_a_large_body() {
+    let (address, _) = serve(|_, _| vec![(60_000, String::new())]).await;
+    let bucket = client(address, |options| options.attempts = 1).await;
+    let start = Instant::now();
+    _ = bucket.write("a", vec![0; 40 << 20].into()).await.expect_err("it says nothing");
+    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+}
+
+#[compio::test]
+async fn test_the_pause_between_attempts_gets_longer() {
+    let times = Rc::new(RefCell::new(Vec::new()));
+    let noted = times.clone();
+    let (address, _) = serve(move |_, _| {
+        noted.borrow_mut().push(Instant::now());
+        whole("503 Slow Down", "", "<Error><Code>SlowDown</Code></Error>")
+    })
+    .await;
+    let bucket = client(address, |options| options.attempts = 5).await;
+    _ = bucket.read("a", 0..1).await.expect_err("it is busy");
+    let times = times.borrow();
+    let pauses: Vec<_> = times.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    // Each is between half and one and a half of twice the one before
+    assert_eq!(pauses.len(), 4);
+    assert!(pauses[2] + pauses[3] > 2 * (pauses[0] + pauses[1]), "{pauses:?}");
+}

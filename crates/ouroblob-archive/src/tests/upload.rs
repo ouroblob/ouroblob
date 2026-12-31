@@ -119,3 +119,19 @@ async fn test_an_upload_replaces_nothing_if_the_server_knows_how() {
     assert_eq!(write(&bucket, "b", &data(6)).await, Ok(6));
     assert_eq!(server.get("b"), Some(data(6)));
 }
+
+/// Somebody else's object, or one that is cut off, is not the one that was written.
+#[compio::test]
+async fn test_another_object_with_that_name_is_not_the_finished_one() {
+    let (server, bucket) = start().await;
+    let other = server.clone();
+    server.fail(move |asked| {
+        if asked.method == "POST" && asked.query.starts_with("uploadId") {
+            other.set("a", Some(data(4)));
+            return Fault::Drop;
+        }
+        Fault::None
+    });
+    let written = write(&bucket, "a", &data(5)).await;
+    assert!(matches!(written, Err(Error::Unavailable(_))), "{written:?}");
+}

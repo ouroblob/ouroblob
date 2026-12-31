@@ -2,6 +2,7 @@
 #![cfg(compio_sim)]
 
 use std::time::Duration;
+use std::time::Instant;
 
 use compio::time::sleep;
 use compio::time::timeout;
@@ -11,12 +12,18 @@ use compio_sim::rand::below;
 use compio_sim::rand::chance;
 use ouroblob_catalog::MemoryCatalog;
 use ouroblob_integration::ArchiveScene;
+use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
 use ouroblob_sdk::ArchiveError;
+use ouroblob_sdk::BucketOptions;
 use ouroblob_sdk::Client;
 use ouroblob_sdk::Error;
+use ouroblob_sdk::ReaderOptions;
 use ouroblob_test_bucket::Fault;
+
+/// That of the archive in the scene.
+const PREFIX: &str = "cold/";
 
 /// Objects that are only in an archive: the nodes are gone.
 async fn archived() -> (ObjectScene, ArchiveScene) {
@@ -33,6 +40,13 @@ async fn archived() -> (ObjectScene, ArchiveScene) {
         node.end_session();
     }
     (scene, archive)
+}
+
+/// Returns the name of an object with several chunks.
+fn large(scene: &ObjectScene) -> String {
+    let written = scene.written.borrow();
+    let found = written.iter().max_by_key(|(_, content)| content.size);
+    found.map(|(name, _)| name.clone()).expect("the first one is large")
 }
 
 #[compio_sim::test]
@@ -125,6 +139,60 @@ async fn test_chunks_that_move_while_they_are_read() {
         futures_util::future::join(read, change).await;
         scene.check().await;
     }
+}
+
+/// The key of one archive is not sent to another one, which may belong to somebody else.
+#[compio_sim::test]
+async fn test_a_key_is_only_for_its_own_archive() {
+    let (mut scene, archive) = archived().await;
+    let name = large(&scene);
+    archive.server.take_asked();
+    let endpoint = "http://10.9.9.9:9000".to_owned();
+    for (options, prefix) in [
+        (archive.options.clone(), "another/"),
+        (BucketOptions { bucket: "another".to_owned(), ..archive.options.clone() }, PREFIX),
+        (BucketOptions { endpoint, ..archive.options.clone() }, PREFIX),
+    ] {
+        let meta = scene.store.connect();
+        let client = Client::new(MemoryCatalog::new(meta.clone()), meta, "a");
+        scene.client = client.with_archive(options, prefix).await.expect("the options are right");
+        let error = scene.read(&name).await.expect_err("there is no key for it");
+        assert!(matches!(error, Error::Archive(ArchiveError::Options(_))), "{error:?}");
+    }
+    assert_eq!(archive.server.take_asked(), []);
+}
+
+#[compio_sim::test]
+async fn test_what_the_archive_refuses_is_not_asked_for_again_and_again() {
+    let (scene, archive) = archived().await;
+    let name = large(&scene);
+    archive.server.take_asked();
+    archive.server.fail(|_| Fault::Refuse(403, "AccessDenied"));
+    let error = scene.read(&name).await.expect_err("it is refused");
+    assert!(matches!(error, Error::Archive(ArchiveError::Refused { status: 403, .. })), "{error:?}");
+    // A reader looks for several chunks at the same time, and each once
+    let asked = archive.server.take_asked().len();
+    assert!((1..=6).contains(&asked), "{asked}");
+}
+
+#[compio_sim::test]
+async fn test_an_object_whose_volume_was_deleted_with_it_is_gone() {
+    let (scene, archive) = archived().await;
+    let name = large(&scene);
+    let reader = scene.client.object_reader(BUCKET, &name, ReaderOptions::default()).await;
+    let mut reader = reader.expect("the catalog knows it");
+    scene.client.object_delete(BUCKET, &name, None).await.expect("deletes it");
+    archive.server.names().iter().for_each(|name| archive.server.set(name, None));
+    let start = Instant::now();
+    let error = loop {
+        match reader.read().await {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("nothing is there"),
+            Err(error) => break error,
+        }
+    };
+    assert!(matches!(error, Error::Gone), "{error:?}");
+    assert!(start.elapsed() < Duration::from_secs(40), "{:?}", start.elapsed());
 }
 
 /// How long a read takes at most while the archive is away, if the object is deleted meanwhile
