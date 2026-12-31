@@ -243,6 +243,29 @@ fn test_it_never_returns_what_is_older_than_what_was_returned_or_written_before(
 }
 
 #[test]
+fn test_what_a_list_does_not_have_is_gone() {
+    let (cache, _listening) = cache(10_000);
+    let remembered =
+        |keys: &[&str]| -> Vec<bool> { keys.iter().map(|key| cache.lock().get(key).is_some()).collect() };
+    let keys = ["a", "b", "c", "d", "e"];
+    keys.iter().for_each(|key| _ = read(&cache, key, Some(1)));
+    // One has changed, and another one is gone. The list doesn't say what comes after its limit
+    cache.note_listed("b", "z", 2, &[record("b", 1), record("d", 2)]);
+    assert_eq!(remembered(&keys), [true, true, false, false, true]);
+    cache.note_listed("b", "e", 2, &[record("b", 1)]);
+    assert_eq!(remembered(&keys), [true, true, false, false, true], "the end isn't in it");
+    cache.note_listed("b", "z", 2, &[]);
+    assert_eq!(remembered(&keys), [true, false, false, false, false]);
+    assert_eq!(cache.lock().keys.len(), 1);
+
+    // A read that began before the list has seen what is gone by now
+    let early = cache.begin("c", true);
+    cache.note_listed("b", "z", 2, &[]);
+    early.end(Outcome::Is(&record("c", 1)));
+    assert_eq!(remembered(&["c"]), [false]);
+}
+
+#[test]
 fn test_it_shows_how_often_it_was_of_use() {
     // Other tests add to them at the same time
     let shown = |cache: &MetaCache, line: &str| -> f64 {
