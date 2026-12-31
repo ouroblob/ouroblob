@@ -190,6 +190,12 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
     pub async fn round(&self) -> Result<Numbers, ouroblob_meta::Error> {
         self.numbers.take();
         self.look_around().await?;
+        // Each thing that deletes something asks again. This one tells it, also if there is nothing
+        // to delete, and writes the guards the first time
+        if let Err(error) = self.again.call(async || self.catalog.guards_check().await).await {
+            self.note_problem();
+            tracing::error!(%error, "nothing is deleted for now");
+        }
         let work = async {
             self.survey_take().await?;
             // What has lost copies goes first, and again before each thing that takes a while

@@ -556,6 +556,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         // taken over is not among that. Again after a while, as this process may stand still
         let mut checked = None::<Stopwatch>;
         let mut may_delete = async || {
+            // What refers to it may be lost
+            self.again.call(async || self.catalog.guards_check().await).await?;
             if checked.is_none_or(|checked| checked.elapsed() >= work.options.watch) {
                 let now = Stopwatch::start();
                 self.archive_check(work, owned).await?;
