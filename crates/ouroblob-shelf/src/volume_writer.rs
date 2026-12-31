@@ -10,6 +10,7 @@ use compio::fs::File;
 use compio::io::AsyncWriteAtExt;
 use futures_channel::oneshot;
 use ouroblob_types::Offset;
+use ouroblob_types::SMALL_CHUNK;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
@@ -34,6 +35,9 @@ const BATCH: u64 = 2 * LARGEST;
 /// next chunks wait for a sync. The system would take far more than a slow disk can write in
 /// time, and then stop all writes for seconds. With many volumes, each may have less.
 const MAX_UNSYNCED: u64 = 4 * LARGEST;
+/// What part of that small chunks may have in addition, so that they needn't wait for large
+/// ones.
+const SMALL_SHARE: u64 = 8;
 /// The bytes of the largest chunk, with what is around its data.
 const LARGEST: u64 = (MAX_HEAD + MAX_DATA + MAX_OWNER).next_multiple_of(ALIGN) as u64;
 
@@ -73,6 +77,10 @@ struct State {
     flushing: bool,
     /// Who waits for its end.
     flushed: Option<oneshot::Sender<()>>,
+    /// Tells the task that there may be room for a write.
+    room: Option<oneshot::Sender<()>>,
+    /// The bytes of the small chunks that went before the first one that waits.
+    overtaken: u64,
     /// Whether the task syncs, or is about to.
     syncing: bool,
     /// Why nothing may be written any more.
@@ -111,6 +119,8 @@ impl Writer {
             synced: PAGE as u64,
             flushing: false,
             flushed: None,
+            room: None,
+            overtaken: 0,
             syncing: false,
             stopped: None,
             end: PAGE as u64,
@@ -139,6 +149,10 @@ impl Writer {
         self.ask(|state, answer| {
             // While the disk hangs, nothing else lets go of the data of those who gave up
             state.writes.retain(|write| !write.answer.is_canceled());
+            if chunk.data.len() <= SMALL_CHUNK {
+                // It may not have to wait for the others
+                state.room = None;
+            }
             state.writes.push_back(Write { chunk, synced, answer });
         })
         .await
@@ -185,8 +199,8 @@ impl Writer {
                 if result.is_ok() {
                     state.synced = end;
                 }
-                // Dropping it is enough
-                state.flushed = None;
+                // Dropping them is enough
+                (state.flushed, state.room) = (None, None);
             }
             // Those who write later only hear that a sync has failed
             if let Err(Err(error)) = answer.send(result.map_err(|error| writer.io(&error))) {
@@ -298,39 +312,54 @@ impl Task {
     async fn run(self) {
         let writer = &*self.0;
         loop {
-            // Whoever writes faster than the disk waits here for its turn
+            // The next writes that there is room for. Whoever writes faster than the disk waits
+            // here for its turn
+            let mut size = 0;
+            let mut writes = Vec::new();
             loop {
-                let flushed = {
-                    let mut state = writer.state.borrow_mut();
+                let has_room = {
+                    let state = &mut *writer.state.borrow_mut();
+                    state.writes.retain(|write| !write.answer.is_canceled());
                     let unsynced = state.end - state.synced;
-                    let next = state.writes.iter().find(|write| !write.answer.is_canceled());
-                    let has_room =
-                        |next: &Write| unsynced + next.chunk.size() as u64 <= writer.max_unsynced();
-                    if unsynced == 0 || next.is_none_or(has_room) {
+                    let max = writer.max_unsynced();
+                    let room = max.saturating_sub(unsynced).min(BATCH) as usize;
+                    // A single one that is larger than all the room goes alone
+                    let fits = |size: usize, next: usize| (size == 0 && unsynced == 0) || size + next <= room;
+                    let is_small = |write: &Write| write.chunk.data.len() <= SMALL_CHUNK;
+                    // While the next one has no room, small ones go before it, but only so many
+                    // that it gets its turn, too
+                    if state.writes.front().is_some_and(|next| !fits(0, next.chunk.size())) {
+                        let mut index = 0;
+                        while let Some(write) = state.writes.get(index) {
+                            let next = write.chunk.size();
+                            if is_small(write) && state.overtaken + next as u64 <= max / SMALL_SHARE {
+                                state.overtaken += next as u64;
+                                size += next;
+                                writes.extend(state.writes.remove(index));
+                            } else {
+                                index += 1;
+                            }
+                        }
+                    }
+                    if writes.is_empty() {
+                        while let Some(write) =
+                            state.writes.pop_front_if(|write| fits(size, write.chunk.size()))
+                        {
+                            state.overtaken = 0;
+                            size += write.chunk.size();
+                            writes.push(write);
+                        }
+                    }
+                    if !writes.is_empty() || state.writes.is_empty() {
                         break;
                     }
-                    let (sender, flushed) = oneshot::channel();
-                    state.flushed = Some(sender);
-                    flushed
+                    let (sender, has_room) = oneshot::channel();
+                    state.room = Some(sender);
+                    has_room
                 };
                 // One may run already. If it fails, no writes are left
                 self.0.start_flush();
-                let _ = flushed.await;
-            }
-            // The next writes that there is room for, and at least one, without those that
-            // nobody waits for
-            let mut size = 0;
-            let mut writes = Vec::new();
-            {
-                let mut state = writer.state.borrow_mut();
-                let room = writer.max_unsynced().saturating_sub(state.end - state.synced).min(BATCH) as usize;
-                state.writes.retain(|write| !write.answer.is_canceled());
-                while let Some(write) =
-                    state.writes.pop_front_if(|write| size == 0 || size + write.chunk.size() <= room)
-                {
-                    size += write.chunk.size();
-                    writes.push(write);
-                }
+                let _ = has_room.await;
             }
             // Those that are written, and must be on disk before they are answered
             let mut unsynced = Vec::new();
