@@ -433,3 +433,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
 fn key(volume: &GroupVolume) -> VolumeKey {
     VolumeKey { shelf: volume.shelf, volume: volume.volume }
 }
+
+#[cfg(test)]
+#[path = "tests/spread.rs"]
+mod tests;

@@ -74,9 +74,12 @@ impl RemoteNodes {
         self.nodes.iter().find(|node| node.shelf_id() == shelf).expect("there is such a shelf")
     }
 
-    /// Returns a node with one of its disks.
+    /// Returns a node with one of its disks, but not a hard disk if it has another one.
     pub fn node(&self, id: NodeId) -> &Node {
-        let disks: Vec<_> = self.nodes.iter().filter(|node| node.owner.get() == id).collect();
+        let mut disks: Vec<_> = self.nodes.iter().filter(|node| node.owner.get() == id).collect();
+        if disks.iter().any(|disk| !disk.is_hdd.get()) {
+            disks.retain(|disk| !disk.is_hdd.get());
+        }
         disks[below(disks.len() as u64) as usize]
     }
 

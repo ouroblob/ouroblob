@@ -57,6 +57,10 @@ pub struct Node {
     /// The volume that the last process has left open.
     left_open: Cell<Option<VolumeId>>,
     pub free_bytes: Cell<u64>,
+    /// Whether it tells the cluster that it is a hard disk.
+    pub is_hdd: Cell<bool>,
+    /// The size of the disk that it tells the cluster.
+    pub size: Cell<u64>,
     /// How many bytes its volumes can take, if that is limited.
     pub capacity: Cell<Option<u64>>,
     /// How it treats a compactor.
@@ -108,6 +112,8 @@ impl Node {
             session,
             left_open,
             free_bytes,
+            is_hdd: Cell::default(),
+            size: Cell::default(),
             capacity,
             sick,
             unsynced,
@@ -140,9 +146,9 @@ impl Node {
         let session = self.store.connect();
         let new = NewShelf {
             uuid,
-            disk: Disk::Ssd,
+            disk: if self.is_hdd.get() { Disk::Hdd } else { Disk::Ssd },
             zone: self.zone.borrow().clone(),
-            capacity_bytes: 1 << 40,
+            capacity_bytes: self.size.get(),
             filesystem: String::new(),
             device: String::new(),
             serial: String::new(),

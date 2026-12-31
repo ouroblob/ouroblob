@@ -184,8 +184,8 @@ async fn service(scene: &Scene) {
 
 #[compio_sim::test]
 async fn test_nothing_is_lost_whatever_happens() {
-    // Few enough that there can't always be groups
-    let scene = Scene::new(5 + below(4)).await;
+    // Few enough that there can't always be groups, and so small that data moves between disks
+    let scene = Scene::with_disks(5 + below(4), 1 << 20).await;
     // Whoever has written it is told so once two copies are there, maybe not on disk
     scene.client.is_lazy.set(true);
     // Small ones, so that many are made
