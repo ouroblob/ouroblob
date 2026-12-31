@@ -137,6 +137,11 @@ async fn folder(ouroblob: &Ouroblob) -> Result<()> {
 
 `group_by` needs the natural order. The nearest key to another one: `get(key).before()`, `.at_or_before()`, `.at_or_after()`, `.after()`.
 
+**Several programs in one namespace:** a prefix doesn't keep them apart by itself.
+
+- The nearest key can be one of another program. With the default order, `get("x:a/c").at_or_before()` can find `y:a`, as all keys without `/` come before it. So compare the key that comes back with your prefix.
+- `delete_range("x:a", "x:a/")` also deletes `x:b` and `y:a` there. Use a start and an end with as many `/`, such as `x:a/` to `x:a/~`, or give each program a namespace of its own.
+
 ## Partitions, indexes, and keys that go away
 
 - **`partition(p)`** keeps keys together on one shard of Oxia. Every later call for the key has to name the partition, or it finds nothing. For `list`, `scan` and `delete_range` it only chooses the shard: they also take in other keys there.
