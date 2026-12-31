@@ -1,0 +1,223 @@
+//! Values that are read, written and deleted while the compactor moves their data into groups and
+//! frees the old copies. A reader finds the data wherever it is, also if it was opened long before.
+#![cfg(compio_sim)]
+
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::time::Duration;
+use std::time::Instant;
+
+use compio::time::sleep;
+use compio_sim::rand::below;
+use compio_sim::rand::chance;
+use futures_util::future::join;
+use futures_util::future::join_all;
+use futures_util::future::join3;
+use ouroblob::Error;
+use ouroblob::GetResult;
+use ouroblob::Ouroblob;
+use ouroblob_catalog::MemoryCatalog;
+use ouroblob_compactor::Compactor;
+use ouroblob_compactor::CompactorOptions;
+use ouroblob_compactor::GrpcNodes;
+use ouroblob_integration::Content;
+use ouroblob_integration::ObjectScene;
+use ouroblob_integration::trust;
+use ouroblob_meta::KeyOrder;
+use ouroblob_meta::MemoryNamespace;
+use ouroblob_types::Uuid;
+
+const SECOND: Duration = Duration::from_secs(1);
+/// How long data stays at least that no key has any more.
+const MIN_AGE: Duration = Duration::from_secs(60);
+const HOME: Uuid = Uuid::from_u128(77);
+/// How many keys each of the clients has for itself.
+const KEYS: u64 = 10;
+
+/// What a client has written.
+struct User {
+    ouroblob: Ouroblob,
+    index: u64,
+    /// Which value each key has.
+    values: RefCell<BTreeMap<String, u64>>,
+    /// Since when a value may be replaced or deleted.
+    replaced: RefCell<HashMap<u64, Instant>>,
+    last: Cell<u64>,
+}
+
+fn content(value: u64) -> Content {
+    Content { seed: value, size: (value * 7919) % (200 << 10) }
+}
+
+impl User {
+    fn key(&self) -> String {
+        format!("{}/{}", self.index, below(KEYS))
+    }
+
+    async fn put(&self, key: &str) {
+        self.last.set(self.last.get() + 1);
+        let value = self.index * 100_000 + self.last.get();
+        self.replace(key);
+        let content = content(value);
+        let put = self.ouroblob.put(key, content.bytes(0..content.size));
+        put.attribute("value", value.to_string()).await.expect("nothing fails for long");
+        self.values.borrow_mut().insert(key.to_owned(), value);
+    }
+
+    fn replace(&self, key: &str) {
+        if let Some(value) = self.values.borrow_mut().remove(key) {
+            self.replaced.borrow_mut().insert(value, Instant::now());
+        }
+    }
+
+    /// Reads a value. It can only be gone if its key has another one, or none, for long enough.
+    async fn check(&self, found: GetResult) {
+        let value: u64 = found.record.attributes["value"].parse().expect("it is a number");
+        let content = content(value);
+        match found.value.bytes().await {
+            Ok(bytes) => assert!(bytes == content.bytes(0..content.size), "{value} is something else"),
+            Err(Error::Gone) => {
+                let since = self.replaced.borrow().get(&value).map(Instant::elapsed);
+                assert!(
+                    since.is_some_and(|since| since >= MIN_AGE),
+                    "{value} is gone, replaced {since:?} ago"
+                );
+            }
+            Err(error) => panic!("{value} can't be read: {error}"),
+        }
+    }
+
+    async fn change(&self) {
+        let key = self.key();
+        match below(4) {
+            0 => {
+                self.replace(&key);
+                match self.ouroblob.delete(&key).await {
+                    Ok(()) | Err(Error::NotFound) => {}
+                    Err(error) => panic!("{key} can't be deleted: {error}"),
+                }
+            }
+            1 => match self.ouroblob.update(&key).attribute("more", "said").await {
+                Ok(_) => assert!(self.values.borrow().contains_key(&key)),
+                Err(Error::NotFound) => assert!(!self.values.borrow().contains_key(&key)),
+                Err(error) => panic!("{key} can't be updated: {error}"),
+            },
+            _ => self.put(&key).await,
+        }
+    }
+}
+
+async fn moves(fails_nodes: bool) {
+    let scene = ObjectScene::start(8, 3).await;
+    let namespace = MemoryNamespace::new(KeyOrder::Hierarchical);
+    scene.store.add_namespace(HOME, namespace.clone());
+    let user = |index| {
+        let keys = namespace.connect(&format!("user {index}"));
+        let ouroblob = Ouroblob::new(scene.client.clone(), scene.store.connect(), keys, HOME);
+        let (values, replaced, last) = Default::default();
+        User { ouroblob, index, values, replaced, last }
+    };
+    let users: Vec<_> = (1..4).map(user).collect();
+    for user in &users {
+        for index in 0..KEYS {
+            user.put(&format!("{}/{index}", user.index)).await;
+        }
+    }
+    // The nodes close their volumes after an hour
+    sleep(3800 * SECOND).await;
+    let options = CompactorOptions {
+        min_age: MIN_AGE,
+        max_write_time: 30 * SECOND,
+        delete_delay: 20 * SECOND,
+        look_again: 30 * SECOND,
+        group_volume: 400 << 10,
+        // The nodes are in two zones
+        zone_safe_groups: false,
+        ..CompactorOptions::default()
+    };
+    let meta = scene.store.connect();
+    let catalog = MemoryCatalog::new(meta.clone());
+    let compactor = Compactor::new(catalog, meta.clone(), GrpcNodes::new(meta).with_trust(trust()), options);
+    let compactor = compactor.expect("the times are right");
+
+    let (is_over, made, freed) = (Cell::new(false), Cell::new(0), Cell::new(0));
+    let compact = async {
+        for _ in 0..60 {
+            // While a node is away, a round can fail
+            match compactor.round().await {
+                Ok(numbers) => {
+                    made.set(made.get() + numbers.groups_made);
+                    freed.set(freed.get() + numbers.volumes_freed);
+                }
+                Err(error) => assert!(fails_nodes, "{error}"),
+            }
+            sleep(10 * SECOND).await;
+        }
+        is_over.set(true);
+    };
+    let nodes = async {
+        while fails_nodes && !is_over.get() {
+            sleep(SECOND * below(120) as u32).await;
+            let node = &scene.nodes[below(8) as usize];
+            node.kill();
+            sleep(SECOND * below(10) as u32).await;
+            node.restart();
+            scene.until_ready().await;
+        }
+    };
+    let clients = join_all(users.iter().map(async |user| {
+        let change = async {
+            while !is_over.get() {
+                sleep(SECOND * below(60) as u32).await;
+                user.change().await;
+            }
+        };
+        let read = async {
+            while !is_over.get() {
+                let found = user.ouroblob.get(user.key()).await.expect("the store works");
+                // Often only long after it was found
+                sleep(SECOND * if chance(0.5) { 0 } else { below(300) as u32 }).await;
+                if let Some(found) = found {
+                    user.check(found).await;
+                }
+                sleep(SECOND * below(5) as u32).await;
+            }
+        };
+        join(change, read).await;
+    }));
+    join3(compact, nodes, clients).await;
+    assert!(made.get() > 0 && freed.get() > 0, "{} groups made, {} volumes freed", made.get(), freed.get());
+    for user in &users {
+        for index in 0..KEYS {
+            let key = format!("{}/{index}", user.index);
+            let found = user.ouroblob.get(&key).fresh().await.expect("the store works");
+            let expected = user.values.borrow().get(&key).copied();
+            let value =
+                found.as_ref().map(|found| found.record.attributes["value"].parse().expect("a number"));
+            assert_eq!(value, expected, "{key}");
+            if let Some(found) = found {
+                user.check(found).await;
+            }
+        }
+    }
+}
+
+/// Runs a test that takes longer than an hour of the simulated clock.
+fn long<F: Future<Output = ()> + 'static>(name: &str, test: fn() -> F) {
+    let config = compio_sim::runner::Config::from_env().configure(|builder| {
+        builder.time_limit(None);
+    });
+    config.run(name, test);
+}
+
+#[test]
+fn test_values_are_read_while_their_data_moves() {
+    long("values_move", || moves(false));
+}
+
+#[test]
+fn test_values_are_read_while_their_data_moves_and_nodes_fail() {
+    long("values_move_nodes", || moves(true));
+}
