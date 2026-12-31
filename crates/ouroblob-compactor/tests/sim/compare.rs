@@ -12,6 +12,7 @@ use ouroblob_catalog::Chunk;
 use ouroblob_catalog::ChunkOwner;
 use ouroblob_catalog::ShelfCheck;
 use ouroblob_compactor::CompactorOptions;
+use ouroblob_metrics::Page;
 use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::Offset;
 use ouroblob_types::Stopwatch;
@@ -24,6 +25,7 @@ use crate::nodes::Hook;
 use crate::nodes::RemoteNodes;
 use crate::scene::SECOND;
 use crate::scene::Scene;
+use crate::scene::SimCompactor;
 use crate::scene::options;
 
 /// So that nothing else finds it.
@@ -122,6 +124,45 @@ async fn test_a_copy_that_the_disk_cannot_read_is_replaced() {
     let (_, chunk) = chunk_of(&scene, "1").await;
     assert!(chunk.offsets.len() == 3 && !chunk.offsets.contains(&bad));
     scene.read_once("1", Duration::ZERO).await;
+}
+
+/// Returns a metric of a compactor, if it has it.
+fn metric(compactor: &SimCompactor, name: &str) -> Option<f64> {
+    let mut page = Page::default();
+    compactor.metrics(&mut page);
+    let text = page.into_text();
+    let value = text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))?;
+    Some(value.parse().expect("a number"))
+}
+
+#[compio_sim::test]
+async fn test_the_metrics_say_what_is_still_bad_and_how_old_the_check_is() {
+    const BAD: &str = "ouroblob_check_bad_copies";
+    const AGE: &str = "ouroblob_check_age_seconds";
+    let scene = objects(4, 6).await;
+    let (_, chunk) = chunk_of(&scene, "1").await;
+    for offset in &chunk.offsets {
+        spoil(&scene, *offset).await;
+    }
+    let (_, compactor) = scene.compactor(comparing(), 0.0);
+    let compactor = Rc::new(compactor);
+    let runs = compactor.clone();
+    // Only one that works shows them
+    let work = spawn(async move { runs.run().await });
+    sleep(60 * SECOND).await;
+    assert_eq!(metric(&compactor, BAD), Some(3.0), "nothing can replace them");
+    let age = metric(&compactor, AGE).expect("there was one");
+    assert!((30.0..70.0).contains(&age), "{age}");
+    // One is good again, and replaces the others
+    spoil(&scene, chunk.offsets[0]).await;
+    sleep(100 * SECOND).await;
+    assert_eq!(metric(&compactor, BAD), Some(0.0));
+    assert!(metric(&compactor, AGE).is_some_and(|age| age < 100.0));
+
+    // Another one may do the work now
+    drop(work);
+    let (_, other) = scene.compactor(comparing(), 0.0);
+    assert_eq!((metric(&other, BAD), metric(&other, AGE)), (None, None));
 }
 
 #[compio_sim::test]
