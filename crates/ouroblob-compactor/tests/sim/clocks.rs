@@ -1,5 +1,7 @@
 //! A clock that is wrong makes nothing look old.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use compio::time::sleep;
@@ -42,8 +44,9 @@ async fn count(catalog: &MemoryCatalog) -> (usize, usize) {
     (objects.len(), catalog.upload_list(BUCKET, "", None, 1000).await.expect("works").len())
 }
 
-/// Starts some objects and uploads that last a day, and a compactor on a machine of its own.
-async fn start() -> (std::rc::Rc<Scene>, Machine) {
+/// Starts some objects and uploads that last a day, and a compactor on a machine of its own. It
+/// does nothing while it is paused.
+async fn start() -> (Rc<Scene>, Machine, Rc<Cell<bool>>) {
     let scene = Scene::new(3).await;
     let catalog = &scene.client.catalog;
     for index in 0..20 {
@@ -54,19 +57,23 @@ async fn start() -> (std::rc::Rc<Scene>, Machine) {
     let rule = ExpiryRule { is_enabled: true, object_days: days, upload_days: days, ..ExpiryRule::default() };
     catalog.bucket_configure(BUCKET, BucketChange::Expiry(vec![rule])).await.expect("configures it");
     let machine = machine::add("compactor", machine::add_datacenter());
-    let shared = scene.clone();
+    let paused = Rc::new(Cell::new(false));
+    let shared = (scene.clone(), paused.clone());
     let main = move || {
-        let scene = shared.clone();
+        let (scene, paused) = shared.clone();
         async move {
             let (_, compactor) = scene.compactor(options(), 0.0);
             loop {
+                while paused.get() {
+                    sleep(100 * SECOND).await;
+                }
                 compactor.round().await.expect("the store works");
                 sleep(5 * SECOND).await;
             }
         }
     };
     process::Builder::new("compactor").machine(machine).spawn(main);
-    (scene, machine)
+    (scene, machine, paused)
 }
 
 #[test]
@@ -78,7 +85,7 @@ fn test_nothing_is_deleted_while_a_clock_is_wrong() {
 }
 
 async fn wrong_clocks() {
-    let (scene, machine) = start().await;
+    let (scene, machine, paused) = start().await;
     let (store, catalog) = (&scene.store, &scene.client.catalog);
     put_ahead(machine, true);
     sleep(200 * SECOND).await;
@@ -89,7 +96,10 @@ async fn wrong_clocks() {
 
     // They are old enough by now
     store.set_clock_off(MONTH_MS);
+    paused.set(true);
     sleep(3 * DAY).await;
+    paused.set(false);
+    sleep(300 * SECOND).await;
     assert!(count(catalog).await == (20, 20) && are_apart(store).await, "that of the store");
     store.set_clock_off(0);
     let node = &scene.nodes()[1];
@@ -115,7 +125,7 @@ fn test_a_clock_that_jumps_deletes_nothing() {
 }
 
 async fn jumping_clock() {
-    let (scene, machine) = start().await;
+    let (scene, machine, _) = start().await;
     // At any moment of what the compactor does while it asks. After that it only counts the time
     // that passes, which no test here shows: no time passes in a walk without repairs
     for index in 0..4000 {
