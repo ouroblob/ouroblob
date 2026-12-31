@@ -58,7 +58,7 @@ pub async fn print(cluster: &Processes, clients: &S3Clients, prefix: &str) {
         let ended = process.process.borrow_mut().ended();
         let state = ended.map_or_else(|| "runs".to_owned(), |status| format!("has ended: {status}"));
         let networks =
-            [Some(&process.oxia), process.data.as_ref()].map(|proxy| proxy.map(|proxy| proxy.get()));
+            [process.oxia.as_ref(), process.data.as_ref()].map(|proxy| proxy.map(|proxy| proxy.get()));
         let ends = process.ends.borrow();
         eprintln!(
             "{} {state}, started {:?} ago, networks to Oxia and to it {networks:?}. Before: {:#?}",

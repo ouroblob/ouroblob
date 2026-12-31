@@ -56,7 +56,7 @@ ouroblob-test-oxia.workspace = true
 ouroblob-test-s3.workspace = true
 oxia-client.workspace = true
 rcgen.workspace = true
-rustix = { workspace = true, features = ["pty"] }
+rustix = { workspace = true, features = ["pty", "time"] }
 tempfile.workspace = true
 
 [[bench]]

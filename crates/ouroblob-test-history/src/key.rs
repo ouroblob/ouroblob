@@ -2,6 +2,9 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::time::Duration;
 
+use serde::Deserialize;
+use serde::Serialize;
+
 use crate::Answer;
 use crate::Condition;
 use crate::Event;
@@ -10,7 +13,7 @@ use crate::Wrong;
 use crate::check::check_object;
 
 /// A call about one key, and what its client was told. A call about many is one for each of them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyEvent {
     /// The key, and its partition if it has one.
     pub key: String,
@@ -27,7 +30,7 @@ pub struct KeyEvent {
 }
 
 /// What a client asks for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum KeyRequest {
     /// To write this value. No two writes have the same.
     Put(u64, KeyCondition),
@@ -45,7 +48,7 @@ pub enum KeyRequest {
 }
 
 /// What must be there for a put.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum KeyCondition {
     /// Anything, or nothing.
     None,
@@ -56,7 +59,7 @@ pub enum KeyCondition {
 }
 
 /// What tells one write from all others.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Written {
     /// The id of the version. It grows with each write.
     pub id: i64,
@@ -65,7 +68,7 @@ pub struct Written {
 }
 
 /// What a client hears.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum KeyAnswer {
     /// It is written, with this version.
     Put(Written),

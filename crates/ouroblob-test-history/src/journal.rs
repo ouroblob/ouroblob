@@ -3,8 +3,11 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::time::Duration;
 
+use serde::Deserialize;
+use serde::Serialize;
+
 /// A call to one journal.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JournalEvent {
     /// The number of the client.
     pub client: usize,
@@ -19,7 +22,7 @@ pub struct JournalEvent {
 }
 
 /// What a client does with a journal.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JournalCall {
     /// Appends this record. No two are the same.
     Append(u64),
@@ -32,7 +35,7 @@ pub enum JournalCall {
 }
 
 /// What a client hears.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JournalAnswer {
     /// The number of the record.
     Appended(u64),
