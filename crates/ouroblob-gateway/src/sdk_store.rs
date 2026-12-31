@@ -313,6 +313,7 @@ impl From<Error> for StoreError {
                 CatalogError::Meta(MetaError::Unreachable(_)) => Self::Unavailable(error.into()),
                 _ => Self::Other(error.into()),
             },
+            Error::Busy => Self::Overloaded,
             Error::Cluster(_)
             | Error::NotStored { .. }
             | Error::Unreadable { .. }

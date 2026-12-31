@@ -205,6 +205,7 @@ impl From<StoreError> for S3Error {
                 Code::NotImplemented,
                 "This is not implemented before the upgrade of the cluster is finished.",
             ),
+            StoreError::Overloaded => Self::new(Code::SlowDown, "Please reduce your request rate."),
             StoreError::Unavailable(source) => {
                 tracing::warn!(%source, "the store is busy or away");
                 Self::new(Code::ServiceUnavailable, "Please try again.")
