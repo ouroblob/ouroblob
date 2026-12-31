@@ -8,6 +8,8 @@
 # HOURS       how long there are faults (26). Data must be a day old before the compactor frees
 #             its space, so a shorter one doesn't see that. MINUTES is the same for a try
 # UPGRADE     the image to go to after half of the time. Without one, all pods start again
+# FROM_CHART, FROM_IMAGE   the chart and the image of an older version to begin with, such as
+#             0.1.0. After half of the time, the chart of this folder and IMAGE take their place
 # TLS         `true` encrypts all connections between the parts, and those of the clients. It needs
 #             openssl, but only here
 # NODES, GATEWAYS   how many there are (4 and 3, or 6 with ZONES). Later there is one more node
@@ -23,10 +25,11 @@ namespace=${1:?the namespace}
 image=${2:?the image of ouroblob}
 tests=${3:?the image of the tests}
 shift 3
+here=$PWD
 cd "$(dirname "$0")"
 release=ouroblob-day
 seconds=$((26 * 3600)) nodes= zones=0 gateways=3 arch=amd64 class= size= faults= clients=
-tls= 
+tls= from= from_image= upgrade=
 for variable in "$@"; do
     value=${variable#*=}
     case $variable in
@@ -36,6 +39,8 @@ for variable in "$@"; do
     GATEWAYS=*) gateways=$value ;;
     ZONES=*) zones=$value ;;
     TLS=*) [ "$value" != true ] || tls=true ;;
+    FROM_CHART=*) if [ -e "$here/$value" ]; then from=$here/$value; else from=$value; fi ;;
+    FROM_IMAGE=*) from_image=$value ;;
     STORAGE_CLASS=*) class=$value ;;
     DISK_SIZE=*) size=$value ;;
     ARCH=*) arch=$value ;;
@@ -43,11 +48,20 @@ for variable in "$@"; do
             - {name: OUROBLOB_${variable%%=*}, value: \"$value\"}" ;;
     UPGRADE=* | PAUSE=* | LONGEST=* | RECOVER=* | SETTLE=* | CHECK=* | TELL=*)
         faults="$faults
-            - {name: ${variable%%=*}, value: \"$value\"}" ;;
+            - {name: ${variable%%=*}, value: \"$value\"}"
+        [ "${variable%%=*}" != UPGRADE ] || upgrade=true
+        ;;
     *) echo "$0: no variable: $variable" >&2 && exit 2 ;;
     esac
 done
-case ${image##*/} in *:*) ;; *) echo "$0: $image has no tag" >&2 && exit 2 ;; esac
+for one in "$image" "${from_image:-a:b}"; do
+    case ${one##*/} in *:*) ;; *) echo "$0: $one has no tag" >&2 && exit 2 ;; esac
+done
+if [ -n "$from$from_image" ]; then
+    [ -n "$from" ] && [ -n "$from_image" ] || { echo "$0: FROM_CHART and FROM_IMAGE need each other" >&2 && exit 2; }
+    # Without a stop, no cluster can begin to encrypt
+    [ -z "$tls$upgrade" ] || { echo "$0: FROM_CHART goes with neither TLS nor UPGRADE" >&2 && exit 2; }
+fi
 [ "$zones" != 1 ] || { echo "$0: one zone is none" >&2 && exit 2; }
 # Two in each zone, as groups need
 nodes=${nodes:-$((zones > 0 ? 6 : 4))}
@@ -80,11 +94,22 @@ render() {
     in_zones < "$work/rendered"
 }
 
+random() { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; }
+
 indented() { sed 's/^/    /' "$1"; }
 
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
-if [ -n "$tls" ]; then
+if [ -n "$from" ]; then
+    # The keys of the clients stay the same
+    keys="gateway.accessKey=$(random),gateway.secretKey=$(random)"
+    render "$from" "$from_image" "$nodes" --set-string "$keys"
+    keys=$keys,cluster.secret=$(random)
+    # There is one more node by then. The two steps are those of skills/upgrading
+    render ../../charts/ouroblob "$image" $((nodes + 1)) --set-string "$keys" \
+        --set cluster.insecureInternal=true > "$work/step1"
+    render ../../charts/ouroblob "$image" $((nodes + 1)) --set-string "$keys" > "$work/step2"
+elif [ -n "$tls" ]; then
     render ../../charts/ouroblob "$image" "$nodes" \
         --set cluster.tlsSecret="$release-tls" --set gateway.tlsSecret="$release-tls"
 else
@@ -93,7 +118,8 @@ fi
 
 labels='{app.kubernetes.io/part-of: ouroblob-day, sidecar.istio.io/inject: "false"}'
 
-# Prints a job of one pod. Usage: job NAME WHAT CPU MEMORY ACCOUNT VARIABLES
+# Prints a job of one pod. Usage: job NAME WHAT CPU MEMORY ACCOUNT VARIABLES [CONFIG_MAP]
+# The files of the config map are in /charts
 job() {
     cat << YAML
 ---
@@ -131,9 +157,11 @@ spec:
             limits: {memory: $4}
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
+            ${7:+- {name: charts, mountPath: /charts\}}
       volumes:
         - name: tmp
           emptyDir: {}
+        ${7:+- {name: charts, configMap: {name: $7\}\}}
 YAML
 }
 
@@ -160,7 +188,8 @@ job "$release" day-faults 100m 256Mi "serviceAccountName: $release" "
             - {name: RELEASE, value: \"$release\"}
             - {name: IMAGE, value: \"$tests\"}
             - {name: ZONES, value: \"$zones\"}
-            - {name: TIME, value: \"$seconds\"}$faults"
+            - {name: TIME, value: \"$seconds\"}${from:+
+            - {name: CHARTS, value: /charts\}}$faults" "${from:+$release-charts}"
 cat << YAML
 ---
 # With the address of each gateway
@@ -209,6 +238,22 @@ rules:
   - apiGroups: [batch]
     resources: [jobs]
     verbs: [get, list, watch]
+$(if [ -n "$from" ]; then cat << 'RULES'
+  # To apply another chart
+  - apiGroups: [""]
+    resources: [configmaps, secrets, services]
+    verbs: [get, create, patch]
+  - apiGroups: [apps]
+    resources: [statefulsets, deployments]
+    verbs: [create]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, create, patch]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, create, patch]
+RULES
+fi)
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -244,5 +289,20 @@ $(indented "$work/ca.crt")
 $(indented "$work/tls.crt")
   tls.key: |
 $(indented "$work/tls.key")
+YAML
+fi
+if [ -n "$from" ]; then
+    cat << YAML
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: $release-charts
+  labels: $labels
+data:
+  step1.yaml: |
+$(indented "$work/step1")
+  step2.yaml: |
+$(indented "$work/step2")
 YAML
 fi

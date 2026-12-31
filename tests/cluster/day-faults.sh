@@ -16,10 +16,11 @@
 # ZONES        how many zones there seem to be (0). New pods wait until they get theirs here
 # UPGRADE      the image of ouroblob to go to after half of the time. Without one, all pods are
 #              only started again, one after the other
+# CHARTS       a folder with step1.yaml and step2.yaml, to apply one after the other instead
 set -u
 release=${RELEASE:?} image=${IMAGE:?} time=${TIME:?}
 pause=${PAUSE:-300} longest=${LONGEST:-1200} recover=${RECOVER:-1800} settle=${SETTLE:-14400}
-check=${CHECK:-14400} tell=${TELL:-3600} upgrade=${UPGRADE:-} zones=${ZONES:-0}
+check=${CHECK:-14400} tell=${TELL:-3600} upgrade=${UPGRADE:-} zones=${ZONES:-0} charts=${CHARTS:-}
 namespace=${NAMESPACE:-$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace)}
 nodes=statefulset/$release-node
 helper=$release-disk
@@ -302,6 +303,10 @@ add_node() {
     wait_until_ready "a new node"
 }
 
+change() {
+    if [ -n "$charts" ]; then change_chart; else change_image; fi
+}
+
 change_image() {
     local part
     say "change: all pods get ${upgrade:-the same image again}"
@@ -313,6 +318,22 @@ change_image() {
         fi
         wait_until_ready "the upgrade of $part"
     done
+}
+
+# Goes from the version that it began with to the new chart, as skills/upgrading says
+change_chart() {
+    local step
+    for step in 1 2; do
+        say "change: step $step of the upgrade to another chart"
+        try apply -f "$charts/step$step.yaml" > "$work/applied" 2>&1 ||
+            bad "step $step of the upgrade can't be applied: $(tail -n 3 "$work/applied" | tr '\n' ' ')"
+        wait_until_ready "step $step of the upgrade"
+    done
+    if k exec "deployment/$release-compactor" -- ouroblob finish-upgrade /etc/ouroblob/compactor.toml > "$work/finished" 2>&1; then
+        say "change: $(tail -n 1 "$work/finished")"
+    else
+        bad "the upgrade can't be finished: $(tail -n 3 "$work/finished" | tr '\n' ' ')"
+    fi
 }
 
 # Waits until the compactor has looked at everything after the last fault, and found all copies
@@ -382,7 +403,7 @@ while :; do
         add_node
         adds_at=0
     elif [ "$changes_at" -gt 0 ] && [ "$now" -ge "$changes_at" ]; then
-        change_image
+        change
         changes_at=0
     else
         fault "$(grep . << KINDS | shuf -n 1
@@ -407,7 +428,7 @@ KINDS
 done
 # Whatever was missed as a fault took too long
 [ "$adds_at" = 0 ] || add_node
-[ "$changes_at" = 0 ] || change_image
+[ "$changes_at" = 0 ] || change
 
 say "no more faults: $(sort "$work/faults" | uniq -c | awk '{ printf "%s%d %s", (NR > 1 ? ", " : ""), $1, $2 }')"
 undrain
