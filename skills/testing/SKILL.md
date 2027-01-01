@@ -48,7 +48,7 @@ RUSTFLAGS="--cfg compio_sim" COMPIO_SIM_SEED=7 cargo test -p ouroblob-integratio
 `just perf` runs everything on one machine. [tests/perf/kubernetes](../../tests/perf/kubernetes) measures a cluster on EKS with Karpenter, where each pod has a machine of its own, all in one zone. **It costs money until you remove it.** Look at the zone and the machines in `values.yaml`, `warp.yaml` and `fio.yaml` first, and write the manifests:
 
 ```sh
-tests/perf/kubernetes/render.sh /tmp/perf my-namespace 0.3.1   # the last one is the tag of the image
+tests/perf/kubernetes/render.sh /tmp/perf my-namespace 0.3.2   # the last one is the tag of the image
 ```
 
 `a.yaml` keeps the data on the disks of the machines, `b.yaml` also syncs before each answer, and `c.yaml` keeps it on gp3 volumes. Only one of them can run at a time:
