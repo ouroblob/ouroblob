@@ -915,7 +915,14 @@ async fn test_one_error_tells_that_something_is_mounted_over_all_shelves() {
         sleep(Duration::from_secs(seconds)).await;
         cover(true).await;
         sleep(Duration::from_secs(100)).await;
-        assert_only_line(&logs, "ERROR", "all shelves are gone. Is something mounted over them?");
+        // It also looks at the files with the UUIDs, which are no shelves, and may have just found one
+        let mut lines = logs.take();
+        lines.retain(|line| !line.contains("can't use the shelf") || !line.contains(".uuid: No such file"));
+        let [line] = &lines[..] else { panic!("{lines:?}") };
+        assert!(
+            line.contains("ERROR") && line.contains("all shelves are gone. Is something mounted"),
+            "{line}"
+        );
         cover(false).await;
         sleep(SOON * 2).await;
         assert_eq!((ids(&process.ctl), logs.take().len()), (vec![1, 2, 3], 0));
