@@ -116,7 +116,9 @@ Move a disk only into a node that is new or has no other disks, or into a machin
 
 ## When a disk that had errors works again
 
-A node remembers that a disk had an error, until its program ends. `ouroblob status` says `the disk of shelf 5 fails: replace it`, and the disk gets no new data, but what is on it can still be read. That stays so if the disk is pulled out and put back into the same node, as writes may have failed in that moment. If you have looked at the disk and it is fine, restart the node: then it is used again. Nothing is lost if you wait with that.
+A node remembers that a disk had an error, until its program ends. `ouroblob status` says `the disk of shelf 5 fails: replace it`, and the disk gets no new data, but what is on it can still be read. If you have looked at the disk and it is fine, restart the node: then it is used again. Nothing is lost if you wait with that.
+
+The same goes for a disk that was pulled out and put back into the same node, if the node had a volume open on it for new data in that moment. If it had none, all that the node had confirmed is on the disk, and it is used again at once. Which of the two it is, `ouroblob status` says.
 
 A disk that only hung for a while needs no restart. Nor does one that goes to another node, as that knows nothing of the errors.
 
