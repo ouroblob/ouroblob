@@ -518,6 +518,8 @@ async fn run(faults: Faults) {
                 }
             }
         }
+        // What came late is only done once somebody reads, so the watchers hear of it from here on
+        sleep(Duration::from_secs(1)).await;
     };
     // Watchers end only with their client
     let watch = async {
