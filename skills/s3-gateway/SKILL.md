@@ -72,6 +72,11 @@ What isn't there is refused, mostly with `NotImplemented`: also a write with a q
 
 In rare cases, a deleted object can come back. This needs three things within about half a minute: an object is written under a name that had none, the connection between the gateway and Oxia breaks at that very moment, and the object is deleted before the gateway has its answer. Then the object is there again, although both the write and the delete were confirmed. A second delete removes it for good. Objects that were written longer ago, and those that replace another one, are not affected. For the same reason, several clients that create the same new object at the same moment can get a 503 `SlowDown`, all but one of them. That is no loss: the clients try it again by themselves.
 
+**An upload in parts makes its object only once.** After somebody has replaced or deleted that object, completing the upload again fails with `NoSuchUpload`. Two cases are left, both very rare:
+
+- **Two requests complete the same upload at once**, where there was no object. One makes the object, and another client deletes it. If the gateway of the other request writes at that very moment, and stops or loses Oxia right after that, the deleted object is there again. A second delete removes it for good.
+- **A gateway or compactor of 0.3.1 or older still runs.** If one of these replaces or deletes the object, and loses Oxia right after that, completing the upload again can put its object back, also over a newer one. So update all gateways and the compactor. Until then, don't complete an old upload again by hand if others may have changed the object since.
+
 An object that was replaced or deleted through another gateway can still be read for up to 10 seconds if a gateway has lost its connection to Oxia, as the table says. In rare cases, that stays so until the gateway is started again: Oxia's client can stop listening to a shard for good, if a server of Oxia shuts down just while the client subscribes to it again. It logs `Background task 'notifications' stopped permanently`.
 
 ## Tried with
