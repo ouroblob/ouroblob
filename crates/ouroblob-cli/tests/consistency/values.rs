@@ -160,6 +160,12 @@ async fn connect(address: &str, identity: &str, patience: Duration) -> Ouroblob 
     }
 }
 
+/// Closes a client. If Oxia is away, its session ends by itself later, and it says so.
+async fn close(ouroblob: &Ouroblob) {
+    let closed = ouroblob.close().await;
+    assert!(matches!(closed, Ok(()) | Err(Error::Unknown(_))), "{closed:?}");
+}
+
 /// A client, and what it notes.
 struct User<'a> {
     ouroblob: Ouroblob,
@@ -407,7 +413,7 @@ async fn program_of_the_test() {
         write: &write,
     };
     join_all((0..TASKS).map(|_| user.task())).await;
-    user.ouroblob.close().await.expect("it closes");
+    close(&user.ouroblob).await;
 }
 
 /// What the keys of the users are in.
@@ -787,5 +793,5 @@ async fn run(oxia: Oxia) {
              twice and seen, of which {soon} had their answer within 100 ms: all else is right"
         );
     }
-    ouroblob.close().await.expect("it closes");
+    close(&ouroblob).await;
 }
