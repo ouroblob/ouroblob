@@ -636,7 +636,7 @@ async fn run(oxia: Oxia) {
         let order = KeyOrder::Hierarchical;
         order.compare(key, start).is_ge() && (end.is_empty() || order.compare(key, end).is_lt())
     };
-    let (end, clients) = (Instant::now() + time, Cell::new(0));
+    let (end, clients, helped) = (Instant::now() + time, Cell::new(0), Cell::new(0));
     let (mut round, mut answers, mut twice, mut soon, mut kills) = (0, 0, 0, 0, 0);
     while Instant::now() < end {
         round += 1;
@@ -729,6 +729,7 @@ async fn run(oxia: Oxia) {
             join(work, join(disturb_nodes, disturb_oxia)).await;
             // All programs are gone, and what belongs to them goes with their sessions
             let end = Instant::now() + PATIENCE;
+            let has_helped = Cell::new(false);
             for key in KEYS {
                 let key = format!("{prefix}{key}");
                 loop {
@@ -737,7 +738,25 @@ async fn run(oxia: Oxia) {
                             "outlives its session".to_owned()
                         }
                         Ok(_) => break,
-                        Err(error) => format!("can't be read: {error}"),
+                        Err(error) => {
+                            // If a server hangs, its coordinator stops watching it for up to a minute or so,
+                            // and doesn't see if it ends and is back within seconds: that server leads no
+                            // shard any more, and nobody elects another leader. Within a round, the next
+                            // server that ends helps. This changes nothing if the shards have their leaders,
+                            // so a client that doesn't find them is still wrong
+                            if let Oxia::Three(cluster) = &oxia
+                                && Instant::now() + PATIENCE / 2 >= end
+                                && !has_helped.replace(true)
+                            {
+                                helped.set(helped.get() + 1);
+                                tracing::warn!(
+                                    "Oxia gets help, its coordinator starts again. It said:\n{}",
+                                    oxia.last_lines()
+                                );
+                                cluster.restart_coordinator();
+                            }
+                            format!("can't be read: {error}")
+                        }
                     };
                     let is_late = Instant::now() >= end;
                     assert!(!is_late, "{key} {wrong}, after {PATIENCE:?}. Oxia says:\n{}", oxia.last_lines());
@@ -801,7 +820,9 @@ async fn run(oxia: Oxia) {
         }
         eprintln!(
             "{round} rounds, {answers} answers, {kills} programs killed, and {twice} changes that were sent \
-             twice and seen, of which {soon} had their answer within 100 ms: all else is right"
+             twice and seen, of which {soon} had their answer within 100 ms: all else is right. \
+             Oxia needed help {} times",
+            helped.get()
         );
     }
     close(&ouroblob).await;

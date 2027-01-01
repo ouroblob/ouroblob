@@ -114,4 +114,15 @@ impl OxiaCluster {
         let done = Command::new("docker").args(["exec", &self.name, "bash", "-c", &kill]).output();
         done.expect("can run docker");
     }
+
+    /// Lets the coordinator end and start again, which then looks at the leaders of all shards, and
+    /// elects others for those that have none.
+    ///
+    /// # Panics
+    ///
+    /// When Docker can't be run.
+    pub fn restart_coordinator(&self) {
+        let kill = ["exec", &self.name, "bash", "-c", "kill -TERM $(cat /coordinator)"];
+        Command::new("docker").args(kill).output().expect("can run docker");
+    }
 }
