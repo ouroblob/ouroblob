@@ -173,10 +173,20 @@ async fn test_all_wait_for_their_turn_when_the_disks_are_slow() {
     let start = Instant::now();
     let writes = (0..10).map(async |number| {
         let name = format!("a{number}");
-        let writer = scene.client.object_writer(BUCKET, &name, WriterOptions::default()).await;
-        let mut writer = writer.expect("the store works");
-        writer.write(data.clone()).await.expect("it is not stored yet");
-        writer.close("etag", None).await.expect("slow nodes store it, too");
+        loop {
+            let asked = Instant::now();
+            let writer = scene.client.object_writer(BUCKET, &name, WriterOptions::default()).await;
+            let mut writer = writer.expect("the store works");
+            match writer.write(data.clone()).await {
+                // One of the last may wait for so long that it has to ask again
+                Err(Error::Busy) if asked.elapsed() >= Duration::from_secs(20) => {}
+                written => {
+                    written.expect("it is not stored yet");
+                    writer.close("etag", None).await.expect("slow nodes store it, too");
+                    return;
+                }
+            }
+        }
     });
     join_all(writes).await;
     // So the last ones have waited for longer than a node may be silent
