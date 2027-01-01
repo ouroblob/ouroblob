@@ -220,6 +220,10 @@ impl Scene {
 
     /// Pulls a disk out of the node that has it.
     pub fn pull(&self, disk: Disk, node: usize) {
+        // It counts as failing later if there are some
+        let writing = self.metrics(disk, node);
+        let writing = writing.iter().find(|line| line.starts_with("ouroblob_shelf_writing{"));
+        eprintln!("volumes that are open on it: {writing:?}");
         self.disks.run(&["pull", &disk.name(), &path(&self.disks.0, node, disk)]);
     }
 
@@ -257,17 +261,21 @@ impl Scene {
         });
     }
 
-    /// Returns the number of the shelf on a disk and its state, as the metrics of a node say.
-    pub fn state(&self, disk: Disk, node: usize) -> Option<(u64, String)> {
+    /// Returns the metrics of a node about a disk, without those that are 0.
+    fn metrics(&self, disk: Disk, node: usize) -> Vec<String> {
         let mut stream = TcpStream::connect(&self.nodes[node - 1].metrics).expect("connects");
         stream.write_all(b"GET /metrics HTTP/1.1\r\nHost: a\r\n\r\n").expect("sends it");
         let mut page = String::new();
         stream.read_to_string(&mut page).expect("it answers");
         let dir = format!("dir=\"{}\"", path(&self.disks.0, node, disk));
-        let is_meant = |line: &&str| {
-            line.starts_with("ouroblob_shelf_state{") && line.contains(&dir) && line.ends_with(" 1")
-        };
-        let line = page.lines().find(is_meant)?;
+        let lines = page.lines().filter(|line| line.contains(&dir) && !line.ends_with(" 0"));
+        lines.map(str::to_owned).collect()
+    }
+
+    /// Returns the number of the shelf on a disk and its state, as the metrics of a node say.
+    pub fn state(&self, disk: Disk, node: usize) -> Option<(u64, String)> {
+        let lines = self.metrics(disk, node);
+        let line = lines.iter().find(|line| line.starts_with("ouroblob_shelf_state{"))?;
         let label =
             |name: &str| Some(line.split_once(&format!("{name}=\""))?.1.split_once('"')?.0.to_owned());
         Some((label("shelf")?.parse().expect("a number"), label("state")?))
@@ -301,6 +309,18 @@ impl Scene {
             found["state"] == state && is_named == (state != "online")
         })
         .await;
+    }
+
+    /// Waits until a node has a disk again. Returns its shelf and its state.
+    pub async fn until_usable(&self, disk: Disk, node: usize) -> (u64, String) {
+        let mut found = None;
+        until(&format!("node {node} has {disk:?}"), async || {
+            found = self.state(disk, node);
+            found.is_some()
+        })
+        .await;
+        eprintln!("the metrics say {found:?}");
+        found.expect("it has it")
     }
 
     /// Waits until the metrics of its node and the status say this of a disk. Returns its shelf.

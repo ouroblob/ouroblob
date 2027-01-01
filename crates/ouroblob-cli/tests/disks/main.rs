@@ -163,11 +163,16 @@ async fn test_a_disk_that_is_pulled_out() {
 
             scene.put_in(disk, node).await;
             if node == disk.node {
-                // Writes have failed as it was pulled out, and this process remembers that. So it
-                // can be read, but nobody trusts it before somebody has looked at it
-                assert_eq!(scene.until_state(disk, node, "failing").await, shelf);
+                // If a volume was open there as it was pulled out, that couldn't be closed, and this
+                // process remembers it. So the disk can be read, but nobody trusts it before somebody
+                // has looked at it. Otherwise all that was confirmed is there, and it is used again
+                let (found, state) = scene.until_usable(disk, node).await;
+                assert_eq!(found, shelf);
                 scene.read_on(shelf, &chunk).await;
-                scene.restart(node, || {});
+                if state == "failing" {
+                    scene.until_state(disk, node, "failing").await;
+                    scene.restart(node, || {});
+                }
             }
             assert_eq!(scene.until_state(disk, node, "online").await, shelf);
             scene.read_on(shelf, &chunk).await;
