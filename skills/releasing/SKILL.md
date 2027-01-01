@@ -22,14 +22,14 @@ There is no image `latest` before 1.0, as versions can still be incompatible.
 3. Tag that commit:
 
    ```sh
-   just release-check v0.2.0
-   git tag -s v0.2.0 -m "ouroblob 0.2.0"
-   git push origin v0.2.0
+   just release-check v0.3.0
+   git tag -s v0.3.0 -m "ouroblob 0.3.0"
+   git push origin v0.3.0
    ```
 
 4. Write the notes of the release, before the workflow ends or after it. It never changes the notes of a release that is there, and creates one with a list of the changes otherwise.
 
-A version such as `0.2.0-rc.1` is a pre-release: `helm install` and the link to the latest programs skip it.
+A version such as `0.3.0-rc.1` is a pre-release: `helm install` and the link to the latest programs skip it.
 
 ## If it fails
 

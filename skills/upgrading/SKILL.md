@@ -5,7 +5,7 @@ description: Bring an ouroblob cluster to a newer version while clients use it, 
 
 # Upgrading from 0.2.0 to 0.3.0
 
-> **This is for 0.3.0, which isn't published yet.** From 0.1.0, go to 0.2.0 first, with [its guide](https://github.com/ouroblob/ouroblob/blob/v0.2.0/skills/upgrading/SKILL.md).
+> From 0.1.0, go to 0.2.0 first, with [its guide](https://github.com/ouroblob/ouroblob/blob/v0.2.0/skills/upgrading/SKILL.md).
 
 Both versions work together, for as long as you need, and you can go back until the last step. Clients only need to ask another gateway when one restarts, as those of S3 do.
 
@@ -45,7 +45,6 @@ Before step 4, replace the programs by the old ones, one at a time and in any or
 Use the values that you have, in a file. Those below `gateway` are called `s3` now, and the old name goes on working.
 
 ```sh
-# 0.3.0 is not published yet
 helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob --version 0.3.0 -f my-values.yaml
 kubectl rollout status statefulset/ouroblob-node
 kubectl rollout status deployment/ouroblob-compactor

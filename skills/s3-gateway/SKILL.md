@@ -5,8 +5,6 @@ description: Configure the S3 gateway of ouroblob, connect clients, and see whic
 
 # The S3 gateway
 
-> **This is for 0.3.0, which isn't published yet.** For 0.2.0, see [the guides at the tag v0.2.0](https://github.com/ouroblob/ouroblob/tree/v0.2.0/skills).
-
 ```toml
 oxia = { address = "oxia:6648", namespace = "default" }
 cluster.secret = "${CLUSTER_SECRET}"   # the one that the nodes have: needed to restore lost data
