@@ -107,6 +107,8 @@ async fn add(ouroblob: &Ouroblob, line: &str) -> Result<()> {
 | `Invalid`, `NotSupported` | It can't be done like this | Change the call, or the cluster |
 | `Unreadable { key, .. }` | The record is damaged, from a newer version, or not from ouroblob. From `connect`: Oxia has lost keys | Look at it, and at [backup](../backup/SKILL.md) |
 
+`if_absent` also says `Unknown` if the key was there when Oxia was asked, but is gone again.
+
 After `Unknown`, don't just do the same again: it could replace what others have written since. **Look first.** An attribute with an id of your own shows whether it was you:
 
 ```rust
@@ -196,7 +198,7 @@ async fn follow(ouroblob: &Ouroblob) -> Result<()> {
 - The changes of one key come in order. Of many quick ones, only the last is sure to come, and one can come twice.
 - **After a `DeleteRange`,** a `Put` follows for each watched key that is still there in that range, once for each shard. Don't delete wide ranges often where somebody watches many keys.
 - **`Missed`** comes when the client was away for longer than Oxia keeps the changes, an hour by default.
-- **A watcher can go silent without `Missed`.** This is a fault of Oxia's client, and a version without it isn't out yet. If a server of Oxia shuts down just while the client subscribes to it again, the client gives up this shard for good: changes of its keys don't come any more, while those of other shards do. With a single shard, the stream ends instead. It logs with `tracing`: `Background task 'notifications' stopped permanently`. Begin a new watcher then. **If you must not miss a change,** also begin a new watcher `with_current` from time to time. `follow` of a journal isn't affected, as it also looks by itself.
+- **A watcher can go silent without `Missed`.** This is a fault of Oxia's client, and a version without it isn't out yet. If a server of Oxia shuts down just while the client subscribes to it again, the client gives up this shard for good: changes of its keys don't come any more, while those of other shards do. With a single shard, the stream ends instead. It logs with `tracing`: `Background task 'notifications' stopped permanently`. Begin a new watcher then. **If you must not miss a change,** also begin a new watcher `with_current` from time to time. Keys that it doesn't tell before `Current` are gone. `follow` of a journal isn't affected, as it also looks by itself.
 - **After the same fault, `get` can return a value that is up to 10 seconds old,** until the program is started again. `.fresh()` always asks Oxia.
 - Each watcher gets every change of the whole namespace from Oxia, and chooses then. Keep them few in a busy one.
 - The stream ends when the client is closed. If it ends before that, begin a new one.
