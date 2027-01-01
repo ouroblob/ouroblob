@@ -54,7 +54,7 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// How long to believe that a node doesn't know such streams. It may be a newer one after that.
 const UNKNOWN_FOR: Duration = Duration::from_secs(60);
 /// How long a write waits for its turn at most.
-const MAX_TURN: Duration = Duration::from_secs(30);
+pub(crate) const MAX_TURN: Duration = Duration::from_secs(30);
 /// About what a request has besides its data.
 const OVERHEAD: u64 = 64;
 

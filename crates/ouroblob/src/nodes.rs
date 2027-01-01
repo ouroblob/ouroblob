@@ -93,6 +93,9 @@ pub(crate) struct Turns {
     done: Cell<u64>,
     /// When the last one was confirmed.
     last: Cell<Option<Instant>>,
+    /// When the node has confirmed a small chunk last, over its exchange. Those don't count here: it
+    /// only shows that its disks go on.
+    last_small: Cell<Option<Instant>>,
     /// Since when the node has confirmed nothing and had room for nothing, although it has
     /// something to do.
     idle: Cell<Option<Instant>>,
@@ -146,6 +149,17 @@ impl Turns {
     pub(crate) fn give_up_on_node(&self) {
         self.is_stuck.set(true);
         self.counts_go.set(false);
+    }
+
+    /// Notes that the node has confirmed a small chunk.
+    pub(crate) fn note_small(&self) {
+        self.last_small.set(Some(Instant::now()));
+    }
+
+    /// Whether the node has confirmed a small chunk in the time of `within`, and not so many others
+    /// that it must have forgotten the chunk whose turn is over with `end`.
+    pub(crate) fn has_small(&self, end: u64, within: Duration) -> bool {
+        self.done.get() < end && self.last_small.get().is_some_and(|last| last.elapsed() < within)
     }
 
     /// Whether the node has something to do, and has not gone on for so long.

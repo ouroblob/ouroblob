@@ -29,6 +29,7 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::VolumeId;
 
 use crate::exchange::Failed;
+use crate::exchange::MAX_TURN;
 use crate::exchange::Turn;
 use crate::nodes::ACK_TIMEOUT;
 use crate::nodes::Health;
@@ -64,6 +65,9 @@ const LOOK_FOR_STUCK: Duration = Duration::from_millis(500);
 /// For how long a stream gets new chunks. Nodes end connections after about an hour, and what is
 /// still going on there 10 minutes later.
 const STREAM_AGE: Duration = Duration::from_secs(5 * 60);
+/// How long a node may take for a chunk while it only confirms small ones, which its disks may
+/// write first.
+const MAX_BEHIND_SMALL: Duration = Duration::from_secs(60);
 /// How often to look at a chunk that has waited for so long, whether it still has its turn.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
@@ -211,11 +215,20 @@ impl<K: Cluster> Copies<K> {
                                     if let Some(wait) = wait {
                                         sleep(wait).await;
                                     }
-                                    let turn = node.exchange.turn();
+                                    let (turn, asked) = (node.exchange.turn(), Instant::now());
+                                    let turn_end = node.turns.end();
                                     let write = pin!(node.exchange.write(request));
                                     let too_late = pin!(async {
                                         sleep(ACK_TIMEOUT).await;
-                                        while turn.is_waiting(ACK_TIMEOUT) {
+                                        // The last copy waits as long as the node goes on, with large ones or
+                                        // with small ones, as its turn may have begun only now
+                                        let is_behind = || {
+                                            offsets.borrow().len() >= needed
+                                                && asked.elapsed() < MAX_TURN
+                                                && (node.turns.is_waiting(turn_end, ACK_TIMEOUT)
+                                                    || node.turns.has_small(turn_end, ACK_TIMEOUT))
+                                        };
+                                        while turn.is_waiting(ACK_TIMEOUT) || is_behind() {
                                             sleep(LOOK_EVERY).await;
                                         }
                                     });
@@ -228,6 +241,9 @@ impl<K: Cluster> Copies<K> {
                                             Status::deadline_exceeded("the node doesn't answer"),
                                         )),
                                     };
+                                    if written.is_ok() {
+                                        node.turns.note_small();
+                                    }
                                     (number, written)
                                 }));
                                 continue;
@@ -470,6 +486,14 @@ impl StreamState {
             })
     }
 
+    /// Whether the node may be busy with small chunks before the first one that isn't confirmed, which
+    /// has `waited` for so long.
+    fn is_behind_small(&self, waited: Duration) -> bool {
+        let waiting = self.waiting.borrow();
+        let has_small = |chunk: &Waiting| self.turns.has_small(chunk.turn_end, ACK_TIMEOUT);
+        waited < MAX_BEHIND_SMALL && waiting.front().is_some_and(has_small)
+    }
+
     /// Takes an answer of the node. Returns whether the chunk that was announced may be sent.
     fn answer(&self, ack: WriteAck) -> Result<bool, Status> {
         let mut waiting = self.waiting.borrow_mut();
@@ -608,7 +632,8 @@ impl NodeStream {
                     let first = shared.waiting.borrow().front().map(|chunk| chunk.since);
                     let dropped = shared.dropped.get();
                     let waited = dropped.or(first).map_or(Duration::ZERO, |since| since.elapsed());
-                    if waited >= ACK_TIMEOUT && (dropped.is_some() || !shared.goes_on(ACK_TIMEOUT)) {
+                    let goes_on = || shared.goes_on(ACK_TIMEOUT) || shared.is_behind_small(waited);
+                    if waited >= ACK_TIMEOUT && (dropped.is_some() || !goes_on()) {
                         shared.turns.give_up_on_node();
                         return Status::deadline_exceeded("the node doesn't answer");
                     }
