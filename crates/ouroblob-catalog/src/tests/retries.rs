@@ -224,11 +224,11 @@ pub(crate) async fn test_an_object_from_an_upload_never_comes_back_either(store:
             }
             match condition {
                 _ if !has_given_up => assert!(result.is_ok(), "{lost:?}: {result:?}"),
-                Condition::None => assert!(matches!(result, Err(Error::Busy)), "{lost:?}: {result:?}"),
-                _ => assert!(matches!(result, Err(Error::Conflict)), "{lost:?} {condition:?}: {result:?}"),
+                // The newer object says that the one from the upload was there
+                _ => assert!(matches!(result, Err(Error::NoSuchUpload { .. })), "{lost:?}: {result:?}"),
             }
             assert_eq!(read(&other, &bucket, "a").await, Some(vec![chunk(2)]), "{lost:?} {condition:?}");
-            // The second call can't know what has become of the first one
+            // Nobody has cleaned up
             let found = other.upload_get(&bucket, "a", upload).await.expect("reads it");
             assert_eq!(found.is_some(), has_given_up);
         }

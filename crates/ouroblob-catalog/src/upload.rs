@@ -458,6 +458,10 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 }
                 Some(completing) => {
                     let current = self.object_find(object).await?.map(|current| current.object);
+                    // Then an object from it was there for sure. Older versions don't say so in its record
+                    if current.as_ref().is_some_and(|current| current.replaced.contains(&upload)) {
+                        return Err(Error::NoSuchUpload { upload });
+                    }
                     let is_made = current.as_ref().is_some_and(|current| current.upload() == Some(upload));
                     let current = current.map(|current| current.id);
                     // Nobody can tell whether an object from the last try was there. The next
