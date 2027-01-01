@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::server::IMAGE;
 use crate::server::VERSION;
 use crate::server::check_docker;
+use crate::server::last_lines;
 use crate::server::remove_at_exit;
 
 /// How many servers there are, each of which has all shards.
@@ -88,6 +89,15 @@ impl OxiaCluster {
         let logs = [logs.stdout, logs.stderr].map(|text| String::from_utf8_lossy(&text).into_owned());
         let lines = logs.iter().flat_map(|text| text.lines());
         lines.filter(|line| line.contains("Elected new leader") && line.contains("users")).count()
+    }
+
+    /// Returns the last lines of the logs of all servers.
+    ///
+    /// # Panics
+    ///
+    /// When Docker can't be run.
+    pub fn last_lines(&self) -> String {
+        last_lines(&self.name)
     }
 
     /// Sends a signal to a server, such as `KILL`, `TERM`, `STOP` or `CONT`. One that ends is started

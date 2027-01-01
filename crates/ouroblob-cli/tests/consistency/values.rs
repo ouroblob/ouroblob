@@ -436,6 +436,13 @@ impl Oxia {
         }
     }
 
+    fn last_lines(&self) -> String {
+        match self {
+            Self::One(server) => server.last_lines(),
+            Self::Three(cluster) => cluster.last_lines(),
+        }
+    }
+
     /// Lets something happen to it, and says so each time.
     async fn disturb(&self, below: impl Fn(u64) -> u64, note: impl Fn()) {
         match self {
@@ -725,11 +732,15 @@ async fn run(oxia: Oxia) {
             for key in KEYS {
                 let key = format!("{prefix}{key}");
                 loop {
-                    let found = at!(ouroblob.head(&key), key).fresh().await;
-                    if found.is_ok_and(|found| found.is_none_or(|found| found.version.session.is_none())) {
-                        break;
-                    }
-                    assert!(Instant::now() < end, "{key} is there after its session, or can't be read");
+                    let wrong = match at!(ouroblob.head(&key), key).fresh().await {
+                        Ok(Some(found)) if found.version.session.is_some() => {
+                            "outlives its session".to_owned()
+                        }
+                        Ok(_) => break,
+                        Err(error) => format!("can't be read: {error}"),
+                    };
+                    let is_late = Instant::now() >= end;
+                    assert!(!is_late, "{key} {wrong}, after {PATIENCE:?}. Oxia says:\n{}", oxia.last_lines());
                     sleep(Duration::from_millis(500)).await;
                 }
                 while !user.get(&key, true).await {

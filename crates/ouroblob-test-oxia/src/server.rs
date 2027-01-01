@@ -120,6 +120,15 @@ impl UsersServer {
     pub fn restart(&self) {
         self.0.container.start().expect("Docker works");
     }
+
+    /// Returns the last lines of its log.
+    ///
+    /// # Panics
+    ///
+    /// When Docker can't be run.
+    pub fn last_lines(&self) -> String {
+        last_lines(self.0.container.id())
+    }
 }
 
 fn start_with_users() -> Server {
@@ -131,8 +140,10 @@ fn start_with_users() -> Server {
                       {{name: users, initialShardCount: 3, replicationFactor: 1}}]\n\
          servers: [{{public: \"127.0.0.1:{port}\", internal: \"localhost:6649\"}}]\n"
     );
-    let run = "oxia coordinator --conf /test/cluster.yaml --internal-addr 0.0.0.0:6652 \
-               --metrics-addr 0.0.0.0:8081 & exec oxia server";
+    // Without a coordinator, a server that starts again has no leaders
+    let run = "while :; do oxia coordinator --conf /test/cluster.yaml --internal-addr 0.0.0.0:6652 \
+               --metrics-addr 0.0.0.0:8081; echo \"the coordinator has ended: $?\"; sleep 1; done & \
+               exec oxia server";
     start(run, &[("/test/cluster.yaml", cluster)], port)
 }
 
@@ -160,6 +171,12 @@ pub(crate) fn start(run: &str, files: &[(&str, String)], host_port: u16) -> Serv
         .unwrap_or_else(|error| panic!("can't start {IMAGE}:{VERSION} in Docker: {error}"));
     let port = container.get_host_port_ipv4(PORT).expect("the port is mapped");
     Server { address: format!("127.0.0.1:{port}"), container, _remover: remover }
+}
+
+pub(crate) fn last_lines(container: &str) -> String {
+    let logs = Command::new("docker").args(["logs", "--timestamps", "--tail", "60", container]).output();
+    let logs = logs.expect("can run docker");
+    [logs.stdout, logs.stderr].map(|text| String::from_utf8_lossy(&text).into_owned()).concat()
 }
 
 pub(crate) fn check_docker() {
