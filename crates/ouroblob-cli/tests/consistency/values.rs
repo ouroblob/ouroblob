@@ -512,7 +512,16 @@ impl Program {
         rest.into_iter().for_each(|line| sender.send(line).expect("it is open"));
         self.lines = lines;
         self.note(all);
-        all.extend(self.open.into_values().flatten());
+        all.extend(std::mem::take(&mut self.open).into_values().flatten());
+    }
+}
+
+impl Drop for Program {
+    /// Ends it if the test fails. One that is stopped would stay for ever, and with it whoever reads what
+    /// the test prints.
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
