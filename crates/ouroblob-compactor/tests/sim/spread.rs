@@ -74,8 +74,11 @@ async fn new_nodes_get_data(parity: u32, size: u64) {
     let got = (after[6] + after[7]) * size as f64;
     let limit = if parity == 0 { 1.25 } else { 2.7 };
     assert!(moved as f64 <= limit * got, "{moved} bytes moved, and the new nodes got only {got}");
-    // The smaller disk has room for 16 volumes, and a part of each volume isn't used
-    assert!(difference(&after) <= 0.2, "{before:?} became {after:?}");
+    // The smaller disk has room for 16 volumes, and a part of each volume isn't used. The last volume
+    // with data of a new group gets what is left, which is little with chunks that are so large for a
+    // volume. Several of these can come to the same disk
+    let most = if parity == 0 { 0.2 } else { 0.3 };
+    assert!(difference(&after) <= most, "{before:?} became {after:?}");
     scene.check(3).await;
 
     // Then it is over
