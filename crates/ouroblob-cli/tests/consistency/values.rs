@@ -77,6 +77,9 @@ const CALLS: u64 = 40;
 const STALENESS: Duration = Duration::from_secs(11);
 /// How long everything may take to work again.
 const PATIENCE: Duration = Duration::from_secs(120);
+/// How long a program may take to connect, while Oxia is killed or stopped again and again. Each try
+/// takes up to 30 seconds.
+const CONNECTS: Duration = Duration::from_secs(600);
 const KEYS: [&str; 4] = ["a", "b", "c/d", "e"];
 /// This one has a partition.
 const PARTITION: (&str, &str) = ("e", "p");
@@ -145,13 +148,13 @@ macro_rules! at {
     }};
 }
 
-async fn connect(address: &str, identity: &str) -> Ouroblob {
+async fn connect(address: &str, identity: &str, patience: Duration) -> Ouroblob {
     let started = Instant::now();
     loop {
         let builder = Ouroblob::builder().cluster("default").namespace("users").identity(identity);
         match builder.connect(address).await {
             Ok(ouroblob) => return ouroblob,
-            Err(error) => assert!(started.elapsed() < PATIENCE, "it can't connect: {error}"),
+            Err(error) => assert!(started.elapsed() < patience, "it can't connect: {error}"),
         }
         sleep(Duration::from_millis(200)).await;
     }
@@ -393,7 +396,7 @@ async fn program_of_the_test() {
     let below = |limit: u64| random.borrow_mut().u64(..limit.max(1));
     let write = |line| println!("{LINE}{}", serde_json::to_string(&line).expect("it can be written"));
     let user = User {
-        ouroblob: connect(&address, &format!("program {client}")).await,
+        ouroblob: connect(&address, &format!("program {client}"), CONNECTS).await,
         client: client as usize,
         prefix: prefix.expect("the test says it"),
         values: Cell::new(client * 1_000_000),
@@ -614,7 +617,7 @@ async fn run(oxia: Oxia) {
         sleep(Duration::from_millis(50)).await;
     };
     // This client lives through all of it
-    let ouroblob = until(connect(oxia.address(below), "the test"), keep()).await;
+    let ouroblob = until(connect(oxia.address(below), "the test", PATIENCE), keep()).await;
 
     let is_in = |key: &str, start: &str, end: &str| {
         let order = KeyOrder::Hierarchical;
