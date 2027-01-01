@@ -17,6 +17,35 @@ pub(crate) const IMAGE: &str = "oxia/oxia";
 pub(crate) const VERSION: &str = "0.18.0";
 pub(crate) const PORT: u16 = 6648;
 
+/// Begins a script with `coordinate`, which runs a coordinator with these arguments for ever.
+///
+/// The coordinator empties its file before it writes it anew. If it is killed in between, it takes
+/// itself for that of a new cluster, with another id, and the servers refuse it for ever. So there is
+/// a copy of the last whole file, which ends with the id. It may be older than the servers, so its
+/// terms go up by more than they can have risen since: they refuse lower ones.
+pub(crate) const COORDINATE: &str = r#"
+coordinate() {
+    local status=data/cluster-status.json kept=data/kept-status
+    while sleep 0.5; do
+        cp $status $kept.new && grep -q "^instanceId: ." $kept.new && mv $kept.new $kept
+    done 2> /dev/null &
+    while :; do
+        if [ -e $kept ] && ! grep -q "^instanceId: ." $status; then
+            echo "the file of the coordinator was cut by a kill, so it gets the copy"
+            while IFS= read -r line; do
+                [[ $line =~ ^(\ *term:\ )([0-9]+)$ ]] && line="${BASH_REMATCH[1]}$((BASH_REMATCH[2] + 1000))"
+                echo "$line"
+            done < $kept > $status
+        fi
+        oxia coordinator "$@" &
+        echo $! > /coordinator
+        wait $!
+        echo "the coordinator has ended: $?"
+        sleep 1
+    done
+}
+"#;
+
 pub(crate) struct Server {
     pub(crate) address: String,
     container: Container<GenericImage>,
@@ -141,10 +170,9 @@ fn start_with_users() -> Server {
          servers: [{{public: \"127.0.0.1:{port}\", internal: \"localhost:6649\"}}]\n"
     );
     // Without a coordinator, a server that starts again has no leaders
-    let run = "while :; do oxia coordinator --conf /test/cluster.yaml --internal-addr 0.0.0.0:6652 \
-               --metrics-addr 0.0.0.0:8081; echo \"the coordinator has ended: $?\"; sleep 1; done & \
-               exec oxia server";
-    start(run, &[("/test/cluster.yaml", cluster)], port)
+    let run = "coordinate --conf /test/cluster.yaml --internal-addr 0.0.0.0:6652 \
+               --metrics-addr 0.0.0.0:8081 & exec oxia server";
+    start(&format!("{COORDINATE}{run}"), &[("/test/cluster.yaml", cluster)], port)
 }
 
 /// Runs a script in a container with Oxia and these files, and waits until a server has started.
@@ -174,7 +202,7 @@ pub(crate) fn start(run: &str, files: &[(&str, String)], host_port: u16) -> Serv
 }
 
 pub(crate) fn last_lines(container: &str) -> String {
-    let logs = Command::new("docker").args(["logs", "--timestamps", "--tail", "60", container]).output();
+    let logs = Command::new("docker").args(["logs", "--timestamps", "--tail", "200", container]).output();
     let logs = logs.expect("can run docker");
     [logs.stdout, logs.stderr].map(|text| String::from_utf8_lossy(&text).into_owned()).concat()
 }

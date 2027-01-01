@@ -4,6 +4,7 @@ use std::process::Command;
 
 use uuid::Uuid;
 
+use crate::server::COORDINATE;
 use crate::server::IMAGE;
 use crate::server::VERSION;
 use crate::server::check_docker;
@@ -16,7 +17,7 @@ const SERVERS: usize = 3;
 /// Starts a coordinator, and each server again some seconds after it has ended.
 const RUN: &str = r#"
 printf '%s' "$CLUSTER" > /cluster.yaml
-oxia coordinator --conf /cluster.yaml --internal-addr 0.0.0.0:6652 --metrics-addr 0.0.0.0:8081 &
+coordinate --conf /cluster.yaml --internal-addr 0.0.0.0:6652 --metrics-addr 0.0.0.0:8081 &
 for i in 0 1 2; do
     while :; do
         oxia server -p "0.0.0.0:700$i" -i "0.0.0.0:710$i" -m "0.0.0.0:720$i" \
@@ -68,7 +69,9 @@ impl OxiaCluster {
         for (at, public) in addresses.iter().enumerate() {
             command.args(["--publish", &format!("{public}:700{at}")]);
         }
-        let output = command.args([&format!("{IMAGE}:{VERSION}"), "bash", "-c", RUN]).output();
+        let output = command
+            .args([&format!("{IMAGE}:{VERSION}"), "bash", "-c", &format!("{COORDINATE}{RUN}")])
+            .output();
         let output = output.expect("can run docker");
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         Self { name, addresses, _remover: remover }
