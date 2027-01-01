@@ -2,8 +2,8 @@ apiVersion: v2
 name: ouroblob
 description: A distributed object store for objects of any size.
 type: application
-version: 0.3.1
-appVersion: 0.3.1
+version: 0.3.2
+appVersion: 0.3.2
 # Before that, a container can not sleep before it stops
 kubeVersion: ">=1.30.0-0"
 home: https://github.com/ouroblob/ouroblob

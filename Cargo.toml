@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/ouroblob-archive", "crates/ouroblob-catalog", "crates/ouroblob-cli", "crates/ouroblob-compactor", "crates/ouroblob-group", "crates/ouroblob-integration", "crates/ouroblob-meta", "crates/ouroblob-metrics", "crates/ouroblob-node", "crates/ouroblob-proto", "crates/ouroblob-s3", "crates/ouroblob", "crates/ouroblob-server", "crates/ouroblob-shelf", "crates/ouroblob-signature", "crates/ouroblob-test-bucket", "crates/ouroblob-test-history", "crates/ouroblob-test-oxia", "crates/ouroblob-test-random", "crates/ouroblob-test-s3", "crates/ouroblob-trust", "crates/ouroblob-types"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0"
