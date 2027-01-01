@@ -49,6 +49,10 @@ use crate::proxy::Proxy;
 
 const NODES: usize = 3;
 const GATEWAYS: usize = 3;
+/// How long Oxia may take to have all leaders again after something has happened to it.
+const ELECTION: Duration = Duration::from_secs(10);
+/// How often in a row a node may not get its id. Each time takes more than 20 seconds.
+const UNCLAIMED: u32 = 10;
 
 /// A process that is killed and started again.
 struct Restarted {
@@ -65,6 +69,10 @@ struct Restarted {
     stops_since: Cell<Option<Instant>>,
     /// How it has ended before.
     ends: RefCell<Vec<String>>,
+    /// When something has happened to Oxia itself for the last time.
+    oxia_disturbed: Cell<Option<Instant>>,
+    /// How often in a row it has ended as it didn't get its id.
+    unclaimed: Cell<u32>,
     /// Between it and Oxia, unless that only answers under its own address.
     oxia: Option<Proxy>,
     /// Between the gateways and it, if it is a node.
@@ -81,7 +89,7 @@ impl Restarted {
         // For the requests, the changes and the store, or for the calls, the volumes and the
         // claims, and some more on a slow machine
         let stops_within = Duration::from_secs(if data.is_none() { 18 + 12 } else { 30 + 15 });
-        let (is_disturbed, told, stops_since, ends) = Default::default();
+        let (is_disturbed, told, stops_since, ends, oxia_disturbed, unclaimed) = Default::default();
         Self {
             name,
             process: RefCell::new(start()),
@@ -92,6 +100,8 @@ impl Restarted {
             stops_within,
             stops_since,
             ends,
+            oxia_disturbed,
+            unclaimed,
             oxia,
             data,
         }
@@ -127,8 +137,17 @@ impl Restarted {
         // Nobody can start without Oxia, which may be away here
         let needs_oxia =
             self.oxia.is_none() && lines.last().is_some_and(|line| line.contains("the meta store"));
+        // A new leader of Oxia counts the time of each session from its start, also that of a node that
+        // has crashed. The next one waits for it, but not for ever, and then somebody has to start it again
+        let is_unclaimed = status.code() == Some(1)
+            && lines.last().is_some_and(|line| line.contains("another process runs as node"))
+            && self
+                .oxia_disturbed
+                .get()
+                .is_some_and(|at| at.elapsed() < self.since.get().elapsed() + ELECTION);
+        self.unclaimed.set(if is_unclaimed { self.unclaimed.get() + 1 } else { 0 });
         assert!(
-            is_right || needs_oxia,
+            is_right || needs_oxia || (is_unclaimed && self.unclaimed.get() <= UNCLAIMED),
             "{end}, which it should not: {:#?}",
             &lines[lines.len().saturating_sub(5)..]
         );

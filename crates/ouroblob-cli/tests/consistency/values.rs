@@ -427,14 +427,17 @@ impl Oxia {
         }
     }
 
-    async fn disturb(&self, below: impl Fn(u64) -> u64) {
+    /// Lets something happen to it, and says so each time.
+    async fn disturb(&self, below: impl Fn(u64) -> u64, note: impl Fn()) {
         match self {
             Self::One(server) => {
                 sleep(Duration::from_millis(5000 + below(40_000))).await;
                 tracing::warn!("Oxia is killed");
                 server.kill();
+                note();
                 sleep(Duration::from_millis(below(5000))).await;
                 server.restart();
+                note();
                 tracing::warn!("Oxia is started again");
             }
             Self::Three(cluster) => {
@@ -443,6 +446,7 @@ impl Oxia {
                 let signal = |signal: &str| {
                     tracing::warn!("server {server} of Oxia gets {signal}");
                     cluster.signal(server, signal);
+                    note();
                 };
                 match below(4) {
                     0 | 1 => signal("KILL"),
@@ -674,7 +678,8 @@ async fn run(oxia: Oxia) {
         };
         let disturb_oxia = async {
             while !is_over.get() {
-                oxia.disturb(below).await;
+                let note = || nodes.iter().for_each(|node| node.oxia_disturbed.set(Some(Instant::now())));
+                oxia.disturb(below, note).await;
             }
         };
         let (watched, notes) = (RefCell::new(Vec::<Watched>::new()), RefCell::new(Vec::new()));
