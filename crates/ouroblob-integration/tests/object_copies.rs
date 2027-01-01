@@ -37,8 +37,11 @@ use ouroblob_compactor::Nodes;
 use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
+use ouroblob_integration::StorageNode;
 use ouroblob_integration::trust;
 use ouroblob_metrics::Page;
+use ouroblob_types::Offset;
+use ouroblob_types::ShelfId;
 
 const MIB: u64 = 1 << 20;
 /// Longer than small objects take, and less than it takes until a node counts as late.
@@ -207,6 +210,142 @@ async fn test_one_slow_disk_costs_no_copies() {
             assert_eq!(copies, [3], "a{number} of {nodes} nodes");
         }
     }
+}
+
+/// A large chunk waits behind far more small ones than there were when it was sent, and some come
+/// after it.
+#[compio_sim::test]
+async fn test_many_small_chunks_before_a_large_one_cost_no_copies() {
+    let scene = ObjectScene::start(3, 3).await;
+    write(&scene.client, "first", 1000).await;
+    write(&scene.client, "larger", 100_000).await;
+    scene.client.until_copied().await;
+    // Two batches, each written and synced, can take longer than a node may be silent, but not one of
+    // them, also if the volume is flushed meanwhile
+    let slow = DiskFaults::new().slow(1.0, Duration::from_millis(3200));
+    Disk::from_machine(scene.nodes[0].machine()).set_faults(slow);
+    let small = async |name: &'static str| {
+        let write = async |number: u64| {
+            compio::time::sleep(Duration::from_millis(number * 5)).await;
+            write(&scene.client, &format!("{name}{number}"), 1000).await;
+        };
+        join_all((0..100).map(write)).await;
+    };
+    small("before").await;
+    join(write(&scene.client, "large", 8 * MIB), small("beside")).await;
+    scene.client.until_copied().await;
+    assert_eq!(copies(&scene, "large").await, [3]);
+    for number in 0..100 {
+        for name in ["before", "beside"] {
+            assert_eq!(copies(&scene, &format!("{name}{number}")).await, [3], "{name}{number}");
+        }
+    }
+}
+
+/// Returns a client, a node that stores its small chunks and its larger ones in different volumes,
+/// and the files of the two there, by the names with which they were made. Each connection has a slot of its own there, but only by chance.
+async fn with_two_volumes(scene: &ObjectScene) -> (MemoryClient, &StorageNode, [String; 2]) {
+    let catalog = MemoryCatalog::new(scene.store.connect());
+    let first = async |name| {
+        let object = catalog.object_get(BUCKET, name, Read::Fresh).await.expect("works").expect("is there");
+        let Contents::Chunks(chunks) = object.contents else { panic!("it has parts") };
+        chunks[0].offsets.clone()
+    };
+    for _ in 0..100 {
+        let meta = scene.store.connect();
+        let client = Client::new(MemoryCatalog::new(meta.clone()), meta, "a").with_trust(trust());
+        write(&client, "small", 1000).await;
+        write(&client, "larger", 100_000).await;
+        client.until_copied().await;
+        let (small, larger) = (first("small").await, first("larger").await);
+        for (index, node) in scene.nodes.iter().enumerate() {
+            // A node gives its disks their ids in the order of their names
+            let shelves = (1..=2 * scene.nodes.len() as u64).map(ShelfId::new);
+            let shelves: Vec<_> =
+                shelves.filter(|shelf| scene.store.shelf_owner(*shelf) == Some(node.id())).collect();
+            let file = |offsets: &[Offset]| {
+                let here = offsets.iter().find_map(|offset| {
+                    Some((shelves.iter().position(|shelf| *shelf == offset.shelf)?, offset.volume.get()))
+                });
+                here.map(|(disk, volume)| format!("/ouroblob/disk{}/volumes/{volume}.vol.new", disk + 1))
+            };
+            if let (Some(small), Some(larger)) = (file(&small), file(&larger))
+                && small != larger
+            {
+                return (client, &scene.nodes[index], [small, larger]);
+            }
+        }
+    }
+    panic!("all chunks of a client are always in the same volume");
+}
+
+/// Lets all writes to a file of a node hang.
+fn hang(node: &StorageNode, file: &str) {
+    let writes = OpFilter::any().under(file).kinds([DiskOp::Write]);
+    let disk = Disk::from_machine(node.machine());
+    (1..1000).for_each(|n| disk.pause_at(n, Duration::from_secs(1000), writes.clone()));
+}
+
+/// Nobody waits for it without end, and it doesn't keep the memory of a writer.
+#[compio_sim::test]
+async fn test_a_node_that_only_stores_small_chunks_is_given_up() {
+    let scene = ObjectScene::start(3, 3).await;
+    let (small_client, node, [_, larger]) = with_two_volumes(&scene).await;
+    hang(node, &larger);
+    let small = async {
+        for number in 0..u64::MAX {
+            write(&small_client, &format!("a{number}"), 1000).await;
+            compio::time::sleep(Duration::from_millis(below(1000))).await;
+        }
+    };
+    let large = async {
+        // With enough memory, the last copy has a minute
+        let budget = BufferBudget::new(64 * MIB);
+        let client = small_client.clone().with_buffers(budget.clone());
+        write(&client, "large", 8 * MIB).await;
+        compio::time::sleep(Duration::from_secs(63)).await;
+        assert_eq!(budget.used(), 0, "it waits for too long");
+        assert_eq!(copies(&scene, "large").await, [2], "the node doesn't hang");
+        // And without, as long as a node may do nothing
+        let budget = BufferBudget::new(16 * MIB);
+        let client = small_client.clone().with_buffers(budget.clone());
+        write_within(&client, "larger", 50 * MIB, Duration::from_secs(25)).await;
+        compio::time::sleep(Duration::from_secs(63)).await;
+        assert_eq!(budget.used(), 0, "it keeps the memory");
+    };
+    let first = select(Box::pin(large), Box::pin(small)).await;
+    assert!(matches!(first, Either::Left(_)), "the small ones never end");
+}
+
+/// A small object needs a node whose other disk goes on with large ones. That doesn't make the client
+/// wait for longer.
+#[compio_sim::test]
+async fn test_a_small_write_fails_soon_when_one_of_two_disks_hangs() {
+    let scene = ObjectScene::start(3, 3).await;
+    let (client, node, [small, _]) = with_two_volumes(&scene).await;
+    hang(node, &small);
+    let other = scene.nodes.iter().find(|other| other.id() != node.id()).expect("there are three");
+    net::partition(Group::outside(), other.machine());
+    let large = async {
+        for number in 0..u64::MAX {
+            let writer = client.object_writer(BUCKET, &format!("a{number}"), WriterOptions::default()).await;
+            let mut writer = writer.expect("the store works");
+            _ = writer.write(Bytes::from(vec![7; 100_000])).await;
+            _ = writer.close("etag", None).await;
+            compio::time::sleep(Duration::from_millis(500)).await;
+        }
+    };
+    let small = async {
+        let start = Instant::now();
+        let writer = client.object_writer(BUCKET, "b", WriterOptions::default()).await;
+        let mut writer = writer.expect("the store works");
+        writer.write(Bytes::from_static(b"small")).await.expect("it is not stored yet");
+        let error = writer.close("etag", None).await.expect_err("one node is not enough");
+        assert!(matches!(error, Error::NotStored { .. }), "{error}");
+        assert!(start.elapsed() < Duration::from_secs(13), "it took {:?}", start.elapsed());
+    };
+    let first = select(Box::pin(small), Box::pin(large)).await;
+    assert!(matches!(first, Either::Left(_)), "the large ones never end");
 }
 
 #[compio_sim::test]

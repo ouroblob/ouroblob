@@ -107,3 +107,18 @@ fn test_a_chunk_that_nobody_waits_for_is_never_sent_and_keeps_no_data() {
     assert_eq!((stream.sent.get(), stream.waiting.borrow().len()), (3, 3));
     drop((third, fourth));
 }
+
+#[test]
+fn test_small_chunks_show_only_for_a_minute_that_a_node_goes_on() {
+    let stream = overdue();
+    stream.turns.note_small();
+    assert!(!stream.is_behind_small(ACK_TIMEOUT), "its turn is over");
+    stream.waiting.take();
+    add(&stream);
+    for _ in 0..100 {
+        stream.turns.note_small();
+    }
+    assert!(stream.is_behind_small(ACK_TIMEOUT));
+    assert!(!stream.is_behind_small(MAX_BEHIND_SMALL));
+    assert!(!overdue().is_behind_small(ACK_TIMEOUT), "it has confirmed none");
+}
