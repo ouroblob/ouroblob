@@ -246,7 +246,8 @@ async fn test_two_copies_never_move_into_the_same_zone() {
         node.start().await;
     }
     sleep(61 * SECOND).await;
-    let (_, compactor) = scene.compactor(CompactorOptions { max_used: 0.99, ..options() }, 0.0);
+    // Also a volume that is full of the only object that is left
+    let (_, compactor) = scene.compactor(CompactorOptions { max_used: 1.01, ..options() }, 0.0);
     for _ in 0..20 {
         rounds(&compactor, 5).await;
         check_copies(&scene, 1).await;

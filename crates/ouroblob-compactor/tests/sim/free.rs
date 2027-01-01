@@ -293,7 +293,8 @@ async fn test_two_copies_never_move_to_different_disks_of_one_node() {
         node.kill();
         node.start().await;
     }
-    let options = CompactorOptions { max_used: 0.99, ..options() };
+    // Also a volume that is full of the only object that is left
+    let options = CompactorOptions { max_used: 1.01, ..options() };
     let (_, compactor) = scene.compactor(options, 0.0);
     sleep(61 * SECOND).await;
     for _ in 0..20 {
