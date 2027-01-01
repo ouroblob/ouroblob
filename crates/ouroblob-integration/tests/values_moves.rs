@@ -80,17 +80,18 @@ impl User {
         }
     }
 
-    /// Reads a value. It can only be gone if its key has another one, or none, for long enough.
+    /// Reads a value. It can only be gone if its key has another one, or none, for long enough. While the
+    /// node is away that had its data, nobody can tell that from data that will be there again.
     async fn check(&self, found: GetResult) {
         let value: u64 = found.record.attributes["value"].parse().expect("it is a number");
         let content = content(value);
         match found.value.bytes().await {
             Ok(bytes) => assert!(bytes == content.bytes(0..content.size), "{value} is something else"),
-            Err(Error::Gone) => {
+            Err(error @ (Error::Gone | Error::Unavailable(_))) => {
                 let since = self.replaced.borrow().get(&value).map(Instant::elapsed);
                 assert!(
                     since.is_some_and(|since| since >= DELETE_DELAY),
-                    "{value} is gone, replaced {since:?} ago"
+                    "{value}, replaced {since:?} ago, can't be read: {error}"
                 );
             }
             Err(error) => panic!("{value} can't be read: {error}"),
