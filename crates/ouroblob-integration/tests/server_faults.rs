@@ -23,8 +23,10 @@ use compio_sim::net::Group;
 use compio_sim::rand::below;
 use compio_sim::runner::Config;
 use futures_channel::mpsc;
+use futures_util::future::Either;
 use futures_util::future::join;
 use futures_util::future::join_all;
+use futures_util::future::select;
 use futures_util::stream;
 use futures_util::stream::StreamExt;
 use grpc_compio::Code;
@@ -142,7 +144,11 @@ async fn test_what_has_an_ack_survives_lost_connections() {
     });
     let mut writing = pin!(join_all(streams));
     let mut resets = 0;
-    while timeout(Duration::from_micros(below(5000)), writing.as_mut()).await.is_err() {
+    // Both take random numbers. `timeout` would look at the two in an order that isn't the same each
+    // time, and then each gets those of the other
+    while let Either::Right(_) =
+        select(writing.as_mut(), pin!(sleep(Duration::from_micros(below(5000))))).await
+    {
         if resets < 5 {
             net::reset(Group::all(), Group::all());
             resets += 1;
