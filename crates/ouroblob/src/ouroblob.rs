@@ -201,6 +201,9 @@ impl Ouroblob {
     ///
     /// The changes of one key come in order. After a lost connection it goes on where it was, unless
     /// that takes about an hour: see [`Event::Missed`](crate::Event::Missed).
+    /// In rare cases, a shard of Oxia goes silent without that: see [the guide].
+    ///
+    /// [the guide]: https://github.com/ouroblob/ouroblob/blob/main/skills/key-value/SKILL.md#watch
     pub fn watch(&self, key: impl Into<String>) -> Watch {
         Watch::new(self.clone(), key.into())
     }

@@ -15,7 +15,17 @@ The crate `ouroblob` stores values from a few bytes to terabytes under keys. It 
 - **The runtime is compio** 0.19. A client stays on the thread that made it. For several threads, give each a clone of the same `Builder`: they share what they remember.
 - **An open network only:** the client has no TLS, no token for Oxia and no secret of the cluster yet. So it can't use nodes or an Oxia that ask for them. It also can't restore data by itself when all its copies are lost, and has to wait until the compactor has done it.
 
-Besides `ouroblob`, a program needs `compio` with the feature `macros`, and mostly `bytes` and `futures-util`.
+The crate isn't on crates.io, so `Cargo.toml` names the version by its tag:
+
+```toml
+[dependencies]
+ouroblob = { git = "https://github.com/ouroblob/ouroblob", tag = "v0.3.0" }
+compio = { version = "0.19", features = ["macros"] }
+bytes = "1"            # for most programs
+futures-util = "0.3"   # for streams, such as lists and watchers
+```
+
+That takes Linux, Rust 1.99 or later, and a C compiler. `protoc` isn't needed.
 
 ```rust,no_run
 use ouroblob::Ouroblob;
@@ -188,8 +198,10 @@ async fn follow(ouroblob: &Ouroblob) -> Result<()> {
 - The changes of one key come in order. Of many quick ones, only the last is sure to come, and one can come twice.
 - **After a `DeleteRange`,** a `Put` follows for each watched key that is still there in that range, once for each shard. Don't delete wide ranges often where somebody watches many keys.
 - **`Missed`** comes when the client was away for longer than Oxia keeps the changes, an hour by default.
+- **A watcher can go silent without `Missed`.** This is a fault of Oxia's client, and a version without it isn't out yet. If a server of Oxia shuts down just while the client subscribes to it again, the client gives up this shard for good: changes of its keys don't come any more, while those of other shards do. With a single shard, the stream ends instead. It logs with `tracing`: `Background task 'notifications' stopped permanently`. Begin a new watcher then. **If you must not miss a change,** also begin a new watcher `with_current` from time to time. `follow` of a journal isn't affected, as it also looks by itself.
+- **After the same fault, `get` can return a value that is up to 10 seconds old,** until the program is started again. `.fresh()` always asks Oxia.
 - Each watcher gets every change of the whole namespace from Oxia, and chooses then. Keep them few in a busy one.
-- The stream ends when the client is closed.
+- The stream ends when the client is closed. If it ends before that, begin a new one.
 - With the default order, `with_current` for a prefix reads all keys that come after it.
 
 ## Journals

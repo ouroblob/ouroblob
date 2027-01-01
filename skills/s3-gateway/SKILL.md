@@ -74,7 +74,7 @@ What isn't there is refused, mostly with `NotImplemented`: also a write with a q
 
 In rare cases, a deleted object can come back. This needs three things within about half a minute: an object is written under a name that had none, the connection between the gateway and Oxia breaks at that very moment, and the object is deleted before the gateway has its answer. Then the object is there again, although both the write and the delete were confirmed. A second delete removes it for good. Objects that were written longer ago, and those that replace another one, are not affected. For the same reason, several clients that create the same new object at the same moment can get a 503 `SlowDown`, all but one of them. That is no loss: the clients try it again by themselves.
 
-Until an [upgrade from 0.1.0](../upgrading/SKILL.md) is finished, tags for uploads in parts and lifecycle rules don't work yet.
+An object that was replaced or deleted through another gateway can still be read for up to 10 seconds if a gateway has lost its connection to Oxia, as the table says. In rare cases, that stays so until the gateway is started again: Oxia's client can stop listening to a shard for good, if a server of Oxia shuts down just while the client subscribes to it again. It logs `Background task 'notifications' stopped permanently`.
 
 ## Tried with
 
