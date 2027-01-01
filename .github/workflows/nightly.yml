@@ -23,7 +23,7 @@ on:
         description: Only the simulated tests with such names, separated by blanks, and nothing else
         default: ""
       only:
-        description: Only this one of the long jobs, such as leaders-consistency, and no simulated tests. Empty for all
+        description: Only this one of the long jobs, such as leaders-consistency or disk-test, and no simulated tests. Empty for all
         default: ""
       disk-test:
         description: Whether real disks fail, too
@@ -134,7 +134,7 @@ jobs:
   long:
     name: ${{ matrix.name }}
     needs: seeds
-    if: ${{ inputs.only || !inputs.tests }}
+    if: ${{ !(inputs.only == 'disk-test') && (inputs.only || !inputs.tests) }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     strategy:
@@ -206,7 +206,7 @@ jobs:
   # Only by hand: disks that fail, below a real file system. The machines here have root, and are thrown away,
   # but the test and the last step remove all disks anyway
   disk-test:
-    if: ${{ inputs.disk-test }}
+    if: ${{ inputs.disk-test || inputs.only == 'disk-test' }}
     runs-on: ubuntu-latest
     timeout-minutes: 200
     steps:
