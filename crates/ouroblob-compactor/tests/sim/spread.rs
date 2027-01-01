@@ -133,8 +133,13 @@ async fn test_moving_ends_if_nothing_gets_to_the_emptier_disk() {
         let (_, compactor) = scene.compactor(CompactorOptions { look_again, ..options() }, 0.0);
         let numbers = rounds(&compactor, 400).await;
         let moved: u64 = numbers.iter().map(|numbers| numbers.bytes_moved).sum();
-        // About as much as one group
-        let most = if status == ShelfStatus::Failing { 0 } else { 300 << 10 };
+        // About as much as one group, or as two or three volumes: the first ones show that nothing gets
+        // there, and have made another disk fuller
+        let most = match (status, parity) {
+            (ShelfStatus::Failing, _) => 0,
+            (_, 0) => 200 << 10,
+            _ => 300 << 10,
+        };
         assert!(moved <= most, "{status:?}, {parity}: {moved} bytes were moved for nothing");
         scene.check(3).await;
     }
