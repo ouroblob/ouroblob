@@ -114,6 +114,12 @@ A disk is known by the UUID of its file system, so it may be mounted in another 
 
 Move a disk only into a node that is new or has no other disks, or into a machine that takes the place of its old node. Never bring disks of different nodes together in one: both can have a copy of the same object, or a part of the same group. If that node is lost, both are gone at once. The compactor notices it within about an hour, and moves one of them to another node, after all repairs and as fast as `max_rate` allows. `ouroblob status` says how many there are. If no other node has room, they stay.
 
+## When a disk that had errors works again
+
+A node remembers that a disk had an error, until its program ends. `ouroblob status` says `the disk of shelf 5 fails: replace it`, and the disk gets no new data, but what is on it can still be read. That stays so if the disk is pulled out and put back into the same node, as writes may have failed in that moment. If you have looked at the disk and it is fine, restart the node: then it is used again. Nothing is lost if you wait with that.
+
+A disk that only hung for a while needs no restart. Nor does one that goes to another node, as that knows nothing of the errors.
+
 ## Take a disk or a node out of service
 
 Each disk is a shelf with a number of its own. These commands need a config file with the `[oxia]` part, such as that of the node:
