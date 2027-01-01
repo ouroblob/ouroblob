@@ -239,8 +239,11 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 replaced
             }
             Ok(Placed::Overtaken) => None,
-            // Whoever has made it does the rest
-            Ok(Placed::AlreadyMade) => return Ok(None),
+            // Whoever has made it does the rest, or takes it back
+            Ok(Placed::AlreadyMade(made)) => {
+                let stays = self.until(end, async || self.object_stays(key, upload, made).await).await?;
+                return if stays { Ok(None) } else { Err(Error::NoSuchUpload { upload }) };
+            }
             Err(Error::Conflict) => {
                 // Nobody can tell whether its object was there, so it is over
                 _ = self.upload_clean(key, upload).await;
@@ -283,7 +286,16 @@ impl<S: Meta + Records> RecordCatalog<S> {
     async fn object_is_of(&self, key: &str, upload: Uuid, parts: &[(u32, String)]) -> Result<bool, Error> {
         let Some(found) = self.object_find(key).await? else { return Ok(false) };
         let ids = parts.iter().map(|(number, etag)| (*number, etag.as_str()));
-        Ok(found.object.upload() == Some(upload) && found.object.part_ids().eq(ids))
+        Ok(found.object.upload() == Some(upload)
+            && found.object.part_ids().eq(ids)
+            && self.object_stays(key, upload, found.object.id).await?)
+    }
+
+    /// Returns false for an object that was made from an upload after another one from it had gone.
+    /// Whoever has written it takes it back.
+    async fn object_stays(&self, key: &str, upload: Uuid, object: Uuid) -> Result<bool, Error> {
+        let found = self.upload_find(key, upload).await?;
+        Ok(found.is_none_or(|(found, _)| found.going.is_none_or(|going| going == object)))
     }
 
     pub(crate) async fn upload_abort(&self, bucket: &str, name: &str, upload: Uuid) -> Result<(), Error> {

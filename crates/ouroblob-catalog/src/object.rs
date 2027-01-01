@@ -54,8 +54,8 @@ pub(crate) enum Placed {
     There(RecordVersion, Option<Box<FoundObject>>),
     /// It was there, but somebody else has replaced it since.
     Overtaken,
-    /// Another object that was made from the same parts of the same upload is there.
-    AlreadyMade,
+    /// Another object that was made from the same parts of the same upload is there, with this id.
+    AlreadyMade(Uuid),
 }
 
 impl ObjectRecord {
@@ -265,7 +265,11 @@ impl<S: Meta + Records> RecordCatalog<S> {
             let upload = object.upload()?;
             let found = &found.as_ref().filter(|found| found.object.upload() == Some(upload))?.object;
             let is_same = found.part_ids().eq(object.part_ids());
-            Some(if is_same { Ok(Placed::AlreadyMade) } else { Err(Error::NoSuchUpload { upload }) })
+            Some(if is_same {
+                Ok(Placed::AlreadyMade(found.id))
+            } else {
+                Err(Error::NoSuchUpload { upload })
+            })
         };
         let mut current = find().await?;
         let placed = loop {
