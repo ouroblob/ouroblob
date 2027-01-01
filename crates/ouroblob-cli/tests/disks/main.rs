@@ -150,6 +150,8 @@ async fn test_a_disk_that_is_pulled_out() {
         // It comes back to its node, and then goes to one that had none
         for node in [disk.node, new_node] {
             scene.work(&day, SECONDS, &EACH_KIND).await;
+            // It is on the disk by the time that this is pulled out
+            let chunk = scene.chunk_on(shelf).await;
             let fault = async {
                 sleep(Duration::from_secs(SECONDS / 2)).await;
                 scene.pull(disk, disk.node);
@@ -160,7 +162,15 @@ async fn test_a_disk_that_is_pulled_out() {
             scene.check(&day, &[shelf]).await;
 
             scene.put_in(disk, node).await;
+            if node == disk.node {
+                // Writes have failed as it was pulled out, and this process remembers that. So it
+                // can be read, but nobody trusts it before somebody has looked at it
+                assert_eq!(scene.until_state(disk, node, "failing").await, shelf);
+                scene.read_on(shelf, &chunk).await;
+                scene.restart(node, || {});
+            }
             assert_eq!(scene.until_state(disk, node, "online").await, shelf);
+            scene.read_on(shelf, &chunk).await;
             scene.work(&day, SECONDS, &EACH_KIND).await;
             scene.check(&day, &[]).await;
         }

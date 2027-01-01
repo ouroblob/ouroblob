@@ -14,8 +14,11 @@ use std::time::Instant;
 use compio::time::sleep;
 use futures_util::future::join;
 use ouroblob_catalog::Catalog;
+use ouroblob_catalog::Chunk;
 use ouroblob_catalog::Contents;
 use ouroblob_catalog::OxiaCatalog;
+use ouroblob_compactor::GrpcNodes;
+use ouroblob_compactor::Nodes;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_test_s3::ACCESS_KEY;
 use ouroblob_test_s3::Day;
@@ -303,7 +306,13 @@ impl Scene {
     /// Waits until the metrics of its node and the status say this of a disk. Returns its shelf.
     pub async fn until_state(&self, disk: Disk, node: usize, state: &str) -> u64 {
         let is_so = || self.state(disk, node).filter(|(_, now)| now == state);
+        let mut last = None;
         until(&format!("the metrics say that {disk:?} is {state} in node {node}"), async || {
+            let now = self.state(disk, node);
+            if last.as_ref() != Some(&now) {
+                eprintln!("they say {now:?}");
+                last = Some(now);
+            }
             is_so().is_some()
         })
         .await;
@@ -330,6 +339,51 @@ impl Scene {
         join(day.work(Duration::from_secs(seconds)), look).await;
         let written = day.numbers().written - before;
         assert!(written > seconds, "only {written} objects were written in {seconds} s");
+    }
+
+    /// Returns a chunk that has a copy on a shelf.
+    pub async fn chunk_on(&self, shelf: u64) -> Chunk {
+        let catalog = OxiaCatalog::new(self.meta.clone());
+        for (_, bucket) in catalog.bucket_list().await.expect("Oxia works") {
+            let mut start = None;
+            loop {
+                let page = catalog.object_walk(bucket.id, start.as_deref(), 1000).await.expect("Oxia works");
+                for (_, object) in page.found {
+                    let Contents::Chunks(chunks) = object.contents else { continue };
+                    let is_there =
+                        |chunk: &Chunk| chunk.offsets.iter().any(|offset| offset.shelf.get() == shelf);
+                    if let Some(chunk) = chunks.into_iter().find(is_there) {
+                        return chunk;
+                    }
+                }
+                start = page.next;
+                if start.is_none() {
+                    break;
+                }
+            }
+        }
+        panic!("shelf {shelf} has no chunk");
+    }
+
+    /// Reads the copy of a chunk on this shelf from the node that has it now, whether the catalog
+    /// still lists it or not.
+    pub async fn read_on(&self, shelf: u64, chunk: &Chunk) {
+        let offset = chunk.offsets.iter().find(|offset| offset.shelf.get() == shelf);
+        let offset = *offset.expect("it has a copy there");
+        let nodes = GrpcNodes::new(self.meta.clone());
+        until(&format!("a chunk on shelf {shelf} can be read"), async || {
+            match nodes.chunk_read(offset, chunk.crc32c).await {
+                Ok(data) => {
+                    assert_eq!((data.len() as u64, crc32c::crc32c(&data)), (chunk.length, chunk.crc32c));
+                    true
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    false
+                }
+            }
+        })
+        .await;
     }
 
     /// Reads all that was confirmed, and waits until each chunk has three copies again, of which
