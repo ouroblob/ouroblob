@@ -85,12 +85,12 @@ impl<S: Meta + Records> RecordCatalog<S> {
         let Some(found) = self.object_find(&key).await? else { return Ok(false) };
         // Only the one that was read, with these tags. If its chunks have moved, the next walk
         // finds it again
-        let is_expired = bucket.object_expiry(name, &found.object, now_ms).is_some();
+        if bucket.object_expiry(name, &found.object, now_ms).is_none() {
+            return Ok(false);
+        }
+        self.upload_end(&key, &found.object).await?;
         // The user may have removed the rule while this machine stood still
-        if !is_expired
-            || started.elapsed() >= RULES_FOR
-            || !self.store.record_delete(&key, found.stored.version).await?
-        {
+        if started.elapsed() >= RULES_FOR || !self.store.record_delete(&key, found.stored.version).await? {
             return Ok(false);
         }
         self.object_clean(&key, &found.object).await;

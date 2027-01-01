@@ -71,7 +71,12 @@ fn bucket() -> Bucket {
 
 fn upload(completing: Option<Completing>) -> StartedUpload {
     let upload = NewUpload { headers: headers("h"), metadata: headers("m"), tags: headers("t") };
-    StartedUpload { record: UploadRecord { created_ms: 6, upload }, completing, aborted_ms: Some(8) }
+    StartedUpload {
+        record: UploadRecord { created_ms: 6, upload },
+        completing,
+        aborted_ms: Some(8),
+        going: Some(ID),
+    }
 }
 
 fn completing() -> Option<Completing> {
@@ -119,8 +124,13 @@ fn test_the_bytes_of_the_records_do_not_change() {
     let maps = "\x12\x06\x0a\x01k\x12\x01h\x1a\x06\x0a\x01k\x12\x01m";
     let completing_bytes = format!("\x08\x06{maps}\x22\x100123456789abcdef\x28\x07\x30\x08");
     let mut started = upload(completing());
+    // 0.3.1 doesn't know this, and keeps it
+    let going = "\x42\x100123456789abcdef";
     let with_tags = format!("{completing_bytes}\x3a\x06\x0a\x01k\x12\x01t");
     // They need format 2
+    let bytes = [with_tags.as_bytes(), going.as_bytes(), b"\xa0\x06\x02"].concat();
+    assert_eq!(encode_upload(&started, &[]), bytes);
+    started.going = None;
     assert_eq!(encode_upload(&started, &[]), [with_tags.as_bytes(), b"\xa0\x06\x02"].concat());
     started.record.upload.tags.clear();
     assert_eq!(encode_upload(&started, &[]), completing_bytes.as_bytes());

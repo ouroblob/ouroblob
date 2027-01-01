@@ -171,6 +171,9 @@ struct StoredUpload {
     aborted_ms: u64,
     #[prost(btree_map = "string, string", tag = "7")]
     tags: BTreeMap<String, String>,
+    /// Empty if nobody replaces or deletes an object from it.
+    #[prost(bytes = "vec", tag = "8")]
+    going: Vec<u8>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -218,6 +221,9 @@ pub(crate) struct StartedUpload {
     /// When it was aborted after somebody had begun to complete it, in milliseconds since
     /// 1970. It stays for a while then, as the object may still be written.
     pub(crate) aborted_ms: Option<u64>,
+    /// The object that was made from it, once that is about to be replaced or deleted. It is aborted
+    /// then, too. An object with another id was written only after that one was gone.
+    pub(crate) going: Option<Uuid>,
 }
 
 /// The first try to complete an upload. All later ones go on with it.
@@ -420,7 +426,8 @@ pub(crate) fn encode_upload(upload: &StartedUpload, old: &[u8]) -> Vec<u8> {
     let completing_ms = upload.completing.map_or(0, |completing| completing.since_ms);
     let aborted_ms = upload.aborted_ms.unwrap_or_default();
     let has_tags = !tags.is_empty();
-    let stored = StoredUpload { created_ms, headers, metadata, over, completing_ms, aborted_ms, tags };
+    let going = upload.going.map(Vec::from).unwrap_or_default();
+    let stored = StoredUpload { created_ms, headers, metadata, over, completing_ms, aborted_ms, tags, going };
     let value = keep_unknown::<StoredUpload>(stored.encode_to_vec(), old);
     if has_tags { with_format(value, TAGS_FORMAT) } else { value }
 }
@@ -429,11 +436,12 @@ pub(crate) fn decode_upload(key: &str, value: &[u8]) -> Result<StartedUpload, Er
     let upload: StoredUpload = read_record(key, value)?;
     let since_ms = upload.completing_ms;
     let over = optional_id(key, &upload.over)?;
+    let going = optional_id(key, &upload.going)?;
     let completing = (since_ms != 0).then_some(Completing { over, since_ms });
     let new = NewUpload { headers: upload.headers, metadata: upload.metadata, tags: upload.tags };
     let record = UploadRecord { created_ms: upload.created_ms, upload: new };
     let aborted_ms = (upload.aborted_ms != 0).then_some(upload.aborted_ms);
-    Ok(StartedUpload { record, completing, aborted_ms })
+    Ok(StartedUpload { record, completing, aborted_ms, going })
 }
 
 pub(crate) fn encode_part(part: &Part, old: &[u8]) -> Vec<u8> {

@@ -114,7 +114,7 @@ async fn left_after_clean(written_ms: u64) -> [bool; 2] {
     let written = catalog.object_get(BUCKET, NAME, Read::Fresh).await.expect("works").expect("is there");
     let object = ObjectRecord { created_ms: written_ms, ..written };
     let record = UploadRecord { created_ms: written_ms, upload: NewUpload::default() };
-    let upload = StartedUpload { record, completing: None, aborted_ms: None };
+    let upload = StartedUpload { record, completing: None, aborted_ms: None, going: None };
 
     let object_key = key::object(Uuid::from_u128(5), NAME).expect("a good name");
     let upload_key = key::upload(&object_key, Uuid::from_u128(6));
@@ -154,7 +154,7 @@ async fn test_an_upload_whose_object_can_not_be_read_is_found_with_the_others() 
     let object = key::object(bucket, "a").expect("a good name");
     let record = UploadRecord { created_ms: now_ms(), upload: NewUpload::default() };
     let completing = Some(Completing { over: None, since_ms: now_ms() });
-    let upload = encode_upload(&StartedUpload { record, completing, aborted_ms: None }, &[]);
+    let upload = encode_upload(&StartedUpload { record, completing, aborted_ms: None, going: None }, &[]);
     let id = Uuid::from_u128(6);
     for (key, value) in [(key::upload(&object, id), upload), (object, vec![255; 9])] {
         catalog.store.record_put(&key, value, None).await.expect("works").expect("is new");

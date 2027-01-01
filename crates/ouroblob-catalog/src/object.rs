@@ -171,6 +171,7 @@ impl<S: Meta + Records> RecordCatalog<S> {
             if etag.is_some_and(|etag| etag != found.object.etag) {
                 return Err(Error::ConditionFailed { found: Some(found.object.etag) });
             }
+            self.upload_end(&key, &found.object).await?;
             let deleted = self.store.record_delete(&key, found.stored.version).await?;
             current = if deleted { None } else { self.object_find(&key).await? };
             match &current {
@@ -287,6 +288,9 @@ impl<S: Meta + Records> RecordCatalog<S> {
                 return Err(condition.unsure());
             }
             condition.check(current.as_ref())?;
+            if let Some(current) = &current {
+                self.until(end, async || self.upload_end(key, &current.object).await).await?;
+            }
             if started.is_some_and(|started| started.elapsed() >= MAX_WRITE_TIME) {
                 return Err(Error::TooSlow);
             }

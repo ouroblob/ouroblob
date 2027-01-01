@@ -57,7 +57,8 @@ impl<S: Meta + Records> RecordCatalog<S> {
             return Err(Error::NotUpgraded);
         }
         let record = UploadRecord { created_ms: now_ms(), upload };
-        let value = encode_upload(&StartedUpload { record, completing: None, aborted_ms: None }, &[]);
+        let value =
+            encode_upload(&StartedUpload { record, completing: None, aborted_ms: None, going: None }, &[]);
         let end = Instant::now() + self.patience;
         let create = async |bucket: BucketRef<'_>| self.upload_create_in(bucket, name, id, &value).await;
         self.bucket_write(bucket, end, create).await?;
@@ -226,10 +227,13 @@ impl<S: Meta + Records> RecordCatalog<S> {
         let (first, time) = (Some(&FirstTry { over: completing.over }), (Some(watch), end));
         let replaced = match self.object_place(bucket, key, &object, condition, first, time).await {
             Ok(Placed::There(version, replaced)) => {
-                // Only after writing the object: if the upload is gone, then another
-                // object from it was there and may be deleted already, with its parts
+                // Only after writing the object: if the upload is gone, or has made another
+                // object that goes, then that one may be deleted already, with its parts. In the
+                // place of this one was nothing then
                 let started = self.until(end, async || self.upload_find(key, upload).await).await?;
-                if started.is_none() && self.store.record_delete(key, version).await? {
+                let is_second =
+                    started.is_none_or(|(started, _)| started.going.is_some_and(|going| going != object.id));
+                if is_second && self.store.record_delete(key, version).await? {
                     return Err(Error::NoSuchUpload { upload });
                 }
                 replaced
@@ -323,6 +327,25 @@ impl<S: Meta + Records> RecordCatalog<S> {
             return Ok(());
         }
         self.upload_clean(&object, upload).await
+    }
+
+    /// Ends the upload that an object was made from, if its record is still there. Whoever replaces
+    /// or deletes the object does this first, or the upload could make it again after that. The
+    /// record goes only later: if it was gone, whoever has just made the object would take it back,
+    /// and with it what it has replaced.
+    pub(crate) async fn upload_end(&self, key: &str, object: &ObjectRecord) -> Result<(), Error> {
+        let Some(upload) = object.upload() else { return Ok(()) };
+        // Somebody may complete it again at the same time
+        while let Some((mut found, stored)) = self.upload_find(key, upload).await?
+            && found.going.is_none()
+        {
+            found.aborted_ms = found.aborted_ms.or_else(|| Some(now_ms()));
+            found.going = Some(object.id);
+            self.store
+                .record_put(&stored.key, encode_upload(&found, &stored.value), Some(stored.version))
+                .await?;
+        }
+        Ok(())
     }
 
     /// Returns an upload that is neither completed nor aborted. Somebody may have begun to
