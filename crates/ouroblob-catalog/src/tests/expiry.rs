@@ -20,6 +20,10 @@ use crate::catalog::tests::object;
 use crate::encoding::encode_object;
 use crate::encoding::encode_upload;
 use crate::list::tests::numbers;
+#[cfg(compio_sim)]
+use crate::upload::tests::complete;
+#[cfg(compio_sim)]
+use crate::upload::tests::part;
 
 const BUCKET: &str = "photos";
 const HOUR: u64 = 60 * 60 * 1000;
@@ -158,12 +162,34 @@ async fn test_only_old_uploads_are_aborted() {
 #[cfg(compio_sim)]
 #[compio_sim::test]
 async fn test_a_rule_that_was_read_long_ago_deletes_nothing() {
+    for is_from_upload in [false, true] {
+        rule_was_read_long_ago(is_from_upload).await;
+    }
+}
+
+#[cfg(compio_sim)]
+async fn rule_was_read_long_ago(is_from_upload: bool) {
     let (mut deleted, mut late) = (0, 0);
     for steps in 0..20 {
         let catalog = catalog(vec![rule()]).await;
-        write_old(&catalog, "a", 9).await;
         let is_there = async || catalog.object_get(BUCKET, "a", Read::Fresh).await.expect("works").is_some();
-        let mut expire = pin!(catalog.object_expire(BUCKET, "a", now_ms()));
+        if is_from_upload {
+            let upload = catalog.upload_create(BUCKET, "a", NewUpload::default()).await.expect("starts it");
+            catalog.part_commit(BUCKET, "a", upload, 1, part(10)).await.expect("writes it");
+            // Nobody has cleaned up, so the upload has to end first
+            let mut complete = pin!(complete(&catalog, BUCKET, "a", upload, &[(1, 10)]));
+            while !is_there().await {
+                let next = complete.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+                assert!(next.is_pending(), "{next:?}");
+            }
+            let bucket = catalog.bucket_known(BUCKET).await.expect("it is there").id;
+            let object = key::object(bucket, "a").expect("a good name");
+            assert!(catalog.upload_find(&object, upload).await.expect("reads it").is_some());
+        } else {
+            write_old(&catalog, "a", 9).await;
+        }
+        // As if it was ten days later
+        let mut expire = pin!(catalog.object_expire(BUCKET, "a", now_ms() + 10 * DAY));
         let is_done =
             (0..steps).any(|_| expire.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready());
         let was_there = is_there().await;
@@ -177,7 +203,7 @@ async fn test_a_rule_that_was_read_long_ago_deletes_nothing() {
     }
     assert!((1..20).contains(&deleted), "{deleted}");
     // Only if the delete was on its way already
-    assert!(late <= 1, "{late}");
+    assert!(late <= 1, "{late}, {is_from_upload}");
 }
 
 #[cfg(compio_sim)]

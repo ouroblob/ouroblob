@@ -11,11 +11,14 @@ use std::time::Instant;
 use compio::runtime::Runtime;
 use ouroblob_meta::MemoryStore;
 use ouroblob_meta::StoredRecord;
+use ouroblob_meta::now_ms;
 use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::Stopwatch;
 
 use super::*;
+use crate::BucketChange;
 use crate::Contents;
+use crate::ExpiryRule;
 use crate::Headers;
 use crate::catalog::tests::chunk;
 use crate::catalog::tests::object;
@@ -311,11 +314,23 @@ fn is_there_from(catalog: &MemoryCatalog, upload: Uuid) -> bool {
     found(catalog).is_some_and(|found| found.upload() == Some(upload))
 }
 
-/// Replaces or deletes the object.
-async fn change(catalog: &MemoryCatalog, is_delete: bool) -> Result<(), Error> {
-    match is_delete {
-        true => catalog.object_delete(BUCKET, "a", None).await.map(|_| ()),
-        false => catalog.object_commit(BUCKET, "a", object(1), Condition::None).await.map(|_| ()),
+/// What others do to the object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change {
+    Put,
+    Delete,
+    /// A rule of the bucket deletes it.
+    Expire,
+}
+
+async fn change(catalog: &MemoryCatalog, change: Change) -> Result<(), Error> {
+    match change {
+        Change::Put => catalog.object_commit(BUCKET, "a", object(1), Condition::None).await.map(|_| ()),
+        Change::Delete => catalog.object_delete(BUCKET, "a", None).await.map(|_| ()),
+        Change::Expire => {
+            let in_three_days = now_ms() + 3 * 24 * 60 * 60 * 1000;
+            catalog.object_expire(BUCKET, "a", in_three_days).await.map(|_| ())
+        }
     }
 }
 
@@ -335,12 +350,14 @@ fn complete_in_vain(catalog: &MemoryCatalog, upload: Uuid, what: &str) {
 fn test_an_object_that_was_replaced_or_deleted_stays_gone_whoever_goes_on() {
     let mut taken_back = 0;
     for first in made_and_not_cleaned() {
-        for (is_delete, is_aborted) in [(true, false), (false, false), (true, true), (false, true)] {
+        for what_happens in [Change::Delete, Change::Put, Change::Expire] {
             // One more than the steps of the change before this one
             let mut steps_left = (0..40).flat_map(|slow| (0..30).map(move |count| (slow, count)));
             while let Some((slow, count)) = steps_left.next() {
-                let what = format!("{first} {is_delete} {is_aborted} {slow} {count}");
+                let what = format!("{first} {what_happens:?} {slow} {count}");
                 let (catalog, upload) = upload();
+                let rule = ExpiryRule { is_enabled: true, object_days: Some(1), ..ExpiryRule::default() };
+                all(catalog.bucket_configure(BUCKET, BucketChange::Expiry(vec![rule]))).expect("works");
                 let mut slow_one = pin!(complete(&catalog, BUCKET, "a", upload, &PARTS));
                 if steps(slow_one.as_mut(), slow).is_some() || is_there(&catalog) {
                     break; // Later ones have made it, too
@@ -349,11 +366,7 @@ fn test_an_object_that_was_replaced_or_deleted_stays_gone_whoever_goes_on() {
                 if !stop_after(&catalog, upload, first) || !is_there(&catalog) {
                     continue;
                 }
-                if is_aborted {
-                    let aborted = all(catalog.upload_abort(BUCKET, "a", upload));
-                    assert!(matches!(aborted, Err(Error::NoSuchUpload { .. })), "{what}: {aborted:?}");
-                }
-                let is_over = steps(pin!(change(&catalog, is_delete)), count).is_some();
+                let is_over = steps(pin!(change(&catalog, what_happens)), count).is_some();
                 if is_there_from(&catalog, upload) {
                     continue;
                 }
@@ -372,10 +385,131 @@ fn test_an_object_that_was_replaced_or_deleted_stays_gone_whoever_goes_on() {
                 assert!(result.is_err(), "{what}: {result:?}");
                 assert_eq!(found(&catalog), changed, "{what}");
                 complete_in_vain(&catalog, upload, &what);
+                // Then no newer object says any more that this one was there
+                all(catalog.object_delete(BUCKET, "a", None)).expect("deletes it");
+                complete_in_vain(&catalog, upload, &what);
                 if is_over {
                     steps_left.by_ref().take_while(|(_, count)| *count < 29).for_each(drop);
                 }
             }
+        }
+    }
+    assert!(taken_back > 0);
+}
+
+/// Goes on with an operation until that is so. Returns whether it is, and what the operation says if it
+/// has ended.
+fn steps_until<F: Future>(mut operation: Pin<&mut F>, is_so: impl Fn() -> bool) -> (bool, Option<F::Output>) {
+    while !is_so() {
+        if let Some(result) = steps(operation.as_mut(), 1) {
+            return (is_so(), Some(result));
+        }
+    }
+    (true, None)
+}
+
+/// The client aborts the upload between the last look at it and the write, so the object is there all
+/// the same. Another one has looked before that, too, and still writes after the object was deleted.
+#[test]
+fn test_an_aborted_upload_makes_no_second_object() {
+    let (mut aborted, mut taken_back) = (0, 0);
+    for (slow, fast) in (0..40).flat_map(|slow| (0..40).map(move |fast| (slow, fast))) {
+        let (catalog, upload) = upload();
+        let mut slow_one = pin!(complete(&catalog, BUCKET, "a", upload, &PARTS));
+        let mut fast_one = pin!(complete(&catalog, BUCKET, "a", upload, &PARTS));
+        if steps(slow_one.as_mut(), slow).is_some()
+            || steps(fast_one.as_mut(), fast).is_some()
+            || is_there(&catalog)
+            || all(catalog.upload_abort(BUCKET, "a", upload)).is_err()
+            || !steps_until(fast_one.as_mut(), || is_there_from(&catalog, upload)).0
+        {
+            continue;
+        }
+        let (found_record, _) = record(&catalog, upload).expect("it is needed");
+        assert!(found_record.aborted_ms.is_some() && found_record.going.is_none(), "{slow} {fast}");
+        aborted += 1;
+        // Nobody cleans up
+        let mut delete = pin!(change(&catalog, Change::Delete));
+        assert!(steps_until(delete.as_mut(), || found(&catalog).is_none()).0);
+        let (is_back, done) = steps_until(slow_one.as_mut(), || found(&catalog).is_some());
+        taken_back += u32::from(is_back);
+        let result = done.unwrap_or_else(|| all(slow_one));
+        assert!(result.is_err() && found(&catalog).is_none(), "{slow} {fast}: {result:?}");
+        complete_in_vain(&catalog, upload, &format!("{slow} {fast}"));
+    }
+    assert!(aborted > 0 && taken_back > 0, "{aborted} {taken_back}");
+}
+
+/// One has begun to complete the upload before its object was there. It goes on, and changes the record
+/// of the upload, while another one is about to delete the object, which stops for good right after that.
+#[test]
+fn test_an_upload_ends_before_its_object_is_gone_whoever_completes_it_meanwhile() {
+    let mut renewed = 0;
+    for (early, second, third) in
+        (0..30).flat_map(|a| (0..12).flat_map(move |b| (0..12).map(move |c| (a, b, c))))
+    {
+        for goes_on in [true, false] {
+            let what = format!("{early} {second} {third} {goes_on}");
+            let (catalog, upload) = upload();
+            let mut again = pin!(complete(&catalog, BUCKET, "a", upload, &PARTS));
+            let mut fast_one = pin!(complete(&catalog, BUCKET, "a", upload, &PARTS));
+            let mut delete = pin!(change(&catalog, Change::Delete));
+            if steps(again.as_mut(), early).is_some()
+                || is_there(&catalog)
+                || !steps_until(fast_one.as_mut(), || is_there_from(&catalog, upload)).0
+                || steps(delete.as_mut(), second).is_some()
+                || !is_there(&catalog)
+            {
+                continue;
+            }
+            let version = || record(&catalog, upload).map(|(_, stored)| stored.version);
+            let before = version();
+            let completed = steps(again.as_mut(), third);
+            renewed += u32::from(version() != before);
+            assert!(steps_until(delete.as_mut(), || found(&catalog).is_none()).0);
+            if goes_on && completed.is_none() {
+                _ = all(again);
+            }
+            assert_eq!(found(&catalog), None, "{what}");
+            complete_in_vain(&catalog, upload, &what);
+        }
+    }
+    assert!(renewed > 0);
+}
+
+/// A third one has begun to complete the upload before there was an object, and looks again once that is
+/// deleted. If it has seen the first object, it is right to say that the upload is complete, but not
+/// because of the second one, which is taken back.
+#[test]
+fn test_nobody_says_that_an_upload_is_complete_whose_object_is_taken_back() {
+    // Returns whether the third one says so, if the second object was there then, or wasn't
+    let try_at = |slow, early, later, is_back: bool| {
+        let (catalog, upload) = upload();
+        let mut slow_one = pin!(complete(&catalog, BUCKET, "a", upload, &PARTS));
+        let mut third_one = pin!(complete(&catalog, BUCKET, "a", upload, &PARTS));
+        let mut fast_one = pin!(complete(&catalog, BUCKET, "a", upload, &PARTS));
+        if steps(slow_one.as_mut(), slow).is_some()
+            || steps(third_one.as_mut(), early).is_some()
+            || is_there(&catalog)
+            || !steps_until(fast_one.as_mut(), || is_there_from(&catalog, upload)).0
+            || steps(third_one.as_mut(), later).is_some()
+        {
+            return None;
+        }
+        let mut delete = pin!(change(&catalog, Change::Delete));
+        assert!(steps_until(delete.as_mut(), || found(&catalog).is_none()).0);
+        if is_back && !steps_until(slow_one.as_mut(), || found(&catalog).is_some()).0 {
+            return None;
+        }
+        Some(all(third_one).is_ok())
+    };
+    let mut taken_back = 0;
+    for (slow, early, later) in
+        (0..30).flat_map(|a| (0..30).flat_map(move |b| (0..12).map(move |c| (a, b, c))))
+    {
+        if let Some(says_so) = try_at(slow, early, later, true) {
+            taken_back += 1;
+            assert_eq!(Some(says_so), try_at(slow, early, later, false), "{slow} {early} {later}");
         }
     }
     assert!(taken_back > 0);
@@ -393,7 +527,7 @@ fn test_an_object_is_not_taken_back_as_it_is_about_to_be_replaced() {
         let mut slow = pin!(complete(&catalog, BUCKET, "a", upload, &PARTS));
         let done = steps(slow.as_mut(), first);
         // It stops there for good
-        _ = steps(pin!(change(&catalog, false)), second);
+        _ = steps(pin!(change(&catalog, Change::Put)), second);
         let before = found(&catalog).expect("one of them is there");
         let result = done.unwrap_or_else(|| runtime.block_on(slow));
         let after = found(&catalog).expect("nothing is lost");
@@ -409,19 +543,19 @@ fn test_an_object_is_not_taken_back_as_it_is_about_to_be_replaced() {
 #[test]
 fn test_an_upload_ends_also_if_somebody_completes_it_again_at_the_same_time() {
     for first in made_and_not_cleaned() {
-        for is_delete in [true, false] {
+        for what_happens in [Change::Delete, Change::Put] {
             for (second, third) in (0..30).flat_map(|second| (0..30).map(move |third| (second, third))) {
-                let what = format!("{first} {is_delete} {second} {third}");
+                let what = format!("{first} {what_happens:?} {second} {third}");
                 let (catalog, upload) = upload();
                 assert!(stop_after(&catalog, upload, first));
-                let mut change = pin!(change(&catalog, is_delete));
+                let mut change = pin!(change(&catalog, what_happens));
                 let done = steps(change.as_mut(), second);
                 let mut again = pin!(complete(&catalog, BUCKET, "a", upload, &PARTS));
                 let completed = steps(again.as_mut(), third);
                 done.unwrap_or_else(|| all(change)).expect("changes it");
                 _ = completed.unwrap_or_else(|| all(again));
                 let etag = found(&catalog).map(|found| found.etag);
-                assert_eq!(etag.as_deref(), (!is_delete).then_some("1"), "{what}");
+                assert_eq!(etag.as_deref(), (what_happens == Change::Put).then_some("1"), "{what}");
                 complete_in_vain(&catalog, upload, &what);
             }
         }
@@ -441,6 +575,9 @@ fn test_an_upload_that_replaces_the_object_of_another_one_ends_that() {
             }
             complete_in_vain(&catalog, upload, &format!("{first} {count}"));
             assert!(is_there(&catalog));
+            // Then no newer object says any more that this one was there
+            all(catalog.object_delete(BUCKET, "a", None)).expect("deletes it");
+            complete_in_vain(&catalog, upload, &format!("{first} {count}"));
             if is_over {
                 break;
             }
@@ -454,7 +591,7 @@ fn test_an_object_that_an_older_version_has_replaced_does_not_come_back() {
         let (catalog, upload) = upload();
         assert!(stop_after(&catalog, upload, first));
         let (_, old) = record(&catalog, upload).expect("it is left");
-        let mut change = pin!(change(&catalog, false));
+        let mut change = pin!(change(&catalog, Change::Put));
         while is_there_from(&catalog, upload) {
             assert!(steps(change.as_mut(), 1).is_none(), "it cleans up after that");
         }
