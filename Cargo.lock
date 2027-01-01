@@ -2404,7 +2404,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "ouroblob"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytes",
  "compio",
@@ -2429,7 +2429,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-archive"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytes",
  "compio",
@@ -2453,7 +2453,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-catalog"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytes",
  "compio",
@@ -2472,7 +2472,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytes",
  "compio",
@@ -2512,7 +2512,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-compactor"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytes",
  "compio",
@@ -2540,7 +2540,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-group"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytes",
  "compio",
@@ -2556,7 +2556,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-integration"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytes",
  "compio-dst",
@@ -2582,7 +2582,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-meta"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytes",
  "compio",
@@ -2606,7 +2606,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-metrics"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "compio",
  "futures-channel",
@@ -2616,7 +2616,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-node"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "compio",
  "compio-dst",
@@ -2633,7 +2633,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-proto"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytes",
  "grpc-compio",
@@ -2643,7 +2643,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-s3"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2677,7 +2677,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-server"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytes",
  "compio",
@@ -2704,7 +2704,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-shelf"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytes",
  "compio",
@@ -2724,7 +2724,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-signature"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "hmac",
  "hyper",
@@ -2735,7 +2735,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-test-bucket"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytes",
  "compio",
@@ -2747,7 +2747,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-test-history"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "futures-util",
  "serde",
@@ -2755,7 +2755,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-test-oxia"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "rcgen",
  "testcontainers",
@@ -2764,14 +2764,14 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-test-random"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "fastrand",
 ]
 
 [[package]]
 name = "ouroblob-test-s3"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytes",
  "compio",
@@ -2787,7 +2787,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-trust"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2807,7 +2807,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-types"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "crc-fast",
  "thiserror 2.0.27",
