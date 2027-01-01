@@ -188,8 +188,9 @@ async fn follow(ouroblob: &Ouroblob) -> Result<()> {
 - The changes of one key come in order. Of many quick ones, only the last is sure to come, and one can come twice.
 - **After a `DeleteRange`,** a `Put` follows for each watched key that is still there in that range, once for each shard. Don't delete wide ranges often where somebody watches many keys.
 - **`Missed`** comes when the client was away for longer than Oxia keeps the changes, an hour by default.
+- **A watcher can go silent without `Missed`.** This is a fault of Oxia's client, and a version without it isn't out yet. If a server of Oxia shuts down just while the client subscribes to it again, the client gives up this shard for good: changes of its keys don't come any more, while those of other shards do. With a single shard, the stream ends instead. It logs with `tracing`: `Background task 'notifications' stopped permanently`. Begin a new watcher then. **If you must not miss a change,** also begin a new watcher `with_current` from time to time. `follow` of a journal isn't affected, as it also looks by itself.
 - Each watcher gets every change of the whole namespace from Oxia, and chooses then. Keep them few in a busy one.
-- The stream ends when the client is closed.
+- The stream ends when the client is closed. If it ends before that, begin a new one.
 - With the default order, `with_current` for a prefix reads all keys that come after it.
 
 ## Journals
