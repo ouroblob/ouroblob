@@ -22,14 +22,17 @@ on:
       tests:
         description: Only the simulated tests with such names, separated by blanks, and nothing else
         default: ""
+      only:
+        description: Only this one of the long jobs, such as leaders-consistency, and no simulated tests. Empty for all
+        default: ""
       disk-test:
         description: Whether real disks fail, too
         type: boolean
         default: false
 
-# A run by hand waits for the one of the night
+# A run by hand waits for the one of the night, unless it is only for some tests
 concurrency:
-  group: nightly ${{ inputs.tests }}
+  group: nightly ${{ inputs.tests }} ${{ inputs.only }}
   cancel-in-progress: false
 
 permissions:
@@ -77,6 +80,7 @@ jobs:
   sim-test:
     name: sim-test, ${{ needs.seeds.outputs.count }} seeds from ${{ matrix.first-seed }}, ${{ matrix.part }}
     needs: seeds
+    if: ${{ !inputs.only }}
     runs-on: ubuntu-latest
     timeout-minutes: 330
     strategy:
@@ -130,29 +134,14 @@ jobs:
   long:
     name: ${{ matrix.name }}
     needs: seeds
-    if: ${{ !inputs.tests }}
+    if: ${{ inputs.only || !inputs.tests }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: consistency
-            run: just consistency "$SECONDS_EACH"
-          - name: values-consistency
-            run: just values-consistency "$SECONDS_EACH"
-          - name: leaders-consistency
-            run: just leaders-consistency "$SECONDS_EACH"
-          - name: keys-test
-            run: just keys-test 1000 "$SEED"
-          - name: ranges-test
-            run: just ranges-test
-          - name: aws-test
-            run: just aws-test
-          - name: random
-            run: just random 600 "$SEED"
-          - name: upgrade-test
-            run: just upgrade-test old/ouroblob
+        # Those of the input `only`
+        name: ${{ fromJSON(inputs.only && format('["{0}"]', inputs.only) || '["consistency", "values-consistency", "leaders-consistency", "keys-test", "ranges-test", "aws-test", "random", "upgrade-test"]') }}
     env:
       # Each test tries less than this in its time, so no two nights have the same input
       SEED: ${{ needs.seeds.outputs.first }}000000
@@ -189,10 +178,21 @@ jobs:
             old/ouroblob --version
             echo "found=true" >> "$GITHUB_OUTPUT"
           fi
-      - run: ${{ matrix.run }} 2>&1 | tee test.log
+      - run: |
+          case "$NAME" in
+          consistency | values-consistency | leaders-consistency) set -- "$SECONDS_EACH" ;;
+          keys-test) set -- 1000 "$SEED" ;;
+          random) set -- 600 "$SEED" ;;
+          upgrade-test) set -- old/ouroblob ;;
+          ranges-test | aws-test) set -- ;;
+          *) echo "there is no such job: $NAME"; exit 1 ;;
+          esac
+          just "$NAME" "$@" 2>&1 | tee test.log
         if: matrix.name != 'upgrade-test' || steps.old.outputs.found == 'true'
         shell: bash
         timeout-minutes: 120
+        env:
+          NAME: ${{ matrix.name }}
       - name: Nothing was skipped
         run: "! grep -s 'skipped: ' test.log"
       - name: The seeds of what has failed
