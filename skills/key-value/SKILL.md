@@ -5,8 +5,6 @@ description: Store and read values of any size under keys with the Rust crate ou
 
 # Keys and values from Rust
 
-> **This is for 0.3.0, which isn't published yet.**
-
 The crate `ouroblob` stores values from a few bytes to terabytes under keys. It does what [Oxia](https://github.com/oxia-db/oxia) does with small ones, and works without a gateway. S3 has data of its own: neither sees that of the other.
 
 ## Before the first value

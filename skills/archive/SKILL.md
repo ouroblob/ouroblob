@@ -42,7 +42,7 @@ On Kubernetes, these are the values `archive.*` of the chart, and the key is in 
 
 ```sh
 kubectl create secret generic archive --from-literal=access-key=... --from-literal=secret-key=...
-helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob --version 0.2.0 -f my-values.yaml --set archive.existingSecret=archive \
+helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob --version 0.3.0 -f my-values.yaml --set archive.existingSecret=archive \
   --set archive.endpoint=https://s3.eu-central-1.amazonaws.com,archive.region=eu-central-1,archive.bucket=my-archive
 # Once all gateways are new
 helm upgrade ... --set archive.after=30d

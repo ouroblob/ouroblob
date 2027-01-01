@@ -5,8 +5,6 @@ description: Watch a cluster with ouroblob status, Prometheus metrics and health
 
 # Watch a cluster
 
-> **This is for 0.3.0, which isn't published yet.** For 0.2.0, see [the guides at the tag v0.2.0](https://github.com/ouroblob/ouroblob/tree/v0.2.0/skills).
-
 ## At a glance
 
 `ouroblob status <config file>` shows the nodes, their disks, how much space is left, whether data has fewer copies than it should, and what the last daily check has found. It takes the config of any node, gateway or compactor. With `--json` it is for programs.
@@ -33,7 +31,7 @@ There is no password: keep the port inside your network.
 With the Prometheus operator, the Helm chart brings them. They need its ServiceMonitor. Add the labels that your Prometheus looks for in `metrics.prometheusRule.labels`:
 
 ```sh
-helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob --version 0.2.0 -f my-values.yaml --set metrics.serviceMonitor.enabled=true,metrics.prometheusRule.enabled=true
+helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob --version 0.3.0 -f my-values.yaml --set metrics.serviceMonitor.enabled=true,metrics.prometheusRule.enabled=true
 ```
 
 Each one is something to act on. Look at `ouroblob status` first: it names the disk or the node.

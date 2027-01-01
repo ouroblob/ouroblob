@@ -5,8 +5,6 @@ description: Survive the loss of Oxia's data with daily snapshots of its disk, a
 
 # A backup of Oxia
 
-> **This is for 0.3.0, which isn't published yet.** For 0.2.0, see [the guides at the tag v0.2.0](https://github.com/ouroblob/ouroblob/tree/v0.2.0/skills).
-
 Oxia knows which chunks each object has. Without its data, all objects are lost, although their chunks are still on the nodes. So take a snapshot of its disk every day.
 
 A snapshot is only good if the chunks that it knows are still there. The compactor moves data, and deletes the old places an hour after nothing uses them any more. **With this default, objects of an older state are lost**, also those that nobody has changed. So it has to wait for longer than your snapshots are old.
