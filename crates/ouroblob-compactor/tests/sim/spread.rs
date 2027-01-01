@@ -77,8 +77,19 @@ async fn new_nodes_get_data(parity: u32, size: u64) {
     // The smaller disk has room for 16 volumes, and a part of each volume isn't used. The last volume
     // with data of a new group gets what is left, which is little with chunks that are so large for a
     // volume. Several of these can come to the same disk
-    let most = if parity == 0 { 0.2 } else { 0.3 };
+    let most = if parity == 0 { 0.25 } else { 0.3 };
     assert!(difference(&after) <= most, "{before:?} became {after:?}");
+    if parity == 0 {
+        // What counts is the data. A volume that is still more than half used keeps all of its space
+        let mut data = [0.0; 8];
+        for index in 0..80 {
+            for (_, chunk) in scene.chunks(&index.to_string()).await {
+                let part = chunk.length as f64 / size as f64;
+                chunk.offsets.iter().for_each(|offset| data[offset.shelf.get() as usize - 1] += part);
+            }
+        }
+        assert!(difference(&data) <= 0.12, "{before:?} became {data:?}");
+    }
     scene.check(3).await;
 
     // Then it is over
