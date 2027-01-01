@@ -435,10 +435,13 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                         continue;
                     }
                     // Each chunk to the first of these that has none of its copies
+                    // Not to one that gets nothing, as its node would write it to another disk
                     let full = levels[from].part();
+                    let is_emptier = |(shelf, new): &(&ShelfId, &Level)| {
+                        new.is_open && full - new.part() > most && !self.missed.borrow().contains_key(*shelf)
+                    };
                     let mut emptier = vec![levels[to].node];
-                    emptier
-                        .extend(levels.values().filter(|new| full - new.part() > most).map(|new| new.node));
+                    emptier.extend(levels.iter().filter(is_emptier).map(|(_, new)| new.node));
                     self.leveled.borrow_mut().insert(volume.key, Instant::now());
                     let landed = RefCell::default();
                     self.volume_empty(volume, Some((&emptier, &landed))).await;
