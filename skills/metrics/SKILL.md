@@ -31,7 +31,7 @@ There is no password: keep the port inside your network.
 With the Prometheus operator, the Helm chart brings them. They need its ServiceMonitor. Add the labels that your Prometheus looks for in `metrics.prometheusRule.labels`:
 
 ```sh
-helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob --version 0.3.0 -f my-values.yaml --set metrics.serviceMonitor.enabled=true,metrics.prometheusRule.enabled=true
+helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob --version 0.3.1 -f my-values.yaml --set metrics.serviceMonitor.enabled=true,metrics.prometheusRule.enabled=true
 ```
 
 Each one is something to act on. Look at `ouroblob status` first: it names the disk or the node.

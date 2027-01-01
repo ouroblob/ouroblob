@@ -17,7 +17,7 @@ The crate isn't on crates.io, so `Cargo.toml` names the version by its tag:
 
 ```toml
 [dependencies]
-ouroblob = { git = "https://github.com/ouroblob/ouroblob", tag = "v0.3.0" }
+ouroblob = { git = "https://github.com/ouroblob/ouroblob", tag = "v0.3.1" }
 compio = { version = "0.19", features = ["macros"] }
 bytes = "1"            # for most programs
 futures-util = "0.3"   # for streams, such as lists and watchers

@@ -97,7 +97,7 @@ Only the last one can go, as Kubernetes counts them. Groups of old data need six
 ```sh
 kubectl exec statefulset/ouroblob-node -- ouroblob drain /etc/ouroblob/node.toml node 4
 kubectl exec statefulset/ouroblob-node -- ouroblob shelves /etc/ouroblob/node.toml    # until all of its shelves are `drained`: a day or longer
-helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob --version 0.3.0 -f my-values.yaml --set node.replicas=3
+helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob --version 0.3.1 -f my-values.yaml --set node.replicas=3
 kubectl exec statefulset/ouroblob-node -- ouroblob forget /etc/ouroblob/node.toml 4   # each of its shelves, by the number of the shelf
 kubectl delete pvc disk0-ouroblob-node-3                                              # each of its volumes
 ```
