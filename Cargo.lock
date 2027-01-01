@@ -2403,8 +2403,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
+name = "ouroblob"
+version = "0.3.0"
+dependencies = [
+ "bytes",
+ "compio",
+ "compio-dst",
+ "fastrand",
+ "futures-channel",
+ "futures-util",
+ "grpc-compio",
+ "ouroblob-archive",
+ "ouroblob-catalog",
+ "ouroblob-group",
+ "ouroblob-meta",
+ "ouroblob-proto",
+ "ouroblob-shelf",
+ "ouroblob-test-random",
+ "ouroblob-trust",
+ "ouroblob-types",
+ "rustix",
+ "thiserror 2.0.27",
+ "tracing",
+]
+
+[[package]]
 name = "ouroblob-archive"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "compio",
@@ -2428,7 +2453,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-catalog"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "compio",
@@ -2447,7 +2472,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "compio",
@@ -2455,15 +2480,15 @@ dependencies = [
  "fastrand",
  "futures-util",
  "grpc-compio",
+ "ouroblob",
  "ouroblob-archive",
  "ouroblob-catalog",
  "ouroblob-compactor",
- "ouroblob-gateway",
  "ouroblob-meta",
  "ouroblob-metrics",
  "ouroblob-node",
  "ouroblob-proto",
- "ouroblob-sdk",
+ "ouroblob-s3",
  "ouroblob-server",
  "ouroblob-shelf",
  "ouroblob-test-bucket",
@@ -2487,7 +2512,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-compactor"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "compio",
@@ -2514,42 +2539,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "ouroblob-gateway"
-version = "0.2.0"
-dependencies = [
- "base64 0.22.1",
- "bytes",
- "compio",
- "crc-fast",
- "cyper-core",
- "futures-channel",
- "futures-rustls",
- "futures-util",
- "httpdate",
- "hyper",
- "md-5",
- "ouroblob-catalog",
- "ouroblob-meta",
- "ouroblob-metrics",
- "ouroblob-sdk",
- "ouroblob-signature",
- "ouroblob-test-random",
- "ouroblob-trust",
- "quick-xml",
- "rcgen",
- "rustix",
- "serde",
- "sha1",
- "sha2",
- "thiserror 2.0.27",
- "time",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "ouroblob-group"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "compio",
@@ -2565,7 +2556,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-integration"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "compio-dst",
@@ -2574,13 +2565,13 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "grpc-compio",
+ "ouroblob",
  "ouroblob-catalog",
  "ouroblob-compactor",
  "ouroblob-meta",
  "ouroblob-metrics",
  "ouroblob-node",
  "ouroblob-proto",
- "ouroblob-sdk",
  "ouroblob-server",
  "ouroblob-shelf",
  "ouroblob-test-bucket",
@@ -2591,12 +2582,13 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-meta"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "compio",
  "compio-dst",
  "compio-sim",
+ "fastrand",
  "futures-channel",
  "futures-util",
  "lru",
@@ -2607,12 +2599,14 @@ dependencies = [
  "oxia-client",
  "prost 0.14.6",
  "thiserror 2.0.27",
+ "tracing",
  "uuid",
+ "xxhash-rust",
 ]
 
 [[package]]
 name = "ouroblob-metrics"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "compio",
  "futures-channel",
@@ -2622,7 +2616,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-node"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "compio",
  "compio-dst",
@@ -2639,7 +2633,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-proto"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "grpc-compio",
@@ -2648,32 +2642,42 @@ dependencies = [
 ]
 
 [[package]]
-name = "ouroblob-sdk"
-version = "0.2.0"
+name = "ouroblob-s3"
+version = "0.3.0"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "compio",
- "compio-dst",
- "fastrand",
+ "crc-fast",
+ "cyper-core",
  "futures-channel",
+ "futures-rustls",
  "futures-util",
- "grpc-compio",
- "ouroblob-archive",
+ "httpdate",
+ "hyper",
+ "md-5",
+ "ouroblob",
  "ouroblob-catalog",
- "ouroblob-group",
  "ouroblob-meta",
- "ouroblob-proto",
- "ouroblob-shelf",
+ "ouroblob-metrics",
+ "ouroblob-signature",
+ "ouroblob-test-random",
  "ouroblob-trust",
- "ouroblob-types",
+ "quick-xml",
+ "rcgen",
  "rustix",
+ "serde",
+ "sha1",
+ "sha2",
  "thiserror 2.0.27",
+ "time",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
 name = "ouroblob-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "compio",
@@ -2700,7 +2704,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-shelf"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "compio",
@@ -2720,7 +2724,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-signature"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hmac",
  "hyper",
@@ -2731,7 +2735,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-test-bucket"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "compio",
@@ -2743,14 +2747,15 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-test-history"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "futures-util",
+ "serde",
 ]
 
 [[package]]
 name = "ouroblob-test-oxia"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rcgen",
  "testcontainers",
@@ -2759,14 +2764,14 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-test-random"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fastrand",
 ]
 
 [[package]]
 name = "ouroblob-test-s3"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "compio",
@@ -2782,7 +2787,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-trust"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2802,7 +2807,7 @@ dependencies = [
 
 [[package]]
 name = "ouroblob-types"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "crc-fast",
  "thiserror 2.0.27",

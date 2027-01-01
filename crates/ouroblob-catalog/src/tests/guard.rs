@@ -74,17 +74,45 @@ async fn test_parts_whose_upload_or_object_is_lost_stay() {
 #[cfg_attr(compio_sim, compio_sim::test)]
 #[cfg_attr(not(compio_sim), compio::test)]
 async fn test_a_creation_that_was_cut_off_goes_on() {
-    // In the first round, between the rounds, and in the second one
-    for writes in [0, 1, COUNT / 2, COUNT - 1, COUNT, COUNT + 1, 2 * COUNT - 1] {
+    for (format, kind) in [(2, Kind::Old), (3, Kind::Even)] {
+        let count = kind.keys().len();
+        // In the first round, between the rounds, and in the second one
+        for writes in [0, 1, count / 2, count - 1, count, count + 1, 2 * count - 1] {
+            let store = MemoryStore::new();
+            let catalog = MemoryCatalog::new(store.connect());
+            catalog.store.config_set(CLUSTER_FORMAT, format).await.expect("works");
+            store.fail_write(writes, WriteFault::Away);
+            assert!(catalog.guards_check().await.is_err());
+            store.set_away(false);
+            assert_eq!(catalog.guards_lost().await.expect("works"), 0);
+            catalog.guards_check().await.expect("it goes on");
+            assert_eq!(catalog.guards_now().await.expect("works").0, kind);
+            store.lose_shard("bucket:photos", 64);
+            assert!(is_lost(catalog.guards_check().await));
+        }
+    }
+}
+
+#[cfg_attr(compio_sim, compio_sim::test)]
+#[cfg_attr(not(compio_sim), compio::test)]
+async fn test_the_old_guards_count_until_the_new_ones_are_confirmed() {
+    let count = guard_keys().len();
+    for (writes, shows_old) in [(0, true), (count / 2, true), (count, true), (count + 1, false)] {
         let store = MemoryStore::new();
         let catalog = MemoryCatalog::new(store.connect());
+        catalog.store.config_set(CLUSTER_FORMAT, 2).await.expect("works");
+        catalog.guards_check().await.expect("works");
+        catalog.store.config_set(CLUSTER_FORMAT, 3).await.expect("works");
         store.fail_write(writes, WriteFault::Away);
         assert!(catalog.guards_check().await.is_err());
         store.set_away(false);
-        assert_eq!(catalog.guards_lost().await.expect("works"), 0);
-        catalog.guards_check().await.expect("it goes on");
-        store.lose_shard("bucket:photos", 64);
-        assert!(is_lost(catalog.guards_check().await));
+        let old = catalog.store.record_scan(GUARDS, &key::after(GUARDS), 1).await.expect("works").remove(0);
+        assert!(catalog.store.record_delete(&old.key, old.version).await.expect("works"));
+        // Nobody makes new ones after a loss, which would hide it
+        assert_eq!(is_lost(catalog.guards_check().await), shows_old, "{writes}");
+        assert_eq!(catalog.guards_renew().await.expect("works"), usize::from(shows_old));
+        catalog.guards_check().await.expect("all are there again");
+        assert_eq!(catalog.guards_now().await.expect("works").0, Kind::Even);
     }
 }
 
@@ -93,8 +121,8 @@ async fn test_a_creation_that_was_cut_off_goes_on() {
 async fn test_a_loss_is_noticed_once_one_guard_is_confirmed() {
     let store = MemoryStore::new();
     let catalog = MemoryCatalog::new(store.connect());
-    catalog.guards_write(&Found::new(), false).await.expect("works");
-    let mut found = catalog.guards_find().await.expect("works");
+    catalog.guards_write(Kind::Even, &Found::new(), false).await.expect("works");
+    let mut found = catalog.guards_find(Kind::Even).await.expect("works");
     // Only one gets there
     let confirmed = StoredGuard { is_confirmed: true }.encode_to_vec();
     let (first, (version, _)) = found.pop_first().expect("all are there");

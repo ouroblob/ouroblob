@@ -68,6 +68,9 @@ pub(crate) async fn until_possible<T>(
                 claimed_since = None;
                 "the cluster state"
             }
+            // An Oxia that has just started has none for a moment
+            ouroblob_meta::Error::NoNamespace { .. } => "the namespace",
+            ouroblob_meta::Error::NoCluster { .. } => "the first node",
             ouroblob_meta::Error::NodeClaimed { .. }
                 if claimed_since.get_or_insert_with(Instant::now).elapsed() < claimed_for =>
             {

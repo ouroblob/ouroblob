@@ -35,7 +35,8 @@ impl Secured {
 }
 
 /// Returns an Oxia server with TLS and a login that all tests of this process share, like
-/// [`address`](crate::address). It needs a moment after this until it takes requests.
+/// [`address`](crate::address). It needs a moment after this until it takes requests. It has two
+/// namespaces, `default` and `users`.
 ///
 /// # Panics
 ///
@@ -56,7 +57,8 @@ pub fn secured() -> &'static Secured {
         let port = TcpListener::bind("127.0.0.1:0").and_then(|listener| listener.local_addr());
         let port = port.expect("a free port").port();
         let cluster = format!(
-            "namespaces: [{{name: default, initialShardCount: 2, replicationFactor: 1}}]\n\
+            "namespaces: [{{name: default, initialShardCount: 2, replicationFactor: 1}}, \
+                          {{name: users, initialShardCount: 3, replicationFactor: 1}}]\n\
              servers: [{{public: \"127.0.0.1:{port}\", internal: \"localhost:6649\"}}]\n"
         );
         let login = r#"{"issuers": {"https://ouroblob.test": {"allowedAudiences": "oxia", "staticKeyFile": "/test/token.pub"}}}"#;

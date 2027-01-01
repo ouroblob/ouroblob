@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::pin::pin;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use futures_channel::mpsc;
@@ -24,6 +25,7 @@ use ouroblob_types::Disk;
 use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::NodeId;
 
+use crate::exchange;
 use crate::replica;
 use crate::replica::PlaceRequest;
 use crate::replica::ReplicaService;
@@ -65,7 +67,8 @@ pub struct ServerOptions {
     /// How many bytes of chunks may wait in memory until they are written, with a part only for
     /// small ones. The clients keep the others until there is room. Each slot always takes
     /// one, and all that nobody announces: those of the compactor, and those of up to 64 KiB,
-    /// of which each thread of a gateway has at most 8 MiB on their way.
+    /// of which each thread of a gateway has at most 8 MiB on their way. The small requests of
+    /// `Exchange` have a quarter as much for themselves.
     pub max_waiting: u64,
 }
 
@@ -284,6 +287,14 @@ pub fn metrics(page: &mut Page) {
         ("kind=\"volume_read\"", replica::READ_BYTES.get()),
     ];
     page.counter("ouroblob_node_bytes_total", "The data of these calls.", bytes);
+    let lanes = ["kind=\"write\"", "kind=\"read\""];
+    let help = "The small requests that were refused as their slot had no memory left for them.";
+    let refused = lanes.into_iter().zip(&exchange::REFUSED).map(|(kind, count)| (kind, count.get()));
+    page.counter("ouroblob_exchange_refused_total", help, refused);
+    let help = "The most memory that small requests of one slot have had since the start.";
+    let most = lanes.into_iter().zip(&exchange::MOST);
+    let most = most.map(|(kind, most)| (kind.to_owned(), most.load(Ordering::Relaxed) as f64));
+    page.gauge("ouroblob_exchange_most_bytes", help, most);
     let help = "How long the syncs take that no write waits for.";
     page.histogram("ouroblob_sync_seconds", help, [(String::new(), &slot::SYNCS)]);
     let help = "How many of them have failed. Then chunks may be lost that were confirmed.";

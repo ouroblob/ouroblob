@@ -39,8 +39,9 @@ node:
   resources:
     requests: {cpu: 500m, memory: 1Gi}
 
-# The gateway, which speaks S3.
-gateway:
+# The gateway, which speaks S3. Before 0.3.0, this was called `gateway`. That name still works, and
+# what is set there counts more than this.
+s3:
   enabled: true
   replicas: 2
   # The keys that clients need. Without them they are random, and stay the same on an
@@ -195,6 +196,15 @@ oxia:
   emptyDir: false
   # How many parts it is in, which work at the same time. It can not be changed later.
   shards: 1
+  # Adds a namespace `users`, for the keys of programs with the SDK: those can't be in that of the
+  # cluster, which is `default` here. Without such programs, nobody needs it. It works for a
+  # release that is there already, too, but there is NO WAY BACK: without it, Oxia can't open its
+  # data any more. See skills/kubernetes.
+  usersNamespace: false
+  # Lets everybody who reaches the network of the cluster connect to it, for programs with the SDK
+  # that aren't pods of this release. This Oxia knows no login: whoever connects can read, change
+  # and delete the state of the whole cluster.
+  openPort: false
   nodeSelector: {}
   resources:
     requests: {cpu: 100m, memory: 256Mi}

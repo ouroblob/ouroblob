@@ -40,7 +40,7 @@ These steps are for one Oxia server. Snapshots of several servers aren't from th
 
 ## Oxia has lost records
 
-If one of several shards of Oxia comes back empty, all that it had looks deleted. The compactor notices: it keeps 1024 small records with keys that begin with `guard:`, spread over all shards. While some of them are missing, **it deletes nothing**, in the archive neither. Its log and `ouroblob status` say `Oxia has lost records`. Clients go on, but don't find what was on that shard, which can be whole buckets.
+If one of several shards of Oxia comes back empty, all that it had looks deleted. The compactor notices: it keeps 4096 small records with keys that begin with `mark:`, spread evenly over all shards (1024 with `guard:` before `ouroblob finish-upgrade` for 0.3.0). While some of them are missing, **it deletes nothing**, in the archive neither. Its log and `ouroblob status` say `Oxia has lost records`. Clients go on, but don't find what was on that shard, which can be whole buckets.
 
 1. Find out why Oxia has lost it, and don't change anything there yet. If the data of the shard is still on one of its servers, bring that back. The compactor goes on by itself then.
 2. Otherwise [go back](#go-back) to a snapshot from before the loss. All has to come from it, not only that shard. The compactor goes on by itself then, too.
@@ -50,11 +50,19 @@ If one of several shards of Oxia comes back empty, all that it had looks deleted
    ouroblob accept-loss /etc/ouroblob/compactor.toml   # any config with [oxia]
    ```
 
-   **There is no way back after that.** The compactor deletes whatever nothing refers to any more: the data of the lost objects, and all objects of a lost bucket, also those whose own records are still there.
+   **If a program can't open its namespace any more** and says that the cluster has lost what it knew of it, do this first, with the name of the namespace:
+
+   ```sh
+   ouroblob accept-loss /etc/ouroblob/compactor.toml NAMESPACE
+   ```
+
+   It makes the namespace known again, with all its values, and accepts nothing else. That works only if the namespace itself has lost nothing. Name only one that this cluster has used.
+
+   **There is no way back after `accept-loss` without a name.** The compactor deletes whatever nothing refers to any more: the data of the lost objects, and all objects of a lost bucket, also those whose own records are still there.
 
 Disks whose records are lost are refused, as after [a loss of everything](#what-is-lost). If Oxia has also lost the last number that a disk got, new disks are refused until you have done one of these steps. After `accept-loss`, their numbers go on 10,000 higher, so that none is used twice.
 
-The guards are written when a compactor of 0.2.0 or newer runs for the first time. They can't show what was lost before that.
+The guards are written when a compactor of 0.2.0 or newer runs for the first time. They can't show what was lost before that, nor that single records are lost inside of a shard. The namespace with the keys of users has 4096 marks of its own. In both, that is enough for up to 2048 shards of the same size. Before `finish-upgrade` for 0.3.0, a namespace of the cluster with more than about 64 shards can have one without a guard, whose loss isn't noticed.
 
 ## What is lost
 

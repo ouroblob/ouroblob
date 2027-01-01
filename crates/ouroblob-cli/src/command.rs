@@ -15,6 +15,8 @@ use crate::compactor_config::CompactorConfig;
 use crate::config::Config;
 use crate::error::Error;
 use crate::files;
+use crate::forget_namespace;
+use crate::forget_namespace::Forget;
 use crate::gateway;
 use crate::gateway_config::GatewayConfig;
 use crate::logs;
@@ -28,7 +30,8 @@ use crate::upgrade;
 const HELP: &str = "\
 Usage:
   ouroblob node <config file>         Run a node
-  ouroblob gateway <config file>      Run a gateway, which speaks S3
+  ouroblob s3 <config file>           Run a gateway, which speaks S3. `ouroblob gateway`
+                                      is the same
   ouroblob compactor <config file>    Free the space of deleted objects, and repair
                                       copies. One works at a time, however many run
   ouroblob status <config file> [--json]
@@ -42,9 +45,20 @@ Usage:
   ouroblob check <config file>        Tell what the last daily check has found on each
                                       shelf. It fails if copies are bad and not replaced
                                       yet. It reads only `[oxia]` of any config file
-  ouroblob accept-loss <config file>  Delete unused data again after Oxia has lost records.
-                                      What only they knew of is deleted then. Read
+  ouroblob accept-loss <config file> [<namespace>]
+                                      Delete unused data again after Oxia has lost records.
+                                      What only they knew of is deleted then. If that was a
+                                      namespace with keys of users, name it first: it is made
+                                      known again, and nothing else happens. Read
                                       skills/backup first
+  ouroblob forget-namespace <config file> <namespace> --delete-data [--delete-keys]
+                                      Give up a namespace of Oxia with keys of users. It
+                                      is closed first, which takes a minute. A day later,
+                                      run it again: then all data of its values is deleted.
+                                      With --delete-keys also if it still has keys, and
+                                      these as well
+  ouroblob forget-namespace <config file> <namespace> --take-back
+                                      Open it again, as long as nothing is deleted
   ouroblob --help                     Print this help
   ouroblob --version                  Print the version
 
@@ -69,7 +83,8 @@ pub(crate) enum Command {
     Shelves { config: PathBuf, task: Task },
     Status { config: PathBuf, is_json: bool },
     FinishUpgrade { config: PathBuf },
-    AcceptLoss { config: PathBuf },
+    AcceptLoss { config: PathBuf, namespace: Option<String> },
+    ForgetNamespace { config: PathBuf, namespace: String, forget: Forget },
     Check { config: PathBuf },
 }
 
@@ -80,12 +95,32 @@ impl Command {
             [flag] if flag == "--help" => Ok(Self::Help),
             [flag] if flag == "--version" => Ok(Self::Version),
             [node, config] if node == "node" => Ok(Self::Node { config: config.into() }),
-            [gateway, config] if gateway == "gateway" => Ok(Self::Gateway { config: config.into() }),
+            [s3, config] if s3 == "s3" || s3 == "gateway" => Ok(Self::Gateway { config: config.into() }),
             [compactor, config] if compactor == "compactor" => Ok(Self::Compactor { config: config.into() }),
             [finish, config] if finish == "finish-upgrade" => {
                 Ok(Self::FinishUpgrade { config: config.into() })
             }
-            [accept, config] if accept == "accept-loss" => Ok(Self::AcceptLoss { config: config.into() }),
+            [accept, config, namespace @ ..] if accept == "accept-loss" && namespace.len() <= 1 => {
+                let name = |name: &OsString| name.to_str().map(str::to_owned).ok_or(Error::Arguments);
+                let namespace = namespace.first().map(name).transpose()?;
+                Ok(Self::AcceptLoss { config: config.into(), namespace })
+            }
+            [forget, config, namespace, flags @ ..] if forget == "forget-namespace" => {
+                let namespace = namespace.to_str().ok_or(Error::Arguments)?.to_owned();
+                if let [flag] = flags
+                    && flag == "--take-back"
+                {
+                    let forget = Forget::TakeBack;
+                    return Ok(Self::ForgetNamespace { config: config.into(), namespace, forget });
+                }
+                let has = |flag: &str| flags.iter().any(|found| found == flag);
+                let (deletes_data, deletes_keys) = (has("--delete-data"), has("--delete-keys"));
+                if flags.len() != usize::from(deletes_data) + usize::from(deletes_keys) {
+                    return Err(Error::Arguments);
+                }
+                let forget = Forget::GiveUp { deletes_data, deletes_keys };
+                Ok(Self::ForgetNamespace { config: config.into(), namespace, forget })
+            }
             [status, config] if status == "status" => {
                 Ok(Self::Status { config: config.into(), is_json: false })
             }
@@ -154,9 +189,13 @@ impl Command {
                 logs::init()?;
                 print(&upgrade::finish(&runtime()?, &config)?)
             }
-            Self::AcceptLoss { config } => {
+            Self::AcceptLoss { config, namespace } => {
                 logs::init()?;
-                print(&accept_loss::run(&runtime()?, &config)?)
+                print(&accept_loss::run(&runtime()?, &config, namespace.as_deref())?)
+            }
+            Self::ForgetNamespace { config, namespace, forget } => {
+                logs::init()?;
+                print(&forget_namespace::run(&runtime()?, &config, &namespace, forget)?)
             }
             Self::Check { config } => {
                 logs::init()?;

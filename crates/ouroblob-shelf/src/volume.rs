@@ -227,8 +227,8 @@ impl Volume {
         self.writer()?.sync().await
     }
 
-    /// Like [`sync`](Self::sync), but no write waits for it, and it does nothing if nothing
-    /// was written since the last one. If it fails, the volume takes no more writes, and
+    /// Like [`sync`](Self::sync), but no write waits for it, and it does nothing if all is on disk
+    /// already. If another sync runs, it waits for that. If it fails, the volume takes no more writes, and
     /// chunks may be lost that were written before.
     ///
     /// # Errors

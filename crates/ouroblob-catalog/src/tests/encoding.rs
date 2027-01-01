@@ -171,9 +171,18 @@ const UNKNOWN: &[u8] = b"\xfa\x01\x03new";
 fn test_what_a_newer_version_has_added_stays_in_all_records() {
     let [object, _] = objects();
     let check = |value: Vec<u8>, again: &dyn Fn(&[u8]) -> Vec<u8>| {
-        let newer = [&value, UNKNOWN].concat();
-        assert_eq!(again(&newer), newer);
-        assert_eq!(again(&value), value);
+        for unknown in [&b""[..], UNKNOWN] {
+            // Nothing is lost and nothing grows, and from then on the bytes stay as they are
+            let old = [&value, unknown].concat();
+            let new = again(&old);
+            let sorted = |mut bytes: Vec<u8>| {
+                bytes.sort_unstable();
+                bytes
+            };
+            assert_eq!(sorted(new.clone()), sorted(old));
+            assert!(unknown.is_empty() || new.windows(unknown.len()).any(|bytes| bytes == unknown));
+            assert_eq!(again(&new), new);
+        }
     };
     check(encode_bucket(&bucket(), &[]), &|old| encode_bucket(&bucket(), old));
     check(encode_object(&object, &[]), &|old| encode_object(&object, old));
@@ -250,7 +259,7 @@ async fn test_nobody_believes_that_a_chunk_is_unused_if_its_owner_is_newer() {
     let offset = chunks()[0].offsets[0];
     assert_eq!(catalog.chunk_find(&owner, offset).await.expect("reads it"), None);
     // It says in a new way where its data is
-    add(&catalog, owner.as_str(), b"\xa0\x06\x03").await;
+    add(&catalog, owner.as_str(), b"\xa0\x06\x64").await;
     let error = catalog.chunk_find(&owner, offset).await.expect_err("nobody can tell");
-    assert!(error.to_string().contains("it has format 3"), "{error}");
+    assert!(error.to_string().contains("it has format 100"), "{error}");
 }

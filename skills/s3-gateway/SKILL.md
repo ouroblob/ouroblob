@@ -11,7 +11,7 @@ cluster.secret = "${CLUSTER_SECRET}"   # the one that the nodes have: needed to 
 
 # zone = "a"                   # it reads from nodes in the same zone if it can
 
-[gateway]
+[s3]
 listen = "0.0.0.0:9000"
 # domain = "s3.example.com"    # its subdomains are the buckets then, not only the paths
 # region = "us-east-1"         # what clients are told: the one that they ask for if left out
@@ -19,21 +19,23 @@ listen = "0.0.0.0:9000"
 # max_connections = 4096
 # buffer_mib = 1024            # for what is read ahead or not stored yet: a quarter of the memory if left out
 
-[[gateway.keys]]               # there can be more
+[[s3.keys]]                    # there can be more
 access_key = "me"
 secret_key = "${SECRET_KEY}"   # a variable of the environment
 # read_only = true             # it can only read and list
 # buckets = ["a", "logs-*"]    # it can only use these, and sees no others
 
-# [gateway.tls]                # clients need https then
+# [s3.tls]                     # clients need https then
 # certificate = "${file:/etc/ouroblob/s3.crt}"   # with those that lead to one that clients trust
 # key = "${file:/etc/ouroblob/s3.key}"
 ```
 
 ```sh
 export CLUSTER_SECRET SECRET_KEY
-ouroblob gateway gateway.toml
+ouroblob s3 gateway.toml
 ```
+
+The command `ouroblob gateway` and the section `[gateway]` are the names of before 0.3.0, and still work. After an upgrade, keep them until [`finish-upgrade`](../upgrading/SKILL.md) is done: 0.2.0 does not know the new ones, so you could not go back.
 
 Clients need its address and a key, and nothing else. There can be many gateways, as they keep nothing themselves. Besides `threads`, a gateway has up to one more thread for each core that makes the MD5 of bodies over 1 MiB, so with few cores these take time from all other requests. About 1.5 MiB of each large body can wait for that, which is not part of `buffer_mib`. `GET /-/healthy` answers `ok` to everybody.
 
@@ -70,7 +72,7 @@ What isn't there is refused, mostly with `NotImplemented`: also a write with a q
 
 In rare cases, a deleted object can come back. This needs three things within about half a minute: an object is written under a name that had none, the connection between the gateway and Oxia breaks at that very moment, and the object is deleted before the gateway has its answer. Then the object is there again, although both the write and the delete were confirmed. A second delete removes it for good. Objects that were written longer ago, and those that replace another one, are not affected. For the same reason, several clients that create the same new object at the same moment can get a 503 `SlowDown`, all but one of them. That is no loss: the clients try it again by themselves.
 
-Until an [upgrade from 0.1.0](../upgrading/SKILL.md) is finished, tags for uploads in parts and lifecycle rules don't work yet.
+An object that was replaced or deleted through another gateway can still be read for up to 10 seconds if a gateway has lost its connection to Oxia, as the table says. In rare cases, that stays so until the gateway is started again: Oxia's client can stop listening to a shard for good, if a server of Oxia shuts down just while the client subscribes to it again. It logs `Background task 'notifications' stopped permanently`.
 
 ## Tried with
 

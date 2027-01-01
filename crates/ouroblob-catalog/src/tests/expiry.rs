@@ -180,6 +180,34 @@ async fn test_a_rule_that_was_read_long_ago_deletes_nothing() {
     assert!(late <= 1, "{late}");
 }
 
+#[cfg(compio_sim)]
+#[compio_sim::test]
+async fn test_a_rule_that_was_read_long_ago_aborts_nothing() {
+    let (mut aborted, mut late) = (0, 0);
+    for steps in 0..30 {
+        let catalog = catalog(vec![ExpiryRule { upload_days: Some(3), ..rule() }]).await;
+        let bucket = catalog.bucket_known(BUCKET).await.expect("it is there").id;
+        let upload = catalog.upload_create(BUCKET, "a", NewUpload::default()).await.expect("starts it");
+        let object = key::object(bucket, "a").expect("a good name");
+        let is_there = async || catalog.upload_find(&object, upload).await.expect("reads it").is_some();
+        // As if it was ten days later
+        let mut expire = pin!(catalog.upload_expire(BUCKET, "a", upload, now_ms() + 10 * DAY));
+        let is_done =
+            (0..steps).any(|_| expire.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready());
+        let was_there = is_there().await;
+        catalog.bucket_configure(BUCKET, BucketChange::Expiry(Vec::new())).await.expect("configures it");
+        compio::time::sleep(std::time::Duration::from_secs(60)).await;
+        if !is_done {
+            expire.await.expect("works");
+        }
+        late += u32::from(is_there().await != was_there);
+        aborted += u32::from(!was_there);
+    }
+    assert!((1..30).contains(&aborted), "{aborted}");
+    // Only if the delete was on its way already
+    assert!(late <= 1, "{late}");
+}
+
 #[test]
 fn test_an_object_that_replaces_an_old_one_stays() {
     let mut next = numbers();

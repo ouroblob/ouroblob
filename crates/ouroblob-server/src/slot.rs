@@ -11,6 +11,8 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -32,7 +34,6 @@ use grpc_compio::Request;
 use grpc_compio::Response;
 use grpc_compio::Status;
 use grpc_compio::codec::Streaming;
-use grpc_compio::routing::SlotId;
 use grpc_compio::server::Mailbox;
 use grpc_compio::server::SlotContext;
 use lru::LruCache;
@@ -43,6 +44,8 @@ use ouroblob_metrics::Verdict;
 use ouroblob_proto::MAX_CHUNK;
 use ouroblob_proto::ReadRequest;
 use ouroblob_proto::ReadResponse;
+use ouroblob_proto::Requests;
+use ouroblob_proto::Responses;
 use ouroblob_proto::WriteAck;
 use ouroblob_proto::WriteRequest;
 use ouroblob_proto::ouroblob_server::Ouroblob;
@@ -56,6 +59,9 @@ use ouroblob_types::ShelfId;
 use ouroblob_types::Uuid;
 use ouroblob_types::VolumeId;
 use ouroblob_types::crc32c;
+
+use crate::exchange::Exchange;
+use crate::exchange::Exchanges;
 
 /// Asks the node for a volume.
 #[derive(Debug)]
@@ -73,6 +79,8 @@ const PIECE: usize = 1 << 20;
 const CHUNKS: usize = 8;
 /// What part of the memory for chunks that wait is for small ones.
 const SMALL_SHARE: u64 = 8;
+/// How much memory the small requests of a slot have in addition to that, as a part of it.
+const EXCHANGE_SHARE: u64 = 4;
 /// How often a client hears that the node is still there while its chunk has no room.
 const SIGN_EVERY: Duration = Duration::from_secs(3);
 /// How many times it hears that, until it is told to come back later.
@@ -106,13 +114,40 @@ pub(crate) static READ_BYTES: Counter = Counter::new();
 /// How long the syncs take that no write waits for, and how many have failed.
 pub(crate) static SYNCS: Histogram = Histogram::new();
 pub(crate) static SYNCS_FAILED: Counter = Counter::new();
-/// For each slot: all that was confirmed before this is on disk, or its volume is being closed.
-static SYNCED: Mutex<BTreeMap<SlotId, Instant>> = Mutex::new(BTreeMap::new());
+/// For each volume that isn't closed yet: all that was confirmed before this is on disk.
+static SYNCED: Mutex<BTreeMap<u64, Instant>> = Mutex::new(BTreeMap::new());
 
 /// Returns how long ago the last chunk was confirmed that may not be on disk, at most.
 pub(crate) fn sync_lag() -> Duration {
     let synced = SYNCED.lock().unwrap_or_else(PoisonError::into_inner);
     synced.values().map(Instant::elapsed).max().unwrap_or_default()
+}
+
+/// A volume with what it says about itself until it is closed.
+type Unclosed = (Volume, Synced);
+
+/// Notes up to when a volume is on disk, until this is dropped: once it is closed.
+#[derive(Debug)]
+struct Synced(u64);
+
+impl Synced {
+    /// Begins with an empty one.
+    fn new() -> Self {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        let synced = Self(LAST.fetch_add(1, Ordering::Relaxed));
+        synced.set(Instant::now());
+        synced
+    }
+
+    fn set(&self, at: Instant) {
+        SYNCED.lock().unwrap_or_else(PoisonError::into_inner).insert(self.0, at);
+    }
+}
+
+impl Drop for Synced {
+    fn drop(&mut self) {
+        SYNCED.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.0);
+    }
 }
 
 /// Returns how a call counts that ends like this.
@@ -129,10 +164,12 @@ pub(crate) fn verdict<T>(result: &Result<T, Status>) -> Verdict {
 /// What the calls on a slot share.
 #[derive(Debug)]
 pub(crate) struct DataSlot {
-    reader: SlotReader,
+    reader: Rc<SlotReader>,
     writer: Rc<SlotWriter>,
     /// For small chunks, and for the others.
     rooms: [Rc<Room>; 2],
+    /// What the streams of small requests share.
+    exchanges: Rc<Exchanges>,
     stop: RefCell<Option<oneshot::Sender<()>>>,
     /// Is done once the slot stops.
     stopped: Shared<oneshot::Receiver<()>>,
@@ -150,20 +187,23 @@ impl DataSlot {
     ) -> Self {
         let (closer, volumes) = mpsc::unbounded();
         // Closes the volumes that get no more chunks, while the others go on
-        let close = volumes.for_each_concurrent(None, async |volume: Volume| {
+        let close = volumes.for_each_concurrent(None, async |(volume, _synced): Unclosed| {
             let id = volume.id();
             match volume.close().await {
                 // Whoever wrote to it knows why
                 Ok(()) | Err(Error::NotWritable { .. }) => {}
                 // It stays without an end, so that others know that something may be missing
                 Err(error) => {
+                    SYNCS_FAILED.add(1);
                     tracing::error!(volume = %id, %error, "the disk may have lost chunks of the volume");
                 }
             }
         });
+        let confirmed = Rc::<Cell<Option<Instant>>>::default();
         let writer = Rc::new(SlotWriter {
             node,
             sync,
+            confirmed: confirmed.clone(),
             volume: RefCell::default(),
             opening: Default::default(),
             shelves: RefCell::default(),
@@ -193,22 +233,17 @@ impl DataSlot {
         // What was written is put on disk from time to time, so that only the last seconds can
         // be lost with the power. No write waits for it.
         let flushed = writer.clone();
-        let id = slot.id();
         slot.spawn::<_, Infallible>(async move {
             loop {
-                SYNCED.lock().unwrap_or_else(PoisonError::into_inner).entry(id).or_insert_with(Instant::now);
                 sleep(FLUSH_EVERY).await;
                 let since = Instant::now();
                 // One that is full or old by then is synced as it is closed
                 let open = flushed.volume.borrow().clone();
-                let Some(open) = open else {
-                    SYNCED.lock().unwrap_or_else(PoisonError::into_inner).insert(id, since);
-                    continue;
-                };
+                let Some(open) = open else { continue };
                 let synced = open.volume().flush().await;
                 SYNCS.add(since.elapsed());
                 // What a failed one has lost isn't behind any more: it is counted as such
-                SYNCED.lock().unwrap_or_else(PoisonError::into_inner).insert(id, since);
+                open.synced().set(since);
                 if let Err(error) = synced {
                     SYNCS_FAILED.add(1);
                     let reason = error.to_string();
@@ -217,12 +252,22 @@ impl DataSlot {
             }
         });
 
+        // The space of a deleted volume is free only once nobody has it open any more
+        let reader = Rc::new(SlotReader::new());
+        let read = reader.clone();
+        slot.spawn::<_, Infallible>(async move {
+            loop {
+                sleep(LOOK_EVERY).await;
+                read.close_deleted();
+            }
+        });
+
         let (stop, stopped) = oneshot::channel();
         let small = max_waiting / SMALL_SHARE;
-        let confirmed = Rc::default();
         let rooms = [small, max_waiting - small].map(|limit| Room::new(limit, Rc::clone(&confirmed)));
         let (stop, stopped) = (RefCell::new(Some(stop)), stopped.shared());
-        Self { reader: SlotReader::new(), writer, rooms, stop, stopped }
+        let exchanges = Exchanges::new(writer.clone(), reader.clone(), max_waiting / EXCHANGE_SHARE);
+        Self { reader, writer, rooms, exchanges: Rc::new(exchanges), stop, stopped }
     }
 }
 
@@ -257,7 +302,7 @@ impl Mailbox for DataSlot {
     }
 
     /// Closes all volumes, once nobody writes any more.
-    async fn stop(&self, slot: &SlotContext<Self>) {
+    async fn stop(&self, _slot: &SlotContext<Self>) {
         for opening in &self.writer.opening {
             let opening = opening.borrow().clone();
             if let Some(opening) = opening {
@@ -273,7 +318,6 @@ impl Mailbox for DataSlot {
             // It can only be cancelled with the slot
             let _ = task.await;
         }
-        SYNCED.lock().unwrap_or_else(PoisonError::into_inner).remove(&slot.id());
     }
 }
 
@@ -361,14 +405,8 @@ impl Ouroblob for Service {
         let acks = chunks.map(move |chunk| {
             let writer = writer.clone();
             async move {
-                let ((chunk, place), since) = (chunk?, Instant::now());
-                let bytes = chunk.data.len() as u64;
-                let written = writer.write(chunk).await;
-                WRITES.add(since, verdict(&written));
-                let Offset { shelf, volume, position } = written?;
-                WRITTEN_BYTES.add(bytes);
-                place.room.confirmed.set(Some(Instant::now()));
-                let offset = ouroblob_proto::Offset { shelf: shelf.get(), volume: volume.get(), position };
+                let (chunk, _place) = chunk?;
+                let offset = writer.answer(chunk).await?;
                 Ok(WriteAck { offset: Some(offset), go: false })
             }
         });
@@ -378,23 +416,23 @@ impl Ouroblob for Service {
     type ReadStream = LocalBoxStream<'static, Result<ReadResponse, Status>>;
 
     async fn read(&self, request: Request<ReadRequest>) -> Result<Response<Self::ReadStream>, Status> {
-        let ReadRequest { offset, start, length, crc32c: crc } = request.into_inner();
-        let offset = offset.ok_or_else(|| Status::invalid_argument("the offset is missing"))?;
-        let offset = Offset {
-            shelf: ShelfId::new(offset.shelf),
-            volume: VolumeId::new(offset.volume),
-            position: offset.position,
-        };
-        let since = Instant::now();
-        let read = self.slot.local().reader.read(offset, crc, start, length).await;
-        READS.add(since, verdict(&read));
-        let mut data = read?;
-        READ_BYTES.add(data.len() as u64);
+        let mut data = self.slot.local().reader.answer(request.into_inner()).await?;
         let pieces = iter::from_fn(move || {
             let piece = data.split_to(data.len().min(PIECE));
             (!piece.is_empty()).then(|| Ok(ReadResponse { crc32c: crc32c(&piece), data: piece }))
         });
         Ok(Response::new(stream::iter(pieces).boxed_local()))
+    }
+
+    type ExchangeStream = LocalBoxStream<'static, Result<Responses, Status>>;
+
+    async fn exchange(
+        &self,
+        request: Request<Streaming<Requests>>,
+    ) -> Result<Response<Self::ExchangeStream>, Status> {
+        let slot = self.slot.local();
+        let answers = Exchange::new(request.into_inner(), slot.exchanges.clone(), slot.stopped.clone());
+        Ok(Response::new(answers.boxed_local()))
     }
 }
 
@@ -461,9 +499,11 @@ impl Drop for Place {
 /// Writes the chunks of all streams of a slot to one volume, and gets the next one
 /// before it is full.
 #[derive(Debug)]
-struct SlotWriter {
+pub(crate) struct SlotWriter {
     node: UnboundedSender<VolumeRequest>,
     sync: bool,
+    /// When a chunk was confirmed last.
+    confirmed: Rc<Cell<Option<Instant>>>,
     /// The volume that chunks go to. Nothing here is borrowed across an await.
     volume: RefCell<Option<Rc<OpenVolume>>>,
     /// Tells when the next volume is there, while it is being opened: one for users, and one
@@ -477,12 +517,26 @@ struct SlotWriter {
     /// Those of them that get no new data.
     closed: RefCell<HashSet<Uuid>>,
     /// Where volumes go to be closed, and the task that does it. None once the slot stops.
-    closer: RefCell<Option<(UnboundedSender<Volume>, JoinHandle<()>)>>,
+    closer: RefCell<Option<(UnboundedSender<Unclosed>, JoinHandle<()>)>>,
 }
 
 type Opening = Shared<oneshot::Receiver<Result<(), Status>>>;
 
 impl SlotWriter {
+    /// Writes a chunk for a client, and counts it.
+    pub(crate) async fn answer(
+        self: &Rc<Self>,
+        chunk: WriteRequest,
+    ) -> Result<ouroblob_proto::Offset, Status> {
+        let (since, bytes) = (Instant::now(), chunk.data.len() as u64);
+        let written = self.write(chunk).await;
+        WRITES.add(since, verdict(&written));
+        let Offset { shelf, volume, position } = written?;
+        WRITTEN_BYTES.add(bytes);
+        self.confirmed.set(Some(Instant::now()));
+        Ok(ouroblob_proto::Offset { shelf: shelf.get(), volume: volume.get(), position })
+    }
+
     /// Takes a volume away that has failed. Only the first who finds out tells it.
     fn give_up(&self, volume: &Rc<OpenVolume>, what: &str, reason: &str) {
         if self.volume.borrow_mut().take_if(|current| Rc::ptr_eq(current, volume)).is_some() {
@@ -580,7 +634,7 @@ impl SlotWriter {
             shelf,
             is_reserve,
             empty_len: volume.len(),
-            volume: Some(volume),
+            volume: Some((volume, Synced::new())),
             closer: closer.ok_or_else(stopping)?,
             waiting: Cell::default(),
             has_chunks_since: Cell::default(),
@@ -596,9 +650,9 @@ struct OpenVolume {
     /// Whether it takes from what users leave free, so that they can't write to it.
     is_reserve: bool,
     /// It is there until this is dropped.
-    volume: Option<Volume>,
+    volume: Option<Unclosed>,
     /// Where it goes then.
-    closer: UnboundedSender<Volume>,
+    closer: UnboundedSender<Unclosed>,
     /// The bytes of the chunks that are not confirmed yet.
     waiting: Cell<u64>,
     /// Its length without any chunk.
@@ -609,7 +663,11 @@ struct OpenVolume {
 
 impl OpenVolume {
     fn volume(&self) -> &Volume {
-        self.volume.as_ref().expect("only the drop takes it")
+        &self.volume.as_ref().expect("only the drop takes it").0
+    }
+
+    fn synced(&self) -> &Synced {
+        &self.volume.as_ref().expect("only the drop takes it").1
     }
 }
 
@@ -644,7 +702,7 @@ impl Drop for Waiting<'_> {
 
 /// Reads the chunks of all shelves of the node, for the calls on one slot.
 #[derive(Debug)]
-struct SlotReader {
+pub(crate) struct SlotReader {
     shelves: RefCell<HashMap<ShelfId, Shelf>>,
     /// By the UUID of their shelf: another one can have its id if the cluster has lost its
     /// data.
@@ -666,6 +724,38 @@ impl SlotReader {
             volumes.pop(&key);
         }
         self.shelves.replace(shelves);
+    }
+
+    /// Lets go of the volumes that their shelves don't have any more.
+    fn close_deleted(&self) {
+        let shelves = self.shelves.borrow();
+        let ids = shelves
+            .values()
+            .map(|shelf| (shelf.info().uuid, shelf.volume_ids().into_iter().collect::<HashSet<_>>()));
+        let ids: HashMap<_, _> = ids.collect();
+        let mut volumes = self.volumes.borrow_mut();
+        let is_gone = |(uuid, id): &(Uuid, VolumeId)| ids.get(uuid).is_none_or(|ids| !ids.contains(id));
+        let gone: Vec<_> = volumes.iter().map(|(key, _)| *key).filter(is_gone).collect();
+        for key in gone {
+            volumes.pop(&key);
+        }
+    }
+
+    /// Reads what a client asks for, and counts it.
+    pub(crate) async fn answer(&self, request: ReadRequest) -> Result<Bytes, Status> {
+        let ReadRequest { offset, start, length, crc32c: crc } = request;
+        let offset = offset.ok_or_else(|| Status::invalid_argument("the offset is missing"))?;
+        let offset = Offset {
+            shelf: ShelfId::new(offset.shelf),
+            volume: VolumeId::new(offset.volume),
+            position: offset.position,
+        };
+        let since = Instant::now();
+        let read = self.read(offset, crc, start, length).await;
+        READS.add(since, verdict(&read));
+        let data = read?;
+        READ_BYTES.add(data.len() as u64);
+        Ok(data)
     }
 
     /// Reads `length` bytes of a chunk from `start` on, or all up to its end if that is

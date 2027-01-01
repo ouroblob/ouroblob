@@ -1,13 +1,13 @@
-use ouroblob_test_oxia::address;
 use rustix::process::Signal;
 
+use crate::client::cluster_address;
 use crate::client::free_address;
 use crate::metrics::get;
 use crate::process::Node;
 use crate::process::program;
 
 fn config(more: &str) -> String {
-    format!("oxia = {{ address = \"{}\", namespace = \"default\" }}\n{more}", address())
+    format!("oxia = {{ address = \"{}\", namespace = \"default\" }}\n{more}", cluster_address())
 }
 
 #[test]

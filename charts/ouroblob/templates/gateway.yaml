@@ -1,7 +1,8 @@
-{{- if .Values.gateway.enabled }}
+{{- include "ouroblob.oldNames" . }}
+{{- if .Values.s3.enabled }}
 {{- $part := dict "root" . "part" "gateway" }}
 {{- $name := include "ouroblob.name" $part }}
-{{- $gateway := .Values.gateway }}
+{{- $gateway := .Values.s3 }}
 {{- $config := include "ouroblob.gatewayConfig" . }}
 apiVersion: v1
 kind: ConfigMap
@@ -48,6 +49,7 @@ spec:
         - name: gateway
           image: {{ include "ouroblob.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # The old name of the command, which images before 0.3.0 know, too
           args: [gateway, /etc/ouroblob/gateway.toml]
           env:
             {{- include "ouroblob.zoneVariable" . | nindent 12 }}

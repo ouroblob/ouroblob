@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt;
@@ -29,6 +30,7 @@ use ouroblob_types::MAX_WRITE_TIME;
 use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
+use ouroblob_types::Uuid;
 
 use crate::Error;
 use crate::Nodes;
@@ -42,6 +44,7 @@ use crate::repair::Mended;
 use crate::spread::Misplaced;
 use crate::survey::KnownVolumes;
 use crate::survey::Survey;
+use crate::values::KeysChecked;
 use crate::view::ClusterView;
 use crate::view::Shelves;
 use crate::watched::Rates;
@@ -85,9 +88,25 @@ pub struct Compactor<C, M, N> {
     pub(crate) paused: Cell<Option<Instant>>,
     /// When the store had lost records the last time, or nobody could tell.
     guards_failed: Cell<Option<Instant>>,
+    /// The namespaces that users have, as this round has found them, and when each of them had lost
+    /// keys the last time, or nobody could tell.
+    pub(crate) namespaces: RefCell<BTreeSet<Uuid>>,
+    pub(crate) keys_failed: RefCell<HashMap<Uuid, Instant>>,
+    /// What was found when all of them were asked the last time, and the slot for whoever does it.
+    pub(crate) keys_checked: RefCell<Option<KeysChecked>>,
+    pub(crate) keys_slot: Slots,
+    /// The namespaces that chunks have data for, and when one of these was found the last time.
+    pub(crate) namespaces_seen: RefCell<HashMap<Uuid, Instant>>,
     pub(crate) mended: RefCell<Option<Mended>>,
     /// When it was last known of all damaged volumes whether the catalog lists them.
     pub(crate) listed: Cell<Option<Instant>>,
+    /// `min_age` before this round began, by the clock of the store. Records of pieces that were
+    /// written since are new.
+    pub(crate) old_ms: Cell<u64>,
+    /// The pieces that no key has any more, since which look, and which was the last one that found
+    /// that. Also when the last look ended.
+    pub(crate) pieces_unneeded: RefCell<HashMap<Uuid, (Instant, Instant)>>,
+    pub(crate) pieces_looked: Cell<Option<Instant>>,
     /// Which was the last turn of a volume to be checked.
     pub(crate) checked: RefCell<HashMap<VolumeKey, u64>>,
     /// The copies that are being replaced, as their nodes have just said that they are bad.
@@ -157,9 +176,17 @@ impl<C, M, N> Compactor<C, M, N> {
             survey: RefCell::default(),
             paused: Cell::default(),
             guards_failed: Cell::default(),
+            namespaces: RefCell::default(),
+            keys_failed: RefCell::default(),
+            keys_checked: RefCell::default(),
+            keys_slot: Slots::new(1),
+            namespaces_seen: RefCell::default(),
             shelves: Shelves::new(options.repair_after),
             mended: RefCell::default(),
             listed: Cell::default(),
+            old_ms: Cell::default(),
+            pieces_unneeded: RefCell::default(),
+            pieces_looked: Cell::default(),
             checked: RefCell::default(),
             bad: RefCell::default(),
             compared: Cell::default(),
@@ -193,6 +220,21 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
     pub async fn round(&self) -> Result<Numbers, ouroblob_meta::Error> {
         self.numbers.take();
         self.look_around().await?;
+        // Until it is known, all of them count as new
+        let min_age = u64::try_from(self.options.min_age.as_millis()).unwrap_or(u64::MAX);
+        let store_ms = self.cluster.store_time().await.unwrap_or_default();
+        self.old_ms.set(store_ms.saturating_sub(min_age));
+        match self.again.call(async || self.catalog.value_namespaces().await).await {
+            Ok(namespaces) => _ = self.namespaces.replace(namespaces.into_iter().collect()),
+            Err(error) => {
+                self.note_problem();
+                tracing::warn!(%error, "can't tell which namespaces users have");
+            }
+        }
+        if let Err(error) = self.keys_check(Instant::now(), None).await {
+            self.note_problem();
+            tracing::error!(%error, "no data of values is deleted for now");
+        }
         // Each thing that deletes something asks again. This one tells it, also if there is nothing
         // to delete, and writes the guards the first time
         let guards = self.guards_check(Instant::now()).await;
@@ -234,6 +276,7 @@ impl<C: Catalog, M: Meta + Cluster, N: Nodes> Compactor<C, M, N> {
             self.copies_spread().await;
             self.disks_level(wanted).await;
             self.check_all().await;
+            self.pieces_clean().await;
             compared
         };
         if let Err(error) = work.await {

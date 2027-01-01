@@ -10,6 +10,7 @@ mod aging;
 mod process;
 mod proxy;
 mod report;
+mod values;
 
 use std::cell::Cell;
 use std::cell::RefCell;
@@ -18,6 +19,7 @@ use std::fs;
 use std::net::Ipv4Addr;
 use std::net::TcpListener;
 use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 use std::pin::pin;
 use std::time::Duration;
 use std::time::Instant;
@@ -63,14 +65,19 @@ struct Restarted {
     stops_since: Cell<Option<Instant>>,
     /// How it has ended before.
     ends: RefCell<Vec<String>>,
-    /// Between it and Oxia.
-    oxia: Proxy,
+    /// Between it and Oxia, unless that only answers under its own address.
+    oxia: Option<Proxy>,
     /// Between the gateways and it, if it is a node.
     data: Option<Proxy>,
 }
 
 impl Restarted {
-    fn new(name: String, oxia: Proxy, data: Option<Proxy>, start: impl Fn() -> Node + 'static) -> Self {
+    fn new(
+        name: String,
+        oxia: Option<Proxy>,
+        data: Option<Proxy>,
+        start: impl Fn() -> Node + 'static,
+    ) -> Self {
         // For the requests, the changes and the store, or for the calls, the volumes and the
         // claims, and some more on a slow machine
         let stops_within = Duration::from_secs(if data.is_none() { 18 + 12 } else { 30 + 15 });
@@ -115,7 +122,18 @@ impl Restarted {
         // It may get one before it listens to signals
         let is_told = told.iter().any(|told| status.signal() == Some(told.as_raw()));
         let is_right = is_told || (told.contains(&Signal::TERM) && status.success());
-        assert!(is_right, "{end}, which it should not");
+        let process = self.process.borrow();
+        let lines = process.lines();
+        // Nobody can start without Oxia, which may be away here
+        let needs_oxia =
+            self.oxia.is_none() && lines.last().is_some_and(|line| line.contains("the meta store"));
+        assert!(
+            is_right || needs_oxia,
+            "{end}, which it should not: {:#?}",
+            &lines[lines.len().saturating_sub(5)..]
+        );
+        drop(lines);
+        drop(process);
         self.check_logs();
         self.ends.borrow_mut().push(end);
         self.restart();
@@ -145,8 +163,8 @@ impl Restarted {
     }
 
     /// Lets something happen to it, and waits until it is over.
-    async fn disturb(&self, random: &S3Clients) {
-        let longest = [500, 5000, 20_000][random.below(3) as usize];
+    async fn disturb(&self, below: impl Fn(u64) -> u64) {
+        let longest = [500, 5000, 20_000][below(3) as usize];
         let signal = |signal| {
             // It may have ended by itself
             if self.process.borrow_mut().runs() {
@@ -157,20 +175,25 @@ impl Restarted {
             }
         };
         self.is_disturbed.set(true);
-        match random.below(7) {
+        let cut = |network| match &self.oxia {
+            Some(oxia) => oxia.set(network),
+            // It hears nothing then, either
+            None => signal(Signal::STOP),
+        };
+        match below(7) {
             0 | 1 => signal(Signal::KILL),
             2 => signal(Signal::TERM),
             3 => signal(Signal::STOP),
-            4 => self.oxia.set(Network::Cut),
-            5 => self.oxia.set(Network::Stalled),
+            4 => cut(Network::Cut),
+            5 => cut(Network::Stalled),
             _ => {
-                let data = self.data.as_ref().unwrap_or(&self.oxia);
-                data.set([Network::Cut, Network::Stalled][random.below(2) as usize]);
+                let network = [Network::Cut, Network::Stalled][below(2) as usize];
+                self.data.as_ref().map_or_else(|| cut(network), |data| data.set(network));
             }
         }
-        sleep(Duration::from_millis(random.below(longest))).await;
+        sleep(Duration::from_millis(below(longest))).await;
         signal(Signal::CONT);
-        self.oxia.set(Network::Works);
+        self.oxia.iter().for_each(|oxia| oxia.set(Network::Works));
         self.data.iter().for_each(|data| data.set(Network::Works));
         self.stops_since.set((!self.told.borrow().is_empty()).then(Instant::now));
         self.is_disturbed.set(false);
@@ -204,6 +227,30 @@ fn number(name: &str, default: u64) -> u64 {
     std::env::var(name).map_or(default, |value| value.parse().expect("a number"))
 }
 
+/// What a program needs in its config to reach Oxia.
+fn section(oxia: &str) -> String {
+    format!("[oxia]\naddress = \"{oxia}\"\nnamespace = \"default\"\n")
+}
+
+/// Starts a node with one disk below `dir`, which reaches Oxia at that address, or through a proxy, and
+/// has a proxy to its clients.
+fn start_node(dir: &Path, id: usize, address: &str, oxia: Option<Proxy>) -> Restarted {
+    let address = oxia.as_ref().map_or(address, |oxia| &oxia.address);
+    let shelves = dir.join(format!("node{id}"));
+    fs::create_dir_all(shelves.join("disk1")).expect("creates it");
+    let listen = free_address();
+    let data = Proxy::start(listen.clone());
+    let config = format!(
+        "id = {id}\ndir = {shelves:?}\nallow_unmounted = true\n\
+         cluster.insecure_internal = true\n\
+         server = {{ listen = \"{listen}\", advertise = \"{}\", internal_listen = \"{}\", slots = 2 }}\n{}",
+        data.address,
+        free_address(),
+        section(address)
+    );
+    Restarted::new(format!("node {id}"), oxia, Some(data), move || Node::start(&config))
+}
+
 /// Real processes, and all that is between them.
 struct Cluster {
     nodes: Vec<Restarted>,
@@ -223,24 +270,7 @@ impl Cluster {
             return None;
         }
         let oxia = || Proxy::start(ouroblob_test_oxia::address().to_owned());
-        let section =
-            |oxia: &Proxy| format!("[oxia]\naddress = \"{}\"\nnamespace = \"default\"\n", oxia.address);
-        let start_node = |id| {
-            let shelves = dir.path().join(format!("node{id}"));
-            fs::create_dir_all(shelves.join("disk1")).expect("creates it");
-            let (listen, oxia) = (free_address(), oxia());
-            let data = Proxy::start(listen.clone());
-            let config = format!(
-                "id = {id}\ndir = {shelves:?}\nallow_unmounted = true\n\
-             cluster.insecure_internal = true\n\
-             server = {{ listen = \"{listen}\", advertise = \"{}\", internal_listen = \"{}\", slots = 2 }}\n{}",
-                data.address,
-                free_address(),
-                section(&oxia)
-            );
-            Restarted::new(format!("node {id}"), oxia, Some(data), move || Node::start(&config))
-        };
-        let nodes: Vec<_> = (1..=NODES).map(start_node).collect();
+        let nodes: Vec<_> = (1..=NODES).map(|id| start_node(dir.path(), id, "", Some(oxia()))).collect();
         let addresses: Vec<_> = (0..GATEWAYS).map(|_| free_address()).collect();
         let certificate = rcgen::generate_simple_self_signed(["s3.test".to_owned()]).expect("makes it");
         let (file, key) = (dir.path().join("tls.crt"), dir.path().join("tls.key"));
@@ -255,15 +285,17 @@ impl Cluster {
             let config = format!(
                 "{}[gateway]\nlisten = \"{address}\"\nthreads = 2\n{tls}\
              [[gateway.keys]]\naccess_key = \"{ACCESS_KEY}\"\nsecret_key = \"{SECRET_KEY}\"\n",
-                section(&oxia)
+                section(&oxia.address)
             );
-            Restarted::new(format!("gateway {number}"), oxia, None, move || Node::start_gateway(&config))
+            Restarted::new(format!("gateway {number}"), Some(oxia), None, move || {
+                Node::start_gateway(&config)
+            })
         };
         let gateways: Vec<_> = addresses.iter().enumerate().map(start_gateway).collect();
         let oxia = oxia();
-        let config = format!("interval = \"1s\"\n{}", section(&oxia));
+        let config = format!("interval = \"1s\"\n{}", section(&oxia.address));
         let compactor =
-            Restarted::new("compactor".to_owned(), oxia, None, move || Node::start_compactor(&config));
+            Restarted::new("compactor".to_owned(), Some(oxia), None, move || Node::start_compactor(&config));
 
         let gateway_address = |address: &String| Some(address.parse().expect("an address"));
         let clients = S3Clients {
@@ -335,13 +367,13 @@ async fn test_all_answers_can_be_true() {
         let disturb_any = async |some: &[Restarted], calm: u64| {
             while !is_over.get() {
                 sleep(Duration::from_millis(clients.below(calm))).await;
-                some[clients.below(some.len() as u64) as usize].disturb(clients).await;
+                some[clients.below(some.len() as u64) as usize].disturb(|limit| clients.below(limit)).await;
             }
         };
         let disturb_oxia = async {
             while !is_over.get() {
                 sleep(Duration::from_millis(clients.below(60_000))).await;
-                let all = || nodes.iter().chain(gateways).map(|process| &process.oxia);
+                let all = || nodes.iter().chain(gateways).filter_map(|process| process.oxia.as_ref());
                 all().for_each(|oxia| oxia.set(Network::Cut));
                 sleep(Duration::from_millis(clients.below(5000))).await;
                 all().for_each(|oxia| oxia.set(Network::Works));
@@ -362,7 +394,7 @@ async fn test_all_answers_can_be_true() {
             while !is_over.get() {
                 sleep(Duration::from_millis(clients.below(10_000))).await;
                 if clients.below(4) == 0 {
-                    compactor.disturb(clients).await;
+                    compactor.disturb(|limit| clients.below(limit)).await;
                 } else {
                     compactor.is_disturbed.set(true);
                     if compactor.process.borrow_mut().runs() {
@@ -433,7 +465,7 @@ async fn test_objects_outlive_faults_and_lost_ones_are_noticed() {
     let day = Day::new(&clients, options, "some/");
     let disturb = async {
         for some in [&cluster.nodes, &cluster.gateways] {
-            some[clients.below(some.len() as u64) as usize].disturb(&clients).await;
+            some[clients.below(some.len() as u64) as usize].disturb(|limit| clients.below(limit)).await;
         }
     };
     let all = async {

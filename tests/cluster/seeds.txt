@@ -22,6 +22,7 @@
 25       object_copies      test_many_writers_never_wait_for_each_other
 25       restore            test_an_older_state_finds_all_its_data_within_the_delay
 25       restore            test_an_older_state_misses_data_after_the_delay
+25       sim                values::test_no_value_is_lost_whatever_happens
 10       node_start         test_any_operation_on_the_cluster_state_fails
 10       object_copies      test_the_compactor_makes_the_copies_that_never_come
 10       server_faults      test_a_disk_that_is_unplugged_is_used_again_when_it_is_back
@@ -37,6 +38,9 @@
 10       sim                scatter::test_a_whole_group_stays_if_there_is_no_room_for_enough_copies
 10       sim                zones::test_groups_move_when_nodes_get_zones
 10       sim                zones::test_the_metrics_say_which_groups_a_zone_or_some_nodes_would_take_along
+10       values             test_values_of_any_size_are_read_as_they_were_put
+10       values_moves       test_values_are_read_while_their_data_moves
+10       values_moves       test_values_are_read_while_their_data_moves_and_nodes_fail
 5        archive            test_an_object_that_is_deleted_while_the_archive_is_away
 5        archive            test_a_read_fails_while_the_archive_is_away
 5        archive            test_objects_are_read_from_an_archive
@@ -81,6 +85,9 @@
 3        ouroblob_catalog   implementation::tests::interrupted::test_two_can_complete_an_upload_at_once
 3        ouroblob_shelf     volume::sim_tests::test_a_power_cut_after_writes_without_a_sync_gives_no_wrong_data
 3        ouroblob_shelf     volume::sim_tests::test_a_power_cut_loses_no_synced_chunk
+3        journal_consistency test_all_readers_see_all_records
+3        journal_consistency test_all_readers_see_all_records_while_nodes_fail
+3        journal_consistency test_all_readers_see_all_records_while_the_store_loses_answers
 3        object_buffers     test_a_reader_that_takes_little_gets_little_ahead
 3        object_copies      test_a_check_leaves_most_of_the_disk_to_others
 3        object_copies      test_a_copy_that_comes_late_is_added

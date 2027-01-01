@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::future::poll_fn;
 use std::hash::DefaultHasher;
@@ -24,7 +25,10 @@ use crate::CompactorStats;
 use crate::ConfigKey;
 use crate::ConfigValue;
 use crate::Error;
+use crate::MemoryKeys;
+use crate::MemoryNamespace;
 use crate::Meta;
+use crate::Namespaces;
 use crate::NewShelf;
 use crate::Node;
 use crate::NodeRecord;
@@ -40,6 +44,7 @@ use crate::clock::now_ms;
 use crate::config;
 use crate::encoding;
 use crate::key;
+use crate::marks::given_up_key;
 use crate::meta_cache::Listening;
 use crate::meta_cache::MetaCache;
 use crate::meta_cache::Outcome;
@@ -79,6 +84,8 @@ struct State {
     /// What its clock said at some time, and how far it is off since.
     clock: Option<(Instant, u64)>,
     clock_off_ms: i64,
+    /// The namespaces of users, and whether each still has all that shows that it is whole.
+    namespaces: BTreeMap<Uuid, (MemoryNamespace, bool)>,
 }
 
 /// What a [`MemoryStore`] had at some time: see [`MemoryStore::snapshot`].
@@ -95,6 +102,8 @@ struct Record {
     session: Option<u64>,
     /// The number of the write it is from.
     version: RecordVersion,
+    /// When that was, by the clock of the store.
+    written_ms: u64,
 }
 
 impl Record {
@@ -144,9 +153,7 @@ impl MemoryStore {
     /// Returns what its clock says, in milliseconds since 1970. It goes on whatever happens to
     /// those of others.
     pub fn time_ms(&self) -> u64 {
-        let mut state = self.lock();
-        let (at, ms) = *state.clock.get_or_insert_with(|| (Instant::now(), now_ms()));
-        (ms + at.elapsed().as_millis() as u64).saturating_add_signed(state.clock_off_ms)
+        self.lock().time_ms()
     }
 
     /// Puts its clock so far ahead, or back.
@@ -173,6 +180,23 @@ impl MemoryStore {
     /// Returns whether a fault that was set is still to come, and forgets it.
     pub fn clear_fault(&self) -> bool {
         self.lock().fault.take().is_some()
+    }
+
+    /// Lets the keys of a namespace of users have data in the cluster.
+    pub fn add_namespace(&self, id: Uuid, namespace: MemoryNamespace) {
+        self.lock().namespaces.insert(id, (namespace, true));
+    }
+
+    /// Forgets a namespace of users, which was given up or whose record is lost.
+    pub fn forget_namespace(&self, id: Uuid) {
+        self.lock().namespaces.remove(&id);
+    }
+
+    /// Says whether a namespace of users has all that shows that it has lost nothing.
+    pub fn set_namespace_whole(&self, id: Uuid, is_whole: bool) {
+        if let Some((_, whole)) = self.lock().namespaces.get_mut(&id) {
+            *whole = is_whole;
+        }
     }
 
     /// Forgets everything, as a store that has lost its data.
@@ -259,6 +283,11 @@ impl State {
         Some(fault)
     }
 
+    fn time_ms(&mut self) -> u64 {
+        let (at, ms) = *self.clock.get_or_insert_with(|| (Instant::now(), now_ms()));
+        (ms + at.elapsed().as_millis() as u64).saturating_add_signed(self.clock_off_ms)
+    }
+
     fn value(&self, key: &str) -> Option<&[u8]> {
         self.records.get(key).map(|record| record.value.as_slice())
     }
@@ -266,7 +295,8 @@ impl State {
     fn put(&mut self, key: String, value: Vec<u8>, session: Option<u64>) -> RecordVersion {
         self.writes += 1;
         let version = RecordVersion(self.writes);
-        self.records.insert(key, Record { value, session, version });
+        let written_ms = self.time_ms();
+        self.records.insert(key, Record { value, session, version, written_ms });
         version
     }
 
@@ -382,7 +412,9 @@ impl Meta for MemoryMeta {
             records.any(|(_, record)| !record.value.is_empty())
         };
         if state.value(key::SHELF_SEQUENCE).is_none()
-            && (has(key::SHELVES, key::SHELVES_END) || has(key::GUARDS, key::GUARDS_END))
+            && (has(key::SHELVES, key::SHELVES_END)
+                || has(key::GUARDS, key::GUARDS_END)
+                || has(key::EVEN_GUARDS, key::EVEN_GUARDS_END))
         {
             return Err(Error::SequenceLost);
         }
@@ -567,6 +599,30 @@ impl Cluster for MemoryMeta {
     }
 }
 
+impl Namespaces for MemoryMeta {
+    type Keys = MemoryKeys;
+
+    async fn namespace_list(&self) -> Result<Vec<Uuid>, Error> {
+        self.check()?;
+        Ok(self.store.lock().namespaces.keys().copied().collect())
+    }
+
+    async fn namespace_keys(&self, namespace: Uuid) -> Result<Option<MemoryKeys>, Error> {
+        self.check()?;
+        let state = self.store.lock();
+        Ok(state.namespaces.get(&namespace).map(|(namespace, _)| namespace.connect("the cluster")))
+    }
+
+    async fn namespaces_are_whole(&self, namespaces: &BTreeSet<Uuid>) -> Result<bool, Error> {
+        self.check()?;
+        let state = self.store.lock();
+        Ok(namespaces.iter().all(|id| match state.namespaces.get(id) {
+            Some((_, is_whole)) => *is_whole,
+            None => state.value(&given_up_key(*id)).is_some(),
+        }))
+    }
+}
+
 impl Records for MemoryMeta {
     async fn record_get(&self, key: &str) -> Result<Option<StoredRecord>, Error> {
         match &self.memory {
@@ -575,12 +631,23 @@ impl Records for MemoryMeta {
         }
     }
 
+    async fn record_get_dated(&self, key: &str) -> Result<Option<(StoredRecord, u64)>, Error> {
+        wait_a_turn().await;
+        self.check()?;
+        let state = self.store.lock();
+        Ok(state.records.get(key).map(|record| (record.stored(key), record.written_ms)))
+    }
+
     async fn record_get_cached(&self, key: &str) -> Result<Option<Bytes>, Error> {
         let found = match &self.memory {
             Some(memory) => memory.cache.read(key, async || self.get(key).await).await?,
             None => self.get(key).await?,
         };
         Ok(found.map(|record| record.value))
+    }
+
+    fn record_known(&self, key: &str) -> Option<Bytes> {
+        self.memory.as_ref()?.cache.known(key).map(|record| record.value)
     }
 
     fn record_forget(&self, key: &str) {
@@ -667,7 +734,7 @@ fn away() -> Error {
 }
 
 /// Lets other tasks go first, as if the store took a while to answer.
-async fn wait_a_turn() {
+pub(crate) async fn wait_a_turn() {
     let mut waited = false;
     poll_fn(|context| {
         if waited {

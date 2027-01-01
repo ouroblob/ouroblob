@@ -23,4 +23,6 @@ fn test_a_bucket_has_three_replicas_by_default_and_never_none() {
     assert_eq!(BUCKET_REPLICAS.key(), "config:bucket:replicas");
     assert_eq!(BUCKET_REPLICAS.decode(None).expect("has a default").get(), 3);
     assert!(BUCKET_REPLICAS.decode(Some(b"0")).is_err());
+    assert_eq!(VALUE_REPLICAS.key(), "config:value:replicas");
+    assert_eq!(VALUE_REPLICAS.decode(None).expect("has a default").get(), 3);
 }

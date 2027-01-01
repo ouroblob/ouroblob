@@ -31,6 +31,12 @@ pub(crate) enum Error {
     /// They would not understand what the others write after the upgrade.
     #[error("these are still older, so the upgrade isn't finished: {0}")]
     OldParts(String),
+    /// It would go on, and doesn't know what is written from now on.
+    #[error(
+        "the cluster has the new format, but a compactor that is older or hangs still works. Stop all \
+         compactors that are older, and run this again"
+    )]
+    OldCompactor,
     /// Nobody can tell who may use the gateway.
     #[error("wrong keys in the config: {0}")]
     Keys(String),
@@ -51,13 +57,24 @@ pub(crate) enum Error {
     Server(#[from] ouroblob_server::Error),
     /// The gateway can't start.
     #[error(transparent)]
-    Gateway(#[from] ouroblob_gateway::Error),
+    Gateway(#[from] ouroblob_s3::Error),
     /// The compactor can't start.
     #[error(transparent)]
     Compactor(#[from] ouroblob_compactor::Error),
     /// The cluster state can't be read or changed.
     #[error(transparent)]
     Meta(#[from] ouroblob_meta::Error),
+    /// Some namespaces of users can't be reached. All others are done.
+    #[error("the loss is accepted, but not for these namespaces with keys of users. Do it again later: {0}")]
+    NamespacesNotAccepted(String),
+    /// Somebody has not said that they know what happens.
+    #[error(
+        "all data of the values in the namespace {0} will be deleted: say that you want that with --delete-data"
+    )]
+    DeletesData(String),
+    /// It wasn't given up now, but an earlier run has closed it.
+    #[error("{0}. The namespace stays closed: run this with --take-back to open it")]
+    StaysClosed(#[source] ouroblob_meta::Error),
     /// Something can't be done with a shelf.
     #[error("{0}")]
     Shelf(String),

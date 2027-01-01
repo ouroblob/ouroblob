@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::pin::Pin;
 use std::rc::Rc;
 
@@ -13,6 +14,7 @@ use ouroblob_meta::ConfigKey;
 use ouroblob_meta::ConfigValue;
 use ouroblob_meta::Error as MetaError;
 use ouroblob_meta::Meta;
+use ouroblob_meta::Namespaces;
 use ouroblob_meta::NewShelf;
 use ouroblob_meta::NodeRecord;
 use ouroblob_meta::NodeStats;
@@ -92,6 +94,22 @@ impl<S> Lossy<S> {
     }
 }
 
+impl<S: Namespaces> Namespaces for Lossy<S> {
+    type Keys = S::Keys;
+
+    async fn namespace_list(&self) -> Result<Vec<Uuid>, MetaError> {
+        self.store.namespace_list().await
+    }
+
+    async fn namespace_keys(&self, namespace: Uuid) -> Result<Option<S::Keys>, MetaError> {
+        self.store.namespace_keys(namespace).await
+    }
+
+    async fn namespaces_are_whole(&self, namespaces: &BTreeSet<Uuid>) -> Result<bool, MetaError> {
+        self.store.namespaces_are_whole(namespaces).await
+    }
+}
+
 impl<S: Records> Records for Lossy<S> {
     async fn record_get(&self, key: &str) -> Result<Option<StoredRecord>, MetaError> {
         if self.away.take() {
@@ -100,11 +118,19 @@ impl<S: Records> Records for Lossy<S> {
         self.store.record_get(key).await
     }
 
+    async fn record_get_dated(&self, key: &str) -> Result<Option<(StoredRecord, u64)>, MetaError> {
+        self.store.record_get_dated(key).await
+    }
+
     async fn record_get_cached(&self, key: &str) -> Result<Option<Bytes>, MetaError> {
         if let Some(stale) = self.stale.borrow().as_ref().filter(|stale| stale.key == key) {
             return Ok(Some(stale.value.clone()));
         }
         self.store.record_get_cached(key).await
+    }
+
+    fn record_known(&self, key: &str) -> Option<Bytes> {
+        self.store.record_known(key)
     }
 
     fn record_forget(&self, key: &str) {

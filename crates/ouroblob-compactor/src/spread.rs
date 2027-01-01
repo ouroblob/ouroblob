@@ -400,6 +400,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         self.leveled.borrow_mut().retain(|_, at| at.elapsed() < self.options.look_again);
         for volume in self.old_volumes().into_iter().filter(|volume| volume.kind == VolumeKind::Data) {
             if let Some(Known::Used { usage, .. }) = self.known.get(volume.key)
+                && usage.chunks > 0
                 && levels.contains_key(&volume.key.shelf)
                 && !self.leveled.borrow().contains_key(&volume.key)
             {
@@ -434,10 +435,13 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                         continue;
                     }
                     // Each chunk to the first of these that has none of its copies
+                    // Not to one that gets nothing, as its node would write it to another disk
                     let full = levels[from].part();
+                    let is_emptier = |(shelf, new): &(&ShelfId, &Level)| {
+                        new.is_open && full - new.part() > most && !self.missed.borrow().contains_key(*shelf)
+                    };
                     let mut emptier = vec![levels[to].node];
-                    emptier
-                        .extend(levels.values().filter(|new| full - new.part() > most).map(|new| new.node));
+                    emptier.extend(levels.iter().filter(is_emptier).map(|(_, new)| new.node));
                     self.leveled.borrow_mut().insert(volume.key, Instant::now());
                     let landed = RefCell::default();
                     self.volume_empty(volume, Some((&emptier, &landed))).await;

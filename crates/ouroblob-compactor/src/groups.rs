@@ -127,7 +127,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 (Some(Known::Damaged { is_unused: true, .. }), _) => {}
                 // It can't be looked at again, and the group is all that could restore it. Only a
                 // look at the whole catalog can tell whether somebody uses it by now
-                (Some(Known::Unused { since }), State::Lost) => {
+                (Some(Known::Unused { since, .. }), State::Lost) => {
                     let (unlisted_since, is_unused, is_lost) = (Some(since), false, true);
                     let known = Known::Damaged { unlisted_since, is_unused, is_lost };
                     self.known.set(key(volume), known);
@@ -141,7 +141,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                     self.known.set(key(volume), known);
                     waiting.push(None);
                 }
-                (Some(Known::Unused { since }), State::Here(info))
+                (Some(Known::Unused { since, .. }), State::Here(info))
                     if since.elapsed() >= self.options.delete_delay =>
                 {
                     waiting.push(Some(info));
@@ -270,6 +270,10 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             };
             all.bytes += usage.bytes;
             all.all += usage.all;
+            if usage.chunks == 0 {
+                // It waits for those who may still read what has moved
+                continue;
+            }
             if matches!(state, State::Away) || self.is_saved(key) {
                 continue;
             }

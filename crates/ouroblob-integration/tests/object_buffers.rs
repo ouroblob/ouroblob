@@ -19,6 +19,10 @@ use futures_util::future::join;
 use futures_util::future::join_all;
 use futures_util::future::select;
 use futures_util::future::try_join_all;
+use ouroblob::objects::BufferBudget;
+use ouroblob::objects::Error;
+use ouroblob::objects::ReaderOptions;
+use ouroblob::objects::WriterOptions;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Contents;
 use ouroblob_catalog::MemoryCatalog;
@@ -27,10 +31,6 @@ use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
 use ouroblob_integration::StorageNode;
-use ouroblob_sdk::BufferBudget;
-use ouroblob_sdk::Error;
-use ouroblob_sdk::ReaderOptions;
-use ouroblob_sdk::WriterOptions;
 
 const MIB: u64 = 1 << 20;
 
@@ -127,6 +127,7 @@ async fn test_slow_disks_make_writers_slower_and_cost_no_copies() {
     const WRITERS: u64 = 64;
     let scene = ObjectScene::start(3, 3).await;
     write(&scene, Content { seed: 1, size: 1000 }).await;
+    write(&scene, Content { seed: 3, size: 100_000 }).await;
     scene.nodes.iter().for_each(|node| slow_down(node, Duration::from_millis(500)));
     let budget = BufferBudget::new(64 * MIB);
     let client = scene.client.clone().with_buffers(budget.clone());
@@ -170,6 +171,7 @@ async fn test_slow_disks_make_writers_slower_and_cost_no_copies() {
 async fn test_small_objects_are_fast_while_large_ones_wait() {
     let scene = ObjectScene::start(3, 3).await;
     write(&scene, Content { seed: 1, size: 1000 }).await;
+    write(&scene, Content { seed: 3, size: 100_000 }).await;
     scene.nodes.iter().for_each(|node| slow_down(node, Duration::from_secs(1)));
     let write = async |name: String, content: Content| {
         let start = Instant::now();
@@ -206,6 +208,7 @@ async fn test_small_objects_are_fast_while_large_ones_wait() {
 async fn test_what_is_stored_is_answered_soon_also_without_memory() {
     let scene = ObjectScene::start(3, 3).await;
     write(&scene, Content { seed: 1, size: 1000 }).await;
+    write(&scene, Content { seed: 3, size: 100_000 }).await;
     scene.client.until_copied().await;
     // It goes on all the time, but is far behind the others
     slow_down(&scene.nodes[0], Duration::from_secs(4));
@@ -266,6 +269,7 @@ impl Drop for Counted {
 async fn test_a_node_without_room_stops_nobody_and_keeps_no_data() {
     let scene = ObjectScene::start(3, 3).await;
     write(&scene, Content { seed: 1, size: 1000 }).await;
+    write(&scene, Content { seed: 3, size: 100_000 }).await;
     scene.client.until_copied().await;
     slow_down(&scene.nodes[0], Duration::from_secs(60 * 60));
     upload_without_room(&scene).await;
@@ -275,6 +279,7 @@ async fn test_a_node_without_room_stops_nobody_and_keeps_no_data() {
 async fn test_a_node_that_hangs_with_an_older_copy_is_not_waited_for_twice() {
     let scene = ObjectScene::start(3, 3).await;
     write(&scene, Content { seed: 1, size: 1000 }).await;
+    write(&scene, Content { seed: 3, size: 100_000 }).await;
     scene.client.until_copied().await;
     slow_down(&scene.nodes[0], Duration::from_secs(60 * 60));
     // Its last copy hangs, too. Once the client gives it up, there is room for the next one
@@ -287,6 +292,7 @@ async fn test_a_node_that_hangs_with_an_older_copy_is_not_waited_for_twice() {
 async fn test_a_node_that_is_only_slow_gets_all_copies() {
     let scene = ObjectScene::start(3, 3).await;
     write(&scene, Content { seed: 1, size: 1000 }).await;
+    write(&scene, Content { seed: 3, size: 100_000 }).await;
     scene.client.until_copied().await;
     // A sync and then a write are done in less than the 10 seconds after which it would count as
     // one that hangs

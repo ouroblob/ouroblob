@@ -28,7 +28,7 @@
         "resources": {"type": "object"}
       }
     },
-    "gateway": {
+    "s3": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -62,10 +62,11 @@
           "additionalProperties": false,
           "properties": {"type": {}, "port": {}}
         },
-        "nodeSelector": {"type": "object"},
-        "resources": {"type": "object"}
+        "nodeSelector": {"type": ["object", "null"]},
+        "resources": {"type": ["object", "null"]}
       }
     },
+    "gateway": {"$ref": "#/properties/s3"},
     "compactor": {
       "type": "object",
       "additionalProperties": false,
@@ -147,6 +148,8 @@
         "size": {},
         "emptyDir": {"type": "boolean"},
         "shards": {},
+        "usersNamespace": {"type": "boolean"},
+        "openPort": {"type": "boolean"},
         "nodeSelector": {"type": "object"},
         "resources": {"type": "object"}
       }

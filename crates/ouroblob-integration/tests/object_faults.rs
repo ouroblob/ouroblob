@@ -19,13 +19,13 @@ use compio_sim::rand::below;
 use compio_sim::rand::chance;
 use futures_util::future::join;
 use futures_util::future::join_all;
+use ouroblob::objects::BufferBudget;
+use ouroblob::objects::Error;
+use ouroblob::objects::WriterOptions;
 use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
 use ouroblob_integration::StorageNode;
-use ouroblob_sdk::BufferBudget;
-use ouroblob_sdk::Error;
-use ouroblob_sdk::WriterOptions;
 
 const EIO: i32 = 5;
 const MINUTE: Duration = Duration::from_secs(60);

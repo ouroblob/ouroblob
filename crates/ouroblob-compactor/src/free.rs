@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::pin::pin;
 use std::time::Duration;
 use std::time::Instant;
@@ -13,6 +14,7 @@ use futures_util::stream::Stream;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Chunk;
 use ouroblob_catalog::ChunkOwner;
+use ouroblob_catalog::Place;
 use ouroblob_catalog::Read;
 use ouroblob_meta::Cluster;
 use ouroblob_meta::Meta;
@@ -21,6 +23,7 @@ use ouroblob_types::NodeId;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use ouroblob_types::Stopwatch;
+use ouroblob_types::Uuid;
 
 use crate::Compactor;
 use crate::Error;
@@ -62,6 +65,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
             tracing::warn!(%error, "can't find out which nodes there are now");
         }
         // Also for those that look at the catalog now
+        self.keys_watch().await;
         if self.guards_check(Instant::now()).await.is_err() {
             self.paused.set(Some(Instant::now()));
             return;
@@ -70,7 +74,7 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         // Deletes what needs only the last look, and puts off what fails
         let is_due = |volume: VolumeKey| {
             let known = self.known.get(volume);
-            matches!(known, Some(Known::Unused { since }) if since.elapsed() >= self.options.delete_delay)
+            matches!(known, Some(Known::Unused { since, .. }) if since.elapsed() >= self.options.delete_delay)
         };
         let start = Instant::now();
         for volume in self.old_volumes() {
@@ -118,11 +122,12 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let is_over = match (volume.kind, self.known.get(volume.key)) {
             (VolumeKind::Data, _) => self.volume_is_over(volume).await,
             // Nobody reads parity whose group was never written, or is gone
-            (VolumeKind::Parity, Some(Known::Unused { since })) => {
+            (VolumeKind::Parity, Some(Known::Unused { since, .. })) => {
                 since.elapsed() >= self.options.delete_delay
             }
             (VolumeKind::Parity, _) => {
-                self.known.set(volume.key, Known::Unused { since: Instant::now() });
+                let known = Known::Unused { since: Instant::now(), namespaces: BTreeSet::new() };
+                self.known.set(volume.key, known);
                 false
             }
         };
@@ -147,7 +152,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
                 return;
             }
             let Some(Known::Used { usage, .. }) = self.known.get(volume.key) else { return };
-            if usage.is_little(self.options.max_used) {
+            // Without any, it waits for those who may still read what has moved
+            if usage.chunks > 0 && usage.is_little(self.options.max_used) {
                 self.volume_empty(&volume, None).await;
             }
         };
@@ -306,7 +312,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
     pub(crate) async fn volume_is_over(&self, volume: &VolumeInfo) -> bool {
         let known = self.known.get(volume.key);
         match known {
-            Some(Known::Unused { since }) if since.elapsed() < self.options.delete_delay => return false,
+            Some(Known::Unused { since, .. }) if since.elapsed() < self.options.delete_delay => return false,
             Some(Known::Used { at, .. }) if at.elapsed() < self.options.look_again => return false,
             Some(Known::Damaged { is_unused, .. }) => return is_unused,
             _ => {}
@@ -319,11 +325,24 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         if self.guards_check(began).await.is_err() {
             return false;
         }
+        let first = match known {
+            Some(Known::Unused { namespaces, .. }) => {
+                // This look decides, so what was found a while ago isn't enough. If it fails, that
+                // still counts after the last key
+                _ = self.keys_check(began, Some(&namespaces)).await;
+                Some(namespaces)
+            }
+            _ => {
+                // Nobody knows yet whether it has data of users
+                self.keys_watch().await;
+                None
+            }
+        };
         self.count(|numbers| numbers.volumes_read += 1);
-        let mut usage = Usage::default();
+        let (mut usage, mut namespaces, mut is_left) = (Usage::default(), BTreeSet::new(), false);
         let mut chunks = pin!(self.all_chunks(volume.key));
         while let Some(chunk) = chunks.next().await {
-            let (size, used) = match chunk {
+            let (size, looked_up) = match chunk {
                 Ok(chunk) => chunk,
                 Err(error) => {
                     self.note_unknown(volume, &error);
@@ -331,25 +350,32 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
                 }
             };
             usage.all += size;
-            if let Some(used) = used {
+            namespaces.extend(looked_up.namespaces);
+            is_left |= looked_up.is_left;
+            if let Some(used) = looked_up.used {
                 usage.chunks += 1;
                 usage.bytes += size;
                 usage.unique += size / used.chunk.offsets.len().max(1) as u64;
                 usage.largest = usage.largest.max(size);
             }
         }
+        // Only after the last key was read. If some are lost, it is looked at again later, as if it
+        // was still read. The round tells about it
+        if usage.chunks == 0 && !namespaces.is_empty() {
+            is_left |= self.keys_check(began, Some(&namespaces)).await.is_err();
+        }
         let now = Instant::now();
-        if usage.chunks > 0 {
+        if usage.chunks > 0 || is_left {
             self.known.set(volume.key, Known::Used { at: now, usage });
             return false;
         }
         if self.guards_check(began).await.is_err() {
             return false;
         }
-        if matches!(known, Some(Known::Unused { .. })) {
+        if first.is_some_and(|first| namespaces.is_subset(&first)) {
             return true;
         }
-        self.known.set(volume.key, Known::Unused { since: now });
+        self.known.set(volume.key, Known::Unused { since: now, namespaces });
         false
     }
 
@@ -392,6 +418,17 @@ const READ_AHEAD: u64 = 1 << 20;
 /// About what a chunk takes besides its data and its owner.
 pub(crate) const OVERHEAD: u64 = 64;
 
+/// What was found out about a chunk in a volume.
+#[derive(Debug, Default)]
+pub(crate) struct LookedUp {
+    /// The chunk if it is used there.
+    pub(crate) used: Option<UsedChunk>,
+    /// Whether its data has moved so lately that somebody may still read it there.
+    is_left: bool,
+    /// Where the keys are that were asked, if they are those of users.
+    namespaces: BTreeSet<Uuid>,
+}
+
 /// A chunk in a volume that its owner lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UsedChunk {
@@ -409,15 +446,12 @@ impl<C: Catalog, M, N: Nodes> Compactor<C, M, N> {
     /// they never will be. After an error, nobody knows: whatever can't be read or
     /// understood, or looked up, counts as used.
     pub(crate) fn used_chunks(&self, volume: VolumeKey) -> impl Stream<Item = Result<UsedChunk, Error>> {
-        self.all_chunks(volume).filter_map(async |found| found.map(|(_, used)| used).transpose())
+        self.all_chunks(volume).filter_map(async |found| found.map(|(_, found)| found.used).transpose())
     }
 
     /// Like [`Self::used_chunks`], but returns something for the others, too. The number is
     /// about how much of the volume a chunk takes.
-    pub(crate) fn all_chunks(
-        &self,
-        volume: VolumeKey,
-    ) -> impl Stream<Item = Result<(u64, Option<UsedChunk>), Error>> {
+    pub(crate) fn all_chunks(&self, volume: VolumeKey) -> impl Stream<Item = Result<(u64, LookedUp), Error>> {
         let paced = self.nodes.chunk_list(volume).then(move |listed| async move {
             if let Ok(ListedChunk { length, owner, .. }) = &listed {
                 // The node leaves out most of a large one
@@ -434,17 +468,32 @@ impl<C: Catalog, M, N: Nodes> Compactor<C, M, N> {
     }
 
     /// Finds out whether a chunk that is in a volume is used.
-    pub(crate) async fn look_up(
-        &self,
-        volume: VolumeKey,
-        listed: ListedChunk,
-    ) -> Result<Option<UsedChunk>, Error> {
+    pub(crate) async fn look_up(&self, volume: VolumeKey, listed: ListedChunk) -> Result<LookedUp, Error> {
         let owner = str::from_utf8(&listed.owner).ok().and_then(|owner| owner.parse::<ChunkOwner>().ok());
         let owner = owner.ok_or_else(|| Error::Unknown {
             volume,
             reason: format!("nobody knows whose the chunk at {} is", listed.offset),
         })?;
-        let found = self.again.call(async || self.catalog.chunk_find(&owner, listed.offset).await).await?;
-        Ok(found.map(|chunk| UsedChunk { listed, owner, chunk }))
+        let (at, mut namespaces) = (listed.offset, BTreeSet::new());
+        let (found, is_left) = if owner.as_value().is_some() {
+            let find = async || self.catalog.place_find(&owner, at, self.old_ms.get()).await;
+            let (place, asked) = self.again.call(find).await?;
+            let now = Instant::now();
+            self.namespaces_seen.borrow_mut().extend(asked.iter().map(|namespace| (*namespace, now)));
+            namespaces = asked;
+            match place {
+                Place::Used(chunk) => (Some(chunk), false),
+                Place::Left => (None, true),
+                Place::Unused => (None, false),
+                Place::Unclear => {
+                    let reason = format!("nobody can tell whether the chunk at {at} is needed");
+                    return Err(Error::Unknown { volume, reason });
+                }
+            }
+        } else {
+            (self.again.call(async || self.catalog.chunk_find(&owner, at).await).await?, false)
+        };
+        let used = found.map(|chunk| UsedChunk { listed, owner, chunk });
+        Ok(LookedUp { used, is_left, namespaces })
     }
 }

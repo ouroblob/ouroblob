@@ -5,10 +5,10 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::thread;
 
+use ouroblob::objects::memory;
 use ouroblob_meta::OxiaOptions;
 use ouroblob_node::NodeOptions;
 use ouroblob_node::Reserve;
-use ouroblob_sdk::memory;
 use ouroblob_server::ServerOptions;
 use ouroblob_trust::Trust;
 use ouroblob_types::NodeId;

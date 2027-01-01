@@ -27,3 +27,22 @@ async fn test_another_disk_with_the_same_id_has_volumes_of_its_own() {
         reader.read(offset, crc32c::crc32c(other), 0, 0).await.expect_err("is not on this disk");
     }
 }
+
+#[compio::test]
+async fn test_a_deleted_volume_does_not_stay_open() {
+    let (_dir, shelf, offset) = shelf(1, b"first").await;
+    let other = shelf.volume_create().await.expect("creates it");
+    let written = other.write(Bytes::new(), Bytes::from_static(b"other"), crc32c::crc32c(b"other")).await;
+    let kept = written.expect("writes it");
+    let reader = SlotReader::new();
+    reader.set_shelves(vec![shelf.clone()]);
+    for (offset, data) in [(offset, b"first"), (kept, b"other")] {
+        reader.read(offset, crc32c::crc32c(data), 0, 0).await.expect("reads it");
+    }
+    reader.close_deleted();
+    assert_eq!(reader.volumes.borrow().len(), 2);
+    shelf.volume_delete(offset.volume).await.expect("nobody writes to it any more");
+    reader.close_deleted();
+    let open: Vec<_> = reader.volumes.borrow().iter().map(|((_, id), _)| *id).collect();
+    assert_eq!(open, [kept.volume]);
+}

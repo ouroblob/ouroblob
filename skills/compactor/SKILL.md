@@ -49,6 +49,8 @@ It must reach both ports of the nodes, `listen` and `internal_listen`. Several c
 
 After about two days: data must be `min_age` old and unused for `delete_delay`, and a deleted volume stays in the folder `trash` of its disk for one more day.
 
+Not all of it comes back then: a volume of which half or more is still used stays as it is. So up to half of each volume can stay occupied by deleted data, until more of it is deleted. A lower `max_used` moves less data, and a higher one frees more.
+
 ## New disks and nodes
 
 New data goes to disks and nodes in proportion to their free space, so new ones get more of it. If a disk is more than 10 points fuller than the emptiest one, `max_difference`, the compactor also moves old data from the fullest disks to the emptiest: after all repairs, at `max_rate`, and never back and forth. What counts is the part of a disk that objects use, as deleted space comes back only days later.

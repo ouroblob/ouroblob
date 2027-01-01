@@ -13,26 +13,42 @@ You need [Rust](https://rustup.rs), [`just`](https://github.com/casey/just), and
 | `just check 32` | The same with more seeds. CI does this in several jobs, of which each has 4 of the 32 seeds. If a simulated test fails there, the end of the log has the command that runs it again |
 | `just aws-test` | Everything that the AWS command line does in the tests |
 | `just consistency 600` | Clients of three gateways for 600 seconds, while nodes and gateways are killed and the network fails. All that they are told must be true |
+| `just values-consistency 600` | The same for programs that use the crate: processes with keys, values and a journal, while nodes, programs and Oxia are killed |
+| `just leaders-consistency 600` | The same with three servers of Oxia, whose leaders are killed or stopped. It says how often the client of Oxia has sent a change twice |
 | `just random 60` | Random input for all parsers, 60 seconds for each test |
 | `just s3-tests` | The [S3 tests of Ceph](https://github.com/ceph/s3-tests), with three nodes. [expected.txt](../../tests/s3/expected.txt) says which don't pass, and why |
 | `just upgrade-test OLD` | Replaces an older program, whose path is `OLD`, by this one, part by part and under load. Nothing may be lost, and all answers must be right |
 | `just disk-test` | Disks with ext4 and XFS that fail, hang, fill up and are pulled out, below a cluster that clients use. It makes them out of files, with loop devices and device mapper, so it needs root or `sudo` without a password. It removes them at the end. `just disk-test hangs` runs one part of it |
 | `just perf` | Measures a cluster with `warp`. [RESULTS.md](../../tests/perf/RESULTS.md) has the last numbers |
+| `tests/perf/values.sh` | Measures values and journals through the Rust client: see [below](#performance-of-values-and-journals) |
 
 ## Simulated tests
 
-`just sim-test` runs nodes, disks and the network in one process, with faults from a seed. A test that fails prints its seed. This runs it again, with exactly the same faults:
+`just sim-test` runs nodes, disks and the network in one process, with faults from a seed. The first seed is a new one each time, and it is printed at the start. `COMPIO_SIM_FIRST_SEED=0` begins at 0. A test that fails prints its seed. This runs it again, with exactly the same faults:
 
 ```sh
 RUSTFLAGS="--cfg compio_sim" COMPIO_SIM_SEED=7 cargo test -p ouroblob-integration --profile sim name_of_the_test
 ```
+
+## Performance of values and journals
+
+`tests/perf/values.sh` measures values and journals through the Rust client, without a gateway. **Its numbers only mean something if the run is fair:**
+
+- **Nothing else runs on the machine.** The table shows the load before each run; above 1 or 2, throw it away.
+- **Enough memory and disk:** 16 GiB free, so that nothing waits for memory, and 100 GiB on a disk of its own, as all three nodes write there.
+- **First compare the program with itself:** give a copy of `measure` as `PERF_BASE`. Both must be about the same. On a busy machine, one was 56 % faster than the other in a short run, and then no other number of it means anything either.
+- **Three rounds or more** of 20 seconds (`PERF_ROUNDS`, `PERF_SECONDS`). A difference counts only if the ranges of the two don't overlap, and if it is clearly larger than that of the program with itself.
+- **To compare two versions,** build `measure` from the other one, and give its path as `PERF_BASE`. The two take turns then, and change places. Never compare numbers of two days or two machines.
+- **To see what `Exchange` brings,** the stream that small values share, use `PERF_STREAMS=1`: every second run does without it, as before 0.3.0. Values of 1 MiB take the same way in both, so any difference there is chance, and that of small values must be clearly larger.
+- **On one machine,** clients, nodes and Oxia share the cores, and there is no network. So it shows the CPU for each request and what is slower than before, but not how fast a cluster is.
+- **Small puts wait for the disk of Oxia,** which syncs each of them. A slow disk there hides everything that the nodes do. Gets don't have that limit.
 
 ## Performance on AWS
 
 `just perf` runs everything on one machine. [tests/perf/kubernetes](../../tests/perf/kubernetes) measures a cluster on EKS with Karpenter, where each pod has a machine of its own, all in one zone. **It costs money until you remove it.** Look at the zone and the machines in `values.yaml`, `warp.yaml` and `fio.yaml` first, and write the manifests:
 
 ```sh
-tests/perf/kubernetes/render.sh /tmp/perf my-namespace 0.2.0   # the last one is the tag of the image
+tests/perf/kubernetes/render.sh /tmp/perf my-namespace 0.3.0   # the last one is the tag of the image
 ```
 
 `a.yaml` keeps the data on the disks of the machines, `b.yaml` also syncs before each answer, and `c.yaml` keeps it on gp3 volumes. Only one of them can run at a time:
@@ -75,7 +91,7 @@ Some versions have tags, which must be those of the version that is there, and s
 
 ## Every night
 
-[nightly.yml](../../.github/workflows/nightly.yml) runs on `main` what takes too long for each commit: `just consistency` for an hour, `just aws-test`, `just random` with ten minutes for each test, `just upgrade-test` from the last version, and all simulated tests with 128 seeds. The seeds are other ones each night, and the page of the run shows them. If something fails, it also shows the seed, and for a simulated test the command that runs it again. By hand, as on a branch: `gh workflow run nightly.yml --ref BRANCH`.
+[nightly.yml](../../.github/workflows/nightly.yml) runs on `main` what takes too long for each commit: `just consistency` and `just values-consistency` for an hour each, `just leaders-consistency` for another one, `just keys-test`, `just ranges-test`, `just aws-test`, `just random` with ten minutes for each test, `just upgrade-test` from the last version, and all simulated tests with 128 seeds. The seeds are other ones each night, and the page of the run shows them. If something fails, it also shows the seed, and for a simulated test the command that runs it again. By hand, as on a branch: `gh workflow run nightly.yml --ref BRANCH`. With `-f tests="NAME NAME"`, it runs only the simulated tests with such names, `-f seeds=` and `-f jobs=` say how many seeds, and `-f disk-test=true` lets real disks fail, too.
 
 ## For long, in a cluster
 

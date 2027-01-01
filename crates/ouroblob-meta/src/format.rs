@@ -18,8 +18,16 @@ use prost::encoding::skip_field;
 use crate::Error;
 use crate::encoding::invalid;
 
-/// The highest format that this version of the program can read. 0.1.0 knows only 1.
-pub const FORMAT: u32 = 2;
+/// The highest format that this version of the program can read. 0.1.0 knows only 1, and 0.2.0
+/// only 2.
+pub const FORMAT: u32 = 3;
+/// The first format in which a shelf can be [drained](crate::ShelfState::Drained). 0.1.0 doesn't know that
+/// state, and could still write to such a shelf.
+pub const DRAINED_FORMAT: u32 = 2;
+/// The lowest format of a cluster that this version works in. No version may be left out in an upgrade:
+/// nobody has tried 0.1.0 beside this one.
+#[cfg(not(compio_sim))]
+pub(crate) const OLDEST_FORMAT: u32 = 2;
 
 /// The number of the field with the format of a record, in all records. Without it, every
 /// version can read the record.
@@ -64,14 +72,14 @@ pub fn with_format(mut value: Vec<u8>, format: u32) -> Vec<u8> {
 
 /// Adds the fields of a record that this version of the program doesn't know to `value`, which
 /// takes the place of `old`. Otherwise it would delete what a newer one has written.
-pub fn keep_unknown<M: Message + Default>(mut value: Vec<u8>, old: &[u8]) -> Vec<u8> {
-    for (_, field) in Fields(old) {
-        // Nothing is left of what it doesn't know. What it knows was never written if it is empty
-        if M::decode(field).is_ok_and(|known| known.encoded_len() == 0) {
-            value.extend_from_slice(field);
-        }
-    }
-    value
+pub fn keep_unknown<M: Message + Default>(value: Vec<u8>, old: &[u8]) -> Vec<u8> {
+    // Nothing is left of what it doesn't know. That is also so for an empty field that it does know,
+    // which it never writes, but somebody else may. The last one counts, so the new ones come last
+    let is_unknown = |field: &&[u8]| M::decode(*field).is_ok_and(|known| known.encoded_len() == 0);
+    let mut all: Vec<u8> =
+        Fields(old).map(|(_, field)| field).filter(is_unknown).flatten().copied().collect();
+    all.extend(value);
+    all
 }
 
 /// The fields of a message: the number of each, and all of its bytes. It ends where something

@@ -63,7 +63,7 @@ mod oxia {
             let address = ouroblob_test_oxia::address();
             // The only namespace of a standalone server
             let options = OxiaOptions { namespace: "default".into(), ..OxiaOptions::new(address) };
-            OxiaMeta::connect(options).await.expect("connects")
+            OxiaMeta::connect_or_create(options).await.expect("connects")
         }
 
         async fn has_record(&self, key: &str) -> bool {

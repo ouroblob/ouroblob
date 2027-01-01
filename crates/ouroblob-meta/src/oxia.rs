@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::rc::Rc;
@@ -31,10 +32,12 @@ use crate::ConfigKey;
 use crate::ConfigValue;
 use crate::Error;
 use crate::Meta;
+use crate::Namespaces;
 use crate::NewShelf;
 use crate::Node;
 use crate::NodeRecord;
 use crate::NodeStats;
+use crate::OxiaKeys;
 use crate::RecordVersion;
 use crate::Records;
 use crate::ShelfRecord;
@@ -46,7 +49,14 @@ use crate::clock::now_ms;
 use crate::config;
 use crate::encoding;
 use crate::format::FORMAT;
+use crate::format::OLDEST_FORMAT;
 use crate::key;
+use crate::keys::HIDDEN;
+use crate::keys::HIDDEN_END;
+use crate::keys::Keys;
+use crate::marks::marks_lost;
+use crate::marks::namespace_given_up;
+use crate::marks::namespaces;
 use crate::meta_cache::MetaCache;
 use crate::meta_cache::Outcome;
 
@@ -159,7 +169,9 @@ pub struct OxiaMeta {
     /// Oxia keeps it with every record that goes away with a session. It is
     /// new for each connection, so it tells our own claims from others.
     identity: String,
-    session_timeout: Duration,
+    options: OxiaOptions,
+    /// The namespaces of users that it has connected to.
+    users: Rc<RefCell<BTreeMap<Uuid, OxiaKeys>>>,
     /// The keys that this process may have claimed. Some can be lost since.
     claims: Rc<RefCell<BTreeSet<String>>>,
     cache: MetaCache,
@@ -169,12 +181,14 @@ pub struct OxiaMeta {
 }
 
 impl OxiaMeta {
-    /// Connects to Oxia, and writes the default of every config that nobody has
-    /// set, so that people can see and change it.
+    /// Connects to a cluster that is there. It writes nothing: if the name of the namespace is
+    /// wrong, it may be one of somebody else.
     ///
     /// # Errors
     ///
-    /// When Oxia can't be reached or doesn't have the namespace.
+    /// [`Error::NoCluster`] before the first node has started. When Oxia can't be reached or doesn't
+    /// have the namespace, or the cluster needs a newer version. [`Error::Skipped`] if the last
+    /// upgrade isn't finished.
     pub async fn connect(options: OxiaOptions) -> Result<Self, Error> {
         Self::connect_with(options, MetaCache::new(CACHE_LIMIT)).await
     }
@@ -185,49 +199,68 @@ impl OxiaMeta {
     ///
     /// # Errors
     ///
-    /// When Oxia can't be reached or doesn't have the namespace, or the cluster needs a newer
-    /// version.
+    /// Like those of [`Self::connect`].
     pub async fn connect_with(options: OxiaOptions, cache: MetaCache) -> Result<Self, Error> {
-        reach(&options.address).await?;
+        Self::open(options, cache, false).await
+    }
+
+    /// Like [`Self::connect`], for a node: if there is no cluster, this begins one. It writes the
+    /// default of every config that nobody has set, so that people can see and change it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NamespaceTaken`] if there is no cluster, but keys of users. Otherwise like those
+    /// of [`Self::connect`].
+    pub async fn connect_or_create(options: OxiaOptions) -> Result<Self, Error> {
+        Self::open(options, MetaCache::new(CACHE_LIMIT), true).await
+    }
+
+    async fn open(options: OxiaOptions, cache: MetaCache, may_create: bool) -> Result<Self, Error> {
         let identity = Uuid::new_v4().to_string();
-        let mut client = OxiaClient::builder()
-            .service_address(options.address)
-            .namespace(options.namespace)
-            .session_timeout(options.session_timeout)
-            .identity(identity.clone());
-        if let Some(token) = options.token {
-            client = client.auth_token_provider(move || token.get());
-        }
-        if let Some(OxiaTls { ca, identity }) = options.tls {
-            let mut tls = TlsOptions::new();
-            if let Some(ca) = ca {
-                tls = tls.trusted_ca_pem(ca);
-            }
-            if let Some((certificate, key)) = identity {
-                tls = tls.identity_pem(certificate, key);
-            }
-            client = client.tls(tls);
-        }
-        let client = client.build().await.map_err(store)?;
-        for (key, value) in config::defaults() {
-            match client.put(key, value).expected_record_not_exists().await {
-                // Somebody has set it already
-                Ok(_) | Err(OxiaError::UnexpectedVersionId) => {}
+        let client = connect(options.clone(), identity.clone()).await?;
+        // Each version writes all configs that it knows. If only the format is lost, it is still a
+        // cluster
+        let mut format = None;
+        for (key, _) in config::defaults() {
+            match client.get(&key).await {
+                Ok(found) if key == CLUSTER_FORMAT.key() => {
+                    format = Some(CLUSTER_FORMAT.decode(Some(value(&found)))?);
+                }
+                Ok(_) => format = format.or(Some(FORMAT)),
+                Err(OxiaError::KeyNotFound) => {}
                 Err(error) => return Err(store(error)),
             }
         }
-        let format = match client.get(CLUSTER_FORMAT.key()).await {
-            Ok(record) => CLUSTER_FORMAT.decode(Some(value(&record)))?,
-            Err(error) => return Err(store(error)),
-        };
-        if format > FORMAT {
-            return Err(Error::TooOld { found: format, known: FORMAT });
+        if let Some(found) = format.filter(|format| *format > FORMAT) {
+            return Err(Error::TooOld { found, known: FORMAT });
+        }
+        if let Some(found) = format.filter(|format| *format < OLDEST_FORMAT) {
+            return Err(Error::Skipped { found });
+        }
+        if format.is_none() {
+            if !may_create {
+                return Err(Error::NoCluster { namespace: options.namespace });
+            }
+            if !client.list(HIDDEN, HIDDEN_END).await.map_err(store)?.is_empty() {
+                let reason = "it has keys of users, and a cluster needs one of its own";
+                return Err(Error::NamespaceTaken { name: options.namespace, reason });
+            }
+        }
+        if may_create {
+            for (key, value) in config::defaults() {
+                match client.put(key, value).expected_record_not_exists().await {
+                    // Somebody has set it already
+                    Ok(_) | Err(OxiaError::UnexpectedVersionId) => {}
+                    Err(error) => return Err(store(error)),
+                }
+            }
         }
         let listener = spawn(listen(client.clone(), cache.clone()));
         Ok(Self {
             client,
             identity,
-            session_timeout: options.session_timeout,
+            options,
+            users: Rc::default(),
             claims: Rc::default(),
             cache,
             listener: Rc::new(RefCell::new(Some(listener))),
@@ -259,8 +292,42 @@ impl OxiaMeta {
     ///
     /// When Oxia fails.
     pub async fn compactor_format(&self) -> Result<Option<u32>, Error> {
-        let found = self.get(key::COMPACTOR).await?;
-        found.map(|found| encoding::decode_compactor(key::COMPACTOR, value(&found))).transpose()
+        for key in [key::COMPACTOR, key::OLD_COMPACTOR] {
+            // The one that stays is no claim
+            if let Some(found) = self.get(key).await?.filter(|found| found.version.session_id.is_some()) {
+                return encoding::decode_compactor(key, value(&found)).map(Some);
+            }
+        }
+        Ok(None)
+    }
+
+    /// Keeps the compactors of 0.2.0 from ever working again: they know neither the values of users
+    /// nor format 3, but one that waits since before the upgrade was finished doesn't notice that. To
+    /// them, it looks as if another process was the compactor for good, and they go on waiting.
+    ///
+    /// Returns false if another process is the compactor in the old way. One of this version does
+    /// this itself a moment after the cluster has the format.
+    ///
+    /// # Errors
+    ///
+    /// When Oxia fails.
+    pub async fn old_compactors_stop(&self) -> Result<bool, Error> {
+        loop {
+            let found = self.get(key::OLD_COMPACTOR).await?;
+            let put = self.client.put(key::OLD_COMPACTOR, encoding::encode_compactor());
+            // Without a session, so it stays
+            let put = match &found {
+                Some(found) if found.version.session_id.is_none() => return Ok(true),
+                Some(found) if !self.is_ours(found) => return Ok(false),
+                Some(found) => put.expected_version_id(found.version.version_id),
+                None => put.expected_record_not_exists(),
+            };
+            match put.await {
+                // Looks again, whoever has written it
+                Ok(_) | Err(OxiaError::UnexpectedVersionId) => {}
+                Err(error) => return Err(store(error)),
+            }
+        }
     }
 
     async fn scan(&self, start: &str, end: &str, limit: usize) -> Result<Vec<GetResult>, Error> {
@@ -289,14 +356,16 @@ impl OxiaMeta {
     async fn next_shelf_id(&self) -> Result<ShelfId, Error> {
         loop {
             let last = self.get(key::SHELF_SEQUENCE).await?;
-            if last.is_none()
-                && (!self.scan(key::SHELVES, key::SHELVES_END, 1).await?.is_empty()
-                    || self
-                        .scan(key::GUARDS, key::GUARDS_END, usize::MAX)
-                        .await?
-                        .iter()
-                        .any(|guard| !value(guard).is_empty()))
-            {
+            let mut has_any = false;
+            if last.is_none() {
+                has_any = !self.scan(key::SHELVES, key::SHELVES_END, 1).await?.is_empty();
+                for (start, end) in [(key::GUARDS, key::GUARDS_END), (key::EVEN_GUARDS, key::EVEN_GUARDS_END)]
+                {
+                    let guards = self.scan(start, end, usize::MAX).await?;
+                    has_any |= guards.iter().any(|guard| !value(guard).is_empty());
+                }
+            }
+            if has_any {
                 // Unless others were just the first: they write it before anything of that
                 if self.get(key::SHELF_SEQUENCE).await?.is_none() {
                     return Err(Error::SequenceLost);
@@ -342,8 +411,8 @@ impl OxiaMeta {
                 Err(OxiaError::UnexpectedVersionId) => {}
                 // The client starts a new session once its next heartbeat has
                 // found out as well.
-                Err(OxiaError::SessionExpired) if started.elapsed() < self.session_timeout => {
-                    compio::time::sleep(self.session_timeout / 20).await;
+                Err(OxiaError::SessionExpired) if started.elapsed() < self.options.session_timeout => {
+                    compio::time::sleep(self.options.session_timeout / 20).await;
                 }
                 Err(error) => return Err(store(error)),
             }
@@ -541,7 +610,28 @@ impl Meta for OxiaMeta {
     }
 
     async fn compactor_claim(&self) -> Result<Claim, Error> {
-        self.claim(key::COMPACTOR, encoding::encode_compactor()).await?.map_err(|_| Error::CompactorClaimed)
+        let claim = async |key| {
+            self.claim(key, encoding::encode_compactor()).await?.map_err(|_| Error::CompactorClaimed)
+        };
+        if self.config_get(CLUSTER_FORMAT).await? < 3 {
+            return claim(key::OLD_COMPACTOR).await;
+        }
+        // Whoever has worked with the old claim takes the new one before that is gone. So nobody else
+        // can begin in between
+        let old = self.get(key::OLD_COMPACTOR).await?;
+        let is_ours = old.is_some_and(|old| old.version.session_id.is_some() && self.is_ours(&old));
+        let taken = if is_ours { Some(claim(key::COMPACTOR).await?) } else { None };
+        if !self.old_compactors_stop().await? {
+            // It was lost to an old one just now, which may work
+            if is_ours {
+                self.release(key::COMPACTOR).await?;
+            }
+            return Err(Error::CompactorClaimed);
+        }
+        match taken {
+            Some(taken) => Ok(taken),
+            None => claim(key::COMPACTOR).await,
+        }
     }
 
     async fn compactor_report(&self, stats: CompactorStats) -> Result<(), Error> {
@@ -569,7 +659,8 @@ impl Meta for OxiaMeta {
         let released = self.release_all().await;
         // Even then, since it would keep them alive
         let closed = self.client.close().await.map_err(store);
-        released.and(closed)
+        let users: Vec<_> = self.users.take().into_values().collect();
+        join_all(users.iter().map(Keys::close)).await.into_iter().fold(released.and(closed), Result::and)
     }
 }
 
@@ -614,13 +705,65 @@ impl Cluster for OxiaMeta {
     }
 }
 
+impl Namespaces for OxiaMeta {
+    type Keys = OxiaKeys;
+
+    async fn namespace_list(&self) -> Result<Vec<Uuid>, Error> {
+        let all: Vec<_> = namespaces(self).await?.into_iter().map(|namespace| namespace.id).collect();
+        // Those that were given up, whose names may be those of others by now
+        self.users.borrow_mut().retain(|id, _| all.contains(id));
+        Ok(all)
+    }
+
+    async fn namespace_keys(&self, namespace: Uuid) -> Result<Option<OxiaKeys>, Error> {
+        // Their names stay the same for as long as they are known
+        if let Some(keys) = self.users.borrow().get(&namespace) {
+            return Ok(Some(keys.clone()));
+        }
+        let mut all = namespaces(self).await?.into_iter();
+        let Some(found) = all.find(|found| found.id == namespace) else { return Ok(None) };
+        let options = OxiaOptions { namespace: found.name, ..self.options.clone() };
+        let keys = OxiaKeys::connect(options, Some(self.identity.clone())).await?;
+        // Somebody else may have connected meanwhile
+        let mut users = self.users.borrow_mut();
+        Ok(Some(users.entry(namespace).or_insert(keys).clone()))
+    }
+
+    async fn namespaces_are_whole(&self, namespaces: &BTreeSet<Uuid>) -> Result<bool, Error> {
+        for namespace in namespaces {
+            let Some(keys) = self.namespace_keys(*namespace).await? else {
+                if namespace_given_up(self, *namespace).await? {
+                    continue;
+                }
+                return Ok(false);
+            };
+            if marks_lost(&keys, *namespace).await? > 0 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
 impl Records for OxiaMeta {
     async fn record_get(&self, key: &str) -> Result<Option<StoredRecord>, Error> {
         self.cache.read_now(key, async || Ok(self.get(key).await?.map(stored))).await
     }
 
+    async fn record_get_dated(&self, key: &str) -> Result<Option<(StoredRecord, u64)>, Error> {
+        let found = self.get(key).await?;
+        Ok(found.map(|found| {
+            let written_ms = found.version.modified_timestamp;
+            (stored(found), written_ms)
+        }))
+    }
+
     async fn record_get_cached(&self, key: &str) -> Result<Option<Bytes>, Error> {
         self.get_cached(key).await
+    }
+
+    fn record_known(&self, key: &str) -> Option<Bytes> {
+        self.cache.known(key).map(|record| record.value)
     }
 
     fn record_forget(&self, key: &str) {
@@ -686,7 +829,7 @@ fn value(record: &GetResult) -> &[u8] {
 /// on with the change after the last one, and until then nothing comes. It only
 /// tells when Oxia has already deleted some of the changes in between. So it takes
 /// the age limit of the cache to bound how old a record can be.
-async fn listen(client: OxiaClient, cache: MetaCache) {
+pub(crate) async fn listen(client: OxiaClient, cache: MetaCache) {
     loop {
         if let Some(listening) = cache.listen() {
             match client.notifications().await {
@@ -712,6 +855,35 @@ async fn listen(client: OxiaClient, cache: MetaCache) {
     }
 }
 
+/// Connects to a namespace of Oxia. The records of its sessions say that they are of this identity.
+pub(crate) async fn connect(options: OxiaOptions, identity: String) -> Result<OxiaClient, Error> {
+    let namespace = options.namespace.clone();
+    reach(&options.address).await?;
+    let mut client = OxiaClient::builder()
+        .service_address(options.address)
+        .namespace(options.namespace)
+        .session_timeout(options.session_timeout)
+        .identity(identity);
+    if let Some(token) = options.token {
+        client = client.auth_token_provider(move || token.get());
+    }
+    if let Some(OxiaTls { ca, identity }) = options.tls {
+        let mut tls = TlsOptions::new();
+        if let Some(ca) = ca {
+            tls = tls.trusted_ca_pem(ca);
+        }
+        if let Some((certificate, key)) = identity {
+            tls = tls.identity_pem(certificate, key);
+        }
+        client = client.tls(tls);
+    }
+    client.build().await.map_err(|error| match error {
+        // It has no error of its own
+        error if error.to_string().contains("namespace not found") => Error::NoNamespace { name: namespace },
+        error => store(error),
+    })
+}
+
 /// Fails if nobody listens at the address. The client itself would go on for half
 /// a minute, and then not tell why it gave up.
 async fn reach(address: &str) -> Result<(), Error> {
@@ -723,7 +895,7 @@ async fn reach(address: &str) -> Result<(), Error> {
     }
 }
 
-fn store(error: OxiaError) -> Error {
+pub(crate) fn store(error: OxiaError) -> Error {
     if error.is_retryable() || matches!(error, OxiaError::Timeout) {
         Error::Unreachable(Box::new(error))
     } else {

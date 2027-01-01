@@ -80,6 +80,14 @@ pub enum Error {
     /// An older version of the program may still run, which would read the record wrongly.
     #[error("the cluster can't do this before its upgrade is finished")]
     NotUpgraded,
+    /// The key of a value is too long, together with its partition and the ids of its pieces.
+    #[error(
+        "a key with its partition must be shorter: all that is stored with a chunk has at most {most} bytes"
+    )]
+    KeyTooLong {
+        /// The most bytes, with the ids that are stored as well.
+        most: usize,
+    },
     /// The store has lost some records, and nobody knows which. What nothing refers to may still be
     /// needed, so it isn't deleted.
     #[error(
@@ -92,9 +100,15 @@ pub enum Error {
         /// How many there should be.
         of: usize,
     },
-    /// The text isn't the owner of a chunk.
+    /// The text isn't the owner of a chunk, or this can't be done with the chunks of such an owner.
     #[error("{0:?} is not the owner of a chunk")]
     InvalidOwner(String),
+    /// Nobody can tell whether some data is needed, so it stays.
+    #[error("nobody can tell whether this is needed: {0}")]
+    Unclear(String),
+    /// There is no such namespace here, which doesn't mean that nobody needs its data.
+    #[error("nobody here knows the namespace {0}")]
+    UnknownNamespace(Uuid),
     /// The store of the catalog failed.
     #[error(transparent)]
     Meta(#[from] ouroblob_meta::Error),

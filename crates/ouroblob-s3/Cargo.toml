@@ -1,0 +1,45 @@
+[package]
+name = "ouroblob-s3"
+description = "The S3 interface of ouroblob"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+compio = { workspace = true, features = ["io-compat", "net", "time"] }
+crc-fast.workspace = true
+cyper-core.workspace = true
+futures-channel.workspace = true
+futures-rustls.workspace = true
+futures-util = { workspace = true, features = ["io", "std"] }
+httpdate.workspace = true
+hyper.workspace = true
+md-5.workspace = true
+ouroblob-catalog.workspace = true
+ouroblob-meta.workspace = true
+ouroblob-metrics.workspace = true
+ouroblob.workspace = true
+ouroblob-signature.workspace = true
+ouroblob-trust.workspace = true
+quick-xml.workspace = true
+rustix = { workspace = true, features = ["net"] }
+serde.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tracing.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+rcgen.workspace = true
+compio = { workspace = true, features = ["macros"] }
+ouroblob-test-random.workspace = true

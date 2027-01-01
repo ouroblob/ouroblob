@@ -114,7 +114,8 @@ impl<C: Catalog, M: Cluster + Meta, N: Nodes> Compactor<C, M, N> {
         let old = if keeps_copies { Vec::new() } else { self.old_volumes() };
         for volume in old.into_iter().filter(|volume| volume.kind == VolumeKind::Data) {
             let usage = match self.known.get(volume.key) {
-                Some(Known::Used { usage, .. }) => usage,
+                // Without any chunk, it waits for those who may still read what has moved
+                Some(Known::Used { usage, .. }) if usage.chunks > 0 => usage,
                 // Some of it may be readable
                 Some(Known::Damaged { is_unused: false, .. }) if !self.is_saved(volume.key) => {
                     Usage::default()
@@ -451,7 +452,7 @@ impl<C: Catalog, M: Cluster, N: Nodes> Compactor<C, M, N> {
         };
         let look = move |restored: Result<_, Error>| async move {
             let (listed, data) = restored?;
-            let Some(used) = self.look_up(source.volume, listed).await? else { return Ok(None) };
+            let Some(used) = self.look_up(source.volume, listed).await?.used else { return Ok(None) };
             let data = match check_data(&used.chunk, used.listed.offset, data) {
                 Ok(data) => data,
                 // Another copy may be the right one

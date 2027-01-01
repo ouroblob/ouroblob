@@ -74,6 +74,9 @@ pub enum Error {
         /// The shelf.
         shelf: ShelfId,
     },
+    /// A namespace of keys may have lost some.
+    #[error("not all is there that shows whether keys of users are lost, so nothing is deleted")]
+    KeysLost,
     /// There is no node for one more copy.
     #[error("no other node has room")]
     NoRoom,

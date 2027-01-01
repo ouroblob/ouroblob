@@ -78,28 +78,39 @@ run_ouroblob() {
     "$root/target/release/ouroblob" "$1" "$work/data/$2.toml" 2> "$work/data/$2.log" &
 }
 
-# Three nodes with a disk each, so that each has a copy of everything, a gateway and Oxia.
-# PERF_OXIA_IMAGE and PERF_OXIA name another image and program for that
-start_cluster() {
-    local oxia listen node
-    oxia=127.0.0.1:$(free_port)
-    docker run --detach --rm --name "ouroblob-perf-server-$$" --network host \
-        "${PERF_OXIA_IMAGE:-oxia/oxia:0.18.0}" "${PERF_OXIA:-oxia}" standalone --shards 4 \
-        --public-addr "$oxia" --metrics-addr 127.0.0.1:0 > /dev/null
-    wait_until grep -q 'Started Grpc server' <(docker logs --follow "ouroblob-perf-server-$$" 2>&1)
-    oxia="oxia = { address = \"$oxia\", namespace = \"default\" }"
+# Starts three nodes with a disk each, so that each has a copy of everything. Oxia comes from the
+# argument, as a line of their configs. `node_metrics` has the addresses of their metrics then
+start_nodes() {
+    local oxia=$1 listen node metrics
+    node_metrics=()
     for node in 1 2 3; do
         mkdir -p "$work/data/node$node/disk1"
         listen=127.0.0.1:$(free_port)
+        metrics=127.0.0.1:$(free_port)
+        node_metrics+=("http://$metrics/metrics")
         run_ouroblob node "node$node" <<TOML
 $oxia
 id = $node
 dir = "$work/data/node$node"
 allow_unmounted = true
 server = { listen = "$listen", slots = ${PERF_SLOTS:-4} }
+metrics = { listen = "$metrics" }
 TOML
     done
     for node in 1 2 3; do wait_until grep -q 'the node runs' "$work/data/node$node.log"; done
+}
+
+# Three nodes, a gateway and Oxia. PERF_OXIA_IMAGE and PERF_OXIA name another image and program for
+# that
+start_cluster() {
+    local oxia listen
+    oxia=127.0.0.1:$(free_port)
+    docker run --detach --rm --name "ouroblob-perf-server-$$" --network host \
+        "${PERF_OXIA_IMAGE:-oxia/oxia:0.18.0}" "${PERF_OXIA:-oxia}" standalone --shards 4 \
+        --public-addr "$oxia" --metrics-addr 127.0.0.1:0 > /dev/null
+    wait_until grep -q 'Started Grpc server' <(docker logs --follow "ouroblob-perf-server-$$" 2>&1)
+    oxia="oxia = { address = \"$oxia\", namespace = \"default\" }"
+    start_nodes "$oxia"
     listen=127.0.0.1:$(free_port)
     use_local_server "$listen"
     run_ouroblob gateway gateway <<TOML
@@ -111,6 +122,27 @@ access_key = "$PERF_ACCESS_KEY"
 secret_key = "$PERF_SECRET_KEY"
 TOML
     wait_until grep -q 'the gateway runs' "$work/data/gateway.log"
+}
+
+# Three nodes, and Oxia with a namespace for the cluster and one for keys. PERF_OXIA_ADDRESS is where
+# it is then
+start_values() {
+    local internal=127.0.0.1:$(free_port)
+    PERF_OXIA_ADDRESS=127.0.0.1:$(free_port)
+    cat > "$work/data/oxia.yaml" <<YAML
+namespaces:
+  - { name: ouroblob, initialShardCount: 4, replicationFactor: 1 }
+  - { name: default, initialShardCount: 4, replicationFactor: 1, keySorting: natural }
+servers: [{ public: "$PERF_OXIA_ADDRESS", internal: "$internal" }]
+YAML
+    docker run --detach --rm --name "ouroblob-perf-server-$$" --network host \
+        --volume "$work/data/oxia.yaml:/perf/oxia.yaml:ro" "${PERF_OXIA_IMAGE:-oxia/oxia:0.18.0}" bash -c '
+            oxia coordinator --conf /perf/oxia.yaml --internal-addr 127.0.0.1:0 --public-addr 127.0.0.1:0 \
+                --metrics-addr 127.0.0.1:0 &
+            exec oxia server --public-addr "$1" --internal-addr "$2" --metrics-addr 127.0.0.1:0
+        ' oxia "$PERF_OXIA_ADDRESS" "$internal" > /dev/null
+    wait_until grep -q 'Started Grpc server' <(docker logs --follow "ouroblob-perf-server-$$" 2>&1)
+    start_nodes "oxia = { address = \"$PERF_OXIA_ADDRESS\", namespace = \"ouroblob\" }"
 }
 
 RUSTFS=rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620

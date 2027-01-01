@@ -53,7 +53,7 @@ pub fn check(events: &[Event], staleness: Duration) -> Result<(), Wrong> {
     }
     for (name, mut events) in objects {
         events.sort_by_key(|event| event.start);
-        if let Err(reason) = check_object(&events, staleness, None) {
+        if let Err(reason) = check_object(&events, staleness, None, |_, _| true) {
             return Err(Wrong { name: name.clone(), reason, events });
         }
     }
@@ -91,7 +91,7 @@ pub fn check_but_repeats(events: &[Event], staleness: Duration) -> Result<Vec<Ev
             events[*index].request = Request::Write(version, Condition::Absent);
             // Nobody has to have seen this one
             events.insert(index + 1, Event { answer: Answer::Unknown, ..events[*index].clone() });
-            check_object(&events, staleness, Some(version)).is_ok()
+            check_object(&events, staleness, Some(version), |_, _| true).is_ok()
         };
         let index = (0..events.len()).find(is_explained).ok_or(wrong)?;
         repeats.push(events[index].clone());
@@ -108,9 +108,21 @@ struct State {
 }
 
 /// Looks for the order. It goes through all that are possible, but doesn't come to the
-/// same state twice. If a write of the `repeated` version has no answer, that is a second one, and
-/// can't count after its end.
-fn check_object(events: &[Event], staleness: Duration, repeated: Option<u64>) -> Result<(), String> {
+/// same state twice. A write can only replace a version, or nothing, if `may_follow` says so of them.
+/// If a write of the `repeated` version has no answer, that is a second one, and can't count after its
+/// end.
+pub(crate) fn check_object(
+    events: &[Event],
+    staleness: Duration,
+    repeated: Option<u64>,
+    may_follow: impl Fn(Option<u64>, u64) -> bool,
+) -> Result<(), String> {
+    let next = |event: &Event, version: Option<u64>| {
+        next(event, version).filter(|after| match (&event.request, after) {
+            (Request::Write(..), Some(new)) if *after != version => may_follow(version, *new),
+            _ => true,
+        })
+    };
     let is_second = |event: &Event| {
         event.answer == Answer::Unknown
             && matches!(event.request, Request::Write(version, _) if Some(version) == repeated)
@@ -172,7 +184,8 @@ fn check_object(events: &[Event], staleness: Duration, repeated: Option<u64>) ->
             // second try
             let mut found_any = false;
             for (index, event) in &possible {
-                if (matches!(event.request, Request::Read | Request::List) || event.answer == Answer::Refused)
+                if (matches!(event.request, Request::Read | Request::List)
+                    || matches!(event.answer, Answer::Refused | Answer::RefusedFor(_)))
                     && next(event, state.version).is_some()
                 {
                     state.done[*index] = true;
@@ -250,6 +263,7 @@ fn next(event: &Event, version: Option<u64>) -> Option<Option<u64>> {
     match event.answer {
         Answer::Done | Answer::Unknown => is_met.then_some(after),
         Answer::Refused => (!is_met).then_some(version),
+        Answer::RefusedFor(found) => (!is_met && found == version).then_some(version),
         Answer::Found(_) | Answer::Damaged(_) => None,
     }
 }

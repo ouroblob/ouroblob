@@ -12,6 +12,12 @@ pub(crate) const SHELF_SEQUENCE: &str = "shelf:sequence";
 /// lost records. The value of one is empty until all are there.
 pub const GUARDS: &str = "guard:";
 pub(crate) const GUARDS_END: &str = "guard;";
+/// How many of these there are. They are spread by chance: with 64 shards of the same size, the chance
+/// that one has none is less than 1 in 100,000.
+pub const GUARD_COUNT: usize = 1024;
+/// The same for the guards since 0.3.0, which are spread evenly: see [`guard_keys`](crate::guard_keys).
+pub const EVEN_GUARDS: &str = "mark:";
+pub(crate) const EVEN_GUARDS_END: &str = "mark;";
 
 /// Holds a registered shelf.
 pub(crate) fn shelf(uuid: Uuid) -> String {
@@ -44,8 +50,11 @@ pub(crate) fn online_shelf(key: &str) -> Option<ShelfId> {
     key.strip_prefix(SHELVES_ONLINE)?.parse().ok().map(ShelfId::new)
 }
 
-/// Is there as long as the process lives that is the compactor.
-pub(crate) const COMPACTOR: &str = "compactor:online";
+/// Is there as long as the process lives that is the compactor. Since format 3 it has another key, and
+/// a record that stays is at the old one, so that no compactor of 0.2.0 ever gets it.
+pub(crate) const COMPACTOR: &str = "compactor:working";
+#[cfg(not(compio_sim))]
+pub(crate) const OLD_COMPACTOR: &str = "compactor:online";
 
 /// Holds what the last compactor has found out. It stays when that one ends.
 pub(crate) const COMPACTOR_STATS: &str = "compactor:stats";

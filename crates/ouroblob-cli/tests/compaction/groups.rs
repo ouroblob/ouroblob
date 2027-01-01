@@ -3,6 +3,8 @@ use std::time::Duration;
 use std::time::Instant;
 
 use compio::runtime::Runtime;
+use ouroblob::objects::OxiaClient;
+use ouroblob::objects::ReaderOptions;
 use ouroblob_catalog::Catalog;
 use ouroblob_catalog::Condition;
 use ouroblob_catalog::Contents;
@@ -16,8 +18,6 @@ use ouroblob_compactor::GrpcNodes;
 use ouroblob_compactor::Numbers;
 use ouroblob_meta::Cluster as _;
 use ouroblob_meta::OxiaMeta;
-use ouroblob_sdk::OxiaClient;
-use ouroblob_sdk::ReaderOptions;
 use ouroblob_types::Offset;
 use ouroblob_types::ShelfId;
 use rustix::process::Signal;

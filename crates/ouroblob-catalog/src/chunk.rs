@@ -12,7 +12,9 @@ use crate::Chunk;
 use crate::ChunkOwner;
 use crate::Contents;
 use crate::Error;
+use crate::Place;
 use crate::RecordCatalog;
+use crate::Values;
 use crate::encoding::PartVersion;
 use crate::encoding::encode_object;
 use crate::encoding::encode_part;
@@ -53,6 +55,14 @@ impl<S: Meta + Records> RecordCatalog<S> {
         owner: &ChunkOwner,
         offset: Offset,
     ) -> Result<Option<Chunk>, Error> {
+        if owner.as_value().is_some() {
+            // Nobody has said when the look began, so every change since counts as new
+            return match self.place_find(owner, offset, 0).await?.0 {
+                Place::Used(chunk) => Ok(Some(chunk)),
+                Place::Left | Place::Unused => Ok(None),
+                Place::Unclear => Err(Error::Unclear(owner.to_string())),
+            };
+        }
         let key = owner.as_str();
         let Some((upload, number)) = key::parse_part(key) else {
             let found = self.object_find(key).await?.map(|found| found.object.contents);
@@ -91,6 +101,9 @@ impl<S: Meta + Records> RecordCatalog<S> {
         format: Option<u32>,
         (started, limit): (Stopwatch, Duration),
     ) -> Result<bool, Error> {
+        if let Some(value) = owner.as_value() {
+            return self.place_move(&value, old, new, (started, limit)).await;
+        }
         let key = owner.as_str();
         loop {
             let (moved, value, version) = if key::parse_part(key).is_some() {

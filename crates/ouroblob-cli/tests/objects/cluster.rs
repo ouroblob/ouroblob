@@ -4,11 +4,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 use std::time::Instant;
 
+use ouroblob::objects::ClientOptions;
+use ouroblob::objects::OxiaClient;
 use ouroblob_meta::Cluster as _;
 use ouroblob_meta::OxiaMeta;
 use ouroblob_meta::OxiaOptions;
-use ouroblob_sdk::ClientOptions;
-use ouroblob_sdk::OxiaClient;
 use ouroblob_shelf::Directory;
 use ouroblob_shelf::FileSystem;
 use ouroblob_test_oxia::address;
@@ -137,6 +137,11 @@ impl Cluster {
         }
     }
 
+    /// Where its Oxia is.
+    pub fn oxia(&self) -> &str {
+        &self.oxia
+    }
+
     /// Connects a client, which only knows where Oxia is.
     pub async fn client(&self) -> OxiaClient {
         let (address, namespace) = (self.oxia.clone(), NAMESPACE.to_owned());
@@ -151,7 +156,8 @@ async fn connect(address: &str) -> OxiaMeta {
         session_timeout: Duration::from_secs(10),
         ..OxiaOptions::new(address)
     };
-    OxiaMeta::connect(options).await.expect("connects")
+    // Before the first node, too
+    OxiaMeta::connect_or_create(options).await.expect("connects")
 }
 
 /// Makes a CA, and a certificate for everything on this machine.

@@ -1,3 +1,4 @@
+use std::net::TcpListener;
 use std::os::unix::process::CommandExt;
 use std::process::Child;
 use std::process::Command;
@@ -18,7 +19,7 @@ pub(crate) const PORT: u16 = 6648;
 
 pub(crate) struct Server {
     pub(crate) address: String,
-    _container: Container<GenericImage>,
+    container: Container<GenericImage>,
     _remover: Child,
 }
 
@@ -34,6 +35,105 @@ pub(crate) struct Server {
 pub fn address() -> &'static str {
     static SERVER: OnceLock<Server> = OnceLock::new();
     &SERVER.get_or_init(|| start("exec oxia standalone --shards 4", &[], 0)).address
+}
+
+/// Like [`address`], for another server, which sorts all keys by their bytes.
+///
+/// # Panics
+///
+/// When it can't be started.
+pub fn natural_address() -> &'static str {
+    static SERVER: OnceLock<Server> = OnceLock::new();
+    &SERVER.get_or_init(|| start("exec oxia standalone --shards 4 --key-sorting natural", &[], 0)).address
+}
+
+/// Like [`address`], for another server, which keeps what has changed only for a second for those
+/// who aren't connected.
+///
+/// # Panics
+///
+/// When it can't be started.
+pub fn forgetful_address() -> &'static str {
+    static SERVER: OnceLock<Server> = OnceLock::new();
+    let run = "exec oxia standalone --shards 4 --notifications-retention-time 1s";
+    &SERVER.get_or_init(|| start(run, &[], 0)).address
+}
+
+/// Like [`address`], for another server, which has a second namespace `users`.
+///
+/// # Panics
+///
+/// When it can't be started.
+pub fn users_address() -> &'static str {
+    static SERVER: OnceLock<Server> = OnceLock::new();
+    with_users(&SERVER)
+}
+
+/// Like [`users_address`], for two more servers.
+///
+/// # Panics
+///
+/// When they can't be started.
+pub fn two_users_addresses() -> [&'static str; 2] {
+    static SERVERS: [OnceLock<Server>; 2] = [const { OnceLock::new() }; 2];
+    SERVERS.each_ref().map(with_users)
+}
+
+fn with_users(server: &'static OnceLock<Server>) -> &'static str {
+    &server.get_or_init(start_with_users).address
+}
+
+/// An Oxia server with the namespaces `default` and `users`, which only one test uses, and which can
+/// be killed and started again.
+pub struct UsersServer(Server);
+
+impl UsersServer {
+    /// Starts one.
+    ///
+    /// # Panics
+    ///
+    /// When it can't be started, such as on a machine without Docker.
+    pub fn start() -> Self {
+        Self(start_with_users())
+    }
+
+    /// Returns its address, which stays the same.
+    pub fn address(&self) -> &str {
+        &self.0.address
+    }
+
+    /// Kills it, as when its process has crashed. Nobody can reach it until it is started again.
+    ///
+    /// # Panics
+    ///
+    /// When Docker fails.
+    pub fn kill(&self) {
+        self.0.container.stop_with_timeout(Some(0)).expect("Docker works");
+    }
+
+    /// Starts it again after [`kill`](Self::kill), with all that it has confirmed. It takes a moment
+    /// until it answers.
+    ///
+    /// # Panics
+    ///
+    /// When Docker fails.
+    pub fn restart(&self) {
+        self.0.container.start().expect("Docker works");
+    }
+}
+
+fn start_with_users() -> Server {
+    // It tells the clients its address, so the port must be known before
+    let port = TcpListener::bind("127.0.0.1:0").and_then(|listener| listener.local_addr());
+    let port = port.expect("a free port").port();
+    let cluster = format!(
+        "namespaces: [{{name: default, initialShardCount: 2, replicationFactor: 1}}, \
+                      {{name: users, initialShardCount: 3, replicationFactor: 1}}]\n\
+         servers: [{{public: \"127.0.0.1:{port}\", internal: \"localhost:6649\"}}]\n"
+    );
+    let run = "oxia coordinator --conf /test/cluster.yaml --internal-addr 0.0.0.0:6652 \
+               --metrics-addr 0.0.0.0:8081 & exec oxia server";
+    start(run, &[("/test/cluster.yaml", cluster)], port)
 }
 
 /// Runs a script in a container with Oxia and these files, and waits until a server has started.
@@ -59,7 +159,7 @@ pub(crate) fn start(run: &str, files: &[(&str, String)], host_port: u16) -> Serv
         .start()
         .unwrap_or_else(|error| panic!("can't start {IMAGE}:{VERSION} in Docker: {error}"));
     let port = container.get_host_port_ipv4(PORT).expect("the port is mapped");
-    Server { address: format!("127.0.0.1:{port}"), _container: container, _remover: remover }
+    Server { address: format!("127.0.0.1:{port}"), container, _remover: remover }
 }
 
 pub(crate) fn check_docker() {

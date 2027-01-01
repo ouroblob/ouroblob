@@ -1,20 +1,26 @@
+{{- include "ouroblob.oldNames" . }}
 {{- $gateway := include "ouroblob.name" (dict "root" . "part" "gateway") }}
 {{- $keys := include "ouroblob.keys" . }}
 {{- $namespace := .Release.Namespace }}
-{{- $scheme := empty .Values.gateway.tlsSecret | ternary "http" "https" }}
+{{- $scheme := empty .Values.s3.tlsSecret | ternary "http" "https" }}
 {{- if not .Values.oxia.address }}
 WARNING: the state of the cluster is in an Oxia of its own that keeps one copy of it.
 Set oxia.address to one that is replicated before you store what must not be lost.
 
 {{ end -}}
+{{- if and .Values.oxia.usersNamespace (not .Values.oxia.address) }}
+Programs with the crate ouroblob connect to {{ include "ouroblob.name" (dict "root" . "part" "oxia") }}.{{ $namespace }}.svc:6648,
+with the namespace default for the cluster and users for their keys.
+
+{{ end -}}
 See how the nodes come up, and which disks they use:
 
   kubectl -n {{ $namespace }} logs -l app.kubernetes.io/component=node,app.kubernetes.io/instance={{ .Release.Name }} --prefix
-{{- if .Values.gateway.enabled }}
+{{- if .Values.s3.enabled }}
 
 Reach S3 from this machine, in another terminal:
 
-  kubectl -n {{ $namespace }} port-forward service/{{ $gateway }} 9000:{{ .Values.gateway.service.port }}
+  kubectl -n {{ $namespace }} port-forward service/{{ $gateway }} 9000:{{ .Values.s3.service.port }}
 
 Then use it with the AWS command line:
 
@@ -24,5 +30,5 @@ Then use it with the AWS command line:
   aws s3 mb s3://photos
   aws s3 cp picture.jpg s3://photos/
 
-In the cluster it is at {{ $scheme }}://{{ $gateway }}.{{ $namespace }}:{{ .Values.gateway.service.port }}.
+In the cluster it is at {{ $scheme }}://{{ $gateway }}.{{ $namespace }}:{{ .Values.s3.service.port }}.
 {{- end }}

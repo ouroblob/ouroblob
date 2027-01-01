@@ -58,11 +58,22 @@ fn test_what_a_newer_version_has_written_stays() {
 }
 
 #[test]
+fn test_an_empty_field_of_somebody_else_covers_nothing_new() {
+    // Two names, of which the last one counts, and it is empty
+    let old = [newer(1).encode_to_vec(), b"\x0a\x00".to_vec()].concat();
+    assert_eq!(read_record::<Known>("a", &old).expect("reads it").name, "");
+    let changed = Known { name: "other".into(), ..Known::default() };
+    let value = keep_unknown::<Known>(changed.encode_to_vec(), &old);
+    let found = Newer::decode(&*value).expect("it is whole");
+    assert_eq!((found.name, found.tags), ("other".to_owned(), newer(1).tags));
+}
+
+#[test]
 fn test_a_record_with_a_higher_format_is_refused() {
     for format in [FORMAT + 1, u32::MAX] {
         let error = read_record::<Known>("a", &newer(format).encode_to_vec()).expect_err("it is newer");
         assert!(matches!(&error, Error::Invalid { key, .. } if key == "a"), "{error}");
-        assert!(error.to_string().contains("knows only 2"), "{error}");
+        assert!(error.to_string().contains("knows only 3"), "{error}");
     }
     // Something else than a number
     let text = b"\xa2\x06\x01a";
@@ -77,8 +88,12 @@ fn test_a_record_says_once_which_format_it_has() {
     assert_eq!(record, [&plain[..], b"\xa0\x06\x02"].concat());
     assert_eq!(with_format(record.clone(), 2), record);
     assert_eq!(with_format(record.clone(), 1), record);
-    // Whoever writes it again keeps it, and it doesn't grow
-    assert_eq!(with_format(keep_unknown::<Known>(plain.clone(), &record), 2), record);
+    // Whoever writes it again keeps it, and it doesn't grow. The bytes stay the same from then on
+    let again = |old: &[u8]| with_format(keep_unknown::<Known>(plain.clone(), old), 2);
+    let second = again(&record);
+    assert_eq!((second.len(), format_of(&second)), (record.len(), 2));
+    assert_eq!(read_record::<Known>("a", &second).expect("reads it").name, "n");
+    assert_eq!(again(&second), second);
     assert_eq!(format_of(&with_format(record, 3)), 3);
     assert_eq!(format_of(&plain), 0);
 }

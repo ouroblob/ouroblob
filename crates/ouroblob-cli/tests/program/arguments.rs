@@ -13,10 +13,20 @@ fn test_help_and_version() {
     assert!(success);
     assert!(help.contains("ouroblob node <config file>"), "{help}");
     assert!(help.contains("ouroblob compactor <config file>"), "{help}");
-    assert!(help.contains("ouroblob gateway <config file>"), "{help}");
+    assert!(help.contains("ouroblob s3 <config file>"), "{help}");
     assert!(help.contains("ouroblob finish-upgrade <config file>"), "{help}");
     let version = format!("ouroblob {}\n", env!("CARGO_PKG_VERSION"));
     assert_eq!(run(&["--version"]), (true, version, String::new()));
+}
+
+/// `gateway` was the name before 0.3.0.
+#[test]
+fn test_both_names_of_the_gateway() {
+    for name in ["s3", "gateway"] {
+        let (success, _, error) = run(&[name, "/missing.toml"]);
+        assert!(!success);
+        assert!(error.contains("/missing.toml"), "{error}");
+    }
 }
 
 #[test]
@@ -51,7 +61,7 @@ fn test_wrong_arguments_are_an_error() {
 fn test_the_status_of_a_cluster_is_for_people_or_programs() {
     let temp = tempfile::tempdir().expect("a temporary directory");
     let path = temp.path().join("gateway.toml");
-    let oxia = ouroblob_test_oxia::address();
+    let oxia = crate::client::cluster_address();
     // What only one of the programs needs is left alone
     let config =
         format!("zone = \"a\"\noxia = {{ address = \"{oxia}\", namespace = \"default\" }}\n[gateway]\n");

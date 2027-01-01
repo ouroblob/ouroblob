@@ -2,18 +2,24 @@ use std::hash::BuildHasher;
 use std::hash::RandomState;
 use std::net::Ipv4Addr;
 use std::net::TcpListener;
+use std::sync::Once;
 
 use bytes::Bytes;
+use compio::runtime::Runtime;
 use futures_util::StreamExt;
 use futures_util::stream;
 use grpc_compio::Code;
 use grpc_compio::client::Channel;
 use grpc_compio::codec::Streaming;
+use ouroblob_meta::Meta;
+use ouroblob_meta::OxiaMeta;
+use ouroblob_meta::OxiaOptions;
 use ouroblob_proto::Offset;
 use ouroblob_proto::ReadRequest;
 use ouroblob_proto::WriteAck;
 use ouroblob_proto::WriteRequest;
 use ouroblob_proto::ouroblob_client::OuroblobClient;
+use ouroblob_test_oxia::address;
 
 const DATA: Bytes = Bytes::from_static(b"a chunk");
 
@@ -23,6 +29,21 @@ pub fn free_address() -> String {
     let [a, b, c, ..] = RandomState::new().hash_one(0).to_ne_bytes();
     let listener = TcpListener::bind((Ipv4Addr::new(127, a, b, c.clamp(1, 254)), 0)).expect("a free port");
     listener.local_addr().expect("its address").to_string()
+}
+
+/// Returns the address of the Oxia that the tests share. There is a cluster in its only namespace, as if
+/// a node had been there.
+pub fn cluster_address() -> &'static str {
+    static BEGUN: Once = Once::new();
+    let begin = || {
+        let options = OxiaOptions { namespace: "default".to_owned(), ..OxiaOptions::new(address()) };
+        let runtime = Runtime::new().expect("a runtime");
+        let begin = async { OxiaMeta::connect_or_create(options).await?.close().await };
+        runtime.block_on(begin).expect("Oxia works");
+    };
+    // The caller may have a runtime of its own
+    BEGUN.call_once(|| std::thread::spawn(begin).join().expect("it works"));
+    address()
 }
 
 /// A user of a node.

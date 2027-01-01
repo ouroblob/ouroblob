@@ -5,7 +5,6 @@ use std::io::Write;
 use std::net::TcpListener;
 use std::net::TcpStream;
 
-use ouroblob_test_oxia::address;
 use rcgen::BasicConstraints;
 use rcgen::CertificateParams;
 use rcgen::CertifiedIssuer;
@@ -14,6 +13,7 @@ use rcgen::KeyPair;
 use rcgen::date_time_ymd;
 use rustix::process::Signal;
 
+use crate::client::cluster_address;
 use crate::client::free_address;
 use crate::process::Node;
 
@@ -30,7 +30,7 @@ pub fn get(address: &str, path: &str) -> (u16, String) {
 
 #[test]
 fn test_nodes_and_gateways_show_how_they_are() {
-    let oxia = format!("oxia = {{ address = \"{}\", namespace = \"default\" }}\n", address());
+    let oxia = format!("oxia = {{ address = \"{}\", namespace = \"default\" }}\n", cluster_address());
     let serves = format!("server.listen = \"{}\"\n", free_address());
     let gateway = format!(
         "[gateway]\nlisten = \"{}\"\nthreads = 1\n[[gateway.keys]]\naccess_key = \"key\"\nsecret_key = \"a\"\n",
@@ -113,7 +113,7 @@ fn test_a_node_tells_what_is_wrong_with_certificates() {
     let config = format!(
         "id = 10\ndir = \"/missing\"\noxia = {{ address = \"{}\", namespace = \"default\" }}\n\
          metrics.listen = \"{metrics}\"\nserver.listen = \"{listen}\"\n",
-        address()
+        cluster_address()
     );
     let node = Node::start(&(config.clone() + &section(&ours, 2100)));
     node.wait_for("the node runs");

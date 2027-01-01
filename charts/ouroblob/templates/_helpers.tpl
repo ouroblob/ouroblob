@@ -224,7 +224,7 @@ ca = "${file:/etc/ouroblob-archive-ca/ca.crt}"
 different ones, in as many zones as there are, if there are enough. That of Oxia is only one, and it
 is not to start again for nothing at an upgrade. */}}
 {{- define "ouroblob.place" -}}
-{{- with (index .root.Values .part).nodeSelector }}
+{{- with (index .root.Values (eq .part "gateway" | ternary "s3" .part)).nodeSelector }}
 nodeSelector: {{- toYaml . | nindent 2 }}
 {{- end }}
 {{- if .root.Values.affinity }}
@@ -249,11 +249,35 @@ topologySpreadConstraints:
 {{- end }}
 {{- end }}
 
-{{/* The name of the secret with the keys of S3. */}}
-{{- define "ouroblob.keys" -}}
-{{ .Values.gateway.existingSecret | default (include "ouroblob.name" (dict "root" . "part" "gateway")) }}
+{{/* What `s3` has in the values. `gateway` was its name before 0.3.0: what somebody still sets
+there counts more than `s3`, which has the defaults. Each template that uses `s3` starts with this. */}}
+{{- define "ouroblob.oldNames" -}}
+{{- $s3 := .Values.s3 | default dict }}
+{{- include "ouroblob.overwrite" (dict "values" $s3 "by" (.Values.gateway | default dict)) }}
+{{- $_ := set .Values "s3" $s3 }}
 {{- end }}
 
+{{/* Sprig's `mergeOverwrite` would pass over what is false or empty. */}}
+{{- define "ouroblob.overwrite" -}}
+{{- $values := .values }}
+{{- range $name, $value := .by }}
+{{- $old := index $values $name }}
+{{- if and (kindIs "map" $value) (kindIs "map" $old) }}
+{{- include "ouroblob.overwrite" (dict "values" $old "by" $value) }}
+{{- else if kindIs "invalid" $value }}
+{{- $_ := unset $values $name }}
+{{- else }}
+{{- $_ := set $values $name $value }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/* The name of the secret with the keys of S3. */}}
+{{- define "ouroblob.keys" -}}
+{{ .Values.s3.existingSecret | default (include "ouroblob.name" (dict "root" . "part" "gateway")) }}
+{{- end }}
+
+{{/* Its section has the old name, which images before 0.3.0 know, too. */}}
 {{- define "ouroblob.gatewayConfig" -}}
 zone = "${ZONE:-{{ .Values.node.zone }}}"
 
@@ -264,23 +288,23 @@ zone = "${ZONE:-{{ .Values.node.zone }}}"
 
 [gateway]
 listen = "0.0.0.0:9000"
-{{- with .Values.gateway.domain }}
+{{- with .Values.s3.domain }}
 domain = {{ quote . }}
 {{- end }}
-{{- with .Values.gateway.region }}
+{{- with .Values.s3.region }}
 region = {{ quote . }}
 {{- end }}
-{{- with .Values.gateway.threads }}
+{{- with .Values.s3.threads }}
 threads = {{ int . }}
 {{- end }}
-{{- with .Values.gateway.maxConnections }}
+{{- with .Values.s3.maxConnections }}
 max_connections = {{ int . }}
 {{- end }}
-{{- with .Values.gateway.bufferMib }}
+{{- with .Values.s3.bufferMib }}
 buffer_mib = {{ int . }}
 {{- end }}
 
-{{- if .Values.gateway.tlsSecret }}
+{{- if .Values.s3.tlsSecret }}
 
 [gateway.tls]
 certificate = "${file:/etc/ouroblob-gateway-tls/tls.crt}"
@@ -290,7 +314,7 @@ key = "${file:/etc/ouroblob-gateway-tls/tls.key}"
 [[gateway.keys]]
 access_key = "${file:/etc/ouroblob-keys/access-key}"
 secret_key = "${file:/etc/ouroblob-keys/secret-key}"
-{{- range $_, $key := .Values.gateway.moreKeys }}
+{{- range $_, $key := .Values.s3.moreKeys }}
 
 [[gateway.keys]]
 access_key = {{ quote $key.accessKey }}

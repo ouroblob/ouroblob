@@ -26,6 +26,8 @@ doc:
 
 # Run the simulated tests over many seeds, each twice to check that it replays. Two of them take
 # most of the time and check time limits, so they get a quarter of the seeds, if no test is named.
+# The first seed is a new one each time, unless COMPIO_SIM_FIRST_SEED says which. With SIM_PART, only
+# those of the compactor run, which take more than half of the time, or only the others.
 [positional-arguments]
 sim-test seeds="32" *args: seeds-check
     #!/bin/sh
@@ -33,6 +35,10 @@ sim-test seeds="32" *args: seeds-check
     seeds=$1
     shift
     export RUSTFLAGS="--cfg compio_sim" CARGO_TARGET_DIR=target/sim COMPIO_SIM_CHECK_DETERMINISM=1
+    # Behind those of CI, of the nights and of the long runs in a cluster
+    new=$((1000000000 + $(od -An -N4 -tu4 /dev/urandom)))
+    export COMPIO_SIM_FIRST_SEED="${COMPIO_SIM_FIRST_SEED:-$new}"
+    echo "$seeds seeds from $COMPIO_SIM_FIRST_SEED"
     slow="test_a_slow_compactor_makes_groups test_a_read_ends_when_nodes_do_not_answer"
     sim() {
         COMPIO_SIM_SEEDS=$1
@@ -40,17 +46,26 @@ sim-test seeds="32" *args: seeds-check
         shift
         (set -x; cargo test --tests --profile sim "$@")
     }
-    all="-p ouroblob-catalog -p ouroblob-compactor -p ouroblob-integration -p ouroblob-meta -p ouroblob-node -p ouroblob-shelf"
+    compactor="-p ouroblob-compactor"
+    others="-p ouroblob-catalog -p ouroblob-integration -p ouroblob-meta -p ouroblob-node -p ouroblob-shelf"
+    case "${SIM_PART:-all}" in
+    all) packages="$compactor $others" ;;
+    compactor) packages=$compactor ;;
+    others) packages=$others ;;
+    *) echo "SIM_PART is all, compactor or others" >&2; exit 1 ;;
+    esac
     case "$*" in
     "" | --no-fail-fast)
         # Both, also if something fails in the first one
         failed=0
-        sim "$seeds" $all "$@" -- --exact $(printf " --skip %s" $slow) || failed=1
+        sim "$seeds" $packages "$@" -- --exact $(printf " --skip %s" $slow) || failed=1
         [ "$failed" = 0 ] || [ $# -gt 0 ] || exit 1
+        # The slow ones are none of the compactor
+        [ "$packages" != "$compactor" ] || exit "$failed"
         sim $(((seeds + 3) / 4)) -p ouroblob-integration --test groups -- --exact $slow || failed=1
         exit "$failed"
         ;;
-    *) sim "$seeds" $all "$@" ;;
+    *) sim "$seeds" $packages "$@" ;;
     esac
 
 # Check that no simulated test chooses its seed itself, which would make it ignore how many to try.
@@ -76,12 +91,43 @@ aws-test:
 # Let clients write and read while processes are killed and the network fails, for so many
 # seconds. All that they are told must be true. Needs Docker.
 consistency seconds="600":
-    OUROBLOB_CONSISTENCY_SECONDS={{seconds}} cargo test -p ouroblob-cli --test consistency -- --ignored --nocapture
+    OUROBLOB_CONSISTENCY_SECONDS={{seconds}} cargo test -p ouroblob-cli --test consistency -- --ignored --nocapture test_all_answers_can_be_true
 
-# Give random input to all that parses what others have written, each test for so many seconds.
-random seconds="60" seed="0":
-    OUROBLOB_RANDOM_SECONDS={{seconds}} OUROBLOB_RANDOM_SEED={{seed}} \
-        cargo test -p ouroblob-catalog -p ouroblob-gateway -p ouroblob-meta -p ouroblob-server -p ouroblob-shelf random::
+# The same for programs that use the crate: processes with keys, values and journals of their own
+# read, write and watch them for so many seconds, while nodes, programs and Oxia are killed.
+values-consistency seconds="600":
+    OUROBLOB_CONSISTENCY_SECONDS={{seconds}} cargo test -p ouroblob-cli --test consistency -- --ignored --nocapture test_all_programs_can_be_right
+
+# The same with three servers of Oxia, whose leaders are killed or stopped, so that another one takes
+# their place. It says how often Oxia's client has sent a write twice.
+leaders-consistency seconds="600":
+    OUROBLOB_CONSISTENCY_SECONDS=60 cargo test -p ouroblob-meta --test keys_leaders -- --ignored --nocapture --test-threads 1
+    OUROBLOB_CONSISTENCY_SECONDS={{seconds}} cargo test -p ouroblob-cli --test consistency -- --ignored --nocapture test_programs_are_right_while_leaders_change
+
+# Compare the keys in memory, which the simulated tests use, with a real Oxia: the same random calls
+# for so many seeds. It begins with another seed each time, unless one is given. Needs Docker.
+keys-test seeds="100" first="":
+    #!/bin/sh
+    set -eu
+    first="{{first}}"
+    export KEYS_SEEDS={{seeds}} KEYS_FIRST_SEED="${first:-$(od -An -N4 -tu4 /dev/urandom | tr -d " ")}"
+    echo "$KEYS_SEEDS seeds from $KEYS_FIRST_SEED"
+    cargo test -p ouroblob-meta --test keys -- --nocapture
+
+# Read ranges next to all places where something changes, such as the ends of chunks, also while a
+# node is killed. Needs Docker.
+ranges-test:
+    cargo test -p ouroblob-cli --test objects -- --ignored --nocapture
+
+# Give random input to all that parses what others have written, each test for so many seconds. It
+# begins with another seed each time, unless one is given.
+random seconds="60" seed="":
+    #!/bin/sh
+    set -eu
+    seed="{{seed}}"
+    export OUROBLOB_RANDOM_SECONDS={{seconds}} OUROBLOB_RANDOM_SEED="${seed:-$(od -An -N4 -tu4 /dev/urandom | tr -d " ")000000}"
+    echo "random input from seed $OUROBLOB_RANDOM_SEED"
+    cargo test -p ouroblob -p ouroblob-catalog -p ouroblob-meta -p ouroblob-s3 -p ouroblob-server -p ouroblob-shelf random::
 
 # Upgrade a cluster from an older version of the program, which is at this path, to this one,
 # while clients use it. Needs Docker.
@@ -91,7 +137,8 @@ upgrade-test old:
     set -eu
     OUROBLOB_OLD=$(realpath "$1")
     export OUROBLOB_OLD
-    for test in test_an_upgrade_without_a_stop test_an_upgrade_that_stops_halfway; do
+    for test in test_an_upgrade_without_a_stop test_an_upgrade_that_stops_halfway \
+        test_programs_with_keys_wait_until_an_upgrade_is_finished; do
         cargo test -p ouroblob-cli --test upgrade -- --ignored --exact --nocapture "$test"
     done
 
@@ -147,7 +194,7 @@ chart:
     #!/bin/sh
     set -eu
     if ! command -v helm > /dev/null; then echo "skipped: no helm"; exit; fi
-    for values in "" metrics.enabled=false metrics.serviceMonitor.enabled=true,metrics.serviceMonitor.labels.release=a,metrics.prometheusRule.enabled=true,metrics.prometheusRule.labels.release=a metrics.prometheusRule.enabled=true,compactor.enabled=false oxia.address=oxia:6648,node.sync=true,node.reserve=7% gateway.enabled=false,compactor.enabled=false \
+    for values in "" metrics.enabled=false metrics.serviceMonitor.enabled=true,metrics.serviceMonitor.labels.release=a,metrics.prometheusRule.enabled=true,metrics.prometheusRule.labels.release=a metrics.prometheusRule.enabled=true,compactor.enabled=false oxia.usersNamespace=true,oxia.shards=3,oxia.openPort=true oxia.usersNamespace=true,oxia.emptyDir=true oxia.address=oxia:6648,node.sync=true,node.reserve=7% gateway.enabled=false,compactor.enabled=false \
         compactor.interval=1m,compactor.minAge=48h,compactor.deleteDelay=1h,compactor.repairAfter=1h,compactor.checkInterval=7d,compactor.maxUsed=0,compactor.maxDifference=0.2,compactor.zoneSafeGroups=false,compactor.maxRate=9,compactor.repairRate=9,compactor.maxMemory=300 \
         cluster.secret=12345678901234567890123456789012,cluster.oldSecret=a cluster.existingSecret=a,cluster.insecureInternal=true,node.openDataPort=true,cluster.tlsSecret=b,cluster.tlsStep=accept-both,gateway.tlsSecret=c,gateway.moreKeys[0].accessKey=d,gateway.moreKeys[0].existingSecret=d,gateway.moreKeys[0].readOnly=true,gateway.moreKeys[0].buckets[0]=logs-* \
         oxia.address=oxia:6648,oxia.tokenSecret=a,oxia.tlsSecret=b,oxia.clientCertificate=true \
@@ -177,6 +224,19 @@ chart:
     if [ -z "$alone" ] || [ "$alone" != "$second" ]; then
         echo "a key of the chart depends on its place in the list"; exit 1
     fi
+    # `gateway` was the name of `s3` before 0.3.0
+    values=enabled=true,replicas=0,accessKey=a,secretKey=b,tlsSecret=c,service.port=80,resources.requests.cpu=2,moreKeys[0].accessKey=d,moreKeys[0].existingSecret=d
+    of_name() {
+        helm template ouroblob charts/ouroblob --set "cluster.existingSecret=a,$1.$(echo "$values" | sed "s/,/,$1./g")"
+    }
+    if [ "$(of_name s3)" != "$(of_name gateway)" ]; then
+        echo "the values of the gateway mean something else under their old name"; exit 1
+    fi
+    for values in s3.enabled=false gateway.enabled=false; do
+        if helm template ouroblob charts/ouroblob --set "$values" | grep -q gateway.toml; then
+            echo "$values does nothing"; exit 1
+        fi
+    done
 
 # Check that a tag such as v0.1.0 is the version of the program and of the chart.
 [positional-arguments]

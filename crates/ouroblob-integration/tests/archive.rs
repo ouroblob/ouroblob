@@ -10,16 +10,16 @@ use compio_sim::net;
 use compio_sim::net::Group;
 use compio_sim::rand::below;
 use compio_sim::rand::chance;
+use ouroblob::objects::ArchiveError;
+use ouroblob::objects::BucketOptions;
+use ouroblob::objects::Client;
+use ouroblob::objects::Error;
+use ouroblob::objects::ReaderOptions;
 use ouroblob_catalog::MemoryCatalog;
 use ouroblob_integration::ArchiveScene;
 use ouroblob_integration::BUCKET;
 use ouroblob_integration::Content;
 use ouroblob_integration::ObjectScene;
-use ouroblob_sdk::ArchiveError;
-use ouroblob_sdk::BucketOptions;
-use ouroblob_sdk::Client;
-use ouroblob_sdk::Error;
-use ouroblob_sdk::ReaderOptions;
 use ouroblob_test_bucket::Fault;
 
 /// That of the archive in the scene.
@@ -213,7 +213,7 @@ async fn test_an_object_that_is_deleted_while_the_archive_is_away() {
     let one = one.elapsed();
     let mut reader = scene
         .client
-        .object_reader(ouroblob_integration::BUCKET, &name, ouroblob_sdk::ReaderOptions::default())
+        .object_reader(ouroblob_integration::BUCKET, &name, ouroblob::objects::ReaderOptions::default())
         .await
         .expect("the catalog knows it");
     scene

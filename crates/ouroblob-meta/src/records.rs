@@ -3,6 +3,7 @@ use ouroblob_types::ShelfId;
 
 use crate::Error;
 use crate::Meta;
+use crate::Namespaces;
 use crate::encoding::encode_sequence;
 use crate::key::SHELF_SEQUENCE;
 
@@ -33,13 +34,21 @@ pub struct RecordVersion(pub(crate) i64);
 /// first one has changed the record: a condition that isn't met doesn't mean that
 /// nothing was written.
 #[allow(async_fn_in_trait, reason = "it is used on one thread, so its futures need no Send")]
-pub trait Records {
+pub trait Records: Namespaces {
     /// Reads a record, if it is there.
     ///
     /// # Errors
     ///
     /// When the store fails.
     async fn record_get(&self, key: &str) -> Result<Option<StoredRecord>, Error>;
+
+    /// Like [`record_get`](Self::record_get), with when it was written last, in milliseconds since
+    /// 1970 by the clock of the store.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    async fn record_get_dated(&self, key: &str) -> Result<Option<(StoredRecord, u64)>, Error>;
 
     /// Returns the value of a record, if it is there, from what this process
     /// remembers. What others have written is seen a moment later.
@@ -48,6 +57,9 @@ pub trait Records {
     ///
     /// When it isn't remembered and the store fails.
     async fn record_get_cached(&self, key: &str) -> Result<Option<Bytes>, Error>;
+
+    /// Returns the value of a record if this process remembers it, without asking the store.
+    fn record_known(&self, key: &str) -> Option<Bytes>;
 
     /// Forgets what this process remembers of a record, for whoever has found out that it is
     /// wrong.
@@ -83,14 +95,15 @@ pub trait Records {
 }
 
 /// Writes which number a shelf has got last, unless that is there. If it is lost, new shelves get
-/// numbers that none has ever had: what refers to an old one must not lead to them.
+/// numbers that none has ever had: what refers to an old one must not lead to them. Returns whether
+/// it was missing.
 ///
 /// # Errors
 ///
 /// When the store fails, or the record of a shelf can't be read.
-pub async fn shelf_sequence_keep(store: &(impl Meta + Records)) -> Result<(), Error> {
+pub async fn shelf_sequence_keep(store: &(impl Meta + Records)) -> Result<bool, Error> {
     if store.record_get(SHELF_SEQUENCE).await?.is_some() {
-        return Ok(());
+        return Ok(false);
     }
     let shelves = store.shelf_records().await?;
     if let Some(error) = shelves.damaged.into_iter().next() {
@@ -101,7 +114,7 @@ pub async fn shelf_sequence_keep(store: &(impl Meta + Records)) -> Result<(), Er
     let last = ShelfId::new(last.map_or(1, |last| last + LEFT_OUT));
     // If somebody else was faster, that is fine as well
     store.record_put(SHELF_SEQUENCE, encode_sequence(last), None).await?;
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
