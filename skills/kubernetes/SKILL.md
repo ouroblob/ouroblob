@@ -46,6 +46,7 @@ helm upgrade ouroblob oci://ghcr.io/ouroblob/charts/ouroblob -f my-values.yaml \
 ```
 
 - **There is no way back from `oxia.usersNamespace`.** The state of the cluster stays as it is, but Oxia can't open it any more without this value, nor with an older chart. **For a new installation, set it at once** if you may want such programs. On a release that is there already, set it only after [`ouroblob finish-upgrade`](../upgrading/SKILL.md), and take a [snapshot](../backup/SKILL.md) first. S3 stands still for some seconds.
+- **Before you restart this Oxia or its machine**, [compare two ids](#when-oxia-has-no-leaders).
 - **`openPort` and `openDataPort`** let everybody in who reaches the network of the cluster. This Oxia has no login: whoever connects can also delete the state of the whole cluster. Leave them out if the pods of your programs have the labels of the release.
 
 The state of the cluster is in `default` there, and the keys are in `users`:
@@ -53,6 +54,92 @@ The state of the cluster is in `default` there, and the keys are in `users`:
 ```rust
 let ouroblob = Ouroblob::builder().cluster("default").namespace("users").connect("ouroblob-oxia.NAMESPACE.svc:6648").await?;
 ```
+
+## When Oxia has no leaders
+
+**Only with `oxia.usersNamespace: true`**, which is for programs that use keys. This chart runs Oxia 0.18.0 with a coordinator then, which has two faults. After either, S3 and keys fail with 503 or timeouts until somebody helps, although all pods are `Running` or even ready. What is stored stays. An upgrade from 0.3.1 to 0.3.2 doesn't restart Oxia. Without this value, Oxia has no coordinator, and neither can happen.
+
+Compare the two ids first:
+
+```sh
+kubectl exec ouroblob-oxia-0 -c oxia -- sh -c 'tail -n 1 /data/cluster-status.yaml; cat /data/db/MANIFEST'
+```
+
+**If both ids are the same**, the coordinator may have missed that Oxia was started again, after it had hung for about 10 seconds. Restart the coordinator. In our test, keys could be read again a second later:
+
+```sh
+kubectl exec ouroblob-oxia-0 -c coordinator -- kill 1
+```
+
+**If the ids differ, or the first is missing**, the coordinator was killed while it wrote its file `cluster-status.yaml`. The log of the container `coordinator` says `unexpected instance id`, or the container crashes again and again. It doesn't help to restart anything, nor to delete the file. Never delete `/data/db/MANIFEST`: the repair needs the id in it.
+
+Everything can still work for a while, until Oxia itself restarts. So compare the ids before you restart Oxia or its machine, and repair the file before that if they differ.
+
+The repair writes the file anew from what is on Oxia's volume. It needs no copy, and stops Oxia for some seconds. It is only for the Oxia of the chart, which has one server: with several, it could lose confirmed writes. If your release has another name than `ouroblob`, the name `ouroblob-oxia` is another one everywhere here.
+
+<details><summary>The commands of the repair</summary>
+
+```sh
+kubectl scale statefulset/ouroblob-oxia --replicas=0
+kubectl wait --for=delete pod/ouroblob-oxia-0 --timeout=5m
+kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata: {name: oxia-repair}
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+  volumes:
+    - {name: data, persistentVolumeClaim: {claimName: data-ouroblob-oxia-0}}
+    - {name: config, configMap: {name: ouroblob-oxia}}
+  containers:
+    - name: repair
+      image: oxia/oxia:0.18.0
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      volumeMounts: [{name: data, mountPath: /data}, {name: config, mountPath: /config}]
+      command:
+        - sh
+        - -euc
+        - |
+          stop() { echo "NOT REPAIRED: $1"; exit 1; }
+          cd /data
+          id=$(sed -n 's/.*"instance_id":"\([0-9a-f-]*\)".*/\1/p' db/MANIFEST)
+          public=$(sed -n 's/.*public: "\([^"]*\)".*/\1/p' /config/cluster.yaml)
+          shards=$(sed -n 's/.*name: default, initialShardCount: \([0-9]*\).*/\1/p' /config/cluster.yaml)
+          [ -n "$id" ] && [ -n "$public" ] && [ -n "$shards" ] || stop "no id, address or number of shards"
+          size=$((4294967295 / shards + 1)); term=$(date +%s); next=0
+          echo "namespaces:" > repaired.yaml
+          for name in default users; do
+            all=$(ls db/$name | sed -n 's/^shard-//p' | sort -n)
+            [ "$(echo "$all" | wc -l)" = "$shards" ] || stop "$name has other shards than the chart says: $all"
+            printf '  %s:\n    replicationFactor: 1\n    shards:\n' $name >> repaired.yaml
+            first=$(echo "$all" | head -n 1); i=0
+            for shard in $all; do
+              [ "$shard" = $((first + i)) ] || stop "a shard of $name is missing: $all"
+              min=$((i * size)); max=$((min + size - 1)); i=$((i + 1))
+              [ $i -lt "$shards" ] || max=4294967295
+              echo "      $shard: {status: 0, term: $term, ensemble: [{name: 'localhost:6649', public: '$public', internal: 'localhost:6649'}], int32HashRange: {min: $min, max: $max}}" >> repaired.yaml
+              [ $shard -lt $next ] || next=$((shard + 1))
+            done
+          done
+          printf 'shardIdGenerator: %s\ninstanceId: %s\n' $next $id >> repaired.yaml
+          sync
+          [ ! -e cluster-status.yaml ] || cp cluster-status.yaml cluster-status.broken
+          mv repaired.yaml cluster-status.yaml
+          sync
+          cat cluster-status.yaml
+          echo REPAIRED
+EOF
+kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/oxia-repair --timeout=1m
+kubectl logs oxia-repair                              # the last line must be REPAIRED
+kubectl delete pod oxia-repair
+kubectl scale statefulset/ouroblob-oxia --replicas=1
+```
+
+</details>
+
+If it says `NOT REPAIRED`, it has changed nothing. Leave the volume as it is then, and [open an issue](https://github.com/ouroblob/ouroblob/issues). S3 works fully again within a minute after the repair, once all nodes are back.
 
 ## Zones
 
