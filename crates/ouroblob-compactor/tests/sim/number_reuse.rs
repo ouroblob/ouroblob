@@ -17,14 +17,16 @@ async fn is_restored(chunks: usize, options: CompactorOptions) {
     let (scene, compactor): (Rc<Scene>, _) = grouped(40).await;
     drop(compactor);
     let before = groups(&scene).await;
-    let volume = *before[0].data.iter().max_by_key(|volume| volume.length).expect("there are some");
+    // The longest of all. One of a small group may have a single chunk, and would stay as long as it is
+    let volumes = before.iter().flat_map(|group| group.data.iter().map(move |volume| (group, *volume)));
+    let (group, volume) = volumes.max_by_key(|(_, volume)| volume.length).expect("there are some");
     let node = scene.nodes().iter().find(|node| node.shelf_id() == volume.shelf).expect("there is one");
     node.replace(volume.volume, chunks).await;
 
     // One that knows nothing yet
     let (_, compactor) = scene.compactor(options, 0.0);
     rounds(&compactor, 900).await;
-    assert!(!groups(&scene).await.contains(&before[0]), "it still lacks a volume");
+    assert!(!groups(&scene).await.contains(group), "it still lacks a volume");
     scene.check(3).await;
 }
 
